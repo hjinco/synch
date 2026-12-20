@@ -89,6 +89,9 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingNames()).toEqual([
       t("sync.label"),
       t("authentication"),
+      t("diagnostics.groupHeading"),
+      t("diagnostics.header"),
+      t("checks.title"),
     ]);
   });
 
@@ -210,8 +213,8 @@ describe("SynchSettingTab sync status", () => {
     const setSyncIntervalMs = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
-    expect(getSettingNames().slice(-4)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"), t("checks.title"),
+    expect(getSettingNames().slice(-5)).toEqual([
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.header"), t("checks.title"),
     ]);
     expect(buttonTexts().slice(-2)).toEqual([t("diagnostics.open"), t("checks.run")]);
     const dropdown = getDropdownComponents()[0];
