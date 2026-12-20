@@ -1,5 +1,6 @@
 import { type App, Modal, Platform, type PluginManifest, Setting, apiVersion } from "obsidian";
 import { diagnosticSuites, runDiagnostics, type DiagnosticResult, type DiagnosticSuite } from "../../app/diagnostics";
+import { LiveRegionAnnouncer } from "../live-region";
 import { addReportArea, copyReport } from "./diagnostic-report";
 
 function platformName(): string {
@@ -35,6 +36,7 @@ function formatReport(manifest: PluginManifest, results: DiagnosticResult[]): st
 
 export class DiagnosticsModal extends Modal {
   private generation = 0;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     app: App,
@@ -45,6 +47,8 @@ export class DiagnosticsModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     void this.run();
   }
 
@@ -54,6 +58,7 @@ export class DiagnosticsModal extends Modal {
     contentEl.empty();
     new Setting(contentEl).setName("Plugin diagnostics").setHeading();
     const area = addReportArea(contentEl, "Running checks…", this.suites.length ? 17 : 5);
+    this.announcer?.polite("Running checks…", { repeat: true });
     const actions = new Setting(contentEl);
     actions.settingEl.addClass("synch-diagnostics-actions");
     actions.addButton(button => button.setButtonText("Close").onClick(() => this.close()));
@@ -62,6 +67,13 @@ export class DiagnosticsModal extends Modal {
     if (generation !== this.generation) return;
     const report = formatReport(this.manifest, results);
     area.value = report;
+    if (!results.length) {
+      this.announcer?.polite("No diagnostic checks are available in this version.", { repeat: true });
+    } else {
+      const failures = results.filter(r => r.actual !== r.expected).length;
+      const passes = results.length - failures;
+      this.announcer?.polite(`Diagnostics complete: ${passes} passed, ${failures} failed.`, { repeat: true });
+    }
     if (this.suites.length) {
       actions.addButton(button => button.setButtonText("Run again").onClick(() => this.run()));
     }
@@ -74,6 +86,8 @@ export class DiagnosticsModal extends Modal {
 
   onClose(): void {
     this.generation++;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
   }
 }

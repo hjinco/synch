@@ -55,6 +55,15 @@ class MockElement {
     }
   }
 
+  toggleClass(value: string, enabled: boolean): void {
+    if (enabled) {
+      this.addClass(value);
+      return;
+    }
+
+    this.removeClass(value);
+  }
+
   createEl(tag: string, options?: { text?: string; cls?: string }): MockElement {
     return this.createChild(tag, options);
   }
@@ -475,6 +484,7 @@ export class PluginSettingTab {
 export class WorkspaceLeaf {}
 
 export class ItemView {
+  containerEl = new MockElement();
   contentEl = new MockElement();
 
   constructor(public leaf: WorkspaceLeaf) {}

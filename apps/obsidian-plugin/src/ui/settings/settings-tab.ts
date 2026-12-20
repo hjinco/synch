@@ -36,7 +36,9 @@ export class SynchSettingTab extends PluginSettingTab {
     // after a vault disconnect). Drop the previous render's controls so
     // stale rows stop receiving UI events; rows still present re-register
     // their controls from their render callbacks.
+    this.syncRowControls?.dispose();
     this.syncRowControls = null;
+    this.storageRowControls?.dispose();
     this.storageRowControls = null;
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
@@ -84,7 +86,9 @@ export class SynchSettingTab extends PluginSettingTab {
   }
 
   hide(): void {
+    this.syncRowControls?.dispose();
     this.syncRowControls = null;
+    this.storageRowControls?.dispose();
     this.storageRowControls = null;
     this.serverVersion = new ServerVersionRow();
     super.hide();

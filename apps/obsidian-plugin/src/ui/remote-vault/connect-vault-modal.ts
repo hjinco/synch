@@ -1,6 +1,7 @@
 import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
+import { LiveRegionAnnouncer } from "../live-region";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 
 export function openConnectVaultModal(
@@ -21,6 +22,7 @@ export class ConnectVaultModal extends Modal {
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
   private recovering = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -36,6 +38,8 @@ export class ConnectVaultModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("synch-connect-modal");
     this.contentEl.addClass("synch-connect");
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.bodyEl = this.contentEl.createDiv();
     this.errorEl = this.contentEl.createEl("p", { cls: "synch-modal-error" });
     this.errorEl.setAttribute("role", "alert");
@@ -49,6 +53,8 @@ export class ConnectVaultModal extends Modal {
 
   onClose(): void {
     this.closed = true;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
     this.resolve?.(this.connected);
     this.resolve = null;
@@ -204,7 +210,12 @@ export class ConnectVaultModal extends Modal {
       const code = await this.flow.verificationCode(vault.id);
       this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
       this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
-        await navigator.clipboard.writeText(code);
+        try {
+          await navigator.clipboard.writeText(code);
+          this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
+        } catch {
+          this.announcer?.assertive(t("vault.codeCopyFailed"), { repeat: true });
+        }
       });
       this.primary(t("vault.checkApproval"), () => this.refresh());
       const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
