@@ -1057,7 +1057,18 @@ function Invitations({
               {t(copyStatus === "copied" ? "copied" : "copy")}
             </Button>
           </div>
-          {copyStatus === "manual" && <p role="status">{t("copyManually")}</p>}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={copyStatus === "manual" ? undefined : "sr-only"}
+          >
+            {copyStatus === "copied" ? (
+              t("copied")
+            ) : copyStatus === "manual" ? (
+              <p>{t("copyManually")}</p>
+            ) : null}
+          </div>
         </Elevated>
       )}
 

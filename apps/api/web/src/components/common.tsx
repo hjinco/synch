@@ -173,23 +173,48 @@ export interface StatusValue {
   tone?: "error" | "success";
 }
 
+export const COLLAPSED_LIVE_REGION_CLASS =
+  "pointer-events-none absolute m-0 h-0 w-0 overflow-hidden p-0";
+
 export function Status({
   message,
   tone,
   id = "status",
 }: StatusValue & { id?: string }) {
-  if (!message) return null;
-  return (
+  const isError = Boolean(message) && tone === "error";
+  const isPolite = Boolean(message) && tone !== "error";
+
+  const banner = message ? (
     <Banner
       id={id}
       status={tone ?? "info"}
       contrast={tone ? "high" : "low"}
-      role="status"
-      aria-live="polite"
+      role="none"
       data-kind={tone ?? "info"}
     >
       <BannerDescription>{message}</BannerDescription>
     </Banner>
+  ) : null;
+
+  return (
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className={isPolite ? "w-full" : COLLAPSED_LIVE_REGION_CLASS}
+      >
+        {isPolite ? banner : null}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className={isError ? "w-full" : COLLAPSED_LIVE_REGION_CLASS}
+      >
+        {isError ? banner : null}
+      </div>
+    </>
   );
 }
 
