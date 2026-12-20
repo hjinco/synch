@@ -183,9 +183,8 @@ describe("SynchSettingTab sync status", () => {
     const setSyncEnabled = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncState: () => "syncing", setSyncEnabled });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.stop"));
-    await getButtonComponents()[1]?.click();
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.stop"));
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(false);
     expect(getExtraButtonComponents()).toEqual([]);
   });
@@ -416,12 +415,11 @@ describe("SynchSettingTab sync status", () => {
       setSyncEnabled,
     });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.start"));
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.start"));
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.paused")} - 12 / 12`,
     );
-    await getButtonComponents()[1]?.click();
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
     expect(getExtraButtonComponents()).toEqual([]);
   });

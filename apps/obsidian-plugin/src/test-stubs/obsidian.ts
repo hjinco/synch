@@ -208,6 +208,7 @@ export class MockButtonComponent {
   buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
   text = "";
   disabled = false;
+  destructive = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
 
   setButtonText(value: string): this {
@@ -220,6 +221,7 @@ export class MockButtonComponent {
   }
 
   setDestructive(): this {
+    this.destructive = true;
     return this;
   }
 
@@ -523,8 +525,14 @@ export class Modal {
   modalEl = new MockElement();
   containerEl = new MockElement();
   contentEl = new MockElement();
+  titleEl = new MockElement();
 
   constructor(public app: unknown) {}
+
+  setTitle(title: string): this {
+    this.titleEl.setText(title);
+    return this;
+  }
 
   open(): void {
     openModals.push(this);
