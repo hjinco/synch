@@ -23,6 +23,7 @@
     "apiUnavailableWithHint": "Die API ist nicht erreichbar. Prüfen Sie die Server-URL und versuchen Sie es erneut."
   },
   "account": {
+    "accountMenu": "Kontomenü für {name}",
     "deleteAccount": "Konto löschen",
     "accountChecking": "Konto wird geprüft…",
     "accountRequirements": "Führen Sie vor dem Löschen Ihres Kontos die folgenden Schritte aus.",
@@ -202,6 +203,7 @@
     "rename": "Umbenennen",
     "organizationRole": "Organisationsrolle",
     "role": "Rolle",
+    "roleFor": "Rolle für {name}",
     "email": "E-Mail-Adresse",
     "invite": "Mitglied einladen",
     "sent": "Einladungs-E-Mail gesendet.",
@@ -210,6 +212,7 @@
     "invitations": "Einladungen",
     "members": "Mitglieder",
     "remove": "Mitglied entfernen",
+    "removeMember": "Mitglied entfernen: {name}",
     "leave": "Organisation verlassen",
     "removeConfirm": "Synchronisierung für diese Person beenden? Bereits heruntergeladene Dateien bleiben auf ihren Geräten.",
     "pendingRefresh": "Zugriff entzogen. Bestehende Verbindungen werden geschlossen. Aktualisiere die Seite zur Kontrolle.",
@@ -230,7 +233,9 @@
     "noVaults": "Keine Vaults vorhanden. Erstelle einen unter Remote-Vaults.",
     "keyHelp": "Schließe die Schlüsseleinrichtung in Obsidian ab.",
     "cancel": "Einladung abbrechen",
+    "cancelInvitation": "Einladung abbrechen für {email}",
     "resend": "Erneut senden",
+    "resendInvitation": "Erneut senden: Einladung an {email}",
     "vaults": "Remote-Vaults",
     "organization": "Organisation",
     "billing": "Abrechnung verwalten"

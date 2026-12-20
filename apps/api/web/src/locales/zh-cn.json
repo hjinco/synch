@@ -23,6 +23,7 @@
     "apiUnavailableWithHint": "无法连接 API。请检查服务器 URL 后重试。"
   },
   "account": {
+    "accountMenu": "{name} 的账户菜单",
     "deleteAccount": "注销账户",
     "accountChecking": "正在检查注销条件…",
     "accountRequirements": "请先完成以下操作，再注销账户。",
@@ -202,6 +203,7 @@
     "rename": "重命名",
     "organizationRole": "组织角色",
     "role": "角色",
+    "roleFor": "{name} 的角色",
     "email": "电子邮件地址",
     "invite": "邀请成员",
     "sent": "邀请邮件已发送。",
@@ -210,6 +212,7 @@
     "invitations": "邀请",
     "members": "成员",
     "remove": "移除成员",
+    "removeMember": "移除成员 {name}",
     "leave": "退出组织",
     "removeConfirm": "停止此人的同步访问？已下载到设备上的文件仍会保留。",
     "pendingRefresh": "访问权限已撤销，正在关闭现有连接。请刷新以确认。",
@@ -230,7 +233,9 @@
     "noVaults": "暂无 vault。请在远程 vault 页面创建。",
     "keyHelp": "请在 Obsidian 中完成密钥设置。",
     "cancel": "取消邀请",
+    "cancelInvitation": "取消邀请 {email}",
     "resend": "重新发送",
+    "resendInvitation": "重新发送 {email} 的邀请",
     "vaults": "远程 Vault",
     "organization": "组织",
     "billing": "管理订阅"

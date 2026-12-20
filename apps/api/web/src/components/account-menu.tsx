@@ -83,7 +83,7 @@ export function AccountMenu({
           render={
             <Button
               variant="ghost"
-              aria-label={name}
+              aria-label={t("accountMenu", { name })}
               trailingIcon={icons["chevron-down"]}
             />
           }

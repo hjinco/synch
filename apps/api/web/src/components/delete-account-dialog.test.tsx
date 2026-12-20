@@ -27,7 +27,7 @@ afterEach(() => sessionStorage.clear());
 async function menu(page: "organizations" | "vaults") {
   render(<AccountMenu t={await translator(page, "en")} locale="en" user={user}
     organizations={[]} selectedId={null} onSelect={vi.fn()} />);
-  await userEvent.click(screen.getByRole("button", { name: user.name }));
+  await userEvent.click(screen.getByRole("button", { name: `Account menu for ${user.name}` }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete account" }));
   return within(await screen.findByRole("dialog", { name: "Delete account" }));
 }
@@ -257,6 +257,24 @@ describe("account deletion", () => {
     await screen.findByRole("dialog", { name: "회원 탈퇴" });
     expect((await screen.findByRole("textbox") as HTMLInputElement).value).toBe("");
     expect((screen.getByRole("button", { name: "계정 영구 삭제" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("exposes scoped account menu trigger labels with display name, email, and signed-in fallbacks", async () => {
+    const t = await translator("vaults", "en");
+    const { rerender } = render(
+      <AccountMenu t={t} locale="en" user={user} organizations={[]} selectedId={null} onSelect={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Account menu for Owner" })).toBeTruthy();
+
+    rerender(
+      <AccountMenu t={t} locale="en" user={{ ...user, name: "" }} organizations={[]} selectedId={null} onSelect={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Account menu for owner@example.com" })).toBeTruthy();
+
+    rerender(
+      <AccountMenu t={t} locale="en" user={{ ...user, name: "", email: "" }} organizations={[]} selectedId={null} onSelect={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Account menu for Signed in" })).toBeTruthy();
   });
 
   it("offers retry on failed status reads and cancels a pending read on close", async () => {

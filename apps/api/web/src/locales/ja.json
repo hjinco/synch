@@ -23,6 +23,7 @@
     "apiUnavailableWithHint": "APIに接続できません。サーバーURLを確認してから再試行してください。"
   },
   "account": {
+    "accountMenu": "{name} のアカウントメニュー",
     "deleteAccount": "アカウントを削除",
     "accountChecking": "削除の条件を確認しています…",
     "accountRequirements": "アカウントを削除する前に、以下の手続きを完了してください。",
@@ -202,6 +203,7 @@
     "rename": "名前を変更",
     "organizationRole": "組織の役割",
     "role": "役割",
+    "roleFor": "{name} の役割",
     "email": "メールアドレス",
     "invite": "メンバーを招待",
     "sent": "招待メールを送信しました。",
@@ -210,6 +212,7 @@
     "invitations": "招待",
     "members": "メンバー",
     "remove": "メンバーを削除",
+    "removeMember": "メンバーを削除: {name}",
     "leave": "組織から退出",
     "removeConfirm": "この人の同期アクセスを停止しますか？端末にダウンロード済みのファイルは残ります。",
     "pendingRefresh": "アクセスを取り消しました。既存の接続を終了中です。更新して確認してください。",
@@ -230,7 +233,9 @@
     "noVaults": "vaultがありません。リモートvault画面で作成してください。",
     "keyHelp": "鍵の設定はObsidianで行ってください。",
     "cancel": "招待をキャンセル",
+    "cancelInvitation": "招待をキャンセル: {email}",
     "resend": "再送信",
+    "resendInvitation": "再送信: {email} への招待",
     "vaults": "リモート Vault",
     "organization": "組織",
     "billing": "請求を管理"
