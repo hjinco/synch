@@ -24,7 +24,7 @@ interface CreatedElementRecord {
   text: string;
   classes: string[];
   attributes: Record<string, string>;
-  click(): void;
+  click: () => void;
 }
 
 interface StoredElementRecord extends CreatedElementRecord {
@@ -708,7 +708,9 @@ export function getCreatedElements(): CreatedElementRecord[] {
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
-      click: element.click,
+      click: () => {
+        element.click();
+      },
     }));
 }
 
