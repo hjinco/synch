@@ -20,7 +20,10 @@
     "approving": "Obsidian-Anmeldung wird erlaubt...",
     "denying": "Anmeldeanfrage wird abgebrochen...",
     "unableToUpdate": "Die Obsidian-Anmeldeanfrage konnte nicht aktualisiert werden.",
-    "apiUnavailableWithHint": "Die API ist nicht erreichbar. Prüfen Sie die Server-URL und versuchen Sie es erneut."
+    "apiUnavailableWithHint": "Die API ist nicht erreichbar. Prüfen Sie die Server-URL und versuchen Sie es erneut.",
+    "switchAccount": "Konto wechseln",
+    "unableToSignOut": "Abmelden nicht möglich.",
+    "goToVaults": "Zu den Vaults"
   },
   "account": {
     "deleteAccount": "Konto löschen",
@@ -253,6 +256,8 @@
     "next": "Einladung angenommen. Setze die Schlüsseleinrichtung in Obsidian fort.",
     "organizations": "Organisation verwalten",
     "switchAccount": "Konto wechseln",
-    "wrongAccount": "Diese Einladung ist für dieses Konto nicht verfügbar. Melde dich mit der eingeladenen E-Mail-Adresse an."
+    "wrongAccount": "Diese Einladung ist für dieses Konto nicht verfügbar. Melde dich mit der eingeladenen E-Mail-Adresse an.",
+    "openVaults": "Vaults öffnen",
+    "goToVaults": "Zu den Vaults"
   }
 }

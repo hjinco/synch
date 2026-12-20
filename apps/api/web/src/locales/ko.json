@@ -20,7 +20,10 @@
     "approving": "Obsidian 로그인 허용 중...",
     "denying": "로그인 요청 취소 중...",
     "unableToUpdate": "Obsidian 로그인 요청을 업데이트할 수 없습니다.",
-    "apiUnavailableWithHint": "API에 연결할 수 없습니다. 서버 URL을 확인한 뒤 다시 시도하세요."
+    "apiUnavailableWithHint": "API에 연결할 수 없습니다. 서버 URL을 확인한 뒤 다시 시도하세요.",
+    "switchAccount": "계정 전환",
+    "unableToSignOut": "로그아웃할 수 없습니다.",
+    "goToVaults": "Vault로 이동"
   },
   "account": {
     "deleteAccount": "회원 탈퇴",
@@ -253,6 +256,8 @@
     "next": "초대를 수락했습니다. Obsidian에서 키 설정을 계속하세요.",
     "organizations": "조직 관리",
     "switchAccount": "계정 전환",
-    "wrongAccount": "이 계정에서는 초대를 열 수 없습니다. 초대를 받은 이메일 주소로 로그인하세요."
+    "wrongAccount": "이 계정에서는 초대를 열 수 없습니다. 초대를 받은 이메일 주소로 로그인하세요.",
+    "openVaults": "Vault 열기",
+    "goToVaults": "Vault로 이동"
   }
 }

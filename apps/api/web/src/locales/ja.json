@@ -20,7 +20,10 @@
     "approving": "Obsidian サインインを許可中...",
     "denying": "サインインリクエストをキャンセル中...",
     "unableToUpdate": "Obsidian サインインリクエストを更新できません。",
-    "apiUnavailableWithHint": "APIに接続できません。サーバーURLを確認してから再試行してください。"
+    "apiUnavailableWithHint": "APIに接続できません。サーバーURLを確認してから再試行してください。",
+    "switchAccount": "アカウントを切り替え",
+    "unableToSignOut": "サインアウトできません。",
+    "goToVaults": "Vault へ移動"
   },
   "account": {
     "deleteAccount": "アカウントを削除",
@@ -253,6 +256,8 @@
     "next": "招待を承諾しました。Obsidian でキー設定を続けてください。",
     "organizations": "組織を管理",
     "switchAccount": "アカウントを切り替え",
-    "wrongAccount": "このアカウントでは招待を開けません。招待を受け取ったメールアドレスでログインしてください。"
+    "wrongAccount": "このアカウントでは招待を開けません。招待を受け取ったメールアドレスでログインしてください。",
+    "openVaults": "Vault を開く",
+    "goToVaults": "Vault へ移動"
   }
 }
