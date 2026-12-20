@@ -236,4 +236,126 @@ describe("vault safety", () => {
     await screen.findByRole("dialog", { name: "Connect “New team vault” in Obsidian" });
     expect(screen.getByText(/select “New team vault”/)).toBeTruthy();
   });
+  it("links CreateVaultDialog field errors to their inputs and clears invalid state on edit", async () => {
+    render(
+      <CreateVaultDialog
+        organizationId="org-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const form = screen.getByRole("dialog").querySelector("form")!;
+    const nameInput = screen.getByLabelText("Vault name");
+    const passwordInput = screen.getByLabelText("Vault password");
+    const confirmInput = screen.getByLabelText("Confirm vault password");
+
+    // Name validation error
+    fireEvent.submit(form);
+    const nameError = await screen.findByRole("alert");
+    expect(nameError.id).toBe("create-error");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBe("true");
+    expect(nameInput.getAttribute("aria-describedby")).toBe("create-error");
+    expect(passwordInput.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmInput.getAttribute("aria-invalid")).toBeNull();
+
+    await user.type(nameInput, "Vault");
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    // Password validation error preserves create-password-hint
+    cryptoMock.validateVaultPassword.mockReturnValueOnce({
+      ok: false,
+      code: "min_length",
+      count: 12,
+    });
+    await user.type(passwordInput, "short");
+    await user.type(confirmInput, "short");
+    await user.click(screen.getByRole("button", { name: "Create vault" }));
+    const passwordError = await screen.findByRole("alert");
+    expect(passwordError.id).toBe("create-error");
+    expect(passwordInput.getAttribute("aria-invalid")).toBe("true");
+    expect(passwordInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBe("true");
+    expect(passwordInput.getAttribute("aria-describedby")?.split(" ")).toEqual([
+      "create-password-hint",
+      "create-error",
+    ]);
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmInput.getAttribute("aria-invalid")).toBeNull();
+
+    await user.type(passwordInput, "-passphrase");
+    expect(passwordInput.getAttribute("aria-invalid")).toBeNull();
+    expect(passwordInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBeNull();
+    expect(passwordInput.getAttribute("aria-describedby")).toBe("create-password-hint");
+
+    // Confirmation mismatch error
+    await user.click(screen.getByRole("button", { name: "Create vault" }));
+    const confirmError = await screen.findByRole("alert");
+    expect(confirmError.id).toBe("create-error");
+    expect(confirmError.textContent).toContain("Passwords do not match.");
+    expect(confirmInput.getAttribute("aria-invalid")).toBe("true");
+    expect(confirmInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBe("true");
+    expect(confirmInput.getAttribute("aria-describedby")).toBe("create-error");
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(passwordInput.getAttribute("aria-invalid")).toBeNull();
+
+    await user.type(confirmInput, "-passphrase");
+    expect(confirmInput.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmInput.closest("[data-slot=field]")?.getAttribute("data-invalid")).toBeNull();
+    expect(confirmInput.getAttribute("aria-describedby")).toBeNull();
+
+    // Form-level API error does not mark any individual input invalid
+    cryptoMock.createPasswordWrappedRemoteVaultKey.mockResolvedValueOnce({
+      envelope: { version: 1 },
+      remoteVaultKey: new Uint8Array([1, 2, 3]),
+    });
+    fetchMock.mockResolvedValueOnce(json({ message: "Vault limit reached" }, 400));
+    await user.click(screen.getByRole("button", { name: "Create vault" }));
+    const formError = await screen.findByRole("alert");
+    expect(formError.id).toBe("create-error");
+    expect(formError.textContent).toContain("Vault limit reached");
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(passwordInput.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+    expect(passwordInput.getAttribute("aria-describedby")).toBe("create-password-hint");
+    expect(confirmInput.getAttribute("aria-describedby")).toBeNull();
+  });
+  it("links DeleteVaultDialog error to the confirmation input and clears it on edit", async () => {
+    fetchMock.mockResolvedValueOnce(json({ message: "Try again" }, 503));
+    render(
+      <DeleteVaultDialog
+        vault={{
+          id: "vault-1",
+          name: "My Vault",
+          organizationId: "org-1",
+          createdAt: "2026-01-01",
+        }}
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const input = screen.getByLabelText("Type the vault name to confirm");
+    const field = input.closest<HTMLElement>("[data-slot=field]")!;
+    await user.type(input, "My Vault");
+    await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+
+    const alert = await within(field).findByRole("alert");
+    expect(alert.textContent).toContain("Try again");
+    expect(alert.id).toBeTruthy();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("data-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+
+    await user.type(input, "!");
+    expect(within(field).queryByRole("alert")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(field.getAttribute("data-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBeNull();
+  });
 });
