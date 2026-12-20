@@ -358,4 +358,59 @@ describe("vault safety", () => {
     expect(field.getAttribute("data-invalid")).toBeNull();
     expect(input.getAttribute("aria-describedby")).toBeNull();
   });
+
+  it("allows first-run users with zero vaults to create their first vault from /vaults", async () => {
+    let created = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [organization] });
+      if (url === "/v1/vaults" && init?.method === "POST") {
+        created = true;
+        return json({ id: "v-first" });
+      }
+      return json({
+        vaults: created
+          ? [{ id: "v-first", name: "First vault", organizationId: organization.id, createdAt: "2026-01-01" }]
+          : [],
+      });
+    });
+    cryptoMock.createPasswordWrappedRemoteVaultKey.mockResolvedValue({
+      envelope: { version: 1 },
+      remoteVaultKey: new Uint8Array([4, 5, 6]),
+    });
+
+    render(
+      <VaultsPage
+        organizationId={organization.id}
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "Start syncing your Obsidian vault" });
+    const createButton = screen.getByRole("button", { name: "Create vault" });
+    await userEvent.click(createButton);
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Create remote vault" }));
+    await userEvent.type(dialog.getByLabelText("Vault name"), "First vault");
+    await userEvent.type(dialog.getByLabelText("Vault password"), "secret-vault-passphrase");
+    await userEvent.type(dialog.getByLabelText("Confirm vault password"), "secret-vault-passphrase");
+    await userEvent.click(dialog.getByRole("button", { name: "Create vault" }));
+
+    await waitFor(() => {
+      const creation = fetchMock.mock.calls.find(([url, init]) => url === "/v1/vaults" && init?.method === "POST");
+      expect(creation).toBeTruthy();
+      expect(jsonBody(creation![1]?.body)).toEqual({
+        name: "First vault",
+        organizationId: organization.id,
+        initialWrapper: { kind: "password", envelope: { version: 1 } },
+      });
+    });
+
+    await screen.findByRole("dialog", { name: "Connect “First vault” in Obsidian" });
+    expect(screen.getByText(/select “First vault”/)).toBeTruthy();
+    await screen.findByText("First vault");
+  });
 });
