@@ -126,19 +126,14 @@ export class SynchPluginController implements SynchSettingsController {
       notifyError: (error, phase) => {
         this.notifyError(error, getErrorContextKeyForPhase(phase));
       },
-      notifyConflict: (message) => {
-        this.showConflictNotice(message);
-      },
-      formatSyncConflictNotice: (event) => {
-        if (event.reason === "remote_path_collision" && event.conflictPath) {
-          return t("sync.pathCollision", { path: event.conflictPath });
-        }
-
-        if (event.op === "upsert" && event.conflictPath) {
-          return t("sync.conflictLocalSaved", { path: event.conflictPath });
-        }
-
-        return t("sync.conflictRemoteKept", { path: event.originalPath });
+      formatSyncConflictNotice: (event, hideNotice) => {
+        this.conflictController.queueCountRefresh();
+        const text = event.reason === "remote_path_collision" && event.conflictPath
+          ? t("sync.pathCollision", { path: event.conflictPath })
+          : event.op === "upsert" && event.conflictPath
+            ? t("sync.conflictLocalSaved", { path: event.conflictPath })
+            : t("sync.conflictRemoteKept", { path: event.originalPath });
+        return this.buildSyncConflictNoticeFragment(text, hideNotice);
       },
       formatRollbackDetectedNotice: (event) =>
         t("sync.rollbackDetected", { path: event.path ?? event.entryId }),
@@ -927,27 +922,37 @@ export class SynchPluginController implements SynchSettingsController {
     this.refreshUi();
   }
 
-  private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {
-    new Notice(formatSynchErrorNotice(error, contextKey));
+  private buildSyncConflictNoticeFragment(
+    text: string,
+    hideNotice?: () => void,
+  ): string | DocumentFragment {
+    const doc = typeof activeDocument !== "undefined"
+      ? activeDocument
+      : typeof document !== "undefined"
+        ? document
+        : null;
+    if (!doc) {
+      return text;
+    }
+
+    const fragment = doc.createDocumentFragment();
+    const container = fragment.createDiv({ cls: "synch-conflict-notice" });
+    container.createDiv({ cls: "synch-conflict-notice-message", text });
+    const actions = container.createDiv({ cls: "synch-conflict-notice-actions" });
+    const button = actions.createEl("button", {
+      cls: "mod-cta synch-conflict-notice-button",
+      text: t("conflict.openPane"),
+      attr: { type: "button" },
+    });
+    button.addEventListener("click", () => {
+      hideNotice?.();
+      void this.openConflictPane();
+    });
+    return fragment;
   }
 
-  private showConflictNotice(message: string): void {
-    this.conflictController.queueCountRefresh();
-    const notice = new Notice(message);
-    notice.messageEl.addClass("synch-conflict-notice");
-    notice.messageEl.setAttribute("role", "button");
-    notice.messageEl.setAttribute("tabindex", "0");
-    const openConflicts = () => {
-      notice.hide();
-      void this.openConflictPane();
-    };
-    notice.messageEl.addEventListener("click", openConflicts);
-    notice.messageEl.addEventListener("keydown", (event: KeyboardEvent) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openConflicts();
-      }
-    });
+  private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {
+    new Notice(formatSynchErrorNotice(error, contextKey));
   }
 
   private cancelStorageRecheck(): void {

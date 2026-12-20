@@ -49,8 +49,10 @@ function mergeSides(original: string, copy: string): string | null {
 
 export interface SynchConflictControllerDeps {
   plugin: Plugin;
-  onConflictCountChange?: () => void;
+  onConflictCountChange?: (count: number) => void;
 }
+
+const CONFLICT_COUNT_REFRESH_DEBOUNCE_MS = 100;
 
 /**
  * Lists conflict copies and applies a resolution to the vault.
@@ -62,7 +64,7 @@ export class SynchConflictController implements ConflictViewController {
   /** Copies the user has hidden for this session, keyed by path. */
   private readonly hidden = new Set<string>();
   private conflictCount = 0;
-  private knownConflictPaths = new Set<string>();
+  private trackedPaths = new Set<string>();
   private countRefreshTimer: number | null = null;
 
   constructor(private readonly deps: SynchConflictControllerDeps) {}
@@ -74,7 +76,7 @@ export class SynchConflictController implements ConflictViewController {
   refreshConflictCount(): number {
     this.cancelQueuedCountRefresh();
     const conflicts = this.scanConflicts();
-    this.updateConflictTracking(conflicts);
+    this.updateTrackedConflicts(conflicts);
     return this.conflictCount;
   }
 
@@ -111,8 +113,22 @@ export class SynchConflictController implements ConflictViewController {
   /** Vault files that look like conflict copies, newest first. */
   async listConflicts(): Promise<SynchConflictFile[]> {
     const conflicts = this.scanConflicts();
-    this.updateConflictTracking(conflicts);
+    this.updateTrackedConflicts(conflicts);
     return conflicts;
+  }
+
+  private updateTrackedConflicts(conflicts: SynchConflictFile[]): void {
+    const nextTracked = new Set<string>();
+    for (const conflict of conflicts) {
+      nextTracked.add(conflict.originalPath);
+      nextTracked.add(conflict.copyPath);
+    }
+    this.trackedPaths = nextTracked;
+
+    if (conflicts.length !== this.conflictCount) {
+      this.conflictCount = conflicts.length;
+      this.deps.onConflictCountChange?.(this.conflictCount);
+    }
   }
 
   /** Capture the exact bytes to compare and later validate, even for images. */
@@ -229,16 +245,12 @@ export class SynchConflictController implements ConflictViewController {
     // trash operation, so keep the final checks adjacent to the call.
     await this.deps.plugin.app.fileManager.trashFile(finalPair.copy.file);
     this.hidden.delete(copyPath);
-    if (this.knownConflictPaths.delete(copyPath)) {
-      this.setConflictCount(this.knownConflictPaths.size);
-    }
+    this.refreshConflictCount();
   }
 
   hideConflict(copyPath: string): void {
     this.hidden.add(copyPath);
-    if (this.knownConflictPaths.delete(copyPath)) {
-      this.setConflictCount(this.knownConflictPaths.size);
-    }
+    this.refreshConflictCount();
   }
 
   refreshViews(paths?: readonly string[]): void {
@@ -254,8 +266,9 @@ export class SynchConflictController implements ConflictViewController {
   }
 
   queueCountRefresh(paths?: readonly string[]): void {
+    // Folder events omit paths because they can move whole conflict subtrees.
     if (paths && !paths.some((path) =>
-      getConflictOriginalPath(path) !== null || this.knownConflictPaths.has(path),
+      getConflictOriginalPath(path) !== null || this.trackedPaths.has(path),
     )) {
       return;
     }
@@ -263,7 +276,7 @@ export class SynchConflictController implements ConflictViewController {
     this.countRefreshTimer = window.setTimeout(() => {
       this.countRefreshTimer = null;
       this.refreshConflictCount();
-    }, 100);
+    }, CONFLICT_COUNT_REFRESH_DEBOUNCE_MS);
   }
 
   private cancelQueuedCountRefresh(): void {
@@ -295,17 +308,6 @@ export class SynchConflictController implements ConflictViewController {
     return findConflictFiles(files).filter(
       (conflict) => !this.hidden.has(conflict.copyPath),
     );
-  }
-
-  private updateConflictTracking(conflicts: readonly SynchConflictFile[]): void {
-    this.knownConflictPaths = new Set(conflicts.map((conflict) => conflict.copyPath));
-    this.setConflictCount(conflicts.length);
-  }
-
-  private setConflictCount(nextCount: number): void {
-    if (nextCount === this.conflictCount) return;
-    this.conflictCount = nextCount;
-    this.deps.onConflictCountChange?.();
   }
 
   private originalPathFor(copyPath: string): string {

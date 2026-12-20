@@ -33,7 +33,7 @@ export interface SyncApplicationDeps extends Pick<SynchReadinessCoordinatorDeps,
     "plugin" | "runtime" | "hasAuthenticatedSession" | "hasConnectedRemoteVault" | "onRemoteVaultUnavailable"
     | "compatibility" | "notify"
   >;
-  notify: (message: string, timeout?: number) => { hide(): void };
+  notify: (message: string | DocumentFragment, timeout?: number) => { hide(): void };
   pauseRequested: () => boolean;
   refreshUi: () => void;
   onVaultChanged: () => void;
