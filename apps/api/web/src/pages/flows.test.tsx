@@ -149,7 +149,7 @@ describe("organization management", () => {
       />,
     );
     await screen.findByRole("heading", { name: "My organization" });
-    expect(screen.getAllByRole("combobox", { name: "Role" })).toHaveLength(1);
+    expect(screen.getAllByRole("combobox", { name: "Role for Member" })).toHaveLength(1);
     const user = userEvent.setup();
     await user.type(
       screen.getByLabelText("Email address"),

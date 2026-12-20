@@ -23,6 +23,7 @@
     "apiUnavailableWithHint": "API에 연결할 수 없습니다. 서버 URL을 확인한 뒤 다시 시도하세요."
   },
   "account": {
+    "accountMenu": "{name} 계정 메뉴",
     "deleteAccount": "회원 탈퇴",
     "accountChecking": "탈퇴 조건을 확인하고 있습니다…",
     "accountRequirements": "회원 탈퇴 전에 아래 항목을 완료하세요.",
@@ -202,6 +203,7 @@
     "rename": "이름 변경",
     "organizationRole": "조직 역할",
     "role": "역할",
+    "roleFor": "{name} 역할",
     "email": "이메일 주소",
     "invite": "멤버 초대",
     "sent": "초대 이메일을 보냈습니다.",
@@ -210,6 +212,7 @@
     "invitations": "초대",
     "members": "멤버",
     "remove": "멤버 제거",
+    "removeMember": "멤버 제거: {name}",
     "leave": "조직 탈퇴",
     "removeConfirm": "이 사람의 동기화 접근을 중지할까요? 이미 기기에 내려받은 파일은 유지됩니다.",
     "pendingRefresh": "접근 권한을 회수했습니다. 기존 연결을 종료 중이니 새로고침해 확인하세요.",
@@ -230,7 +233,9 @@
     "noVaults": "vault가 없습니다. 원격 vault 화면에서 생성하세요.",
     "keyHelp": "키 설정은 Obsidian에서 진행하세요.",
     "cancel": "초대 취소",
+    "cancelInvitation": "초대 취소: {email}",
     "resend": "재전송",
+    "resendInvitation": "재전송: {email} 초대",
     "vaults": "원격 vault",
     "organization": "조직",
     "billing": "구독 관리"

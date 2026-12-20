@@ -605,12 +605,14 @@ function ActionButton({
   danger,
   pending = false,
   busy,
+  "aria-label": ariaLabel,
   onClick,
 }: {
   children: ReactNode;
   danger?: boolean;
   pending?: boolean;
   busy: boolean;
+  "aria-label"?: string;
   onClick: () => void;
 }) {
   return (
@@ -619,6 +621,7 @@ function ActionButton({
       type="button"
       disabled={busy}
       variant={danger ? "destructive" : "secondary"}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}
@@ -701,7 +704,7 @@ function MemberRow({
               );
             }}
           >
-            <SelectTrigger aria-label={t("role")} />
+            <SelectTrigger aria-label={t("roleFor", { name: label })} />
             <SelectContent>
               {(["member", "admin"] as const).map((role, idx) => (
                 <SelectItem index={idx} key={role} value={role}>
@@ -717,6 +720,7 @@ function MemberRow({
               busy={busy}
               pending={pendingAction === `remove:${member.id}`}
               danger
+              aria-label={t("removeMember", { name: label })}
               onClick={() => {
                 if (!confirm(t("removeConfirm"))) return;
                 void perform(async () => {
@@ -835,6 +839,7 @@ function InvitationRow({
           <ActionButton
             pending={pendingAction === `resend:${invitation.id}`}
             busy={busy}
+            aria-label={t("resendInvitation", { email: invitation.email })}
             onClick={() =>
               void perform(
                 () =>
@@ -853,6 +858,7 @@ function InvitationRow({
           type="button"
           variant="ghost"
           disabled={busy}
+          aria-label={t("cancelInvitation", { email: invitation.email })}
           onClick={() =>
             void perform(
               () =>

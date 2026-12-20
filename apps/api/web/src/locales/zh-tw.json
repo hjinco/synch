@@ -23,6 +23,7 @@
     "apiUnavailableWithHint": "無法連接 API。請檢查伺服器 URL 後再試一次。"
   },
   "account": {
+    "accountMenu": "{name} 的帳戶選單",
     "deleteAccount": "刪除帳戶",
     "accountChecking": "正在檢查刪除條件…",
     "accountRequirements": "請先完成以下步驟，再刪除帳戶。",
@@ -202,6 +203,7 @@
     "rename": "重新命名",
     "organizationRole": "組織角色",
     "role": "角色",
+    "roleFor": "{name} 的角色",
     "email": "電子郵件地址",
     "invite": "邀請成員",
     "sent": "邀請郵件已傳送。",
@@ -210,6 +212,7 @@
     "invitations": "邀請",
     "members": "成員",
     "remove": "移除成員",
+    "removeMember": "移除成員 {name}",
     "leave": "退出組織",
     "removeConfirm": "停止此人的同步存取？已下載到裝置上的檔案仍會保留。",
     "pendingRefresh": "存取權限已撤銷，正在關閉現有連線。請重新整理以確認。",
@@ -230,7 +233,9 @@
     "noVaults": "尚無 vault。請在遠端 vault 頁面建立。",
     "keyHelp": "請在 Obsidian 中完成金鑰設定。",
     "cancel": "取消邀請",
+    "cancelInvitation": "取消邀請 {email}",
     "resend": "重新傳送",
+    "resendInvitation": "重新傳送 {email} 的邀請",
     "vaults": "遠端 Vault",
     "organization": "組織",
     "billing": "管理訂閱"

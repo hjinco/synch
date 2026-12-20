@@ -1,5 +1,6 @@
 {
   "account": {
+    "accountMenu": "Account menu for {name}",
     "deleteAccount": "Delete account",
     "accountChecking": "Checking your account…",
     "accountRequirements": "Complete these steps before deleting your account.",
@@ -202,6 +203,7 @@
     "rename": "Rename",
     "organizationRole": "Organization role",
     "role": "Role",
+    "roleFor": "Role for {name}",
     "email": "Email address",
     "invite": "Invite member",
     "sent": "Invitation email sent.",
@@ -210,6 +212,7 @@
     "invitations": "Invitations",
     "members": "Members",
     "remove": "Remove member",
+    "removeMember": "Remove member {name}",
     "leave": "Leave organization",
     "removeConfirm": "Stop this person’s sync access? Files already downloaded to their devices remain there.",
     "pendingRefresh": "Access is revoked. Existing connections are being closed; refresh to check again.",
@@ -230,7 +233,9 @@
     "noVaults": "No vaults available. Create a vault from Remote vaults.",
     "keyHelp": "Complete key setup in Obsidian.",
     "cancel": "Cancel invitation",
+    "cancelInvitation": "Cancel invitation for {email}",
     "resend": "Resend",
+    "resendInvitation": "Resend invitation to {email}",
     "vaults": "Remote vaults",
     "organization": "Organization",
     "billing": "Manage billing"
