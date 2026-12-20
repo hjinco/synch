@@ -125,6 +125,7 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.buttonEl.addClass("mod-cta");
     return this;
   }
 

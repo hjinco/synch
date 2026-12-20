@@ -25,6 +25,7 @@ import {
   populateStorageStatusSetting,
   populateSubscriptionSetting,
   populateSyncDiagnosticsSetting,
+  populateInitialSyncBannerSetting,
   populateSyncPausedSetting,
   populateSyncStatusSetting,
   populateVaultConnectSetting,
@@ -205,6 +206,15 @@ export function buildSynchSettingDefinitions(
       },
     });
   } else {
+    if (controller.isPendingInitialSync()) {
+      definitions.push({
+        name: "",
+        searchable: false,
+        render: (setting) => {
+          populateInitialSyncBannerSetting(setting);
+        },
+      });
+    }
     definitions.push({
       name: t("sync.label"),
       aliases: [t("sync.start"), t("sync.stop"), t("sync.now"), t("sync.disconnect"), t("vault.disconnect")],

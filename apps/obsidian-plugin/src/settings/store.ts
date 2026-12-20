@@ -94,6 +94,34 @@ export class SynchSettingsStore {
     return this.update("syncEnabled", () => enabled);
   }
 
+  updatePendingInitialSync(pending: boolean): Promise<boolean> {
+    return this.update("pendingInitialSync", () => pending);
+  }
+
+  updateSyncActivation(
+    nextState: Pick<SynchPluginSettings, "syncEnabled" | "pendingInitialSync">,
+  ): Promise<boolean> {
+    const result = this.saves.then(async () => {
+      if (
+        this.settings.syncEnabled === nextState.syncEnabled &&
+        this.settings.pendingInitialSync === nextState.pendingInitialSync
+      ) {
+        return false;
+      }
+
+      const next: SynchPluginSettings = {
+        ...this.settings,
+        syncEnabled: nextState.syncEnabled,
+        pendingInitialSync: nextState.pendingInitialSync,
+      };
+      await this.pluginDataStore.save(SYNCH_SETTINGS_KEY, next);
+      this.settings = next;
+      return true;
+    });
+    this.saves = result.then(() => {}, () => {});
+    return result;
+  }
+
   updateConflictPolicy(value: SyncConflictPolicy): Promise<boolean> {
     return this.update("conflictPolicy", () => normalizeSyncConflictPolicy(value));
   }
