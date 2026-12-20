@@ -23,9 +23,16 @@ async function directFixture(kind: "whole" | "block", size = 64) {
 			storageLimitBytes: 0, versionHistoryRetentionDays: 1,
 		});
 		await f.upload(rootId, size);
-		await entries.commit(author, { mutations: [{
-			mutationId, entryId, baseRevision: 0, op: "upsert", blobId: rootId, encryptedMetadata: "old",
-		}] });
+		f.sqlite.unitOfWork.run(({ blobs, entries: entryStore, state }) => {
+			blobs.updateState(rootId, "live", null);
+			entryStore.upsertEntry({
+				entryId, revision: 1, blobId: rootId, encryptedMetadata: "old",
+				deleted: false, updatedSeq: 1, updatedAt: f.clock.now(),
+				updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId,
+				lastMutationId: mutationId,
+			});
+			state.saveCommit(1, f.clock.now());
+		});
 	} else {
 		await entries.commitV3(author, { mutations: [await sealUpload(uploads, author, plan)] });
 	}

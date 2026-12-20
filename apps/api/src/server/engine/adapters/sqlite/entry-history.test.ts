@@ -1,3 +1,4 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -13,22 +14,19 @@ afterEach(() => {
 });
 
 async function commit(
-	store: Awaited<ReturnType<typeof createSqliteCoordinator>>["commitEntries"],
+	coordinator: Pick<Awaited<ReturnType<typeof createSqliteCoordinator>>, "commitV3" | "sealBlock">,
 	entryId: string,
 	mutationId: string,
 	baseRevision: number,
 ) {
-	return store(testSession(), {
-		mutations: [
-			{
-				mutationId,
-				entryId,
-				op: "upsert",
-				baseRevision,
-				blobId: null,
-				encryptedMetadata: `ciphertext-${mutationId}`,
-			},
-		],
+	const session = testSession();
+	return coordinator.commitV3(session, {
+		mutations: [coordinator.sealBlock(session, {
+			mutationId,
+			entryId,
+			baseRevision,
+			metadata: `ciphertext-${mutationId}`,
+		})],
 	});
 }
 
@@ -91,11 +89,12 @@ describe("sqlite backend: entry state listing", () => {
 	});
 
 	it("pages entries by (updated_seq, entry_id) after the given cursor", async () => {
-		const { commitEntries, entryStore } = await createSqliteCoordinator();
+		const coordinator = await createSqliteCoordinator();
+		const { entryStore } = coordinator;
 
-		await commit(commitEntries, testId("entry-1"), testId("m1"), 0);
-		await commit(commitEntries, testId("entry-2"), testId("m2"), 0);
-		await commit(commitEntries, testId("entry-3"), testId("m3"), 0);
+		await commit(coordinator, testId("entry-1"), testId("m1"), 0);
+		await commit(coordinator, testId("entry-2"), testId("m2"), 0);
+		await commit(coordinator, testId("entry-3"), testId("m3"), 0);
 
 		const firstPage = entryStore.listEntryStates(0, 3, null, 2);
 		expect(firstPage.map((row) => row.entryId)).toEqual([
@@ -144,10 +143,24 @@ describe("sqlite backend: entry history", () => {
 	});
 
 	it("captures an auto version on a second mutation and lists it", async () => {
-		const { commitEntries, historyStore } = await createSqliteCoordinator();
-
-		await commit(commitEntries, testId("entry-1"), testId("m1"), 0);
-		await commit(commitEntries, testId("entry-1"), testId("m2"), 1);
+		const { commitV3, unitOfWork, historyStore } = await createSqliteCoordinator();
+		const blobId = testId("blob-1");
+		unitOfWork.run(({ blobs, entries, state }) => {
+			blobs.persistStage(blobId, { sizeBytes: 10, now: 100, deleteAfter: 200 });
+			blobs.updateState(blobId, "live", null);
+			entries.upsertEntry({
+				entryId: testId("entry-1"), revision: 1, blobId, encryptedMetadata: envelope("v1"),
+				deleted: false, updatedSeq: 1, updatedAt: 100, updatedByUserId: "user-1",
+				updatedByLocalVaultId: testId("local-vault-1"), lastMutationId: testId("m1"),
+			});
+			state.saveCommit(1, 100);
+		});
+		await commitV3(testSession(), {
+			mutations: [{
+				mutationId: testId("m2"), entryId: testId("entry-1"), op: "upsert", baseRevision: 1,
+				contentRef: { rootKind: "whole", rootId: blobId }, encryptedMetadata: envelope("v2"),
+			}],
+		});
 
 		const versions = historyStore.listEntryVersions(testId("entry-1"), null, 0, 10);
 		expect(versions.length).toBeGreaterThanOrEqual(1);
@@ -155,25 +168,17 @@ describe("sqlite backend: entry history", () => {
 	});
 
 	it("rejects purging a deleted entry with no restorable history", async () => {
-		const { unitOfWork, commitEntries } = await createSqliteCoordinator();
-		await commit(commitEntries, testId("entry-1"), testId("m1"), 0);
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m-delete"),
-					entryId: testId("entry-1"),
-					op: "delete",
-					baseRevision: 1,
-					blobId: null,
-					encryptedMetadata: "",
-				},
-			],
+		const { unitOfWork, entryStore } = await createSqliteCoordinator();
+		entryStore.upsertEntry({
+			entryId: testId("entry-1"), revision: 1, blobId: null, encryptedMetadata: envelope("deleted"),
+			deleted: true, updatedSeq: 1, updatedAt: 100, updatedByUserId: "user-1",
+			updatedByLocalVaultId: testId("local-vault-1"), lastMutationId: testId("m-delete"),
 		});
 
 		const decision = unitOfWork.run((stores) =>
 			decideDeletedEntryPurge({
 				current: stores.entries.readEntry(testId("entry-1")),
-				receivedRevision: 2,
+				receivedRevision: 1,
 				hasRestorableHistory: stores.versions.hasRestorableHistory(
 					testId("entry-1"),
 					0,

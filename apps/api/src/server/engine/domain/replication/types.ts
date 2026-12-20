@@ -19,7 +19,6 @@ export type Mutation = {
 };
 
 export type PurgeInput = { entries: { entryId: string; revision: number }[] };
-export type RestoreInput = Omit<Mutation, "mutationId"> & { versionId: string };
 export type ListStates = {
 	sinceCursor: number;
 	targetCursor: number | null;
@@ -36,27 +35,6 @@ export type CommitMutationAcceptedBatchResult = {
 	cursor: number;
 	entryId: string;
 	revision: number;
-};
-
-export type CommitMutationRejectedBatchResult = {
-	status: "rejected";
-	mutationId: string;
-	entryId: string;
-	code:
-		"blob_not_found" | "blob_not_staged" | "stale_revision" | "commit_failed" | "duplicate_mutation_id"
-		| "metadata_too_large";
-	message: string;
-	expectedBaseRevision?: number;
-	receivedBaseRevision?: number;
-};
-
-export type CommitMutationBatchResult =
-	CommitMutationAcceptedBatchResult | CommitMutationRejectedBatchResult;
-
-export type CommitResult = {
-	broadcastCursor: number | null;
-	cursor: number;
-	results: CommitMutationBatchResult[];
 };
 
 export type EntryStatePageCursor = {
@@ -119,31 +97,6 @@ export type DeletedEntries = {
 	}>;
 	hasMore: boolean;
 	nextBefore: DeletedEntryPageCursor | null;
-};
-
-export type RestoreEntryVersionBatchResult =
-	| {
-			status: "accepted";
-			entryId: string;
-			restoredFromVersionId: string;
-			restoredFromRevision: number;
-			cursor: number;
-			revision: number;
-	  }
-	| {
-			status: "rejected";
-			entryId: string;
-			versionId: string;
-			code: string;
-			message: string;
-			expectedBaseRevision?: number;
-			receivedBaseRevision?: number;
-	  };
-
-export type RestoreResult = {
-	broadcastCursor: number | null;
-	cursor: number;
-	results: RestoreEntryVersionBatchResult[];
 };
 
 export type PurgeDeletedEntryBatchResult =

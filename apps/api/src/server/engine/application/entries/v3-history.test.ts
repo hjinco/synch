@@ -37,30 +37,32 @@ async function fixture() {
 
 	async function createLegacy() {
 		await f.upload(whole.rootId, 50);
-		await entries.commit(author, { mutations: [{
-			entryId, baseRevision: 0, mutationId: testId("original"), op: "upsert",
-			blobId: whole.rootId, encryptedMetadata: "old-v2",
-		}] });
+		f.sqlite.unitOfWork.run(({ blobs, entries: entryStore, state }) => {
+			const cursor = state.currentCursor() + 1;
+			blobs.updateState(whole.rootId, "live", null);
+			entryStore.upsertEntry({
+				entryId, revision: 1, blobId: whole.rootId, encryptedMetadata: "old-v2",
+				deleted: false, updatedSeq: cursor, updatedAt: f.clock.now(),
+				updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId,
+				lastMutationId: testId("original"),
+			});
+			state.saveCommit(cursor, f.clock.now());
+		});
 	}
 	return { ...f, stores, history, receipts, head, commit, seal, uploads, createLegacy };
 }
 
-it("skips writes to a live whole blob across v2 and v3 edits but clears a stale deadline", async () => {
+it("skips writes to a live whole blob across v3 edits but clears a stale deadline", async () => {
 	const f = await fixture();
 	await f.createLegacy();
 	const { sqlite } = f.sqlite;
 	sqlite.exec(`CREATE TRIGGER reject_redundant_promotion BEFORE UPDATE ON blobs
 		WHEN OLD.state = 'live' AND OLD.delete_after IS NULL
 		BEGIN SELECT RAISE(ABORT, 'redundant blob update'); END`);
-	const edit = await f.engine.entries.commit(author, { mutations: [{
-		entryId, baseRevision: 1, mutationId: testId("edit-v2"), op: "upsert",
-		blobId: whole.rootId, encryptedMetadata: "renamed-v2",
-	}] });
-	expect(edit.results).toMatchObject([{ revision: 2 }]);
-	expect((await f.commit(metadata("edit-v3", 2, whole))).results).toMatchObject([{ revision: 3 }]);
+	expect((await f.commit(metadata("edit-v3", 1, whole))).results).toMatchObject([{ revision: 2 }]);
 	sqlite.exec("DROP TRIGGER reject_redundant_promotion");
 	f.stores.blobs.updateState(whole.rootId, "live", 123);
-	expect((await f.commit(metadata("repair", 3, whole))).results).toMatchObject([{ revision: 4 }]);
+	expect((await f.commit(metadata("repair", 2, whole))).results).toMatchObject([{ revision: 3 }]);
 	expect(f.stores.blobs.readBlob(whole.rootId)).toMatchObject({ state: "live", deleteAfter: null });
 });
 

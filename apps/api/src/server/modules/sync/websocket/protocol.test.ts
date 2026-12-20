@@ -174,73 +174,29 @@ describe("sync protocol schema", () => {
 		});
 	});
 
-	it("accepts an entry restore request", () => {
-		const parsed = parseClientControlMessage({
-			type: "restore_entry_version",
-			requestId: "request-restore",
+	it("rejects legacy restore_entry_version and restore_entry_versions frames", () => {
+		const restore = {
 			entryId: testId("entry-1"),
 			versionId: testId("version-1"),
 			baseRevision: 2,
 			op: "upsert",
 			blobId: testId("blob-1"),
 			encryptedMetadata: "ciphertext",
-		});
-
-		expect(parsed.success).toBe(true);
-		if (!parsed.success) {
-			throw new Error("expected entry restore message to parse");
-		}
-
-		expect(parsed.data).toEqual({
+		};
+		expect(parseClientControlMessage({
 			type: "restore_entry_version",
 			requestId: "request-restore",
-			entryId: testId("entry-1"),
-			versionId: testId("version-1"),
-			baseRevision: 2,
-			op: "upsert",
-			blobId: testId("blob-1"),
-			encryptedMetadata: "ciphertext",
-		});
-	});
-
-	it("accepts an entry restore batch request", () => {
-		const parsed = parseClientControlMessage({
+			...restore,
+		}).success).toBe(false);
+		expect(parseClientControlMessage({
 			type: "restore_entry_versions",
 			requestId: "request-restore-batch",
-			restores: [
-				{
-					entryId: testId("entry-1"),
-					versionId: testId("version-1"),
-					baseRevision: 2,
-					op: "upsert",
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
-				},
-			],
-		});
-
-		expect(parsed.success).toBe(true);
-		if (!parsed.success) {
-			throw new Error("expected entry restore batch message to parse");
-		}
-
-		expect(parsed.data).toEqual({
-			type: "restore_entry_versions",
-			requestId: "request-restore-batch",
-			restores: [
-				{
-					entryId: testId("entry-1"),
-					versionId: testId("version-1"),
-					baseRevision: 2,
-					op: "upsert",
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
-				},
-			],
-		});
+			restores: [restore],
+		}).success).toBe(false);
 	});
 
-	it("accepts a commit batch", () => {
+	it("accepts a v3 commit batch", () => {
+		const encryptedMetadata = envelope("deleted");
 		const parsed = parseClientControlMessage({
 			type: "commit_mutations",
 			requestId: "request-commit",
@@ -250,8 +206,8 @@ describe("sync protocol schema", () => {
 					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
+					contentRef: null,
+					encryptedMetadata,
 				},
 			],
 		});
@@ -270,8 +226,8 @@ describe("sync protocol schema", () => {
 					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
+					contentRef: null,
+					encryptedMetadata,
 				},
 			],
 		});
@@ -287,8 +243,8 @@ describe("sync protocol schema", () => {
 					entryId: "   ",
 					op: "upsert",
 					baseRevision: 0,
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
+					contentRef: { rootKind: "block", rootId: testId("blob-1") },
+					encryptedMetadata: envelope("sealed"),
 				},
 			],
 		});
@@ -303,7 +259,7 @@ describe("sync protocol schema", () => {
 		);
 	});
 
-	it("rejects an upsert mutation without a blob id", () => {
+	it("rejects an upsert mutation without a contentRef", () => {
 		const parsed = parseClientControlMessage({
 			type: "commit_mutations",
 			requestId: "request-commit",
@@ -313,23 +269,16 @@ describe("sync protocol schema", () => {
 					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
+					contentRef: null,
+					encryptedMetadata: envelope("sealed"),
 				},
 			],
 		});
 
 		expect(parsed.success).toBe(false);
-		if (parsed.success) {
-			throw new Error("expected upsert mutation to fail");
-		}
-
-		expect(formatClientControlMessageError(parsed.error)).toContain(
-			"mutations.0.blobId",
-		);
 	});
 
-	it("rejects a delete mutation that still includes a blob id", () => {
+	it("rejects a delete mutation that still includes a contentRef", () => {
 		const parsed = parseClientControlMessage({
 			type: "commit_mutations",
 			requestId: "request-commit",
@@ -339,20 +288,13 @@ describe("sync protocol schema", () => {
 					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
+					contentRef: { rootKind: "block", rootId: testId("blob-1") },
+					encryptedMetadata: envelope("sealed"),
 				},
 			],
 		});
 
 		expect(parsed.success).toBe(false);
-		if (parsed.success) {
-			throw new Error("expected delete mutation to fail");
-		}
-
-		expect(formatClientControlMessageError(parsed.error)).toContain(
-			"mutations.0.blobId",
-		);
 	});
 
 	it("accepts presence watch and update messages", () => {
@@ -423,12 +365,10 @@ describe("commit request format", () => {
 		type: "commit_mutations", requestId: "batch", mutations,
 	});
 
-	it("chooses the batch format by field presence, preserving exact v3 ciphertext", () => {
-		expect(parse(v2).success).toBe(true);
+	it("accepts only v3 commit batches and preserves exact v3 ciphertext", () => {
 		expect(parse(v3, remove)).toMatchObject({ success: true, data: { mutations: [v3, remove] } });
 		expect(parse(remove, v3).success).toBe(true);
 		expect(parse({ ...remove, versionId: testId("history") }).success).toBe(true);
-		expect(parse({ ...v2, op: "delete", blobId: null }).success).toBe(true);
 		expect(parse(...Array(100).fill(v3)).success).toBe(true);
 		expect(parse(...Array(101).fill(v3)).success).toBe(false);
 	});
@@ -441,12 +381,12 @@ describe("commit request format", () => {
 			JSON.stringify({ version }), JSON.stringify({ version, nonce: "a", ciphertext: " " }),
 			JSON.stringify({ version, nonce: null, ciphertext: "b" }),
 		])),
-	])("rejects an unknown or incomplete metadata envelope %# on both paths", encryptedMetadata => {
-		expect(parse({ ...v2, encryptedMetadata }).success).toBe(false);
+	])("rejects an unknown or incomplete metadata envelope %#", encryptedMetadata => {
 		expect(parse({ ...v3, encryptedMetadata }).success).toBe(false);
 	});
 
 	it.each([
+		[v2], [{ ...v2, op: "delete", blobId: null }],
 		[v2, v3], [v3, v2], [remove, v2], [v2, remove],
 		[{ ...remove, blobId: null }], [{ ...v2, ...v3 }], [{ ...v2, transferId: v3.transferId }],
 		[{ ...v3, versionId: testId("version") }], [{ ...remove, transferId: v3.transferId }],
@@ -456,7 +396,7 @@ describe("commit request format", () => {
 		[{ ...v3, encryptedMetadata: envelope("wrong", 99) }], [{ ...v3, encryptedMetadata: "a\0b" }], [{ ...v3, plaintext: "unexpected" }],
 		[{ ...v3, contentRef: { ...v3.contentRef, blobId: v2.blobId } }],
 		[{ ...v3, mutationId: " " + v3.mutationId }], [common],
-	].map(mutations => ({ mutations })))("rejects ambiguous or incomplete batches %#", ({ mutations }) => {
+	].map(mutations => ({ mutations })))("rejects legacy, mixed, or incomplete batches %#", ({ mutations }) => {
 		expect(parse(...mutations).success).toBe(false);
 	});
 });

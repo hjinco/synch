@@ -1,25 +1,19 @@
-import { metadataEnvelope } from "./metadata-envelope";
-import type { PublicationStatus } from "../blobs/access-policy";
 import { captureEntryHistory, type MutationOrigin } from "./history-policy";
-import { revisionConflict, type CurrentEntry, type EntryVersionCapture, type CommittedEntry, type MutationHead } from "./revision";
-import type { CommitMutationAcceptedBatchResult, CommitMutationRejectedBatchResult, EntryAuthor, Mutation } from "./types";
+import type { CurrentEntry, EntryVersionCapture, CommittedEntry } from "./revision";
+import type { CommitMutationAcceptedBatchResult, EntryAuthor, Mutation } from "./types";
 
-export type EntryMutationDecision =
-	| CommitMutationRejectedBatchResult
-	| { status: "replayed"; result: CommitMutationAcceptedBatchResult }
-	| {
-			status: "apply";
-			entry: CommittedEntry;
-			history: EntryVersionCapture | null;
-			result: CommitMutationAcceptedBatchResult;
-			promoteWholeId: string | null;
-			releasedBlobId: string | null;
-	  };
+export type PlannedEntryChange = {
+	status: "apply";
+	entry: CommittedEntry;
+	history: EntryVersionCapture | null;
+	result: CommitMutationAcceptedBatchResult;
+	promoteWholeId: string | null;
+	releasedBlobId: string | null;
+};
 
-type MutationFacts = {
+type EntryChangeInput = {
 	mutation: Mutation;
 	current: CurrentEntry | null;
-	blob: PublicationStatus;
 	cursor: number;
 	author: EntryAuthor;
 	now: number;
@@ -27,54 +21,11 @@ type MutationFacts = {
 	origin: MutationOrigin;
 };
 
-export function resolveMutationReplay(
-	mutation: Mutation,
-	current: MutationHead | null,
-	duplicate: boolean,
-): Exclude<EntryMutationDecision, { status: "apply" }> | null {
-	const { entryId, mutationId } = mutation;
-	const rejected = { status: "rejected", entryId, mutationId } as const;
-	if (duplicate) {
-		return { ...rejected, code: "duplicate_mutation_id", message: `duplicate mutation id ${mutationId} in batch` };
-	}
-	if (current?.lastMutationId === mutationId) {
-		return {
-			status: "replayed",
-			result: { status: "accepted", entryId, mutationId, revision: current.revision, cursor: current.updatedSeq },
-		};
-	}
-	return null;
-}
-
-export function rejectStaleMutation(
-	mutation: Mutation,
-	current: CurrentEntry | null,
-): CommitMutationRejectedBatchResult | null {
-	const conflict = revisionConflict(current, mutation.baseRevision);
-	return conflict && { ...conflict, entryId: mutation.entryId, mutationId: mutation.mutationId };
-}
-
-export function decideNewEntryMutation(input: MutationFacts): Exclude<EntryMutationDecision, { status: "replayed" }> {
-	const { entryId, mutationId, op, blobId } = input.mutation;
-	const rejected = { status: "rejected", entryId, mutationId } as const;
-	// A legacy edit cannot replace a revision whose metadata it cannot authenticate.
-	if (input.current && metadataEnvelope(input.current.encryptedMetadata) !== "legacy") {
-		return { ...rejected, code: "commit_failed", message: "this revision requires sync v3" };
-	}
-	if (op === "upsert" && blobId && input.blob === "missing_object") {
-		return { ...rejected, code: "blob_not_found", message: `blob ${blobId} is not available` };
-	}
-	if (op === "upsert" && blobId && input.blob === "missing_row") {
-		return { ...rejected, code: "blob_not_staged", message: `blob ${blobId} was not staged` };
-	}
-	return planEntryChange(input, { replay: "entry", promoteWhole: input.blob !== "already_live" });
-}
-
-/** Both protocols share revision, cursor and history rules after authorization. */
+/** Revision, cursor and history rules after authorization. */
 export function planEntryChange(
-	input: Omit<MutationFacts, "blob">,
+	input: EntryChangeInput,
 	{ replay, promoteWhole }: { replay: "entry" | "receipt"; promoteWhole: boolean },
-): Extract<EntryMutationDecision, { status: "apply" }> {
+): PlannedEntryChange {
 	const { current, mutation, author, now } = input;
 	const { entryId, mutationId } = mutation;
 	const deleted = mutation.op === "delete";

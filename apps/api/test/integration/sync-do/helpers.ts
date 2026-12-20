@@ -3,21 +3,21 @@ import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 
 import type { SyncCoordinator } from "../../../src/deploy/targets/cloudflare-managed/worker";
-import type { CommitMutationPayload } from "../../../src/server/modules/sync";
 import type {
 	ListDeletedEntriesMessage,
 	ListEntryStatesMessage,
 	ListEntryVersionsMessage,
 	PurgeDeletedEntriesMessage,
-	RestoreEntryVersionMessage,
 } from "../../../src/server/modules/sync/websocket/requests";
-import type { SocketSession } from "../../../src/server/engine";
+import type { SocketSession, V3Mutation } from "../../../src/server/engine";
 import {
 	apiRequest,
 	initializeCoordinatorState,
 	issueSyncToken,
 	signUpAndCreateVault,
 } from "../../helpers/api";
+import { envelope } from "../../helpers/metadata-envelope";
+import { transferClient } from "../../helpers/v3-client";
 
 export async function createSyncSession(localVaultId: string) {
 	const primary = await signUpAndCreateVault();
@@ -63,17 +63,35 @@ export async function uploadBlob(
 	expect(uploaded.status).toBe(201);
 }
 
-export async function createStagedSyncSession(localVaultId: string) {
-	const fixture = await createAuthorizedSyncSession(localVaultId);
-	const blobId = crypto.randomUUID();
-	await uploadBlob(fixture.primary.vaultId, fixture.token.token, blobId, "ciphertext");
-	return { ...fixture, blobId };
+export async function uploadBlock(
+	syncToken: string,
+	{
+		entryId, mutationId, baseRevision, metadata = "sealed",
+		body = "ciphertext-padded-to-valid-v3-block", blobId = crypto.randomUUID(), transferId = crypto.randomUUID(),
+	}: {
+		entryId: string; mutationId: string; baseRevision: number;
+		metadata?: string; body?: string; blobId?: string; transferId?: string;
+	},
+): Promise<V3Mutation> {
+	const raw = new TextEncoder().encode(body);
+	const bytes = raw.byteLength >= 32 ? raw : new TextEncoder().encode(body.padEnd(32, "."));
+	const client = transferClient(apiRequest, syncToken);
+	const response = await client.begin({
+		root: { kind: "block", blobId, sizeBytes: bytes.byteLength, bytes },
+		transferId, mutationId, entryId, baseRevision,
+	});
+	expect(response.status).toBe(200);
+	return {
+		mutationId, entryId, transferId, baseRevision, op: "upsert",
+		contentRef: { rootKind: "block", rootId: blobId },
+		encryptedMetadata: envelope(metadata),
+	};
 }
 
 export async function commitMutation(
 	stub: DurableObjectStub<SyncCoordinator>,
 	session: SocketSession,
-	mutation: CommitMutationPayload,
+	mutation: V3Mutation,
 ) {
 	await initializeCoordinatorState(session.vaultId);
 	const result = await runInDurableObject(stub, (coordinator) =>
@@ -123,20 +141,6 @@ export function listDeletedEntries(
 		coordinator.listDeletedEntries(session, {
 			type: "list_deleted_entries",
 			requestId: "request-deleted-entries",
-			...input,
-		}),
-	);
-}
-
-export function restoreEntryVersion(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	input: Omit<RestoreEntryVersionMessage, "type" | "requestId">,
-) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.restoreEntryVersion(session, {
-			type: "restore_entry_version",
-			requestId: `request-restore-${input.entryId}-${input.versionId}`,
 			...input,
 		}),
 	);

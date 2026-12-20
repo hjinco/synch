@@ -1,4 +1,9 @@
 import metadata from "../../../../../metadata.json";
+import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
+import { V3_DELETE_GRACE_MS } from "../../../engine/domain/blobs/gc-policy";
+import { uploadPlan } from "../../../../../test/helpers/upload-sessions";
+import { sealUpload } from "../../../../../test/helpers/v3-commit";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -73,7 +78,7 @@ describe("coordinator websocket control messages", () => {
 		await handler.enqueue("test", {
 			type: "commit_mutations", requestId: "queued",
 			mutations: [{ op: "delete", mutationId: testId("mutation"), entryId: testId("entry"),
-				baseRevision: 1, blobId: null, encryptedMetadata: "metadata" }],
+				baseRevision: 1, contentRef: null, encryptedMetadata: envelope("metadata") }],
 		}, async work => {
 			vi.mocked(sockets.readSocketSession).mockReturnValue(testSocketSession({
 				client: { type: "obsidian-plugin", version: "0.7.0" },
@@ -155,6 +160,7 @@ describe("coordinator websocket control messages", () => {
 				broadcastCursor: 42,
 			});
 
+		const encryptedMetadata = envelope("metadata");
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "commit_mutations",
@@ -165,8 +171,8 @@ describe("coordinator websocket control messages", () => {
 						entryId: testId("entry-1"),
 						op: "delete",
 						baseRevision: 2,
-						blobId: null,
-						encryptedMetadata: "metadata",
+						contentRef: null,
+						encryptedMetadata,
 					},
 				],
 			}),
@@ -181,8 +187,8 @@ describe("coordinator websocket control messages", () => {
 					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 2,
-					blobId: null,
-					encryptedMetadata: "metadata",
+					contentRef: null,
+					encryptedMetadata,
 				},
 			],
 		});
@@ -246,8 +252,8 @@ describe("coordinator websocket control messages", () => {
 							entryId: testId("entry-1"),
 							op: "delete",
 							baseRevision: 2,
-							blobId: null,
-							encryptedMetadata: "metadata",
+							contentRef: null,
+							encryptedMetadata: envelope("metadata"),
 						},
 					],
 				}),
@@ -278,64 +284,6 @@ describe("coordinator websocket control messages", () => {
 				requestId: "request-commit",
 			}),
 		);
-	});
-
-	it("restores entry history over the websocket control channel and broadcasts the cursor", async () => {
-		const session = testSocketSession();
-		const socketService = socketServiceMock(session);
-		const service = await createControlService(socketService);
-		const restoreEntryVersion = vi
-			.spyOn(service, "restoreEntryVersion")
-			.mockResolvedValue({
-				message: {
-					type: "entry_version_restored",
-					requestId: "request-restore",
-					entryId: testId("entry-1"),
-					restoredFromVersionId: testId("version-1"),
-					restoredFromRevision: 1,
-					cursor: 42,
-					revision: 3,
-				},
-				broadcastCursor: 42,
-			});
-
-		await service.handleSocketMessage(
-			JSON.stringify({
-				type: "restore_entry_version",
-				requestId: "request-restore",
-				entryId: testId("entry-1"),
-				versionId: testId("version-1"),
-				baseRevision: 2,
-				op: "upsert",
-				blobId: testId("blob-1"),
-				encryptedMetadata: "ciphertext",
-			}),
-		);
-
-		expect(restoreEntryVersion).toHaveBeenCalledWith({ ...session, connectionId: "test" }, {
-			type: "restore_entry_version",
-			requestId: "request-restore",
-			entryId: testId("entry-1"),
-			versionId: testId("version-1"),
-			baseRevision: 2,
-			op: "upsert",
-			blobId: testId("blob-1"),
-			encryptedMetadata: "ciphertext",
-		});
-		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("test", {
-			type: "entry_version_restored",
-			requestId: "request-restore",
-			entryId: testId("entry-1"),
-			restoredFromVersionId: testId("version-1"),
-			restoredFromRevision: 1,
-			cursor: 42,
-			revision: 3,
-		});
-		expect(socketService.broadcastExcept).toHaveBeenCalledWith("test", {
-			type: "cursor_advanced",
-			cursor: 42,
-		});
-		expect(socketService.broadcastStorageStatus).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -792,13 +740,15 @@ describe("coordinator websocket control messages", () => {
 	});
 
 	it("reports a successful history purge even when the object store needs a retry", async () => {
+		const clock = createTestRuntime();
 		const session = testSocketSession();
-		const { engine, upload, objects, blobStorage } = await createTestEngine();
+		const { engine, blobStorage } = await createTestEngine({ runtime: clock });
 		const service = createCoordinatorApi(engine);
-		await upload(testId("blob"), 10);
-		await engine.entries.commit(session, { mutations: [
-			{ entryId: testId("entry"), mutationId: testId("m1"), baseRevision: 0, op: "upsert", blobId: testId("blob"), encryptedMetadata: "meta" },
-			{ entryId: testId("entry"), mutationId: testId("m2"), baseRevision: 1, op: "delete", blobId: null, encryptedMetadata: "deleted" },
+		const plan = { ...uploadPlan("purge"), entryId: testId("entry") };
+		const created = await sealUpload(engine.uploads, session, plan);
+		await engine.entries.commitV3(session, { mutations: [
+			created,
+			{ entryId: testId("entry"), mutationId: testId("m2"), baseRevision: 1, op: "delete", contentRef: null, encryptedMetadata: envelope("deleted") },
 		] });
 		blobStorage.deleteMany.mockRejectedValueOnce(new Error("object store unavailable"));
 		await expect(service.purgeDeletedEntries(session, {
@@ -807,10 +757,12 @@ describe("coordinator websocket control messages", () => {
 			message: { type: "deleted_entries_purged", requestId: "purge", results: [{ entryId: testId("entry"), status: "accepted" }] },
 		});
 		expect(blobStorage.deleteMany).not.toHaveBeenCalled();
+		expect(engine.vault.storageStatus().storageUsedBytes).toBe(64);
+		clock.advanceTo(clock.now() + V3_DELETE_GRACE_MS);
 		await expect(service.runGc(session.vaultId)).rejects.toThrow("object store unavailable");
-		expect(objects.size).toBe(1);
+		expect(engine.vault.storageStatus().storageUsedBytes).toBe(64);
 		await service.runGc(session.vaultId);
-		expect(objects.size).toBe(0);
+		expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
 	});
 
 	it("ignores socket close callbacks and late alarms after purging a vault", async () => {

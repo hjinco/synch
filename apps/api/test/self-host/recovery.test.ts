@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
-import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
+import { envelope } from "../helpers/metadata-envelope";
+import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlock, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("rejects a coordinator file restored under a different vault ID", async () => {
@@ -46,12 +47,17 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			onTestFinished(() => ws.terminate());
 			await sendHello(ws, "hello");
 			for (let revision = 0; revision < 2; revision++) {
-				const blobId = testId(`blob-${phase}-${revision}`);
-				await uploadBlob(running.baseUrl, token, owner.vaultId, blobId, "encrypted content");
+				const mutation = await uploadBlock(running.baseUrl, token, {
+					entryId: testId(`entry-${phase}`),
+					mutationId: testId(`m-${phase}-${revision}`),
+					baseRevision: revision,
+					blobId: testId(`blob-${phase}-${revision}`),
+					body: "encrypted content",
+					metadata: `encrypted-${revision}`,
+				});
 				ws.send(JSON.stringify({
 					type: "commit_mutations", requestId: `commit-${phase}-${revision}`,
-					mutations: [{ mutationId: testId(`m-${phase}-${revision}`), entryId: testId(`entry-${phase}`),
-						op: "upsert", baseRevision: revision, blobId, encryptedMetadata: `encrypted-${revision}` }],
+					mutations: [mutation],
 				}));
 				await nextMessage(ws, message => message.type === "commit_mutations_committed");
 			}
@@ -100,8 +106,15 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 
 		await sendHello(device, "hello");
-		await uploadBlob(first.baseUrl, token, vaultId, testId("blob-1"), "encrypted file contents");
-		await commitFirstEntry(device, "ciphertext-before-crash");
+		const mutation = await uploadBlock(first.baseUrl, token, {
+			entryId: testId("entry-1"),
+			mutationId: testId("mutation-1"),
+			baseRevision: 0,
+			blobId: testId("blob-1"),
+			body: "encrypted file contents",
+			metadata: "ciphertext-before-crash",
+		});
+		await commitFirstEntry(device, mutation);
 
 		// This is a *clean* shutdown (dispose() checkpoints and closes SQLite
 		// properly) - it verifies that data persists across a normal restart.
@@ -126,7 +139,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await sendHello(device2, "hello");
 		const listed = await listEntryStates(device2);
 		expect(listed).toMatchObject({
-			entries: [{ entryId: testId("entry-1"), revision: 1, encryptedMetadata: "ciphertext-before-crash" }],
+			entries: [{ entryId: testId("entry-1"), revision: 1, encryptedMetadata: envelope("ciphertext-before-crash") }],
 		});
 	});
 
@@ -143,8 +156,15 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 			const device = await connectSocket(first.baseUrl, vaultId, token);
 			await sendHello(device, "hello");
-			await uploadBlob(first.baseUrl, token, vaultId, testId("blob-1"), "encrypted file contents");
-			await commitFirstEntry(device, "ciphertext-before-sigkill");
+			const mutation = await uploadBlock(first.baseUrl, token, {
+				entryId: testId("entry-1"),
+				mutationId: testId("mutation-1"),
+				baseRevision: 0,
+				blobId: testId("blob-1"),
+				body: "encrypted file contents",
+				metadata: "ciphertext-before-sigkill",
+			});
+			await commitFirstEntry(device, mutation);
 
 			// No graceful shutdown at all: the OS tears the process down mid-flight,
 			// leaving whatever the SQLite WAL/lock state happened to be at that
@@ -163,7 +183,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			await sendHello(device2, "hello");
 			const listed = await listEntryStates(device2);
 			expect(listed).toMatchObject({
-				entries: [{ entryId: testId("entry-1"), revision: 1, encryptedMetadata: "ciphertext-before-sigkill" }],
+				entries: [{ entryId: testId("entry-1"), revision: 1, encryptedMetadata: envelope("ciphertext-before-sigkill") }],
 			});
 		},
 		30_000,

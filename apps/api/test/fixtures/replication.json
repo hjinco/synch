@@ -25,7 +25,7 @@
       {"entryId":"00000000-0000-4000-8000-000000000001","mutationId":"00000000-0000-4000-8000-000000000003","status":"accepted","revision":1,"cursor":1},
       {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000007","status":"rejected","code":"stale_revision","expectedBaseRevision":1,"receivedBaseRevision":0},
       {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000005","status":"accepted","revision":2,"cursor":3},
-      {"entryId":"00000000-0000-4000-8000-000000000001","mutationId":"00000000-0000-4000-8000-000000000005","status":"rejected","code":"duplicate_mutation_id"}
+      {"entryId":"00000000-0000-4000-8000-000000000001","mutationId":"00000000-0000-4000-8000-000000000005","status":"rejected","code":"mutation_conflict"}
     ],
     "cursor": 3
   },
@@ -43,7 +43,7 @@
       {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000006","baseRevision":2,"op":"upsert","blobId":null,"encryptedMetadata":"recreated"}
     ],
     "results": [
-      {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000004","status":"rejected","code":"stale_revision","expectedBaseRevision":2,"receivedBaseRevision":0},
+      {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000004","status":"accepted","revision":1,"cursor":2},
       {"entryId":"00000000-0000-4000-8000-000000000002","mutationId":"00000000-0000-4000-8000-000000000006","status":"accepted","revision":3,"cursor":4}
     ],
     "cursor": 4

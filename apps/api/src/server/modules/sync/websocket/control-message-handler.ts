@@ -5,8 +5,6 @@ import type { ClientSocketMessage } from "./requests";
 import {
 	socketPolicy,
 	type CommitMutationsResult,
-	type RestoreEntryVersionResult,
-	type RestoreEntryVersionsResult,
 	type ServerControlMessage,
 } from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
@@ -21,7 +19,7 @@ import { SocketPresenceHandler } from "./socket-presence-handler";
 export type CoordinatorControlMessageServices = Pick<CoordinatorApi,
 	| "files" | "prepareRenewal" | "assertSessionAccess" | "reauthenticateAfterMs"
 	| "hello" | "storageStatus" | "requireAccess" | "detachLocalVault" | "queueCommit" | "commitMutations" | "listEntryStates" | "listEntryVersions"
-	| "listDeletedEntries" | "restoreEntryVersion" | "restoreEntryVersions" | "purgeDeletedEntries"
+	| "listDeletedEntries" | "purgeDeletedEntries"
 >;
 
 export class CoordinatorControlMessageHandler
@@ -236,24 +234,6 @@ export class CoordinatorControlMessageHandler
 					this.sendRequestError(connectionId, parsed.requestId, "deleted_entries_list_failed", "deleted entries list failed", error);
 				}
 				return;
-			case "restore_entry_version":
-			case "restore_entry_versions": {
-				let result: RestoreEntryVersionResult | RestoreEntryVersionsResult;
-				try {
-					result = parsed.type === "restore_entry_version"
-						? await this.services.restoreEntryVersion(entrySession(), parsed)
-						: await this.services.restoreEntryVersions(entrySession(), parsed);
-				} catch (error) {
-					this.sendRequestError(connectionId, parsed.requestId, "entry_restore_failed", "entry restore failed", error);
-					return;
-				}
-
-				this.socketService.sendSocketMessage(connectionId, result.message);
-				if (result.broadcastCursor !== null) {
-					this.broadcastCursor(result.broadcastCursor, connectionId);
-				}
-				return;
-			}
 			case "purge_deleted_entries":
 				try {
 					const result = await this.services.purgeDeletedEntries(entrySession(), parsed);

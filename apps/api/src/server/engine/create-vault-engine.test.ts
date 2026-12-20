@@ -1,3 +1,6 @@
+import { envelope } from "../../../test/helpers/metadata-envelope";
+import { uploadPlan } from "../../../test/helpers/upload-sessions";
+import { sealUpload } from "../../../test/helpers/v3-commit";
 import { testId } from "../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,23 +15,20 @@ afterEach(() => {
 	closeAllTestSqliteCoordinators();
 });
 
-it("rejects a commit revoked during object preflight and accepts the new access version", async () => {
-	const { engine, upload, holdNextPreflight, sqlite } = await createTestEngine({
+it("rejects a commit revoked during commit preflight and accepts the new access version", async () => {
+	const { engine, holdNextPreflight, sqlite } = await createTestEngine({
 		readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 	});
-	await upload(testId("blob"), 3);
-	const input = { mutations: [{
-		entryId: testId("note"), mutationId: testId("add"), op: "upsert" as const, blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "meta",
-	}] };
+	const created = await sealUpload(engine.uploads, author, { ...uploadPlan("add"), entryId: testId("note") });
+	const input = { mutations: [created] };
 	const preflight = holdNextPreflight();
-	const pending = engine.entries.commit(author, input);
+	const pending = engine.entries.commitV3(author, input);
 	await preflight.started;
 	await engine.access.refreshSharing(author.vaultId);
 	preflight.release();
 	await expect(pending).rejects.toMatchObject({ code: "vault_access_denied" });
 	expect(sqlite.cursorStore.currentCursor()).toBe(0);
-	expect(sqlite.blobStore.readBlob(testId("blob"))?.state).toBe("staged");
-	await expect(engine.entries.commit({ ...author, accessVersion: 2 }, input)).resolves.toMatchObject({ cursor: 1 });
+	await expect(engine.entries.commitV3({ ...author, accessVersion: 2 }, input)).resolves.toMatchObject({ cursor: 1 });
 });
 
 it("closes idle sockets at their own deadlines and checks expiry even before the alarm runs", async () => {
@@ -66,18 +66,15 @@ it.each(["renewed", "expired", "disconnected", "replaced", "revoked"] as const)(
 			readSocketSession: id => id === "sender" ? { ...current } : null,
 			attachSocketSession: (_, session) => { current = session; },
 		});
-		const { engine, upload, holdNextPreflight, sqlite } = await createTestEngine({
+		const { engine, holdNextPreflight, sqlite } = await createTestEngine({
 			runtime: clock, socketGateway: sockets,
 			readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 		});
 		const handler = new CoordinatorControlMessageHandler(sockets, createCoordinatorApi(engine));
-		await upload(testId("blob"), 3);
+		const created = await sealUpload(engine.uploads, author, { ...uploadPlan("write"), entryId: testId("note") });
 		const preflight = holdNextPreflight();
 		const pending = handler.handle("sender", {
-			type: "commit_mutations", requestId: "write", mutations: [{
-				entryId: testId("note"), mutationId: testId("write"), op: "upsert", blobId: testId("blob"),
-				baseRevision: 0, encryptedMetadata: "encrypted",
-			}],
+			type: "commit_mutations", requestId: "write", mutations: [created],
 		});
 		await preflight.started;
 		if (outcome !== "expired") {
@@ -119,9 +116,10 @@ it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcast
 	if (recovery === "transient") alarm.setAlarm.mockImplementationOnce(fail);
 	else alarm.setAlarm.mockImplementation(fail);
 
+	const created = await sealUpload(engine.uploads, testSocketSession(), { ...uploadPlan("m1"), entryId: testId("entry") });
 	const message = {
 		type: "commit_mutations" as const, requestId: "write",
-		mutations: [{ entryId: testId("entry"), mutationId: testId("m1"), baseRevision: 0, op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted" }],
+		mutations: [created],
 	};
 	await handler.handle("sender", message);
 	const ack = { type: "commit_mutations_committed", cursor: 1, results: [expect.objectContaining({ status: "accepted", cursor: 1, revision: 1 })] };
@@ -151,23 +149,27 @@ it("rolls entries and GC back together when the health job cannot be saved, then
 	const clock = createTestRuntime();
 	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ runtime: clock });
 	const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[test]");
+	const created = await sealUpload(engine.uploads, author, { ...uploadPlan("m0"), entryId: testId("entry") });
+	await expect(engine.entries.commitV3(author, { mutations: [created] })).resolves.toMatchObject({ cursor: 1, broadcastCursor: 1 });
+	sqlite.handle.exec("DELETE FROM maintenance_jobs");
+	alarm.deleteAlarm();
 	sqlite.handle.exec(`CREATE TRIGGER fail_job BEFORE INSERT ON maintenance_jobs
 		WHEN NEW.key = 'health_summary_flush' BEGIN SELECT RAISE(ABORT, 'job unavailable'); END`);
 	const input = {
-		mutations: [0, 1].map((baseRevision) => ({
-			entryId: testId("entry"), mutationId: testId("m" + baseRevision), baseRevision,
-			op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted-" + baseRevision,
-		})),
+		mutations: [{
+			entryId: testId("entry"), mutationId: testId("m1"), baseRevision: 1,
+			op: "upsert" as const, contentRef: created.contentRef, encryptedMetadata: envelope("encrypted-1"),
+		}],
 	};
-	await expect(engine.entries.commit(author, input)).rejects.toThrow("job unavailable");
+	await expect(engine.entries.commitV3(author, input)).rejects.toThrow("job unavailable");
 	expect(await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 1 })).toMatchObject({
-		targetCursor: 0, entries: [],
+		targetCursor: 1, entries: [expect.objectContaining({ revision: 1 })],
 	});
 	await scheduler.ensureArmed();
 	expect(alarm.getAlarm()).toBeNull();
 
 	sqlite.handle.exec("DROP TRIGGER fail_job");
-	await expect(engine.entries.commit(author, input)).resolves.toMatchObject({ cursor: 2, broadcastCursor: 2 });
+	await expect(engine.entries.commitV3(author, input)).resolves.toMatchObject({ cursor: 2, broadcastCursor: 2 });
 	const healthAt = alarm.getAlarm();
 	if (healthAt === null) throw new Error("missing health alarm");
 	clock.advanceTo(healthAt);

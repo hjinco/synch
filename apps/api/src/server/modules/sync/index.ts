@@ -36,7 +36,6 @@ export type {
 	ClientControlMessage,
 	ClientSocketMessage,
 	CommitMutationsMessage,
-	CommitMutationPayload,
 } from "./websocket/requests";
 export type { ServerControlMessage } from "./websocket/responses";
 export { SocketBroadcaster } from "./websocket/socket-broadcaster";

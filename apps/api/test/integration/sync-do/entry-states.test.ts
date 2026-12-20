@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import * as schema from "../../../src/server/db/do";
 import { CoordinatorEntryStore } from "../../../src/server/engine/adapters/sqlite/entry-store";
-import { createAuthorizedSyncSession, createStagedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
+import { envelope } from "../../helpers/metadata-envelope";
+import { createAuthorizedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlock } from "./helpers";
 
 describe("sync durable object entry-state integration", () => {
 	it("seeks first and late pages with bounded reads even when many entries share a sequence", async () => {
@@ -56,24 +57,26 @@ describe("sync durable object entry-state integration", () => {
 		const blobId = crypto.randomUUID();
 		const entryId = crypto.randomUUID();
 		const mutationId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, token.token, blobId, "encrypted-body");
-		await commitMutation(stub, session, {
-			mutationId, entryId, op: "upsert", baseRevision: 0, blobId, encryptedMetadata: "encrypted",
+		const body = "encrypted-body-payload-padded-to-32b";
+		const created = await uploadBlock(token.token, {
+			mutationId, entryId, baseRevision: 0, blobId, body, metadata: "encrypted",
 		});
+		await commitMutation(stub, session, created);
 		const page = await listEntryStates(stub, session, {
 			sinceCursor: 0, targetCursor: null, after: null, limit: 10,
 			entryIds: [...Array.from({ length: 99 }, () => crypto.randomUUID()), entryId],
 		});
 		expect(page).not.toHaveProperty("totalEntries");
-		expect(page.entries).toMatchObject([{ entryId, blobId, blobSize: 14 }]);
+		expect(page.entries).toMatchObject([{ entryId, blobId, blobSize: body.length }]);
 		await runInDurableObject(stub, (_instance, state) => {
 			const row = state.storage.sql.exec(`
 				SELECT typeof(entry_id) AS kind, length(entry_id) AS bytes,
 					updated_by_user_id AS author, length(updated_by_local_vault_id) AS device,
-					length(last_mutation_id) AS mutation, length(vault_id) AS vault
+					(SELECT length(mutation_id) FROM mutation_receipts WHERE mutation_id = unhex(?, '-')) AS mutation,
+					length(vault_id) AS vault
 				FROM entries, coordinator_state
 				WHERE blob_id = unhex(?, '-') AND entry_id = unhex(?, '-')
-			`, blobId, entryId).one();
+			`, mutationId, blobId, entryId).one();
 			expect(row).toEqual({
 				kind: "blob", bytes: 16, author: primary.userId, device: 16, mutation: 16, vault: 16,
 			});
@@ -81,13 +84,13 @@ describe("sync durable object entry-state integration", () => {
 	});
 
 	it("reports the uploaded encrypted body size in entry-state responses", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("size-device"));
-		const body = "encrypted-body";
-		await uploadBlob(primary.vaultId, token.token, testId("sized-blob"), body);
-		await commitMutation(stub, session, {
-			mutationId: testId("sized-mutation"), entryId: testId("sized-entry"), op: "upsert", baseRevision: 0,
-			blobId: testId("sized-blob"), encryptedMetadata: "encrypted-metadata",
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("size-device"));
+		const body = "encrypted-body-payload-padded-to-32b";
+		const created = await uploadBlock(token.token, {
+			mutationId: testId("sized-mutation"), entryId: testId("sized-entry"), baseRevision: 0,
+			blobId: testId("sized-blob"), body, metadata: "encrypted-metadata",
 		});
+		await commitMutation(stub, session, created);
 		const page = await listEntryStates(stub, session, {
 			sinceCursor: 0, targetCursor: null, after: null, limit: 10,
 		});
@@ -97,39 +100,37 @@ describe("sync durable object entry-state integration", () => {
 	});
 
 	it("returns latest entry-state deltas with retained delete tombstones", async () => {
-		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-entry-states"));
-
-		await commitMutation(stub, session, {
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-entry-states"));
+		const entryA = await uploadBlock(token.token, {
 			mutationId: testId("entry-state-a-1"),
 			entryId: testId("entry-a"),
-			op: "upsert",
 			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-a-1",
+			metadata: "meta-a-1",
 		});
+		const entryB = await uploadBlock(token.token, {
+			mutationId: testId("entry-state-b-1"),
+			entryId: testId("entry-b"),
+			baseRevision: 0,
+			metadata: "meta-b-1",
+		});
+
+		await commitMutation(stub, session, entryA);
 		await commitMutation(stub, session, {
 			mutationId: testId("entry-state-a-2"),
 			entryId: testId("entry-a"),
 			op: "upsert",
 			baseRevision: 1,
-			blobId,
-			encryptedMetadata: "meta-a-2",
+			contentRef: entryA.contentRef,
+			encryptedMetadata: envelope("meta-a-2"),
 		});
-		await commitMutation(stub, session, {
-			mutationId: testId("entry-state-b-1"),
-			entryId: testId("entry-b"),
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-b-1",
-		});
+		await commitMutation(stub, session, entryB);
 		await commitMutation(stub, session, {
 			mutationId: testId("entry-state-b-2"),
 			entryId: testId("entry-b"),
 			op: "delete",
 			baseRevision: 1,
-			blobId: null,
-			encryptedMetadata: "meta-b-delete",
+			contentRef: null,
+			encryptedMetadata: envelope("meta-b-delete"),
 		});
 
 		const page = await listEntryStates(stub, session, {
@@ -154,14 +155,14 @@ describe("sync durable object entry-state integration", () => {
 			expect.objectContaining({
 				entryId: testId("entry-a"),
 				revision: 2,
-				encryptedMetadata: "meta-a-2",
+				encryptedMetadata: envelope("meta-a-2"),
 				deleted: false,
 				updatedSeq: 2,
 			}),
 			expect.objectContaining({
 				entryId: testId("entry-b"),
 				revision: 2,
-				encryptedMetadata: "meta-b-delete",
+				encryptedMetadata: envelope("meta-b-delete"),
 				blobSize: null,
 				deleted: true,
 				updatedSeq: 4,

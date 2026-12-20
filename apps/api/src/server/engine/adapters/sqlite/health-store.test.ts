@@ -1,3 +1,4 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { objectFixture } from "../../../../../test/helpers/v3-objects";
@@ -19,20 +20,17 @@ afterEach(() => {
 
 describe("sqlite backend: health summary", () => {
 	it("reports entry/blob counts and defers to the injected socket counter", async () => {
-		const { handle, commitEntries } = await createSqliteCoordinator();
+		const { handle, commitV3, sealBlock } = await createSqliteCoordinator();
 		const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
+		const session = testSession();
 
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
-				},
-			],
+		await commitV3(session, {
+			mutations: [sealBlock(session, {
+				mutationId: testId("m1"),
+				entryId: testId("entry-1"),
+				baseRevision: 0,
+				metadata: "ciphertext",
+			})],
 		});
 
 		const snapshot = healthStore.readHealthSnapshot(

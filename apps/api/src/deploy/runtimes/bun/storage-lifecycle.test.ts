@@ -47,19 +47,16 @@ describe("sqlite backend: storage lifecycle", () => {
 	});
 
 	it("purgeVaultState() clears rows but leaves the schema intact for reuse", async () => {
-		const { sqlite, commitEntries, cursorStore, entryStore } =
+		const { sqlite, commitV3, sealBlock, cursorStore, entryStore } =
 			await createSqliteCoordinator();
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
-				},
-			],
+		const session = testSession();
+		await commitV3(session, {
+			mutations: [sealBlock(session, {
+				mutationId: testId("m1"),
+				entryId: testId("entry-1"),
+				baseRevision: 0,
+				metadata: "ciphertext",
+			})],
 		});
 		expect(entryStore.readEntry(testId("entry-1"))).not.toBeNull();
 

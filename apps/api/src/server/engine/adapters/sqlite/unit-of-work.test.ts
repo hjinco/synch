@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -117,29 +118,23 @@ describe("coordinator unit of work", () => {
 	});
 
 	it("rolls back a mutation batch when persistence fails after an accepted sibling", async () => {
-		const { unitOfWork, handle, commitEntries } =
+		const { unitOfWork, handle, commitV3, sealBlock } =
 			await createSqliteCoordinator();
-		stageBlobForTest(unitOfWork, testId("blob"), 10, Date.now(), Date.now() + 1000);
+		const session = testSession();
+		const mutations = [testId("entry-1"), testId("entry-2")].map((entryId) =>
+			sealBlock(session, { entryId, mutationId: entryId, baseRevision: 0, metadata: "ciphertext" }),
+		);
 		handle.exec(`CREATE TRIGGER fail_second_entry BEFORE INSERT ON entries
    WHEN NEW.entry_id = unhex('${testId("entry-2")}', '-') BEGIN SELECT RAISE(ABORT, 'second entry write failed'); END`);
 		await expect(
-			commitEntries(testSession(), {
-				mutations: [testId("entry-1"), testId("entry-2")].map((entryId) => ({
-					entryId,
-					mutationId: entryId,
-					op: "upsert" as const,
-					baseRevision: 0,
-					blobId: testId("blob"),
-					encryptedMetadata: "ciphertext",
-				})),
-			}),
+			commitV3(session, { mutations }),
 		).rejects.toThrow("second entry write failed");
 		expect(unitOfWork.stores.state.currentCursor()).toBe(0);
 		expect(unitOfWork.stores.entries.readEntry(testId("entry-1"))).toBeNull();
 		expect(
 			unitOfWork.stores.versions.listEntryVersions(testId("entry-1"), null, 0, 10),
 		).toEqual([]);
-		expect(unitOfWork.stores.blobs.readBlob(testId("blob"))?.state).toBe("staged");
+		expect(unitOfWork.stores.receipts.read(session.localVaultId, testId("entry-1"), 0)).toBeNull();
 	});
 
 	it("retires a purged entry's blobs in one indexed update without disturbing other states", async () => {

@@ -15,9 +15,8 @@ import { TransferAdmissions } from "./application/transfers/admission";
 import { createUploadSessions } from "./application/transfers/operations";
 import { createConnections } from "./application/connections/operations";
 import { createQueries } from "./application/entries/queries";
-import { restoreEntries } from "./application/entries/restore";
 import { purgeEntries } from "./application/entries/purge";
-import type { Mutation, PurgeInput, RestoreInput } from "./domain/replication/types";
+import type { PurgeInput } from "./domain/replication/types";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./domain/vault-health/health-policy";
 import { HealthService } from "./application/maintenance/health-service";
 import { runMaintenance } from "./application/maintenance/jobs";
@@ -26,7 +25,6 @@ import { createLimitControls } from "./application/vault/limits";
 import { createPauseControls } from "./application/vault/pause";
 import { createSyncRepair } from "./application/vault/repair";
 import { createV3Commit } from "./application/entries/commit-v3";
-import { createCommit } from "./application/entries/commit";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./application/ports/blob-objects";
 import type { CoordinatorStorageLifecycle } from "./application/ports/storage-lifecycle";
 import type { MaintenanceRunner, MaintenanceScheduler } from "./application/ports/maintenance";
@@ -128,17 +126,6 @@ export function createOperations(deps: Dependencies) {
 		admissions, activity, runtime, unitOfWork, budget, requireSessionAccess, requireVaultAccess: deps.requireVaultAccess,
 		objectKeyBuilder, blobStorage: deps.blobStorage, wake: gc.wake,
 	});
-	const commit = createCommit({
-		blobLocks,
-		unitOfWork,
-		requireSessionAccess,
-		blobExists: (vaultId, blobId) =>
-			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
-		now: runtime.now,
-		newId: runtime.newId,
-		reportError: runtime.reportError,
-		ensureMaintenanceArmed: () => deps.maintenanceScheduler.ensureArmed(),
-	});
 	const limits = createLimitControls({
 		state,
 		healthStore,
@@ -190,9 +177,6 @@ export function createOperations(deps: Dependencies) {
 			listDeleted: query(queries.listDeleted),
 			listVersions: query(queries.listVersions),
 			...createV3Commit({ publications, budget, activity, runtime, unitOfWork, requireSessionAccess, wake: gc.wake }),
-			commit: entryRequest((author, input: { mutations: Mutation[] }) => commit(author, input)),
-			restore: entryRequest((author, input: { restores: RestoreInput[] }) =>
-				restoreEntries(unitOfWork.stores, commit, author, input, runtime.now(), runtime.newId)),
 			purge: entryRequest((author, input: PurgeInput) =>
 				purgeEntries(unitOfWork, gc.wake, author.vaultId, input, runtime.now())),
 		},

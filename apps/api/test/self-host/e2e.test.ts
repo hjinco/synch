@@ -1,4 +1,6 @@
 import { testId } from "../helpers/uuid";
+import { envelope } from "../helpers/metadata-envelope";
+import { transferClient } from "../helpers/v3-client";
 import { createPasswordWrappedRemoteVaultKey, unwrapRemoteVaultKeyWithPassword } from "../../../../packages/vault-crypto/src/crypto";
 import { SharingClient, SharingManager, type StoredKeyReceiver } from "../../../../packages/sync-client/src/remote";
 import type { HttpClient } from "../../../../packages/sync-client/src/http";
@@ -9,7 +11,7 @@ import { onTestFinished, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { CoordinatorClient } from "../../src/server/modules/sync";
-import { signUpAndCreateVault, bootServer, uploadBlob, connectSocket, decodeMessage, nextMessage, sendHello, commitFirstEntry, requestEntryStates, listEntryStates } from "./harness";
+import { signUpAndCreateVault, bootServer, uploadBlob, uploadBlock, connectSocket, decodeMessage, nextMessage, sendHello, commitFirstEntry, requestEntryStates, listEntryStates } from "./harness";
 
 class SlowDeleteDisk extends LocalDiskBlobObjectStorage {
 	readonly started = Promise.withResolvers<void>();
@@ -65,8 +67,15 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
       const ownerSocket = await connectSocket(baseUrl, vaultId, ownerToken); onTestFinished(() => ownerSocket.terminate());
       await sendHello(ownerSocket, "hello-owner");
       for (let revision = 0; revision < 2; revision++) {
-        await uploadBlob(baseUrl, ownerToken, vaultId, testId(`history-${revision}`), `encrypted historical content ${revision}`);
-        ownerSocket.send(JSON.stringify({ type: "commit_mutations", requestId: `commit-${revision}`, mutations: [{ mutationId: testId(`mutation-${revision}`), entryId: testId("shared-file"), op: "upsert", baseRevision: revision, blobId: testId(`history-${revision}`), encryptedMetadata: `metadata-${revision}` }] }));
+        const mutation = await uploadBlock(baseUrl, ownerToken, {
+          entryId: testId("shared-file"),
+          mutationId: testId(`mutation-${revision}`),
+          baseRevision: revision,
+          blobId: testId(`history-${revision}`),
+          body: `encrypted historical content ${revision}`,
+          metadata: `metadata-${revision}`,
+        });
+        ownerSocket.send(JSON.stringify({ type: "commit_mutations", requestId: `commit-${revision}`, mutations: [mutation] }));
         await nextMessage(ownerSocket, message => message.type === "commit_mutations_committed");
       }
       const invite = await request(owner.sessionCookie, `/v1/organizations/${organizationId}/invitations`, "POST", { email: "member@test.invalid", role: "member" });
@@ -187,11 +196,18 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await sendHello(deviceA, "hello-a");
 		await sendHello(deviceB, "hello-b");
 
-		await uploadBlob(baseUrl, tokenA, vaultId, testId("blob-1"), "encrypted file contents");
+		const mutation = await uploadBlock(baseUrl, tokenA, {
+			entryId: testId("entry-1"),
+			mutationId: testId("mutation-1"),
+			baseRevision: 0,
+			blobId: testId("blob-1"),
+			body: "encrypted file contents",
+			metadata: "ciphertext-from-device-a",
+		});
 
 		const deviceBBroadcast = nextMessage(deviceB, (m) => m.type === "cursor_advanced");
 
-		const committed = await commitFirstEntry(deviceA, "ciphertext-from-device-a");
+		const committed = await commitFirstEntry(deviceA, mutation);
 		expect(committed).toMatchObject({
 			results: [{ status: "accepted", entryId: testId("entry-1"), revision: 1 }],
 		});
@@ -204,7 +220,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 				{
 					entryId: testId("entry-1"),
 					revision: 1,
-					encryptedMetadata: "ciphertext-from-device-a",
+					encryptedMetadata: envelope("ciphertext-from-device-a"),
 				},
 			],
 		});
@@ -247,21 +263,34 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await sendHello(first, "a");
 		await sendHello(second, "b");
 		const ids = [testId("reading"), testId("unused")];
-		for (const id of ids) await uploadBlob(baseUrl, a, vaultId, id, "body");
-		for (const op of ["upsert", "delete"]) {
-			first.send(JSON.stringify({
-				type: "commit_mutations", requestId: op,
-				mutations: ids.map(id => ({
-					entryId: id, op, mutationId: testId(op + id), baseRevision: op === "upsert" ? 0 : 1,
-					blobId: op === "upsert" ? id : null, encryptedMetadata: "meta",
-				})),
+		const readBody = "encrypted-body-content-for-read!";
+		const upserts = [];
+		for (const id of ids) {
+			upserts.push(await uploadBlock(baseUrl, a, {
+				entryId: id,
+				mutationId: testId("upsert" + id),
+				baseRevision: 0,
+				blobId: id,
+				body: readBody,
+				metadata: "meta",
 			}));
-			expect(await nextMessage(first, m => m.requestId === op))
-				.toMatchObject({ results: ids.map(() => ({ status: "accepted" })) });
 		}
-		const download = (id: string) => fetch(`${baseUrl}/v1/vaults/${vaultId}/blobs/${id}`, {
-			headers: { authorization: `Bearer ${b}` },
-		});
+		first.send(JSON.stringify({
+			type: "commit_mutations", requestId: "upsert", mutations: upserts,
+		}));
+		expect(await nextMessage(first, m => m.requestId === "upsert"))
+			.toMatchObject({ results: ids.map(() => ({ status: "accepted" })) });
+		first.send(JSON.stringify({
+			type: "commit_mutations", requestId: "delete",
+			mutations: ids.map(id => ({
+				entryId: id, op: "delete", mutationId: testId("delete" + id), baseRevision: 1,
+				contentRef: null, encryptedMetadata: envelope("meta"),
+			})),
+		}));
+		expect(await nextMessage(first, m => m.requestId === "delete"))
+			.toMatchObject({ results: ids.map(() => ({ status: "accepted" })) });
+		const reader = transferClient((p, init) => fetch(`${baseUrl}${p}`, init), b);
+		const download = (id: string) => reader.direct(id, id, 1);
 		const active = download(testId("reading"));
 		await started.promise;
 		first.send(JSON.stringify({
@@ -272,18 +301,17 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await listEntryStates(second);
 		expect(deletes).toEqual([]);
 		for (const id of ids) {
-			expect(await disk.exists(`${vaultId}/${id}`)).toBe(true);
 			expect((await download(id)).status).toBe(404);
 		}
 		second.send(JSON.stringify({
 			type: "commit_mutations", requestId: "reuse",
 			mutations: [{ entryId: testId("copy"), op: "upsert", mutationId: testId("copy"), baseRevision: 0,
-				blobId: testId("reading"), encryptedMetadata: "meta" }],
+				contentRef: { rootKind: "block", rootId: testId("reading") }, encryptedMetadata: envelope("meta") }],
 		}));
 		expect(await nextMessage(second, m => m.requestId === "reuse"))
-			.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
+			.toMatchObject({ results: [{ status: "rejected", code: "not_found" }] });
 		resume.resolve();
-		expect(await (await active).text()).toBe("body");
+		expect(await (await active).text()).toBe(readBody);
 	});
 
 	async function startQuotaCleanup() {
@@ -305,22 +333,21 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		});
 		expect(await policy.json()).toMatchObject({ applied: true });
 		await uploadBlob(baseUrl, token, vaultId, testId("blob-1"), "body");
-		await commitFirstEntry(ws, "before");
-		ws.send(JSON.stringify({
-			type: "commit_mutations", requestId: "del",
-			mutations: [{ mutationId: testId("delete"), entryId: testId("entry-1"), baseRevision: 1, op: "delete", blobId: null, encryptedMetadata: "deleted" }],
-		}));
-		expect(await nextMessage(ws, m => m.requestId === "del")).toMatchObject({ results: [{ status: "accepted" }] });
-		ws.send(JSON.stringify({
-			type: "purge_deleted_entries", requestId: "purge", entries: [{ entryId: testId("entry-1"), revision: 2 }],
-		}));
-		expect(await nextMessage(ws, m => m.requestId === "purge")).toMatchObject({ results: [{ status: "accepted" }] });
+		ws.terminate();
+		await runtime.coordinatorNamespace.closeAll();
+		const db = new Database(path.join(dataDir, "vaults", vaultId + ".sqlite"));
+		try {
+			db.prepare("UPDATE blobs SET state = 'pending_delete', delete_after = 1 WHERE blob_id = unhex(?, '-')").run(testId("blob-1"));
+		} finally { db.close(true); }
+		const reconnected = await connectSocket(baseUrl, vaultId, token);
+		onTestFinished(() => reconnected.terminate());
+		await sendHello(reconnected, "hello-again");
 
 		const upload = fetch(`${baseUrl}/v1/vaults/${vaultId}/blobs/${testId("replacement")}`, {
 			method: "PUT", headers: { authorization: `Bearer ${token}`, "x-blob-size": "4" }, body: "next",
 		});
 		await disk.started.promise;
-		return { upload, ws, coordinator, vaultId, disk };
+		return { upload, ws: reconnected, coordinator, vaultId, disk };
 	}
 
 	it("holds new sync requests during quota cleanup while heartbeats keep the same socket alive", async () => {
@@ -365,7 +392,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const original = await connectSocket(first.baseUrl, vaultId, token);
 		await sendHello(original, "hello");
 		await uploadBlob(first.baseUrl, token, vaultId, testId("abandoned"), "old");
-		await uploadBlob(first.baseUrl, token, vaultId, testId("blob-1"), "good");
+		const goodMutation = await uploadBlock(first.baseUrl, token, {
+			entryId: testId("entry-1"),
+			mutationId: testId("mutation-1"),
+			baseRevision: 0,
+			blobId: testId("blob-1"),
+			body: "good",
+			metadata: "new",
+		});
 		original.terminate();
 		await first.server.close();
 		await first.runtime.dispose();
@@ -389,12 +423,12 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			socket.send(JSON.stringify({
 				type: "commit_mutations", requestId: "late",
 				mutations: [{ entryId: testId("old"), mutationId: testId("late"), op: "upsert", baseRevision: 0,
-					blobId: testId("abandoned"), encryptedMetadata: "late" }],
+					contentRef: { rootKind: "whole", rootId: testId("abandoned") }, encryptedMetadata: envelope("late") }],
 			}));
 			expect(await nextMessage(socket, m => m.requestId === "late")).toMatchObject({
-				results: [{ status: "rejected", code: "blob_not_found" }],
+				results: [{ status: "rejected", code: "not_found" }],
 			});
-			expect(await commitFirstEntry(socket, "new")).toMatchObject({ results: [{ status: "accepted" }] });
+			expect(await commitFirstEntry(socket, goodMutation)).toMatchObject({ results: [{ status: "accepted" }] });
 			expect(disk.batches).toEqual([[`${vaultId}/${testId("abandoned")}`]]);
 		} finally {
 			disk.resume.resolve();

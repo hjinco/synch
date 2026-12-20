@@ -4,9 +4,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { initializeCoordinatorState } from "../../helpers/api";
-import type { CommitMutationPayload } from "../../../src/server/modules/sync";
+import type { V3Mutation } from "../../../src/server/engine";
 import { envelope } from "../../helpers/metadata-envelope";
-import { createStagedSyncSession, createSyncSession } from "./helpers";
+import { createAuthorizedSyncSession, createSyncSession, uploadBlock } from "./helpers";
 
 describe("sync durable object mutation integration", () => {
 	it("validates the entire RPC batch and single writes before any publication", async () => {
@@ -19,17 +19,14 @@ describe("sync durable object mutation integration", () => {
 			const invalid = { ...legacy, op: "upsert" as const };
 			const rejected = { status: 400, cause: { code: "bad_request" } };
 			const commit = (mutations: unknown[]) => instance.commitMutations(session, {
-				type: "commit_mutations", requestId: "rpc", mutations: mutations as CommitMutationPayload[],
+				type: "commit_mutations", requestId: "rpc", mutations: mutations as V3Mutation[],
 			});
 			for (const group of [
-				[legacy, v3], [v3, legacy], [legacy, { ...v3, blobId: null }], [invalid],
+				[legacy], [legacy, v3], [v3, legacy], [legacy, { ...v3, blobId: null }], [invalid],
 				[{ ...legacy, blobId: testId("root") }],
-				[{ ...legacy, encryptedMetadata: envelope("bad", 99) }],
+				[{ ...v3, encryptedMetadata: envelope("bad", 99) }],
 				[{ ...v3, encryptedMetadata: JSON.stringify({ version: 2 }) }], [{ ...v3, extra: true }], [],
 			]) await expect(commit(group)).rejects.toMatchObject(rejected);
-			await expect(instance.restoreEntryVersion(session, {
-				type: "restore_entry_version", requestId: "restore", ...legacy, versionId: testId("version"), ...v3,
-			})).rejects.toMatchObject(rejected);
 			const { sql } = state.storage;
 			expect(sql.exec("SELECT current_cursor FROM coordinator_state").one()).toMatchObject({ current_cursor: 0 });
 			expect(sql.exec("SELECT * FROM entries").toArray()).toEqual([]);
@@ -38,28 +35,27 @@ describe("sync durable object mutation integration", () => {
 	});
 
 	it("rejects duplicate mutation ids in the same batch", async () => {
-		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-a"));
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-a"));
+		const first = await uploadBlock(token.token, {
+			mutationId: testId("mutation-duplicate"),
+			entryId: testId("entry-1"),
+			baseRevision: 0,
+			metadata: "ciphertext-a",
+		});
 
 		const committed = await runInDurableObject(stub, async (instance, state) => {
 			const result = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-duplicate-batch",
 				mutations: [
-					{
-						mutationId: testId("mutation-duplicate"),
-						entryId: testId("entry-1"),
-						op: "upsert",
-						baseRevision: 0,
-						blobId,
-						encryptedMetadata: "ciphertext-a",
-					},
+					first,
 					{
 						mutationId: testId("mutation-duplicate"),
 						entryId: testId("entry-2"),
 						op: "upsert",
 						baseRevision: 0,
-						blobId,
-						encryptedMetadata: "ciphertext-b",
+						contentRef: first.contentRef,
+						encryptedMetadata: envelope("ciphertext-b"),
 					},
 				],
 			});
@@ -82,7 +78,7 @@ describe("sync durable object mutation integration", () => {
 				status: "rejected",
 				mutationId: testId("mutation-duplicate"),
 				entryId: testId("entry-2"),
-				code: "duplicate_mutation_id",
+				code: "mutation_conflict",
 				message: expect.any(String),
 			},
 		]);
@@ -92,36 +88,34 @@ describe("sync durable object mutation integration", () => {
 	});
 
 	it("assigns consecutive cursors to accepted mutations in one batch", async () => {
-		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-a"));
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-a"));
+		const mutationA = await uploadBlock(token.token, {
+			mutationId: testId("mutation-a"),
+			entryId: testId("entry-a"),
+			baseRevision: 0,
+			metadata: "ciphertext-a",
+		});
+		const mutationB = await uploadBlock(token.token, {
+			mutationId: testId("mutation-b"),
+			entryId: testId("entry-b"),
+			baseRevision: 0,
+			metadata: "ciphertext-b",
+		});
 
 		const committed = await runInDurableObject(stub, async (instance, state) => {
 			const result = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-cursor-batch",
 				mutations: [
-					{
-						mutationId: testId("mutation-a"),
-						entryId: testId("entry-a"),
-						op: "upsert",
-						baseRevision: 0,
-						blobId,
-						encryptedMetadata: "ciphertext-a",
-					},
-					{
-						mutationId: testId("mutation-b"),
-						entryId: testId("entry-b"),
-						op: "upsert",
-						baseRevision: 0,
-						blobId,
-						encryptedMetadata: "ciphertext-b",
-					},
+					mutationA,
+					mutationB,
 					{
 						mutationId: testId("mutation-c"),
 						entryId: testId("entry-c"),
-						op: "upsert",
+						op: "delete",
 						baseRevision: 1,
-						blobId,
-						encryptedMetadata: "ciphertext-c",
+						contentRef: null,
+						encryptedMetadata: envelope("ciphertext-c"),
 					},
 				],
 			});
@@ -177,38 +171,36 @@ describe("sync durable object mutation integration", () => {
 		]);
 	});
 
-	it("deduplicates a latest idempotent retry from the entry row", async () => {
-		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-a"));
+	it("deduplicates a latest idempotent retry from the mutation receipt", async () => {
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-a"));
+		const mutation = await uploadBlock(token.token, {
+			mutationId: testId("mutation-1"),
+			entryId: testId("entry-1"),
+			baseRevision: 0,
+			metadata: "ciphertext-a",
+		});
 
 		const retried = await runInDurableObject(stub, async (instance, state) => {
 			const first = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-first",
-				mutations: [{
-					mutationId: testId("mutation-1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId,
-					encryptedMetadata: "ciphertext-a",
-				}],
+				mutations: [mutation],
 			});
 			const second = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-second",
-				mutations: [{
-					mutationId: testId("mutation-1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId,
-					encryptedMetadata: "ciphertext-b",
-				}],
+				mutations: [mutation],
 			});
 			const entry = state.storage.sql
-				.exec<{ updated_seq: number; last_mutation_id: ArrayBuffer | null }>(
-					"SELECT updated_seq, last_mutation_id FROM entries WHERE entry_id = unhex(?, '-')",
+				.exec<{ updated_seq: number }>(
+					"SELECT updated_seq FROM entries WHERE entry_id = unhex(?, '-')",
 					testId("entry-1"),
+				)
+				.toArray()[0];
+			const receipt = state.storage.sql
+				.exec<{ mutation_id: ArrayBuffer }>(
+					"SELECT mutation_id FROM mutation_receipts WHERE mutation_id = unhex(?, '-')",
+					testId("mutation-1"),
 				)
 				.toArray()[0];
 
@@ -216,7 +208,7 @@ describe("sync durable object mutation integration", () => {
 				first,
 				second,
 				updatedSeq: Number(entry?.updated_seq ?? 0),
-				lastMutationId: entry?.last_mutation_id ? decodeId(entry.last_mutation_id) : null,
+				receiptMutationId: receipt?.mutation_id ? decodeId(receipt.mutation_id) : null,
 			};
 		});
 
@@ -226,22 +218,19 @@ describe("sync durable object mutation integration", () => {
 			requestId: "request-second",
 		});
 		expect(retried.second.broadcastCursor).toBeNull();
-		expect(retried.lastMutationId).toBe(testId("mutation-1"));
+		expect(retried.receiptMutationId).toBe(testId("mutation-1"));
 	});
 
-	it("rejects an old retry after a newer mutation is committed", async () => {
-		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-a"));
+	it("replays an earlier receipt after a newer mutation and rejects a new stale mutation", async () => {
+		const { stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-a"));
+		const mutationA = await uploadBlock(token.token, {
+			mutationId: testId("mutation-a"),
+			entryId: testId("entry-1"),
+			baseRevision: 0,
+			metadata: "ciphertext-a",
+		});
 
 		const retried = await runInDurableObject(stub, async (instance, state) => {
-			const mutationA: CommitMutationPayload = {
-				mutationId: testId("mutation-a"),
-				entryId: testId("entry-1"),
-				op: "upsert",
-				baseRevision: 0,
-				blobId,
-				encryptedMetadata: "ciphertext-a",
-			};
-
 			const first = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-a",
@@ -255,14 +244,26 @@ describe("sync durable object mutation integration", () => {
 					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 1,
-					blobId,
-					encryptedMetadata: "ciphertext-b",
+					contentRef: mutationA.contentRef,
+					encryptedMetadata: envelope("ciphertext-b"),
 				}],
 			});
 			const oldRetry = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-a-retry",
 				mutations: [mutationA],
+			});
+			const stale = await instance.commitMutations(session, {
+				type: "commit_mutations",
+				requestId: "request-stale",
+				mutations: [{
+					mutationId: testId("mutation-stale"),
+					entryId: testId("entry-1"),
+					op: "upsert",
+					baseRevision: 0,
+					contentRef: mutationA.contentRef,
+					encryptedMetadata: envelope("ciphertext-stale"),
+				}],
 			});
 			const entry = state.storage.sql
 				.exec<{
@@ -275,7 +276,7 @@ describe("sync durable object mutation integration", () => {
 				)
 				.toArray()[0];
 
-			return { first, second, oldRetry, entry: { ...entry, last_mutation_id: entry.last_mutation_id && decodeId(entry.last_mutation_id) } };
+			return { first, second, oldRetry, stale, entry: { ...entry, last_mutation_id: entry.last_mutation_id && decodeId(entry.last_mutation_id) } };
 		});
 
 		expect(retried.first.message).toMatchObject({
@@ -289,6 +290,19 @@ describe("sync durable object mutation integration", () => {
 				type: "commit_mutations_committed",
 				requestId: "request-a-retry",
 				results: [{
+					status: "accepted",
+					mutationId: testId("mutation-a"),
+					revision: 1,
+					cursor: 1,
+				}],
+			},
+			broadcastCursor: null,
+		});
+		expect(retried.stale).toMatchObject({
+			message: {
+				type: "commit_mutations_committed",
+				requestId: "request-stale",
+				results: [{
 					status: "rejected",
 					code: "stale_revision",
 					message: expect.any(String),
@@ -300,8 +314,7 @@ describe("sync durable object mutation integration", () => {
 		});
 		expect(retried.entry).toMatchObject({
 			revision: 2,
-			encrypted_metadata: "ciphertext-b",
-			last_mutation_id: testId("mutation-b"),
+			encrypted_metadata: envelope("ciphertext-b"),
 		});
 	});
 });

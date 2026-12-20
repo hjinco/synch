@@ -1,4 +1,6 @@
 import { testId } from "../helpers/uuid";
+import { envelope } from "../helpers/metadata-envelope";
+import { transferClient } from "../helpers/v3-client";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { reserveFreePort } from "./port";
@@ -204,18 +206,37 @@ export function sendHello(ws: WebSocket, requestId: string) {
 	return nextMessage(ws, (message) => message.type === "hello_ack");
 }
 
-export function commitFirstEntry(ws: WebSocket, encryptedMetadata: string) {
+export async function uploadBlock(
+	baseUrl: string,
+	token: string,
+	{
+		entryId, mutationId, baseRevision, metadata = "sealed",
+		body = "ciphertext-padded-to-valid-v3-block", blobId = crypto.randomUUID(), transferId = crypto.randomUUID(),
+	}: {
+		entryId: string; mutationId: string; baseRevision: number;
+		metadata?: string; body?: string; blobId?: string; transferId?: string;
+	},
+) {
+	const raw = new TextEncoder().encode(body);
+	const bytes = raw.byteLength >= 32 ? raw : new TextEncoder().encode(body.padEnd(32, "."));
+	const client = transferClient((path, init) => fetch(`${baseUrl}${path}`, init), token);
+	const response = await client.begin({
+		root: { kind: "block", blobId, sizeBytes: bytes.byteLength, bytes },
+		transferId, mutationId, entryId, baseRevision,
+	});
+	expect(response.status).toBe(200);
+	return {
+		mutationId, entryId, transferId, baseRevision, op: "upsert" as const,
+		contentRef: { rootKind: "block" as const, rootId: blobId },
+		encryptedMetadata: envelope(metadata),
+	};
+}
+
+export function commitFirstEntry(ws: WebSocket, mutation: Awaited<ReturnType<typeof uploadBlock>>) {
 	ws.send(JSON.stringify({
 		type: "commit_mutations",
 		requestId: "commit-1",
-		mutations: [{
-			mutationId: testId("mutation-1"),
-			entryId: testId("entry-1"),
-			op: "upsert",
-			baseRevision: 0,
-			blobId: testId("blob-1"),
-			encryptedMetadata,
-		}],
+		mutations: [mutation],
 	}));
 	return nextMessage(ws, (message) => message.type === "commit_mutations_committed");
 }

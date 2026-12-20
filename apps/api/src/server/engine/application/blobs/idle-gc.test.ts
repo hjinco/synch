@@ -1,3 +1,4 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -35,8 +36,18 @@ it("does not scan global deadlines at commit and does not starve work behind a p
 	const { engine, sqlite, clock, upload, objects } = await createGcFixture();
 	const deadlines = vi.spyOn(CoordinatorBlobGcQueries.prototype, "nextDeadline");
 	await upload(testId("live"), 1);
-	await engine.entries.commit(author, { mutations: [{
-		entryId: testId("note"), mutationId: testId("m"), op: "upsert", baseRevision: 0, blobId: testId("live"), encryptedMetadata: "abc",
+	sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+		blobs.updateState(testId("live"), "live", null);
+		entries.upsertEntry({
+			entryId: testId("note"), revision: 1, blobId: testId("live"), encryptedMetadata: "abc",
+			deleted: false, updatedSeq: 1, updatedAt: clock.now(),
+			updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId, lastMutationId: testId("seed"),
+		});
+		state.saveCommit(1, clock.now());
+	});
+	await engine.entries.commitV3(author, { mutations: [{
+		entryId: testId("note"), mutationId: testId("m"), op: "upsert", baseRevision: 1,
+		contentRef: { rootKind: "whole", rootId: testId("live") }, encryptedMetadata: envelope("abc-renamed"),
 	}] });
 	expect(deadlines).not.toHaveBeenCalled();
 	sqlite.unitOfWork.run(stores => {

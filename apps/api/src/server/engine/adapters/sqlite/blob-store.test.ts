@@ -1,3 +1,4 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "vitest";
@@ -97,20 +98,11 @@ describe("sqlite backend: blob staging", () => {
 	});
 
 	it("rejects re-staging a blob that is already live", async () => {
-		const { unitOfWork, blobStore, commitEntries } =
+		const { unitOfWork, blobStore } =
 			await createSqliteCoordinator();
 		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
-				},
-			],
+		unitOfWork.run(({ blobs }) => {
+			blobs.updateState(testId("blob-1"), "live", null);
 		});
 
 		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("live");
@@ -236,32 +228,31 @@ describe("sqlite backend: blob staging", () => {
 	});
 
 	it("marks a live blob pending-delete once its entry stops referencing it", async () => {
-		const { unitOfWork, blobStore, commitEntries } =
+		const { unitOfWork, blobStore, entryStore, commitV3 } =
 			await createSqliteCoordinator();
 		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m-live"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
-				},
-			],
+		unitOfWork.run(({ blobs, entries, state }) => {
+			blobs.updateState(testId("blob-1"), "live", null);
+			entries.upsertEntry({
+				entryId: testId("entry-1"), revision: 1, blobId: testId("blob-1"),
+				encryptedMetadata: "ciphertext", deleted: false, updatedSeq: 1, updatedAt: 1_000,
+				updatedByUserId: "user-1", updatedByLocalVaultId: testId("local-vault-1"),
+				lastMutationId: testId("m-live"),
+			});
+			state.saveCommit(1, 1_000);
 		});
+		expect(entryStore.readEntry(testId("entry-1"))?.blobId).toBe(testId("blob-1"));
 		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("live");
 
-		await commitEntries(testSession(), {
+		await commitV3(testSession(), {
 			mutations: [
 				{
 					mutationId: testId("m-delete"),
 					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
-					blobId: null,
-					encryptedMetadata: "",
+					contentRef: null,
+					encryptedMetadata: envelope("deleted"),
 				},
 			],
 		});
@@ -270,23 +261,47 @@ describe("sqlite backend: blob staging", () => {
 	});
 
 	it("retires a shared blob only after its last current reference and reuses it without charging twice", async () => {
-		const { unitOfWork, blobStore, commitEntries, cursorStore, blobGcStore } = await createSqliteCoordinator();
+		const { unitOfWork, blobStore, commitV3, cursorStore, blobGcStore, historyStore } = await createSqliteCoordinator();
 		await stage(unitOfWork, testId("shared"), 100, 1_000, 2_000);
-		const change = (entryId: string, baseRevision: number, op: "upsert" | "delete") => ({
-			entryId, baseRevision, op, mutationId: testId(entryId + "-" + baseRevision),
-			blobId: op === "upsert" ? testId("shared") : null, encryptedMetadata: "ciphertext",
+		unitOfWork.run(({ blobs, entries, state }) => {
+			blobs.updateState(testId("shared"), "live", null);
+			for (const [index, key] of (["a", "b"] as const).entries()) {
+				entries.upsertEntry({
+					entryId: testId(key), revision: 1, blobId: testId("shared"),
+					encryptedMetadata: "ciphertext", deleted: false, updatedSeq: index + 1, updatedAt: 1_000,
+					updatedByUserId: "user-1", updatedByLocalVaultId: testId("local-vault-1"),
+					lastMutationId: testId(`${key}-0`),
+				});
+			}
+			state.saveCommit(2, 1_000);
 		});
 		const session = testSession();
-		await commitEntries(session, { mutations: [
-			change(testId("a"), 0, "upsert"), change(testId("b"), 0, "upsert"), change(testId("a"), 1, "delete"),
-		] });
+		await commitV3(session, {
+			mutations: [{
+				entryId: testId("a"), baseRevision: 1, op: "delete",
+				mutationId: testId("a-1"), contentRef: null, encryptedMetadata: envelope("ciphertext"),
+			}],
+		});
 		expect(blobStore.readBlob(testId("shared"))?.state).toBe("live");
 
-		await commitEntries(session, { mutations: [change(testId("b"), 1, "delete")] });
+		await commitV3(session, {
+			mutations: [{
+				entryId: testId("b"), baseRevision: 1, op: "delete",
+				mutationId: testId("b-1"), contentRef: null, encryptedMetadata: envelope("ciphertext"),
+			}],
+		});
 		expect(blobStore.readBlob(testId("shared"))?.state).toBe("pending_delete");
 		expect(eligibleClaims(blobGcStore, [testId("shared")], Date.now())).toEqual([]);
 
-		const result = await commitEntries(session, { mutations: [change(testId("a"), 2, "upsert")] });
+		const [version] = historyStore.listEntryVersions(testId("a"), null, 0, 10);
+		const result = await commitV3(session, {
+			mutations: [{
+				entryId: testId("a"), baseRevision: 2, op: "upsert",
+				mutationId: testId("a-2"), versionId: version.versionId,
+				contentRef: { rootKind: "whole", rootId: testId("shared") },
+				encryptedMetadata: envelope("ciphertext"),
+			}],
+		});
 		expect(result.broadcastCursor).toBe(5);
 		expect(blobStore.readBlob(testId("shared"))).toMatchObject({ state: "live", deleteAfter: null });
 		expect(cursorStore.readStorageUsedBytes()).toBe(100);

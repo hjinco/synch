@@ -4,12 +4,10 @@ import type { fileFailure, SOCKET_FILES } from "../v3/socket-files";
 
 type Entries = VaultOperations["entries"];
 type Reply<T extends string, Data> = { type: T; requestId: string } & Data;
-type Commit = Awaited<ReturnType<Entries["commit"]>>;
-type Restore = Awaited<ReturnType<Entries["restore"]>>;
 
 export type CommitMutationsCommittedMessage = Reply<
 	"commit_mutations_committed",
-	Pick<Commit | V3CommitResult, "cursor" | "results">
+	Pick<V3CommitResult, "cursor" | "results">
 >;
 export type EntryStatesListedMessage = Reply<"entry_states_listed", Awaited<ReturnType<Entries["listStates"]>>>;
 export type EntryVersionsListedMessage = Reply<
@@ -19,10 +17,6 @@ export type EntryVersionsListedMessage = Reply<
 export type DeletedEntriesListedMessage = Reply<
 	"deleted_entries_listed",
 	Awaited<ReturnType<Entries["listDeleted"]>>
->;
-export type EntryVersionsRestoredMessage = Reply<
-	"entry_versions_restored",
-	Pick<Restore, "cursor" | "results">
 >;
 export type DeletedEntriesPurgedMessage = Reply<
 	"deleted_entries_purged",
@@ -95,16 +89,6 @@ export type HeartbeatAckMessage = {
 	requestId: string;
 };
 
-export type EntryVersionRestoredMessage = {
-	type: "entry_version_restored";
-	requestId: string;
-	entryId: string;
-	restoredFromVersionId: string;
-	restoredFromRevision: number;
-	cursor: number;
-	revision: number;
-};
-
 export type SessionErrorMessage = {
 	type: "session_error";
 	code: string;
@@ -137,11 +121,8 @@ export type ServerControlMessage =
 	| RequestFailedMessage<"entry_versions_list_failed">
 	| DeletedEntriesListedMessage
 	| RequestFailedMessage<"deleted_entries_list_failed">
-	| EntryVersionRestoredMessage
-	| EntryVersionsRestoredMessage
 	| DeletedEntriesPurgedMessage
 	| RequestFailedMessage<"deleted_entries_purge_failed">
-	| RequestFailedMessage<"entry_restore_failed">
 	| SessionErrorMessage
 	| PresenceUpdatedMessage
 	| PresenceClearedMessage
@@ -149,16 +130,6 @@ export type ServerControlMessage =
 
 export type CommitMutationsResult = {
 	message: CommitMutationsCommittedMessage;
-	broadcastCursor: number | null;
-};
-
-export type RestoreEntryVersionResult = {
-	message: EntryVersionRestoredMessage;
-	broadcastCursor: number | null;
-};
-
-export type RestoreEntryVersionsResult = {
-	message: EntryVersionsRestoredMessage;
 	broadcastCursor: number | null;
 };
 

@@ -3,18 +3,27 @@ import { decodeBatch, ref } from "./v3-batch-checks";
 import { envelope } from "./metadata-envelope";
 import { expect, it } from "vitest";
 import { id, json, mutation, object, plan } from "./v3-client";
-import { commit, expectUsage, hello, history, states, type SyncDevice, type SyncFixture } from "./v3-socket";
+import { commit, expectUsage, hello, history, states, type LifecycleFixture, type Maintenance, type SyncDevice } from "./v3-socket";
 
-async function legacyUpload(device: SyncDevice, entryId: string = id()) {
+async function seedLegacyEntry(device: SyncDevice, maintenance: Maintenance, entryId: string = id()) {
 	const root = object();
 	const response = await device.vaultRequest("blobs/" + root.blobId, "PUT", root.bytes, { "x-blob-size": String(root.sizeBytes) });
 	expect(response.status).toBe(201);
 	await response.text();
-	const mutation = { entryId, mutationId: id(), op: "upsert", baseRevision: 0, blobId: root.blobId, encryptedMetadata: envelope("v2 metadata", 1) };
-	return { mutation, root };
+	const encryptedMetadata = envelope("v2 metadata", 1);
+	const hex = (uuid: string) => uuid.replaceAll("-", "");
+	const now = Date.now();
+	await maintenance.sql(`UPDATE blobs SET state = 'live', delete_after = NULL WHERE blob_id = X'${hex(root.blobId)}'`);
+	await maintenance.sql(`
+		INSERT INTO entries (entry_id, revision, blob_id, encrypted_metadata, deleted, updated_seq, updated_at, updated_by_user_id, updated_by_local_vault_id)
+		VALUES (X'${hex(entryId)}', 1, X'${hex(root.blobId)}', '${encryptedMetadata.replaceAll("'", "''")}', 0, 1, ${now}, 'legacy-user', X'${hex(id())}')
+	`);
+	await maintenance.sql(`UPDATE coordinator_state SET current_cursor = 1 WHERE id = 1`);
+	const legacy = { entryId, mutationId: id(), op: "upsert", baseRevision: 0, blobId: root.blobId, encryptedMetadata };
+	return { mutation: legacy, root };
 }
 
-export function publicationChecks(setup: SyncFixture) {
+export function publicationChecks(setup: LifecycleFixture) {
 	it("enforces the 8192-byte v3 metadata boundary on both upload paths and keeps valid siblings", async () => {
 		const { owner, peer } = await setup();
 		const socket = await hello(owner);
@@ -47,16 +56,15 @@ export function publicationChecks(setup: SyncFixture) {
 		});
 	});
 
-	it("uses v2 and v3 on one socket without a protocol handshake, including a null reference", async () => {
-		const { owner, peer } = await setup();
+	it("publishes v3 mutations and reads seeded legacy whole entries without a protocol handshake", async () => {
+		const { owner, peer, maintenance } = await setup();
 		const socket = await hello(owner);
 		const other = await hello(peer, { clientType: "cli", clientVersion: "0.1.0" });
-		const { mutation: legacy, root } = await legacyUpload(owner);
+		const { mutation: legacy, root } = await seedLegacyEntry(owner, maintenance);
 		const input = plan();
 		const file = mutation(input);
 		expect(await json(owner.begin(input))).toMatchObject({ phase: "sealed" });
-		expect(await commit(socket, legacy)).toMatchObject({ cursor: 1, results: [{ status: "accepted" }] });
-		expect(await other.next(m => m.type === "cursor_advanced")).toMatchObject({ cursor: 1 });
+		expect(await commit(socket, legacy)).toMatchObject({ type: "session_error", code: "invalid_message" });
 		expect(await commit(other, file)).toMatchObject({ results: [{ status: "rejected", code: "invalid_upload" }] });
 		const saved = await commit(socket, file);
 		expect(saved).toMatchObject({ type: "commit_mutations_committed", cursor: 2, results: [{ status: "accepted", revision: 1 }] });
@@ -82,41 +90,41 @@ export function publicationChecks(setup: SyncFixture) {
 		const response = await peer.direct(input.root.blobId, file.entryId, 1);
 		expect(response.status).toBe(200);
 		expect(new Uint8Array(await response.arrayBuffer())).toEqual(input.root.bytes);
-		const remove = { op: "delete", baseRevision: 1, encryptedMetadata: envelope("deleted", 1) };
-		expect(await commit(socket, { ...legacy, ...remove, blobId: null, mutationId: id() })).toMatchObject({ cursor: 3 });
-		expect(await commit(socket, { ...remove, encryptedMetadata: envelope("deleted"), contentRef: null, entryId: file.entryId, mutationId: id() }))
+		const remove = { op: "delete", baseRevision: 1, encryptedMetadata: envelope("deleted") };
+		expect(await commit(socket, { ...remove, contentRef: null, entryId: legacy.entryId, mutationId: id() }))
+			.toMatchObject({ cursor: 3, results: [{ status: "accepted", revision: 2 }] });
+		expect(await commit(socket, { ...remove, contentRef: null, entryId: file.entryId, mutationId: id() }))
 			.toMatchObject({ cursor: 4, results: [{ status: "accepted", revision: 2 }] });
 		expect(await states(socket, 2)).toMatchObject({
 			entries: [
-				{ encryptedMetadata: envelope("deleted", 1), deleted: true, blobId: null, contentRef: null, rootCipherBytes: null },
+				{ encryptedMetadata: envelope("deleted"), deleted: true, blobId: null, contentRef: null, rootCipherBytes: null },
 				{ encryptedMetadata: envelope("deleted"), deleted: true, blobId: null, contentRef: null, rootCipherBytes: null },
 			],
 		});
 	});
 
-	it("rejects every mixed batch before touching either upload or advancing the cursor", async () => {
+	it("rejects legacy and mixed batches before touching any upload or advancing the cursor", async () => {
 		const { owner } = await setup();
 		const socket = await hello(owner, { clientType: "obsidian-plugin", clientVersion: "0.8.0" });
-		const { mutation: legacy } = await legacyUpload(owner);
+		const legacy = { entryId: id(), mutationId: id(), op: "upsert", baseRevision: 0, blobId: id(), encryptedMetadata: envelope("v2 metadata", 1) };
 		const input = plan();
 		const file = mutation(input);
 		await json(owner.begin(input));
-		for (const batch of [[legacy, file], [file, legacy], [{ ...legacy, ...file }], [file, { ...file, blobId: null }]]) {
+		for (const batch of [[legacy], [legacy, file], [file, legacy], [{ ...legacy, ...file }], [file, { ...file, blobId: null }]]) {
 			expect(await commit(socket, ...batch)).toMatchObject({ type: "session_error", code: "invalid_message" });
 		}
 		expect(await states(socket)).toMatchObject({ targetCursor: 0, entries: [] });
 		expect(await json(owner.status(input))).toMatchObject({ phase: "sealed" });
 		expect(await commit(socket, file)).toMatchObject({ cursor: 1, results: [{ status: "accepted" }] });
-		expect(await commit(socket, legacy)).toMatchObject({ cursor: 2, results: [{ status: "accepted" }] });
+		expect(await commit(socket, legacy)).toMatchObject({ type: "session_error", code: "invalid_message" });
 	});
 
 	it("keeps legacy whole ciphertext through v3 conversion, restore, rename and receipt replay", async () => {
-		const { owner, peer } = await setup();
+		const { owner, peer, maintenance } = await setup();
 		const socket = await hello(owner);
-		const { mutation: legacy, root } = await legacyUpload(owner);
+		const { mutation: legacy, root } = await seedLegacyEntry(owner, maintenance);
 		const { entryId, blobId } = legacy;
 		const whole = { rootKind: "whole", rootId: blobId };
-		await commit(socket, legacy);
 		const input = plan(object("block", 64), entryId, 1);
 		await json(owner.begin(input));
 		const file = mutation(input);
@@ -138,7 +146,7 @@ export function publicationChecks(setup: SyncFixture) {
 		expect(await commit(socket, restore)).toMatchObject({ cursor: 3, results: restored.results });
 		for (const stale of [legacy, { ...legacy, op: "delete", blobId: null }]) {
 			expect(await commit(socket, { ...stale, mutationId: rename.mutationId, baseRevision: 4 }))
-				.toMatchObject({ results: [{ status: "rejected", code: "commit_failed" }] });
+				.toMatchObject({ type: "session_error", code: "invalid_message" });
 		}
 		expect(await states(socket)).toMatchObject({
 			targetCursor: 4, entries: [{ revision: 4, encryptedMetadata: rename.encryptedMetadata, contentRef: whole, rootCipherBytes: 48 }],

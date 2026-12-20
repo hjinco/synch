@@ -3,20 +3,19 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { createStagedSyncSession, commitMutation } from "./helpers";
+import { createAuthorizedSyncSession, commitMutation, uploadBlock } from "./helpers";
 
 describe("sync durable object health integration", () => {
 	it("flushes a compact vault health summary to D1", async () => {
-		const { primary, stub, session, blobId } = await createStagedSyncSession(testId("local-vault-health"));
-
-		await commitMutation(stub, session, {
+		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-health"));
+		const created = await uploadBlock(token.token, {
 			mutationId: testId("health-summary-commit"),
 			entryId: testId("entry-health"),
-			op: "upsert",
 			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-health",
+			metadata: "meta-health",
 		});
+
+		await commitMutation(stub, session, created);
 
 		await runInDurableObject(stub, async (instance) => {
 			await instance.flushHealthSummary();

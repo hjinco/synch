@@ -1,4 +1,5 @@
 import { encodeId } from "../../../db/do/uuid";
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { createBlobDeletion } from "../blobs/deletion";
 import { BlobOperationLocks } from "../blobs/operation-locks";
@@ -110,33 +111,6 @@ describe("vault sync repair", () => {
 		expect(sqlite.blobStore.readBlob(testId("blob-stale"))).toBeNull();
 		expect(sqlite.cursorStore.readSyncPause()).toBeNull();
 		expect(blobGcService.scheduleNow).toHaveBeenCalledWith(expect.any(Number));
-	});
-
-	it("skips a stale staging row that a commit makes live while repair waits", async () => {
-		const runtime = createTestRuntime();
-		const { engine, upload, blobStorage, objects } = await createTestEngine({ runtime });
-		await upload(testId("blob"), 7);
-		runtime.advanceTo(runtime.now() + STAGED_BLOB_STALE_MS);
-
-		const started = Promise.withResolvers<void>();
-		const finish = Promise.withResolvers<void>();
-		vi.spyOn(blobStorage, "exists").mockImplementationOnce(async (key) => {
-			started.resolve();
-			await finish.promise;
-			return objects.has(key);
-		});
-		const commit = engine.entries.commit(author, { mutations: [{
-			entryId: testId("note"), op: "upsert", blobId: testId("blob"), mutationId: testId("add"), baseRevision: 0, encryptedMetadata: "note",
-		}] });
-		await started.promise;
-		const repair = engine.vault.repair(author.vaultId);
-		finish.resolve();
-
-		await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
-		await expect(repair).resolves.toMatchObject({
-			status: "not_paused", deletedStagedBlobCount: 0, remainingStaleStagedBlobCount: 0,
-		});
-		expect(objects.has(testBlobKey("blob"))).toBe(true);
 	});
 
 	it("preserves a recently retried upload when its original stage is stale", async () => {
@@ -498,10 +472,10 @@ describe("manual sync pause", () => {
 
 	it("rejects a commit when paused while its asynchronous preflight is running", async () => {
 		const sqlite = await createSqliteCoordinator();
-		const committing = sqlite.commitEntries(testSession(), {
+		const committing = sqlite.commitV3(testSession(), {
 			mutations: [{
 				mutationId: testId("delete-1"), entryId: testId("entry-1"), op: "delete", baseRevision: 0,
-				blobId: null, encryptedMetadata: "metadata",
+				contentRef: null, encryptedMetadata: envelope("metadata"),
 			}],
 		});
 		sqlite.cursorStore.pauseSync(repairTime, "manual: stop");

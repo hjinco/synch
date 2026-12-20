@@ -1,11 +1,11 @@
 import { replaceBlobReference } from "../blobs/lifecycle";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { BlobRow } from "../../domain/blobs/model";
-import type { EntryMutationDecision } from "../../domain/replication/entry-policy";
+import type { PlannedEntryChange } from "../../domain/replication/entry-policy";
 import type { CommittedEntry } from "../../domain/replication/revision";
 
 type Stores = Pick<CoordinatorStores, "entries" | "versions" | "blobs" | "blobReferences">;
-type Change = Extract<EntryMutationDecision, { status: "apply" }>;
+type Change = PlannedEntryChange;
 
 /** One synchronous transaction. Keep history and reference changes in request
  * order, but only the last metadata edit to a given head needs a physical write. */

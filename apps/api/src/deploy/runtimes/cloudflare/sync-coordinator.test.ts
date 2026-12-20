@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { envelope } from "../../../../test/helpers/metadata-envelope";
 
 const runtimeMocks = vi.hoisted(() => ({
 	createCoordinatorRuntime: vi.fn(),
@@ -35,7 +36,7 @@ const request: CommitMutationsMessage = {
 	requestId: "delete",
 	mutations: [{
 		entryId: crypto.randomUUID(), mutationId: crypto.randomUUID(), op: "delete",
-		baseRevision: 1, blobId: null, encryptedMetadata: "deleted",
+		baseRevision: 1, contentRef: null, encryptedMetadata: envelope("deleted"),
 	}],
 };
 

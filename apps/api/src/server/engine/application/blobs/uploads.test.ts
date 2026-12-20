@@ -34,9 +34,15 @@ it("quarantines a referenced stale staging record and blocks subsequent transfer
 	const sockets = createMockCoordinatorSocketService();
 	const { engine, sqlite, objects, upload } = await createTestEngine({ runtime: clock, socketGateway: sockets });
 	await upload(testId("blob"), 42);
-	await engine.entries.commit(author, { mutations: [{
-		entryId: testId("entry"), mutationId: testId("m1"), op: "upsert", blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "encrypted",
-	}] });
+	sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+		blobs.updateState(testId("blob"), "live", null);
+		entries.upsertEntry({
+			entryId: testId("entry"), revision: 1, blobId: testId("blob"), encryptedMetadata: "encrypted",
+			deleted: false, updatedSeq: 1, updatedAt: clock.now(),
+			updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId, lastMutationId: testId("m1"),
+		});
+		state.saveCommit(1, clock.now());
+	});
 	// Simulate a damaged vault with an existing entry pointing at a staged object.
 	sqlite.blobStore.updateState(testId("blob"), "staged", 200);
 	clock.advanceTo(101 + STAGED_BLOB_STALE_MS);
@@ -109,11 +115,17 @@ it("retries a transient alarm failure without reserving upload bytes twice", asy
 });
 
 it("keeps a referenced blob on explicit deletion", async () => {
-	const { engine, upload, objects } = await createTestEngine();
+	const { engine, sqlite, upload, objects } = await createTestEngine();
 	await upload(testId("blob"), 42);
-	await engine.entries.commit(author, { mutations: [{
-		entryId: testId("entry"), mutationId: testId("m1"), op: "upsert", blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "encrypted",
-	}] });
+	sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+		blobs.updateState(testId("blob"), "live", null);
+		entries.upsertEntry({
+			entryId: testId("entry"), revision: 1, blobId: testId("blob"), encryptedMetadata: "encrypted",
+			deleted: false, updatedSeq: 1, updatedAt: Date.now(),
+			updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId, lastMutationId: testId("m1"),
+		});
+		state.saveCommit(1, Date.now());
+	});
 	await engine.blobs.delete("token", author.vaultId, testId("blob"));
 	expect([...objects]).toEqual([testBlobKey("blob")]);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(42);

@@ -96,18 +96,6 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 		return this.withRpcError("listDeletedEntries", () => this.runtime.services.listDeletedEntries(...args));
 	}
 
-	restoreEntryVersion(...[session, input]: Parameters<CoordinatorApi["restoreEntryVersion"]>) {
-		return this.withRpcError("restoreEntryVersion", () =>
-			this.runtime.services.restoreEntryVersion(session, parseWrite(coordinatorWriteSchemas.restoreEntryVersion, input)),
-		);
-	}
-
-	restoreEntryVersions(...[session, input]: Parameters<CoordinatorApi["restoreEntryVersions"]>) {
-		return this.withRpcError("restoreEntryVersions", () =>
-			this.runtime.services.restoreEntryVersions(session, parseWrite(coordinatorWriteSchemas.restoreEntryVersions, input)),
-		);
-	}
-
 	purgeDeletedEntries(...args: Parameters<CoordinatorApi["purgeDeletedEntries"]>) {
 		return this.withRpcError("purgeDeletedEntries", () => this.runtime.services.purgeDeletedEntries(...args));
 	}

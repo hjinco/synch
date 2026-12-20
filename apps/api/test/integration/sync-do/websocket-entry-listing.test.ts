@@ -2,6 +2,7 @@ import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 import type { ClientControlMessage } from "../../../src/server/modules/sync/websocket/requests";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
+import { uploadBlock } from "./helpers";
 
 async function sendControlMessage(socket: WebSocket, request: ClientControlMessage): Promise<unknown> {
 	const reply = new Promise<MessageEvent>((resolve) => {
@@ -39,48 +40,48 @@ async function saveEntry(
 	entryId: string,
 	baseRevision = 0,
 ) {
-	const { socket, vaultId, token } = connection;
+	const { socket, token } = connection;
 	const revision = baseRevision + 1;
 	const blobId = testId(`${entryId}-blob-${revision}`);
-	const encryptedMetadata = `metadata-${entryId}-${revision}`;
-	const body = new TextEncoder().encode(`ciphertext-${entryId}-${revision}`);
-	const uploaded = await apiRequest(`/v1/vaults/${vaultId}/blobs/${blobId}`, {
-		method: "PUT",
-		headers: {
-			authorization: `Bearer ${token}`,
-			"x-blob-size": String(body.byteLength),
-		},
-		body,
+	const bodyText = `ciphertext-${entryId}-${revision}`;
+	const body = new TextEncoder().encode(bodyText);
+	const mutation = await uploadBlock(token, {
+		entryId,
+		mutationId: testId(`mutation-${entryId}-${revision}`),
+		baseRevision,
+		blobId,
+		body: bodyText,
+		metadata: `metadata-${entryId}-${revision}`,
 	});
-	expect(uploaded.status).toBe(201);
 
 	const reply = await sendControlMessage(socket, {
 		type: "commit_mutations",
 		requestId: `commit-${entryId}-${revision}`,
-		mutations: [{
-			entryId,
-			mutationId: testId(`mutation-${entryId}-${revision}`),
-			op: "upsert",
-			baseRevision,
-			blobId,
-			encryptedMetadata,
-		}],
+		mutations: [mutation],
 	});
 	expect(reply).toMatchObject({
 		type: "commit_mutations_committed",
 		results: [{ status: "accepted", entryId, revision }],
 	});
-	return { entryId, revision, blobId, encryptedMetadata, blobSize: body.byteLength };
+	return { entryId, revision, blobId, encryptedMetadata: mutation.encryptedMetadata, blobSize: body.byteLength };
 }
 
 describe("WebSocket entry listing", () => {
 	it("publishes only the entries within the UTF-8 metadata limit", async () => {
-		await withVaultSocket(async ({ socket }) => {
-			const exact = "한".repeat(2730) + "ab";
-			const mutations = [exact + "c", exact].map((encryptedMetadata, i) => ({
-				entryId: testId("entry-" + i), mutationId: testId("mutation-" + i),
-				op: "delete" as const, baseRevision: 0, blobId: null, encryptedMetadata,
-			}));
+		await withVaultSocket(async ({ socket, token }) => {
+			const overhead = JSON.stringify({ version: 2, nonce: "AAECAwQFBgcICQoL", ciphertext: "" }).length;
+			const exact = JSON.stringify({ version: 2, nonce: "AAECAwQFBgcICQoL", ciphertext: "A".repeat(8192 - overhead) });
+			const oversized = JSON.stringify({ version: 2, nonce: "AAECAwQFBgcICQoL", ciphertext: "A".repeat(8192 - overhead + 4) });
+			const first = await uploadBlock(token, {
+				entryId: testId("entry-0"), mutationId: testId("mutation-0"), baseRevision: 0,
+			});
+			const second = await uploadBlock(token, {
+				entryId: testId("entry-1"), mutationId: testId("mutation-1"), baseRevision: 0,
+			});
+			const mutations = [
+				{ ...first, encryptedMetadata: oversized },
+				{ ...second, encryptedMetadata: exact },
+			];
 			expect(await sendControlMessage(socket, {
 				type: "commit_mutations", requestId: "batch", mutations,
 			})).toMatchObject({

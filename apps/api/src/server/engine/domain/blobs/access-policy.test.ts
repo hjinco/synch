@@ -1,23 +1,20 @@
 import { expect, it } from "vitest";
-import { canReadV2Blob, v2PublicationStatus, type V2BlobFacts } from "./access-policy";
+import { canReadV2Blob, type V2BlobFacts } from "./access-policy";
 import { decideBlobCollection } from "./gc-policy";
 
 it.each([
-	{ state: "staged", deleteAfter: 100, status: "available" },
-	{ state: "live", deleteAfter: null, status: "already_live" },
-	{ state: "live", deleteAfter: 100, status: "available" },
-	{ state: "deleting", deleteAfter: 100, status: "missing_object" },
-	{ state: "unknown", deleteAfter: null, status: "missing_object" },
-])("checks v2 reads and publication for $state with deadline $deleteAfter", ({ state, deleteAfter, status }) => {
+	{ state: "staged", deleteAfter: 100, allowed: true },
+	{ state: "live", deleteAfter: null, allowed: true },
+	{ state: "live", deleteAfter: 100, allowed: true },
+	{ state: "deleting", deleteAfter: 100, allowed: false },
+	{ state: "unknown", deleteAfter: null, allowed: false },
+])("checks v2 reads for $state with deadline $deleteAfter", ({ state, deleteAfter, allowed }) => {
 	const blob = { state, deleteAfter } as V2BlobFacts;
-	expect(canReadV2Blob(blob)).toBe(status !== "missing_object");
-	expect(v2PublicationStatus({ exists: true, blob })).toBe(status);
+	expect(canReadV2Blob(blob)).toBe(allowed);
 });
 
-it("distinguishes missing reservations from missing objects at commit", () => {
+it("denies reading a missing v2 blob row", () => {
 	expect(canReadV2Blob(null)).toBe(false);
-	expect(v2PublicationStatus({ exists: true, blob: null })).toBe("missing_row");
-	expect(v2PublicationStatus({ exists: false })).toBe("missing_object");
 });
 
 it.each([
@@ -29,5 +26,4 @@ it.each([
 	const blob = { state: "pending_delete", references } as const;
 	expect(decideBlobCollection({ state: blob.state, ...references, deleteAfter: 11 }, 10).kind).toBe("retained");
 	expect(canReadV2Blob(blob)).toBe(allowed);
-	expect(v2PublicationStatus({ exists: true, blob })).toBe(allowed ? "available" : "missing_object");
 });
