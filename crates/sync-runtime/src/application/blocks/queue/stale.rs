@@ -11,15 +11,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         revision: u64,
     ) -> Result<(), H::Error> {
         self.check()?;
-        let marker = Marker {
-            entry_id: entry.to_string(),
-            path: path.to_owned(),
-            revision,
-        };
-        self.store
-            .save_selection(std::slice::from_ref(&marker))
-            .await?;
-        replay.protect(entry, marker);
+        if !replay.protected(entry, path, revision) {
+            let marker = Marker {
+                entry_id: entry.to_string(),
+                path: path.to_owned(),
+                revision,
+            };
+            self.store
+                .save_selection(std::slice::from_ref(&marker))
+                .await?;
+            replay.protect(entry, marker);
+        }
         self.selection.remember(true);
         Ok(())
     }
@@ -45,21 +47,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let entry = row.entry_id.parse().map_err(H::invalid)?;
         if p.v3.is_none() {
-            let resolved = matches!(
+            // A targeted pull can run behind the cursor. Persist the head
+            // before acknowledging a retained reply or converting the draft:
+            // either write can survive a crash before the head is installed.
+            let path = row
+                .path
+                .as_deref()
+                .ok_or_else(|| H::invalid("Missing pending path"))?;
+            self.protect_dispatch(replay, entry, path, row.revision)
+                .await?;
+            return Ok(matches!(
                 self.legacy_outcome(&state, Some((row, envelope))).await?,
                 upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
-            );
-            // If the original revision is unavailable, keep this draft out
-            // of push while allowing unrelated entries to drain.
-            if !resolved && p.queued_v2 && p.base_revision > 0 {
-                let path = row
-                    .path
-                    .as_deref()
-                    .ok_or_else(|| H::invalid("Missing pending path"))?;
-                self.protect_dispatch(replay, entry, path, row.revision)
-                    .await?;
-            }
-            return Ok(resolved);
+            ));
         }
         if p.blocked.is_some()
             || p.queued_block && !replay.marked(entry)

@@ -50,7 +50,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 ### Synch Cloud and self-hosted servers running 2026.12.15 or later
 
 - Synch can finish interrupted downloads, renames and conflict copies even when the file has changed again on another device. If the local file contains a partial copy or a later edit, Synch leaves it untouched.
-- After a server update, Synch checks whether the server received your last change before the update. It keeps newer edits and continues syncing other files if it cannot confirm the result.
+- After you upgrade from 0.7.0, Synch can recover offline edits even if another device changed the same note. It checks whether the server already received your changes. If it cannot confirm what happened, it keeps your edits on the device and continues syncing other files.
 - Synch now checks for your latest save when another device updates the same file during an upload. It also checks whether an interrupted upload succeeded before sending the file again.
 - Synch picks up changes made while a folder or file type was excluded as soon as you include it again, even after a restart.
 - Synch preserves local edits and pending uploads when a file needs an unavailable key. Other files can still sync, and you can still browse deleted files that your device can decrypt.

@@ -7,7 +7,7 @@ use futures_util::FutureExt;
 
 const TO: &str = "renamed.md";
 
-fn head(a: &Client) -> Value {
+pub(super) fn head(a: &Client) -> Value {
     let base = a.state().base;
     let wire = block_on(a.cipher().encrypt_metadata(
         &mutation::Metadata {

@@ -27,14 +27,31 @@ enum Incoming<'a> {
     LegacyDeletion { marked: bool },
 }
 
-impl Listed {
-    pub(super) fn tombstone(&self, path: String, version: KeyVersion) -> RemoteRow {
-        RemoteRow {
-            entry_id: self.entry_id.to_string(),
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn authenticate_tombstone(
+        &self,
+        revision: Revision,
+        blob_id: Option<&str>,
+        wire: &str,
+        updated_at: f64,
+    ) -> Result<Option<(RemoteRow, bool)>, H::Error> {
+        let entry_id = revision.entry_id.to_string();
+        let (path, legacy) = match self.revision_metadata(revision, wire).await? {
+            RevisionMetadata::Deferred => return Ok(None),
+            RevisionMetadata::Opened(meta) => (meta.path, false),
+            RevisionMetadata::Legacy => {
+                let path = self
+                    .legacy_deletion(&entry_id, revision.revision, blob_id, wire)
+                    .await?;
+                (path, true)
+            }
+        };
+        let row = RemoteRow {
+            entry_id,
             path: Some(path),
-            revision: self.revision,
+            revision: revision.revision,
             v3: Some(Box::new(RevisionInfo {
-                metadata_key_version: version,
+                metadata_key_version: self.version,
                 content_key_version: None,
                 length: None,
                 content_ref: None,
@@ -42,8 +59,9 @@ impl Listed {
             blob_id: None,
             hash: None,
             deleted: true,
-            updated_at: self.updated_at,
-        }
+            updated_at,
+        };
+        Ok(Some((row, legacy)))
     }
 }
 
@@ -64,48 +82,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             op: Operation::Delete,
             content_ref: None,
         };
-        let entry_id = item.entry_id.to_string();
-        let (path, incoming) = match blocks
-            .revision_metadata(revision, &item.encrypted_metadata)
+        let Some((row, legacy)) = blocks
+            .authenticate_tombstone(
+                revision,
+                item.blob_id.as_deref(),
+                &item.encrypted_metadata,
+                item.updated_at,
+            )
             .await?
-        {
-            RevisionMetadata::Deferred => return Ok(false),
-            RevisionMetadata::Opened(meta) => (meta.path, Incoming::Deletion),
-            RevisionMetadata::Legacy => {
-                let path = blocks
-                    .legacy_deletion(
-                        &entry_id,
-                        item.revision,
-                        item.blob_id.as_deref(),
-                        &item.encrypted_metadata,
-                    )
-                    .await?;
-                (
-                    path,
-                    Incoming::LegacyDeletion {
-                        marked: replay.marked(item.entry_id),
-                    },
-                )
-            }
+        else {
+            return Ok(false);
         };
-        let record = store::by_id(blocks.tables, entry_id.clone())
+        let incoming = if legacy {
+            Incoming::LegacyDeletion {
+                marked: replay.marked(item.entry_id),
+            }
+        } else {
+            Incoming::Deletion
+        };
+        let path = row.path.as_deref().unwrap();
+        let record = store::by_id(blocks.tables, &row.entry_id)
             .await
             .map_err(Into::into)?;
         if settings_only
-            && (blocks.host.config_path(&path)? != rules::ConfigPath::Enabled
+            && (blocks.host.config_path(path)? != rules::ConfigPath::Enabled
                 || record
                     .as_ref()
-                    .is_some_and(|r| r.dirty || r.base_path.as_deref() != Some(&path)))
+                    .is_some_and(|r| r.dirty || r.base_path.as_deref() != Some(path)))
         {
             return Ok(false);
         }
         if self
-            .skip_excluded(replay, revision, &path, record.as_ref())
+            .skip_excluded(replay, revision, path, record.as_ref())
             .await?
         {
             return Ok(true);
         }
-        let row = item.tombstone(path, blocks.version);
         if !self.read_only
             && !settings_only
             && let Some(record) = record.as_ref().filter(|r| r.dirty)
@@ -806,25 +818,24 @@ fn resolved(state: &StateRow, row: &RemoteRow, installed_live: bool) -> StateInp
     }
 }
 
+pub(super) fn same_content(base: &BaseRow, row: &RemoteRow) -> bool {
+    // A replica upgraded in place may still identify this exact
+    // revision by its v2 blob ID.
+    let same_root = match (&base.v3, &row.v3) {
+        (None, Some(_)) if base.deleted && row.deleted => true,
+        (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
+            if base.blob_id.as_ref() == Some(&root.to_string())),
+        _ => row.v3 == base.v3,
+    };
+    same_root && row.hash == base.hash && row.deleted == base.deleted
+}
+
 pub(in crate::application::blocks) fn same_revision(
     base: &BaseRow,
     row: &RemoteRow,
 ) -> Result<bool, &'static str> {
     if row.revision <= base.revision {
-        // A replica upgraded in place may still identify this exact
-        // revision by its v2 blob ID.
-        let same_root = match (&base.v3, &row.v3) {
-            (None, Some(_)) if base.deleted && row.deleted => true,
-            (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
-                if base.blob_id.as_ref() == Some(&root.to_string())),
-            _ => row.v3 == base.v3,
-        };
-        if row.revision == base.revision
-            && same_root
-            && row.hash == base.hash
-            && row.path == base.path
-            && row.deleted == base.deleted
-        {
+        if row.revision == base.revision && row.path == base.path && same_content(base, row) {
             return Ok(true);
         }
         return Err("Stale or conflicting remote revision");

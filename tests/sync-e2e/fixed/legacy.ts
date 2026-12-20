@@ -6,11 +6,18 @@ import { createSyncCryptoContext } from "@synch/sync-runtime/testing/crypto";
 import { blobPath, socketDefaults, socketUrl } from "@synch/sync-runtime/testing";
 import { digest } from "./wasm";
 
+type RecordedFile = {
+  entryId: string;
+  blobId: string;
+  mutation?: Pick<PendingMutationRow, "baseRevision" | "mutationId" | "encryptedMetadata">;
+};
+
 // A v2 peer can stay online while a v3 reader installs its first revision.
 export async function seedLegacy(
   base: string, remote: TestVault, files: Record<string, Uint8Array>,
   deletion?: { path: string; finalPath?: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
   options: {
+    recorded?: Record<string, RecordedFile>;
     replace?: { entryId: string; revision: number };
     omitHash?: boolean;
     beforeCommit?(pending: PendingMutationRow): Promise<void>;
@@ -39,18 +46,22 @@ export async function seedLegacy(
     }
     expect(await request("hello", { lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" })).toMatchObject({ type: "hello_ack" });
     for (const [path, bytes] of Object.entries(files)) {
-      const entryId = options.replace?.entryId ?? crypto.randomUUID();
-      const baseRevision = options.replace?.revision ?? 0;
-      const blobId = crypto.randomUUID();
+      const recorded = options.recorded?.[path];
+      const entryId = recorded?.entryId ?? options.replace?.entryId ?? crypto.randomUUID();
+      const baseRevision = recorded?.mutation?.baseRevision ?? options.replace?.revision ?? 0;
+      const blobId = recorded?.blobId ?? crypto.randomUUID();
       const op = "upsert";
-      const encryptedMetadata = await cipher.encryptMetadata({ path, hash: options.omitHash ? null : digest(bytes) }, { entryId, revision: baseRevision + 1, op, blobId });
+      const encryptedMetadata = recorded?.mutation?.encryptedMetadata ?? await cipher.encryptMetadata(
+        { path, hash: options.omitHash ? null : digest(bytes) }, { entryId, revision: baseRevision + 1, op, blobId },
+      );
       const body = await cipher.encryptBlob(bytes, { blobId });
       const put = await net.httpClient.request({
         url: base + blobPath(remote.id, blobId), method: "PUT", body: body.slice().buffer,
         headers: { authorization: "Bearer " + token, "x-blob-size": String(body.length) },
       });
       expect(put.status).toBe(201);
-      const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision, op, blobId, encryptedMetadata };
+      const mutationId = recorded?.mutation?.mutationId ?? crypto.randomUUID();
+      const mutation = { entryId, mutationId, baseRevision, op, blobId, encryptedMetadata };
       await options.beforeCommit?.({ ...mutation, op, hash: digest(bytes), createdAt: Date.now() });
       expect(await request("commit_mutations", { mutations: [mutation] })).toMatchObject({ results: [{ status: "accepted" }] });
       if (deletion?.path === path) {

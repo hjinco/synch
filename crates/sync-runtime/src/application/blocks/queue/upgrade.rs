@@ -1,5 +1,5 @@
-//! A v2 request may have committed before the device went offline. Only the
-//! original base or an exact authenticated echo can settle that question.
+//! A v2 request may have committed before the device went offline. Check
+//! the original base or its authenticated successor before converting the edit.
 //! Never replay a v2 mutation or infer failure from a missing v3 receipt.
 use super::*;
 use crate::{mutation::BlockedReason, pull::PathFilter};
@@ -7,6 +7,7 @@ use crate::{mutation::BlockedReason, pull::PathFilter};
 use std::collections::HashMap;
 
 mod convert;
+mod history;
 
 enum Decision<'a> {
     Accepted(&'a RemoteRow),
@@ -16,6 +17,7 @@ enum Decision<'a> {
 pub(super) enum Outcome {
     Accepted,
     Converted(Box<StateRow>),
+    Stale,
     Deferred,
 }
 
@@ -64,35 +66,56 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return self.legacy_outcome(state, None).await;
         };
         let p = state.dirty.as_ref().unwrap();
-        if item.revision != p.base_revision && item.encrypted_metadata != p.encrypted_metadata {
+        if item.revision < p.base_revision {
             return Ok(Outcome::Deferred);
         }
-        if item.deleted {
-            if p.op != Operation::Delete || p.blob_id != item.blob_id {
+        let competing =
+            item.revision > p.base_revision && item.encrypted_metadata != p.encrypted_metadata;
+        let (row, wire) = if item.deleted {
+            if !competing && (p.op != Operation::Delete || p.blob_id != item.blob_id) {
                 return Ok(Outcome::Deferred);
             }
-            let path = self
+            let revision = Revision {
+                entry_id: item.entry_id,
+                revision: item.revision,
+                op: Operation::Delete,
+                content_ref: None,
+            };
+            let Some((row, _)) = self
                 .blocks
-                .legacy_deletion(
-                    &state.entry_id,
-                    item.revision,
+                .authenticate_tombstone(
+                    revision,
                     item.blob_id.as_deref(),
                     &item.encrypted_metadata,
+                    item.updated_at,
                 )
-                .await?;
-            let row = item.tombstone(path, self.blocks.version);
-            return self
-                .legacy_outcome(state, Some((&row, &item.encrypted_metadata)))
-                .await;
+                .await?
+            else {
+                return Ok(Outcome::Deferred);
+            };
+            (row, item.encrypted_metadata)
+        } else {
+            let Some(remote) = item.live() else {
+                return Ok(Outcome::Deferred);
+            };
+            let Some(target) = self.blocks.try_authenticate(&remote).await? else {
+                return Ok(Outcome::Deferred);
+            };
+            (target.row, remote.encrypted_metadata)
+        };
+        // Only an authenticated competing head can be reconciled by pull.
+        // Pull skips private paths without writing a retry marker.
+        if competing {
+            let path = row
+                .path
+                .as_deref()
+                .ok_or_else(|| H::invalid("Missing revision path"))?;
+            if self.blocks.host.config_path(path)? == rules::ConfigPath::Private {
+                return Ok(Outcome::Deferred);
+            }
+            return Ok(Outcome::Stale);
         }
-        let Some(remote) = item.live() else {
-            return Ok(Outcome::Deferred);
-        };
-        let Some(target) = self.blocks.try_authenticate(&remote).await? else {
-            return Ok(Outcome::Deferred);
-        };
-        self.legacy_outcome(state, Some((&target.row, &remote.encrypted_metadata)))
-            .await
+        self.legacy_outcome(state, Some((&row, &wire))).await
     }
 
     // Pull and push must agree even if the incremental cursor already
@@ -129,50 +152,47 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Ok(Outcome::Deferred);
         }
-        let unchanged = match head {
-            None => base.revision == 0,
-            Some((row, _)) if row.revision == base.revision => {
-                changes::same_revision(base, row).map_err(H::invalid)?
-            }
-            _ => false,
+        // 0.7.0 did not distinguish queued edits from requests awaiting a
+        // reply. A later head can hide either our commit or a competing one.
+        let successor;
+        let head = if !p.queued_v2 && head.is_some_and(|(row, _)| row.revision > context.revision) {
+            successor = self.retained_revision(state, context.revision).await?;
+            let history::Retained::Opened(row, wire) = &successor else {
+                return Ok(Outcome::Deferred);
+            };
+            Some((row, wire.as_str()))
+        } else {
+            head
         };
         let original;
-        let decision = if unchanged {
-            Decision::Unsent(head.map(|(row, _)| row))
-        } else if let Some((row, wire)) = head
-            && row.revision == context.revision
-            && exact_echo(state, p, path, row, wire)
-        {
-            Decision::Accepted(row)
-        } else if p.queued_v2
-            && base.revision > 0
-            && head.is_some_and(|(row, _)| row.revision > base.revision)
-        {
-            // A draft that never left this device can enter ordinary conflict
-            // resolution, but only against the exact revision it edited.
-            let entry = state.entry_id.parse().map_err(H::invalid)?;
-            let Some(version) = blocks
-                .find_version(
-                    entry,
-                    |v| v.source_revision == base.revision,
-                    || self.check(),
-                )
-                .await?
-            else {
-                return Ok(Outcome::Deferred);
-            };
-            if version.root_cipher_bytes.is_none() {
-                return Ok(Outcome::Deferred);
+        let decision = match head {
+            None if base.revision == 0 => Decision::Unsent(None),
+            Some((row, _))
+                if row.revision == base.revision
+                    && history::matches_base(base, row).map_err(H::invalid)? =>
+            {
+                Decision::Unsent(Some(row))
             }
-            let retained = version.retained(entry).map_err(H::invalid)?;
-            let Some(target) = blocks.try_authenticate(&retained).await? else {
-                return Ok(Outcome::Deferred);
-            };
-            original = target.row;
-            changes::same_revision(base, &original).map_err(H::invalid)?;
-            Decision::Unsent(Some(&original))
-        } else {
-            return Ok(Outcome::Deferred);
+            Some((row, wire))
+                if row.revision == context.revision && exact_echo(state, p, path, row, wire) =>
+            {
+                Decision::Accepted(row)
+            }
+            Some((row, wire))
+                if base.revision > 0
+                    && row.revision > base.revision
+                    && (p.queued_v2
+                        || row.revision == context.revision && wire != p.encrypted_metadata) =>
+            {
+                // Either the draft was never dispatched or another device won
+                // base + 1. Reconcile against the original, not the new head.
+                let Some(source) = self.legacy_base(state, row).await? else {
+                    return Ok(Outcome::Deferred);
+                };
+                original = source;
+                Decision::Unsent(Some(&original))
+            }
+            _ => return Ok(Outcome::Deferred),
         };
         let outcome = self.recheck_legacy(state, path, decision).await?;
         if p.blocked.is_some() && !matches!(outcome, Outcome::Deferred) {

@@ -114,6 +114,12 @@ impl Replay {
         self.marked.insert(entry, marker);
     }
 
+    pub fn protected(&self, entry: Id, path: &str, revision: u64) -> bool {
+        self.marked
+            .get(&entry)
+            .is_some_and(|m| m.path == path && m.revision == revision)
+    }
+
     pub fn marked(&self, entry: Id) -> bool {
         self.marked.contains_key(&entry)
     }

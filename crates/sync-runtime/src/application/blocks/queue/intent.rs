@@ -24,18 +24,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let (state, pending) = if pending.v3.is_some() {
             (state, pending)
         } else {
-            // A preflight listing can discover a competing revision before
-            // the incremental pull. Resolve it through the normal stale path.
-            if pending.queued_v2
-                && pending.base_revision > 0
-                && head
-                    .as_ref()
-                    .is_some_and(|item| item.revision > pending.base_revision)
-            {
-                return Ok(Publication::Stale);
-            }
             converted = match Box::pin(self.upgrade_for_push(state, head)).await? {
                 upgrade::Outcome::Accepted => return Ok(Publication::Recovered),
+                upgrade::Outcome::Stale => return Ok(Publication::Stale),
                 upgrade::Outcome::Deferred => return Ok(Publication::Deferred),
                 upgrade::Outcome::Converted(draft) => draft,
             };

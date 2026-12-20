@@ -290,6 +290,13 @@ impl Host for Client {
             },
         })
     }
+    fn config_path(&self, path: &str) -> Result<rules::ConfigPath, String> {
+        Ok(if rules::forbidden(path, ".obsidian") {
+            rules::ConfigPath::Private
+        } else {
+            rules::ConfigPath::Ordinary
+        })
+    }
     async fn exclusion(&self, path: &str) -> Result<rules::Exclusion, String> {
         Ok(rules::Exclusion::Rule(
             self.0

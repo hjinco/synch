@@ -4,6 +4,9 @@ inputs:
   build:
     description: Generate sync bindings, crypto fixtures and rule defaults for CI consumers.
     default: "false"
+  require-cli:
+    description: Keep wasm-bindgen available for additional builds even on a generated cache hit.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -24,7 +27,7 @@ runs:
           packages/sync-runtime/src/rules/defaults.ts
         key: sync-wasm-generated-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/build-sync-wasm.mjs', 'packages/sync-runtime/package.json', '.github/actions/setup-sync-wasm/action.yml') }}
     - uses: actions/cache@v4
-      if: steps.generated.outputs.cache-hit != 'true' && github.workflow != 'Release Obsidian plugin'
+      if: (steps.generated.outputs.cache-hit != 'true' || inputs.require-cli == 'true') && github.workflow != 'Release Obsidian plugin'
       with:
         path: |
           ~/.cargo/bin/wasm-bindgen
@@ -33,7 +36,7 @@ runs:
           target/release
           target/wasm32-unknown-unknown/release
         key: sync-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/setup-sync-wasm/action.yml') }}
-    - if: steps.generated.outputs.cache-hit != 'true'
+    - if: steps.generated.outputs.cache-hit != 'true' || inputs.require-cli == 'true'
       shell: bash
       run: |
         version=0.2.130

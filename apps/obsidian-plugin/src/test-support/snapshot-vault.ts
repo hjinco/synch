@@ -17,6 +17,14 @@ export function snapshotVault(mobile: boolean) {
   );
   const index = new Map<string, TFile>();
   let clock = 1;
+  function indexFile(path: string, size: number, replace = false) {
+    const previous = index.get(path);
+    const file = !replace && previous ? previous : new TFile();
+    const mtime = ++clock;
+    file.path = path;
+    file.stat = { size, mtime, ctime: file.stat?.ctime ?? mtime };
+    index.set(path, file);
+  }
   const stat = storage.stat.bind(storage);
   storage.stat = async path => {
     const current = await stat(path);
@@ -64,12 +72,15 @@ export function snapshotVault(mobile: boolean) {
     duringNextRead(callback: () => Promise<void>) { onRead = callback; },
     async save(path: string, bytes: Uint8Array, replace = false) {
       await adapter.writeBinary(path, bytes);
-      const previous = index.get(path);
-      const file = !replace && previous ? previous : new TFile();
-      const mtime = ++clock;
-      file.path = path;
-      file.stat = { size: bytes.length, mtime, ctime: file.stat?.ctime ?? mtime };
-      index.set(path, file);
+      indexFile(path, bytes.length, replace);
+    },
+    // Obsidian updates its TFile index asynchronously after adapter writes.
+    async refreshIndex(paths: Iterable<string>) {
+      for (const path of paths) {
+        const current = await stat(path);
+        if (current?.type === "file") indexFile(path, current.size);
+        else index.delete(path);
+      }
     },
     async remove(path: string) {
       await adapter.remove(path);

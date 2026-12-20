@@ -4,7 +4,10 @@ import { expect, onTestFinished, vi } from "bun:test";
 import { offlineVault } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
 import { VaultDevice } from "../harness/device";
 
-export async function offlinePeer(baseUrl: string, cookie: string, mobile: boolean, remote: TestVault, grace = false) {
+export async function offlinePeer(
+  baseUrl: string, cookie: string, mobile: boolean, remote: TestVault, grace = false,
+  beforeOpen?: (vault: ReturnType<typeof offlineVault>) => Promise<void>,
+) {
   const vault = offlineVault(mobile);
   const { adapter } = vault;
   let closeCurrent: (() => Promise<void>) | undefined;
@@ -71,5 +74,6 @@ export async function offlinePeer(baseUrl: string, cookie: string, mobile: boole
     await device.initialize(remote);
     return { device, store, runtime, network, budget, adapter, disconnect, expectOffline, write, rename, sync };
   }
+  await beforeOpen?.(vault);
   return { ...await open(), vault, restart: open };
 }
