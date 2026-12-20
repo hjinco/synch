@@ -2,10 +2,10 @@
 
 **Updated 2026-12-19** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
-Synch Managed switches all vaults at launch. Self-hosted deployments switch
-when their operators upgrade the server. Keep production defaults unchanged
-until [device validation](#real-device-validation) and the [release checks](#rollout-sequence)
-are complete.
+Synch Managed switches all vaults at launch. Compatible clients use v3 on
+self-hosted servers running Synch API **2026.12.15** or later. Keep
+production defaults unchanged until [device validation](#real-device-validation)
+and the [release checks](#rollout-sequence) are complete.
 
 ## Client compatibility
 
@@ -18,8 +18,12 @@ save or deletion before reconnecting to both v2 and v3 servers.
 ### Self-hosted upgrade grace period
 
 **Required before v3 launch.** Implement and test the grace period in the
-plugin and CLI. Publish the minimum v3 server version, upgrade instructions
-and the end date of the multi-month grace period.
+plugin and CLI. Synch API **2026.12.15** is the first version that supports
+v3. Allow **one calendar month** from the release of the v3-compatible
+plugin for self-hosted operators to upgrade. Publish the deadline with that
+release. Enforce the v3 minimum in the first plugin release after the grace
+period and in subsequent releases. An installed grace-period build keeps
+its compatibility policy when the date passes.
 
 | Deployment | Clients released during the grace period | Clients released after the grace period |
 | --- | --- | --- |
@@ -30,7 +34,21 @@ and the end date of the multi-month grace period.
 For eligible v2 servers, show a persistent, non-blocking notice in
 sync settings and a warning in the CLI. Include the required server
 version, deadline and upgrade instructions. Make clear that sync still
-works and that all devices will need v3 clients once the server upgrades.
+works and that users should update the plugin and CLI on every device
+before upgrading the server.
+
+Keep protocol names such as `v2` and `v3` internal. In settings, CLI output,
+errors, release notes and guide URLs, use the server release number and
+describe the action users need to take. Distinguish an upcoming update
+from a sync pause. Verify that neither notice exposes a protocol name.
+
+Link directly to the [upgrade guide](server-upgrade.md) on GitHub under
+`https://github.com/hjinco/synch/blob/main/docs/`. Use the plugin locale
+to select [Korean](i18n/server-upgrade.ko.md),
+[Japanese](i18n/server-upgrade.ja.md), [German](i18n/server-upgrade.de.md),
+[Simplified Chinese](i18n/server-upgrade.zh-CN.md) or
+[Traditional Chinese](i18n/server-upgrade.zh-TW.md). Use the English guide
+for the CLI and as the fallback. Each guide links to all translations.
 
 Test both clients against a supported v2 server, then upgrade that server
 without changing its address. Verify that the notice clears and local
@@ -42,7 +60,7 @@ grace period, verify that a paused client resumes after the server upgrade.
 
 ### Release checks during sync
 
-In the first v3 server release, set both client minimums in
+In the server release that enforces v3, set both client minimums in
 [metadata.json](../apps/api/metadata.json) to the first published v3
 plugin and CLI releases. Enforce them at each deployment's cutover.
 
@@ -53,8 +71,8 @@ to close unidentified clients with `4406 update_required`. Revalidate
 open sessions before accepting further operations at cutover.
 
 Configure [RELEASE_ROLLOUT](../crates/sync-protocol/src/realtime/compatibility.rs)
-with the first production v3 API version and the supported self-hosted
-v2 minimum. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
+with `first_v3` set to `2026.12.15` and a separate minimum for supported
+self-hosted v2 servers. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
 to the v3 minimum only after the [grace period](#self-hosted-upgrade-grace-period).
 
 ### Legacy operations at cutover
