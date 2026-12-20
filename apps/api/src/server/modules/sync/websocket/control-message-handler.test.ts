@@ -43,7 +43,7 @@ describe("coordinator websocket control messages", () => {
 		expect(sockets.sendSocketMessage).not.toHaveBeenCalled();
 	});
 
-	it.each([undefined, { type: "obsidian-plugin" as const, version: "0.5.4" }])(
+	it.each([undefined, { type: "obsidian-plugin" as const, version: "0.7.0" }])(
 		"rejects an existing session before renewal or a new hello can replace its identity: %j", async client => {
 			for (const message of [
 				{ type: "reauthenticate", requestId: "renew", token: "new" },
@@ -76,7 +76,7 @@ describe("coordinator websocket control messages", () => {
 				baseRevision: 1, blobId: null, encryptedMetadata: "metadata" }],
 		}, async work => {
 			vi.mocked(sockets.readSocketSession).mockReturnValue(testSocketSession({
-				client: { type: "obsidian-plugin", version: "0.5.4" },
+				client: { type: "obsidian-plugin", version: "0.7.0" },
 			}));
 			await work();
 		});
