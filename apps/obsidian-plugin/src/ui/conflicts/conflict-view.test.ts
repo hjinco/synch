@@ -1,5 +1,8 @@
+/** @jest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { WorkspaceLeaf } from "obsidian";
+import { TFile, type WorkspaceLeaf } from "obsidian";
+
+import { t } from "../../i18n";
 
 import type { SynchConflictFile } from "../contracts";
 import type { ConflictPreviewModalOptions } from "./conflict-preview-modal";
@@ -155,5 +158,125 @@ describe("conflict list refresh scheduling", () => {
     complete([conflict]);
     await pending;
     expect(handlers.render).not.toHaveBeenCalled();
+  });
+});
+
+describe("SynchConflictView accessible native buttons", () => {
+  function domFixture(conflicts: SynchConflictFile[] = [conflict]) {
+    const openFile = vi.fn(async () => {});
+    const openedFiles = new Map<string, TFile>();
+    for (const item of conflicts) {
+      if (item.originalExists) {
+        openedFiles.set(item.originalPath, Object.assign(new TFile(), { path: item.originalPath }));
+      }
+      openedFiles.set(item.copyPath, Object.assign(new TFile(), { path: item.copyPath }));
+    }
+    const controller: ConflictViewController = {
+      listConflicts: vi.fn(async () => conflicts),
+      previewConflict: vi.fn(),
+      resolveConflict: vi.fn(async () => {}),
+      hideConflict: vi.fn(),
+    };
+    const view = new SynchConflictView({} as WorkspaceLeaf, controller);
+    view.contentEl = createEl("div");
+    Object.assign(view, {
+      app: {
+        vault: {
+          getAbstractFileByPath: (path: string) => openedFiles.get(path) ?? null,
+        },
+        workspace: {
+          getLeaf: () => ({ openFile }),
+        },
+      },
+    });
+    return { controller, openFile, openedFiles, view };
+  }
+
+  it("renders refresh, file opener, and dismiss controls as native buttons with accessible names", async () => {
+    const nestedConflict: SynchConflictFile = {
+      ...conflict,
+      originalPath: "folder/note.md",
+      copyPath: "folder/note.sync-conflict-20260424-001419.md",
+    };
+    const { controller, openFile, openedFiles, view } = domFixture([nestedConflict]);
+
+    await view.refresh();
+
+    const refresh = view.contentEl.querySelector(".synch-conflict-refresh");
+    expect(refresh).toBeInstanceOf(HTMLButtonElement);
+    if (!(refresh instanceof HTMLButtonElement)) throw new Error("Missing refresh button");
+    expect(refresh.type).toBe("button");
+    expect(refresh.getAttribute("type")).toBe("button");
+    expect(refresh.getAttribute("aria-label")).toBe(t("refresh"));
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(refresh.firstElementChild?.getAttribute("data-icon")).toBe("refresh-cw");
+
+    const name = view.contentEl.querySelector(".synch-conflict-row-name");
+    expect(name).toBeInstanceOf(HTMLButtonElement);
+    if (!(name instanceof HTMLButtonElement)) throw new Error("Missing file opener button");
+    expect(name.type).toBe("button");
+    expect(name.getAttribute("type")).toBe("button");
+    expect(name.textContent).toBe("note.md");
+    expect(name.getAttribute("aria-label")).toBe("folder/note.md");
+
+    name.click();
+    await Promise.resolve();
+    expect(openFile).toHaveBeenCalledWith(openedFiles.get("folder/note.md"));
+
+    const dismiss = view.contentEl.querySelector(".synch-conflict-dismiss");
+    expect(dismiss).toBeInstanceOf(HTMLButtonElement);
+    if (!(dismiss instanceof HTMLButtonElement)) throw new Error("Missing dismiss button");
+    expect(dismiss.type).toBe("button");
+    expect(dismiss.getAttribute("type")).toBe("button");
+    expect(dismiss.getAttribute("aria-label")).toBe(t("conflict.dismiss"));
+    expect(dismiss.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(dismiss.firstElementChild?.getAttribute("data-icon")).toBe("x");
+
+    vi.mocked(controller.listConflicts).mockClear();
+    dismiss.click();
+    await Promise.resolve();
+    expect(controller.hideConflict).toHaveBeenCalledWith(nestedConflict.copyPath);
+    expect(controller.listConflicts).toHaveBeenCalledOnce();
+  });
+
+  it("disables the refresh button while loading and restores focus when refresh finishes", async () => {
+    const { controller, view } = domFixture([conflict]);
+    document.body.append(view.contentEl);
+    try {
+      await view.refresh();
+
+      let resolveRefresh!: (files: SynchConflictFile[]) => void;
+      vi.mocked(controller.listConflicts).mockImplementationOnce(
+        () => new Promise((resolve) => { resolveRefresh = resolve; }),
+      );
+
+      const initialRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
+      if (!(initialRefresh instanceof HTMLButtonElement)) throw new Error("Missing refresh button");
+      initialRefresh.focus();
+      expect(document.activeElement).toBe(initialRefresh);
+
+      initialRefresh.click();
+
+      const loadingRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
+      if (!(loadingRefresh instanceof HTMLButtonElement)) throw new Error("Missing loading refresh button");
+      expect(loadingRefresh.disabled).toBe(true);
+      expect(loadingRefresh.hasAttribute("disabled")).toBe(true);
+
+      // Clicking while disabled must not trigger a second listConflicts call.
+      loadingRefresh.click();
+      expect(controller.listConflicts).toHaveBeenCalledTimes(2);
+
+      resolveRefresh([conflict]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const completedRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
+      if (!(completedRefresh instanceof HTMLButtonElement)) throw new Error("Missing completed refresh button");
+      expect(completedRefresh.disabled).toBe(false);
+      expect(document.activeElement).toBe(completedRefresh);
+    } finally {
+      view.contentEl.remove();
+    }
   });
 });

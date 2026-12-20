@@ -8,6 +8,7 @@ import type {
   SynchStorageDisplayState,
   SynchSyncState,
 } from "../contracts";
+import { createNativeIconButton } from "../native-button";
 
 export interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
@@ -83,7 +84,11 @@ export function openSynchSettings(plugin: Plugin): void {
   settings?.openTabById(plugin.manifest.id);
 }
 
-export function updateStatusAttributes(element: HTMLElement, source: SynchStatusBarState) {
+export function updateStatusAttributes(
+  element: HTMLElement,
+  source: SynchStatusBarState,
+  labelTarget: HTMLElement = element,
+) {
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
@@ -96,7 +101,7 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
 
   element.toggleClass("synch-status-storage-warning", storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
-  element.setAttribute("aria-label", label);
+  labelTarget.setAttribute("aria-label", label);
   element.setAttribute("data-synch-sync-state", state);
   element.setAttribute("data-synch-sync-percent", String(percent));
   element.setAttribute("data-synch-storage-warning", String(hasStorageWarning));
@@ -106,6 +111,7 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
 
 export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
+  private button: HTMLButtonElement | null = null;
   private icon: HTMLElement | null = null;
 
   constructor(
@@ -117,28 +123,35 @@ export class SynchStatusBar {
     this.statusBar = this.plugin.addStatusBarItem();
     this.statusBar.addClass("synch-status-bar");
     this.statusBar.empty();
-    this.statusBar.setAttribute("role", "button");
-    this.icon = this.statusBar.createSpan({
-      cls: "synch-status-bar-icon",
+    const { button, iconEl } = createNativeIconButton(this.statusBar, {
+      ariaLabel: "",
+      cls: "synch-status-bar-button",
+      iconCls: "synch-status-bar-icon",
     });
-    this.icon.setAttribute("aria-hidden", "true");
-    this.plugin.registerDomEvent(this.statusBar, "click", () => {
+    this.button = button;
+    this.icon = iconEl;
+    this.plugin.registerDomEvent(this.button, "click", () => {
       openSynchSettings(this.plugin);
     });
     this.refresh();
   }
 
   refresh(): void {
-    if (!this.statusBar) {
+    if (!this.statusBar || !this.button) {
       return;
     }
 
-    const { state, hasStorageWarning } = updateStatusAttributes(this.statusBar, this.state);
+    const { state, hasStorageWarning } = updateStatusAttributes(
+      this.statusBar,
+      this.state,
+      this.button,
+    );
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
     this.statusBar.addClass(getStatusBarStateClass(state));
     this.statusBar.removeAttribute("title");
+    this.button.removeAttribute("title");
     if (this.icon) {
       setIcon(this.icon, hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state));
     }
