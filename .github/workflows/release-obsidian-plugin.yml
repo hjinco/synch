@@ -17,6 +17,14 @@ on:
         required: false
         default: false
         type: boolean
+      skip_sync_e2e:
+        description: Skip Sync E2E before release.
+        type: boolean
+        default: false
+      skip_rehearsal:
+        description: Skip the Obsidian release rehearsal.
+        type: boolean
+        default: false
 
 concurrency:
   group: release-obsidian-plugin
@@ -27,11 +35,11 @@ permissions:
 
 jobs:
   sync-e2e:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.skip_sync_e2e
     uses: ./.github/workflows/sync-e2e.yml
 
   rehearsal:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.skip_rehearsal
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -50,6 +58,11 @@ jobs:
 
   release:
     needs: [sync-e2e, rehearsal]
+    if: |
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped')) &&
+      (needs.rehearsal.result == 'success' || (inputs.skip_rehearsal && needs.rehearsal.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write

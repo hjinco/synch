@@ -7,6 +7,10 @@ on:
         description: Deploy the Worker only. Run again with this unchecked to apply D1 migrations after verification.
         type: boolean
         default: false
+      skip_sync_e2e:
+        description: Skip Sync E2E before deployment.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +40,7 @@ jobs:
 
   sync-e2e:
     needs: release
+    if: ${{ !inputs.skip_sync_e2e }}
     with:
       ref: ${{ needs.release.outputs.revision }}
     uses: ./.github/workflows/sync-e2e.yml
@@ -49,6 +54,10 @@ jobs:
 
   deploy:
     needs: [release, sync-e2e]
+    if: |
+      !cancelled() &&
+      needs.release.result == 'success' &&
+      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
 
     steps:
