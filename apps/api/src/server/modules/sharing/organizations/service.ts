@@ -28,7 +28,7 @@ export class OrganizationService {
 		private readonly store: Store,
 		private readonly policy: SubscriptionPolicyReader,
 		private readonly authorization: Pick<SharingAuthorization, "requireOrganization">,
-		private readonly refreshes: Pick<SharingRefreshService, "flush">,
+		private readonly refreshes: Pick<SharingRefreshService, "flushOrganization">,
 		private readonly config: { billingBaseURL?: string },
 	) {}
 
@@ -97,7 +97,6 @@ export class OrganizationService {
 					: [],
 			});
 		}
-		await this.refreshes.flush();
 		return {
 			id: organizationId,
 			billingUrl: this.config.billingBaseURL
@@ -130,7 +129,7 @@ export class OrganizationService {
 		const actor = await this.authorization.requireOrganization(userId, organizationId);
 		const target = await this.store.membership(organizationId, targetId);
 		if (!target) {
-			if (!role) return { pending: !(await this.refreshes.flush()) };
+			if (!role) return { pending: !(await this.refreshes.flushOrganization(organizationId)) };
 			forbidden();
 		}
 		const decision = memberChangeDecision(
@@ -148,15 +147,11 @@ export class OrganizationService {
 			);
 		if (role) {
 			await this.store.changeOrganizationRole(organizationId, targetId, role);
-		} else {
-			await this.store.removeOrganizationMember(organizationId, targetId);
+			await this.store.audit(organizationId, userId, "member_role_changed", targetId);
+			return { pending: false };
 		}
-		await this.store.audit(
-			organizationId,
-			userId,
-			role ? "member_role_changed" : "member_removed",
-			targetId,
-		);
-		return { pending: !(await this.refreshes.flush()) };
+		await this.store.removeOrganizationMember(organizationId, targetId);
+		await this.store.audit(organizationId, userId, "member_removed", targetId);
+		return { pending: !(await this.refreshes.flushOrganization(organizationId)) };
 	}
 }
