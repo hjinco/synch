@@ -28,6 +28,8 @@ jobs:
       - run: cargo nextest run --locked -p synch-cli -p sync-native
       - run: cargo test --doc --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
+        env:
+          SYNCH_API_BASE_URL: https://api.synch.run
       - uses: actions/upload-artifact@v4
         with:
           name: synch-${{ runner.os }}-${{ runner.arch }}

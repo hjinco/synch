@@ -44,6 +44,48 @@ describe("management loading feedback", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("copies vault ID and CLI connect command from vault row actions with inline feedback", async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [organization] });
+      return json({
+        vaults: [
+          {
+            id: "11111111-1111-1111-1111-111111111111",
+            name: "My notes",
+            organizationId: "org-1",
+            createdAt: "2026-01-01",
+          },
+        ],
+      });
+    });
+    render(
+      <VaultsPage
+        organizationId="org-1"
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+    await screen.findByText("My notes");
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Actions for My notes" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy vault ID" }));
+    await screen.findByText("Vault ID copied");
+    expect(await navigator.clipboard.readText()).toBe(
+      "11111111-1111-1111-1111-111111111111",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Actions for My notes" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy CLI command" }));
+    await screen.findByText("CLI command copied");
+    expect(await navigator.clipboard.readText()).toBe(
+      "synch vault connect --vault-id 11111111-1111-1111-1111-111111111111",
+    );
+  });
+
   it.each(["save", "refresh"])("ignores a late %s after leaving organization settings", async (pending) => {
     const delayed = deferredResponse();
     const detailPath = `/v1/organizations/${organization.id}`;

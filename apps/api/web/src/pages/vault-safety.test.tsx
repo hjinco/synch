@@ -214,8 +214,8 @@ describe("vault safety", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(actions));
     await userEvent.keyboard("{ArrowDown}");
-    const deleteItem = await screen.findByRole("menuitem", { name: "Delete" });
-    await waitFor(() => expect(document.activeElement).toBe(deleteItem));
+    const firstItem = await screen.findByRole("menuitem", { name: "Copy vault ID" });
+    await waitFor(() => expect(document.activeElement).toBe(firstItem));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(actions.getAttribute("aria-expanded")).toBe("false"));
     await waitFor(() => expect(document.activeElement).toBe(actions));
