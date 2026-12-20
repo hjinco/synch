@@ -59,6 +59,43 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
 });
 
+it("wires file-open, active-leaf-change, and layout-change to version history refresh handlers", () => {
+  const plugin = createPlugin();
+  const listeners = new Map<string, () => void>();
+  Object.assign(plugin.app, {
+    workspace: {
+      on: vi.fn((event: string, callback: () => void) => {
+        listeners.set(event, callback);
+        return { event };
+      }),
+    },
+  });
+  Object.assign(plugin, {
+    registerDomEvent: vi.fn(),
+    registerEvent: vi.fn(),
+  });
+  vi.stubGlobal("activeDocument", { visibilityState: "visible" });
+  const controller = {
+    queueAutoSyncResume: vi.fn(),
+    refreshVersionHistoryViews: vi.fn(),
+    refreshVisibleVersionHistoryViews: vi.fn(),
+  };
+
+  plugin["registerConnectivityEvents"](controller as never);
+
+  expect(listeners.has("file-open")).toBe(true);
+  expect(listeners.has("active-leaf-change")).toBe(true);
+  expect(listeners.has("layout-change")).toBe(true);
+
+  listeners.get("file-open")?.();
+  expect(controller.refreshVersionHistoryViews).toHaveBeenCalledTimes(1);
+  expect(controller.refreshVisibleVersionHistoryViews).toHaveBeenCalledTimes(0);
+
+  listeners.get("active-leaf-change")?.();
+  listeners.get("layout-change")?.();
+  expect(controller.refreshVisibleVersionHistoryViews).toHaveBeenCalledTimes(2);
+});
+
 async function loadPlugin({
   syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0,
   apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787", deferToken = false,

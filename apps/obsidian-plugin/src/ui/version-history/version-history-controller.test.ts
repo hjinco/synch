@@ -354,6 +354,286 @@ describe("SynchVersionHistoryController", () => {
     expect(openFile).toHaveBeenCalledTimes(1);
     expect(openVersionHistoryPane).toHaveBeenCalledTimes(2);
   });
+
+  it("skips automatic fetches and DOM rebuilds while hidden across 10 file switches and fetches once on reveal", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("hidden");
+    const workspace = createWorkspaceMock([leaf]);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    await view.onOpen();
+    for (let i = 1; i <= 10; i++) {
+      const file = Object.assign(new TFile(), { path: `note-${i}.md` });
+      workspace.getActiveFile.mockReturnValue(file);
+      controller.refreshViews();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    expect(listVersions).toHaveBeenCalledTimes(0);
+    expect(emptySpy).toHaveBeenCalledTimes(0);
+
+    // Revealing the pane via tab switch or sidebar expansion triggers one fetch and two renders.
+    isShown.mockReturnValue(true);
+    const refreshSpy = vi.spyOn(view, "refresh");
+    controller.refreshVisibleViewsIfNeeded();
+    await refreshSpy.mock.results[0]?.value;
+
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(listVersions).toHaveBeenCalledWith("note-10.md", null, 25);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+    expect(getCreatedElementTexts()).toContain("note-10.md");
+
+    // Repeated visibility events while already visible and up-to-date do not refetch.
+    controller.refreshVisibleViewsIfNeeded();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes a hidden pane once when revealed through openPane", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("hidden");
+    const workspace = createWorkspaceMock([leaf]);
+    const file = Object.assign(new TFile(), { path: "revealed.md" });
+    workspace.getActiveFile.mockReturnValue(file);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    await view.onOpen();
+    controller.refreshViews();
+    expect(listVersions).toHaveBeenCalledTimes(0);
+    expect(emptySpy).toHaveBeenCalledTimes(0);
+
+    workspace.revealLeaf.mockImplementation(async () => {
+      isShown.mockReturnValue(true);
+    });
+    await controller.openPane();
+
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("revealed.md", null, 25);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+    expect(getCreatedElementTexts()).toContain("revealed.md");
+  });
+
+  it("continues refreshing on each file-open when the pane is visible", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("visible");
+    const workspace = createWorkspaceMock([leaf]);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+
+    for (const path of ["first.md", "second.md", "third.md"]) {
+      workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path }));
+      const refreshSpy = vi.spyOn(view, "refresh");
+      controller.refreshViews();
+      await refreshSpy.mock.results[0]?.value;
+      refreshSpy.mockRestore();
+    }
+
+    expect(listVersions.mock.calls).toEqual([
+      ["first.md", null, 25],
+      ["second.md", null, 25],
+      ["third.md", null, 25],
+    ]);
+  });
+
+  it.each(["ready", "unavailable"] as const)(
+    "defers store transition from checking to %s while hidden and renders current state on reveal",
+    async (nextStatus) => {
+      resetObsidianMocks();
+      const leaf = createLeaf("transition");
+      const workspace = createWorkspaceMock([leaf]);
+      const file = Object.assign(new TFile(), { path: "startup.md" });
+      workspace.getActiveFile.mockReturnValue(file);
+      const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+        async (path) => ({
+          path,
+          dirty: false,
+          versions: [createEntryVersion()],
+          hasMore: false,
+          nextBefore: null,
+        }),
+      );
+      const controller = createController(workspace, {
+        syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      });
+      const view = new SynchVersionHistoryView(leaf, controller);
+      leaf.view = view;
+
+      // View opens while visible during startup ("checking"), then becomes hidden.
+      await view.onOpen();
+      expect(getCreatedElementTexts()).toContain(t("version.loadingHistory"));
+      const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+      const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+      controller.updateStoreAvailability(nextStatus);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(listVersions).not.toHaveBeenCalled();
+      expect(emptySpy).not.toHaveBeenCalled();
+
+      // Revealing the pane renders the current store state.
+      isShown.mockReturnValue(true);
+      const refreshSpy = vi.spyOn(view, "refresh");
+      controller.refreshVisibleViewsIfNeeded();
+      await refreshSpy.mock.results[0]?.value;
+
+      if (nextStatus === "ready") {
+        expect(listVersions).toHaveBeenCalledExactlyOnceWith("startup.md", null, 25);
+        expect(getCreatedElementTexts()).toContain("startup.md");
+      } else {
+        expect(listVersions).not.toHaveBeenCalled();
+        expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
+      }
+    },
+  );
+
+  it("refreshes on reveal when active file path became stale without a prior refreshViews call", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("stale-path");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-a.md" }));
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+
+    await view.onOpen();
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("note-a.md", null, 25);
+
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-b.md" }));
+
+    isShown.mockReturnValue(true);
+    const refreshSpy = vi.spyOn(view, "refresh");
+    controller.refreshVisibleViewsIfNeeded();
+    await refreshSpy.mock.results[0]?.value;
+
+    expect(listVersions.mock.calls).toEqual([
+      ["note-a.md", null, 25],
+      ["note-b.md", null, 25],
+    ]);
+  });
+
+  it("preserves manual refresh even when the view container is hidden", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("manual");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "manual.md" }));
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+
+    await view.refresh("manual");
+
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("manual.md", null, 25);
+  });
+
+  it("invalidates in-flight requests and clears pending state in onClose", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("closing");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "closing.md" }));
+    const deferred = Promise.withResolvers<Awaited<ReturnType<VersionHistorySyncPort["listEntryVersionsForPath"]>>>();
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      () => deferred.promise,
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    const inFlight = view.onOpen();
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+
+    await view.onClose();
+    deferred.resolve({
+      path: "closing.md",
+      dirty: false,
+      versions: [createEntryVersion()],
+      hasMore: false,
+      nextBefore: null,
+    });
+    await inFlight;
+
+    // Late resolution after close must not trigger a post-close render.
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+
+    controller.refreshViews();
+    controller.refreshVisibleViewsIfNeeded();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("VersionPreviewModal", () => {

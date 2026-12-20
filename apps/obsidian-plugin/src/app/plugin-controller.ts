@@ -796,6 +796,10 @@ export class SynchPluginController implements SynchSettingsController {
     this.versionHistoryController.refreshViews();
   }
 
+  refreshVisibleVersionHistoryViews(): void {
+    this.versionHistoryController.refreshVisibleViewsIfNeeded();
+  }
+
   private refreshUi(): void {
     if (!this.application.signal.aborted) this.deps.refreshUi();
   }
