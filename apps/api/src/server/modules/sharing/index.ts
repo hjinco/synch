@@ -2,7 +2,7 @@ export { isOrganizationManager } from "./access/policy";
 export { deliverSharingRefreshes, flushSharingRefreshes } from "./access/refresh";
 export type { RefreshTask } from "./storage/contracts";
 export type { SharingInvalidator } from "./access/refresh";
-export { SharingAccess } from "./access/sync";
+export { SharingAccess, type ResolvedVaultAccess } from "./access/sync";
 export { EmailInvitationSender } from "./invitations/email";
 export { registerSharingRoutes } from "./routes";
 export { createSharingService } from "./service";
