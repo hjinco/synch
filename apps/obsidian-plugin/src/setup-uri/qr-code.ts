@@ -131,8 +131,8 @@ export function encodeQrMatrix(text: string): QrMatrix {
   const allCodewords = interleaveBlocks(dataCodewords, spec);
   const size = version * 4 + 17;
 
-  const baseModules = new Array<boolean>(size * size).fill(false);
-  const isFunction = new Array<boolean>(size * size).fill(false);
+  const baseModules = Array.from({ length: size * size }, () => false);
+  const isFunction = Array.from({ length: size * size }, () => false);
 
   placeFunctionPatterns(baseModules, isFunction, version, size);
   placeDataBits(baseModules, isFunction, size, allCodewords);
@@ -166,7 +166,7 @@ export function renderQrCodeSvg(
   const doc = container.ownerDocument;
   if (!doc || typeof doc.createElementNS !== "function") {
     container.empty();
-    const fallback = container.createEl("div", { cls: "synch-setup-qr-svg" });
+    const fallback = container.createDiv({ cls: "synch-setup-qr-svg" });
     fallback.setAttribute("role", "img");
     fallback.setAttribute("aria-label", ariaLabel);
     fallback.setAttribute("data-qr-size", String(size));
