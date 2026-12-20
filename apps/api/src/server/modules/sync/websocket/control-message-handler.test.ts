@@ -38,8 +38,51 @@ describe("coordinator websocket control messages", () => {
 	it("requests a reconnect instead of processing a frame after the authorization deadline", async () => {
 		const sockets = socketServiceMock(testSocketSession({ authExpiresAt: Date.now() - 1 }));
 		const service = await createControlService(sockets);
-		await service.handleSocketMessage(JSON.stringify({ type: "hello", requestId: "late", lastKnownCursor: 0 }));
+		await service.handleSocketMessage(JSON.stringify({ type: "hello", requestId: "late", lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" }));
 		expect(sockets.closeSocket).toHaveBeenCalledWith("test", 1012, "refresh sync credentials");
+		expect(sockets.sendSocketMessage).not.toHaveBeenCalled();
+	});
+
+	it.each([undefined, { type: "obsidian-plugin" as const, version: "0.7.0" }])(
+		"rejects an existing session before renewal or a new hello can replace its identity: %j", async client => {
+			for (const message of [
+				{ type: "reauthenticate", requestId: "renew", token: "new" },
+				{ type: "hello", requestId: "again", lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" },
+			]) {
+				const sockets = socketServiceMock(testSocketSession({ client }));
+				const service = await createControlService(sockets);
+				const renew = vi.spyOn(service, "prepareRenewal");
+				const hello = vi.spyOn(service, "hello");
+				await service.handleSocketMessage(JSON.stringify(message));
+				expect(renew).not.toHaveBeenCalled();
+				expect(hello).not.toHaveBeenCalled();
+				expect(sockets.closeSocket).toHaveBeenCalledWith("test", 4406, "update_required");
+				expect(sockets.sendSocketMessage).not.toHaveBeenCalled();
+			}
+		},
+	);
+
+	it("rechecks the live release before executing a queued commit and releases its reservation", async () => {
+		const sockets = socketServiceMock();
+		const { engine } = await createTestEngine({ socketGateway: sockets });
+		const api = createCoordinatorApi(engine);
+		const handler = new CoordinatorControlMessageHandler(sockets, api);
+		const run = vi.fn();
+		const release = vi.fn();
+		vi.spyOn(api, "queueCommit").mockReturnValue({ run, release });
+		await handler.enqueue("test", {
+			type: "commit_mutations", requestId: "queued",
+			mutations: [{ op: "delete", mutationId: testId("mutation"), entryId: testId("entry"),
+				baseRevision: 1, blobId: null, encryptedMetadata: "metadata" }],
+		}, async work => {
+			vi.mocked(sockets.readSocketSession).mockReturnValue(testSocketSession({
+				client: { type: "obsidian-plugin", version: "0.7.0" },
+			}));
+			await work();
+		});
+		expect(run).not.toHaveBeenCalled();
+		expect(release).toHaveBeenCalledOnce();
+		expect(sockets.closeSocket).toHaveBeenCalledWith("test", 4406, "update_required");
 		expect(sockets.sendSocketMessage).not.toHaveBeenCalled();
 	});
 
@@ -296,6 +339,7 @@ describe("coordinator websocket control messages", () => {
 	});
 
 	it.each([
+		{},
 		{ clientType: "cli" },
 		{ clientVersion: "1.0.0" },
 		{ clientType: "cli", clientVersion: "invalid" },
@@ -314,6 +358,7 @@ describe("coordinator websocket control messages", () => {
 			JSON.stringify({
 				type: "hello",
 				requestId: "request-hello",
+				clientType: "obsidian-plugin", clientVersion: "0.8.0",
 				lastKnownCursor: 0,
 			}),
 		);
@@ -352,6 +397,7 @@ describe("coordinator websocket control messages", () => {
 			JSON.stringify({
 				type: "hello",
 				requestId: "request-hello",
+				clientType: "obsidian-plugin", clientVersion: "0.8.0",
 				lastKnownCursor: 12,
 			}),
 		);

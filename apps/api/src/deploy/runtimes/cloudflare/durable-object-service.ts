@@ -1,4 +1,4 @@
-import { CLIENT_KINDS, isStrictSemver, requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../../server/modules/plugin-version";
+import { CLIENT_KINDS, isStrictSemver, requiresSessionUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../../server/modules/plugin-version";
 import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { shouldReplaceSocketSession } from "../../../server/engine";
@@ -148,12 +148,9 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 			(!Number.isSafeInteger(maybeSession.accessVersion) || maybeSession.accessVersion < 1)
 		) return null;
 		const { client } = maybeSession;
-		if (client !== undefined && (
-			!client || !CLIENT_KINDS.includes(client.type) ||
-			typeof client.version !== "string" || !isStrictSemver(client.version)
-		)) return null;
+		if (hasInvalidClient(maybeSession)) return null;
 		return {
-			...(maybeSession.helloPending ? { helloPending: true } : {}),
+			...(maybeSession.helloPending === true ? { helloPending: true } : {}),
 			...(client ? { client } : {}),
 			userId: maybeSession.userId,
 			sid: maybeSession.sid,
@@ -193,19 +190,23 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 	revalidateSockets(): void {
 		for (const socket of this.ctx.getWebSockets()) {
 			if (socket.readyState !== WebSocket.OPEN) continue;
-			const client = this.checkSocketAuth(socket)?.client;
-			if (client && requiresClientUpdate(client)) {
+			const session = this.checkSocketAuth(socket);
+			if (session && requiresSessionUpdate(session)) {
 				this.closeNativeSocket(socket, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
 			}
 		}
 	}
 
-	private checkSocketAuth(socket: WebSocket): Partial<SocketAttachment> | null {
+	private checkSocketAuth(socket: WebSocket): SocketSession | null {
 		const attachment = readSerializedAttachment(socket);
 		const connectionId = this.connectionIds.get(socket) ?? this.restoreConnectionId(socket, attachment);
 		const session = this.parseSocketSession(attachment, connectionId);
-		if (session && session.authExpiresAt > Date.now()) return attachment;
-		this.closeNativeSocket(socket, 1012, "refresh sync credentials");
+		if (session && session.authExpiresAt > Date.now()) return session;
+		if (attachment && hasInvalidClient(attachment)) {
+			this.closeNativeSocket(socket, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
+		} else {
+			this.closeNativeSocket(socket, 1012, "refresh sync credentials");
+		}
 		return null;
 	}
 
@@ -217,6 +218,13 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 			if (!isClosedWebSocketCloseError(error)) throw error;
 		}
 	}
+}
+
+function hasInvalidClient({ client }: Partial<SocketAttachment>): boolean {
+	return client !== undefined && (
+		!client || !CLIENT_KINDS.includes(client.type) ||
+		typeof client.version !== "string" || !isStrictSemver(client.version)
+	);
 }
 
 function readSerializedAttachment(socket: WebSocket): Partial<SocketAttachment> | null {

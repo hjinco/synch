@@ -65,15 +65,18 @@ After the grace period, verify that a paused client resumes after the server upg
 
 ### Release checks during sync
 
-In the server release that enforces v3, set both client minimums in
-[metadata.json](../apps/api/metadata.json) to the first published v3
-plugin and CLI releases. Enforce them at each deployment's cutover.
+The server requires Obsidian plugin **0.8.0** or CLI **0.1.0** as configured in
+[metadata.json](../apps/api/metadata.json). Publish the compatible plugin
+before deploying this server. The self-hosted server upgrade grace period
+does not extend these client minimums.
 
-Require `clientType` and `clientVersion` before `hello_ack`. Extend the
-[hello check](../apps/api/src/server/modules/sync/websocket/control-message-handler.ts)
-and [restored session check](../apps/api/src/deploy/runtimes/cloudflare/durable-object-service.ts)
-to close unidentified clients with `4406 update_required`. Revalidate
-open sessions before accepting further operations at cutover.
+Every `hello` must include `clientType` and `clientVersion`. The
+[message handler](../apps/api/src/server/modules/sync/websocket/control-message-handler.ts)
+rechecks existing sessions before processing requests, including queued
+commits. [Cloudflare](../apps/api/src/deploy/runtimes/cloudflare/durable-object-service.ts)
+also checks restored sessions on wake. Unsupported or unidentified clients
+receive `4406 update_required`. A socket still waiting for its first hello
+can complete the handshake before sending sync operations.
 
 Configure [RELEASE_ROLLOUT](../crates/sync-protocol/src/realtime/compatibility.rs)
 with `first_v3` set to `2026.12.15`. Set `self_hosted_grace` to

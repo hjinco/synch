@@ -51,23 +51,25 @@ describe("CoordinatorSocketService", () => {
 		expect(socket.close).not.toHaveBeenCalled();
 	});
 
-	it("closes only outdated clients on wake, leaving current and legacy sessions open", () => {
+	it("closes outdated and unidentified sessions on wake while allowing an initial hello", () => {
 		const stale = testSocket(testSession({ client: { type: "cli", version: "0.0.0" } }));
 		const current = testSocket(testSession({ client: { type: "obsidian-plugin", version: "99.0.0" } }));
 		const legacy = testSocket(testSession());
-		const state = testDurableObjectState([stale, current, legacy]);
+		const pending = testSocket(testSession({ helloPending: true }));
+		const state = testDurableObjectState([stale, current, legacy, pending]);
 		new CoordinatorSocketService(state).revalidateSockets();
 		expect(stale.close).toHaveBeenCalledExactlyOnceWith(4406, "update_required");
 		expect(stale.send).not.toHaveBeenCalled();
 		expect(current.close).not.toHaveBeenCalled();
-		expect(legacy.close).not.toHaveBeenCalled();
+		expect(legacy.close).toHaveBeenCalledExactlyOnceWith(4406, "update_required");
+		expect(pending.close).not.toHaveBeenCalled();
 	});
 
 	it("isolates a malformed client attachment from other sessions on wake", () => {
 		const malformed = testSocket(testSession({ client: { type: "cli", version: "invalid" } }));
 		const current = testSocket(testSession({ client: { type: "cli", version: "99.0.0" } }));
 		new CoordinatorSocketService(testDurableObjectState([malformed, current])).revalidateSockets();
-		expect(malformed.close).toHaveBeenCalledOnce();
+		expect(malformed.close).toHaveBeenCalledExactlyOnceWith(4406, "update_required");
 		expect(current.close).not.toHaveBeenCalled();
 	});
 

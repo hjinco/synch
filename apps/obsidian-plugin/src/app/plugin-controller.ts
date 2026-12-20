@@ -158,6 +158,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.sessionStore.getStoredRemoteVaultKeySecret(),
     saveStoredRemoteVaultKeySecret: async (vault) => {
       this.readinessCoordinator.connectionChanged("vault");
+      if (vault === null) this.updateService.clearServerBlock();
       await this.sessionStore.saveStoredRemoteVaultKeySecret(vault);
     },
     refreshUi: () => {
@@ -580,9 +581,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async syncNow(): Promise<void> {
-    const { state } = this.getServerCompatibilityStatus();
-    if (state === "server_update_required" || state === "sync_unavailable") {
-      this.updateService.resetServerCompatibility();
+    if (this.updateService.clearServerBlock()) {
       this.refreshUi();
       await this.ensureAutoSyncState();
       return;

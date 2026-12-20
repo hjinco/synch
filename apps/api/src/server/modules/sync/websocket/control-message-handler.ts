@@ -1,5 +1,5 @@
 import metadata from "../../../../../metadata.json";
-import { requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
+import { requiresClientUpdate, requiresSessionUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import { fileFailure, SOCKET_FILES } from "../v3/socket-files";
 import type { ClientSocketMessage } from "./requests";
 import type {
@@ -53,7 +53,8 @@ export class CoordinatorControlMessageHandler
 		if (parsed.type === "put_block_commit" || parsed.type === "get_object") return this.handle(connectionId, parsed);
 		if (parsed.type !== "commit_mutations") return queue(() => this.handle(connectionId, parsed));
 		const session = this.socketService.readSocketSession(connectionId);
-		const pending = session ? this.services.queueCommit(session, parsed) : undefined;
+		const pending = session && !requiresSessionUpdate(session)
+			? this.services.queueCommit(session, parsed) : undefined;
 		try {
 			await queue(() => this.handle(connectionId, parsed, pending?.run));
 		} finally {
@@ -87,6 +88,10 @@ export class CoordinatorControlMessageHandler
 			return this.denyAccess(connectionId, error);
 		}
 
+		if (requiresSessionUpdate(session)) {
+			this.socketService.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
+			return;
+		}
 		if (session.helloPending && parsed.type !== "hello" && parsed.type !== "heartbeat") {
 			this.socketService.closeSocket(connectionId, 1008, "hello required");
 			return;
@@ -152,10 +157,8 @@ export class CoordinatorControlMessageHandler
 			}
 			case "hello":
 				try {
-					const client = parsed.clientType && parsed.clientVersion
-						? { type: parsed.clientType, version: parsed.clientVersion }
-						: session.client;
-					if (client && requiresClientUpdate(client)) {
+					const client = { type: parsed.clientType, version: parsed.clientVersion };
+					if (requiresClientUpdate(client)) {
 						this.socketService.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
 						return;
 					}
@@ -163,7 +166,7 @@ export class CoordinatorControlMessageHandler
 					const current = this.socketService.readSocketSession(connectionId);
 					if (!current) return;
 					this.socketService.attachSocketSession(connectionId, {
-						...current, helloPending: false, ...(client ? { client } : {}),
+						...current, helloPending: false, client,
 					});
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "hello_ack", apiVersion: metadata.version, requestId: parsed.requestId, presenceSupported: true, ...snapshot,

@@ -31,6 +31,27 @@ describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
 		expect(existsSync(path.join(dataDir, "vaults", `${vaultId}.sqlite`))).toBe(true);
 	});
 
+	it("requires a supported client release before acknowledging a Node sync socket", async () => {
+		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
+		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		onTestFinished(() => runtime.dispose());
+		onTestFinished(() => closeServer(server, wss));
+
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("release-device"));
+		for (const client of [{}, { clientType: "obsidian-plugin", clientVersion: "0.7.0" }]) {
+			const socket = await connectSocket(baseUrl, vaultId, token);
+			onTestFinished(() => socket.terminate());
+			const messages: unknown[] = [];
+			socket.on("message", message => messages.push(message));
+			const closed = new Promise<{ code: number; reason: string }>(resolve =>
+				socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+			socket.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0, ...client }));
+			expect(await closed).toEqual({ code: 4406, reason: "update_required" });
+			expect(messages).toEqual([]);
+		}
+	});
+
 	it("rejects WebSocket reconnects to a paused vault with 503", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));

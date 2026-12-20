@@ -1,4 +1,6 @@
 import type { ZodError } from "zod";
+import { UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
+import type { SocketGateway } from "./socket-gateway";
 import type { SessionErrorMessage } from "./responses";
 import { clientControlMessageSchema } from "./requests";
 import { decodeBlockCommit, invalidFileRequest } from "../v3/socket-files";
@@ -27,13 +29,32 @@ export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
 	}
 	const parsed = parseClientControlMessage(value);
 	if (parsed.success) return parsed.data;
+	if (parsed.error.issues.some(({ path }) => path[0] === "clientType" || path[0] === "clientVersion")) {
+		return { type: "update_required" } as const;
+	}
 	if (value && typeof value === "object" && "type" in value &&
 		(value.type === "get_object" || value.type === "put_block_commit")) return invalidFileRequest(value, value.type);
 	return frameError("invalid_message", formatClientControlMessageError(parsed.error));
 }
 
-export function isSocketDecodeError(parsed: ReturnType<typeof decodeSocketMessage>) {
-	return parsed.type === "session_error" || parsed.type === "put_block_commit_result" || parsed.type === "get_object_failed";
+export function decodeSocketRequest(
+	gateway: Pick<SocketGateway, "closeSocket" | "sendSocketMessage">,
+	connectionId: string,
+	frame: string | null | ArrayBuffer,
+) {
+	const parsed = decodeSocketMessage(frame);
+	switch (parsed.type) {
+		case "update_required":
+			gateway.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
+			return null;
+		case "session_error":
+		case "put_block_commit_result":
+		case "get_object_failed":
+			gateway.sendSocketMessage(connectionId, parsed);
+			return null;
+		default:
+			return parsed;
+	}
 }
 
 function frameError(code: string, message: string): SessionErrorMessage {

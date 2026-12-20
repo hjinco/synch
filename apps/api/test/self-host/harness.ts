@@ -231,7 +231,7 @@ export function nextMessage(ws: WebSocket, matching?: (msg: Record<string, unkno
 }
 
 export function sendHello(ws: WebSocket, requestId: string) {
-	ws.send(JSON.stringify({ type: "hello", requestId, lastKnownCursor: 0 }));
+	ws.send(JSON.stringify({ type: "hello", requestId, lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" }));
 	return nextMessage(ws, (message) => message.type === "hello_ack");
 }
 

@@ -347,7 +347,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 			const reply = new Promise<unknown>((resolve) =>
 				renewedSocket.addEventListener("message", (event) => resolve(JSON.parse(String(event.data))), { once: true }),
 			);
-			renewedSocket.send(JSON.stringify({ type: "hello", requestId: "renewed-hello", lastKnownCursor: 0 }));
+			renewedSocket.send(JSON.stringify({ type: "hello", requestId: "renewed-hello", lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" }));
 			expect(await reply).toMatchObject({ type: "hello_ack", requestId: "renewed-hello" });
 		} finally {
 			renewedSocket.close();

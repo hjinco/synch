@@ -11,6 +11,7 @@ export function testSocketSession(
 	overrides: Partial<SocketSession> = {},
 ): SocketSession {
 	return {
+		client: { type: "cli", version: "0.1.0" },
 		userId: "user-1",
 		vaultId: testId("vault-1"),
 		localVaultId: testId("local-vault-1"),

@@ -96,7 +96,7 @@ export function publicationChecks(setup: SyncFixture) {
 
 	it("rejects every mixed batch before touching either upload or advancing the cursor", async () => {
 		const { owner } = await setup();
-		const socket = await hello(owner, { clientType: "obsidian-plugin", clientVersion: "0.5.5" });
+		const socket = await hello(owner, { clientType: "obsidian-plugin", clientVersion: "0.8.0" });
 		const { mutation: legacy } = await legacyUpload(owner);
 		const input = plan();
 		const file = mutation(input);

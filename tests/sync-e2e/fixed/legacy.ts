@@ -37,7 +37,7 @@ export async function seedLegacy(
         socket.send(JSON.stringify({ type, requestId, ...input }));
       });
     }
-    expect(await request("hello", { lastKnownCursor: 0 })).toMatchObject({ type: "hello_ack" });
+    expect(await request("hello", { lastKnownCursor: 0, clientType: "cli", clientVersion: "0.1.0" })).toMatchObject({ type: "hello_ack" });
     for (const [path, bytes] of Object.entries(files)) {
       const entryId = options.replace?.entryId ?? crypto.randomUUID();
       const baseRevision = options.replace?.revision ?? 0;

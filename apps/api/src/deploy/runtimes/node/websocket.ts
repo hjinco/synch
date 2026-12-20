@@ -4,8 +4,7 @@ import { WebSocketServer, type RawData } from "ws";
 
 import { SharingError } from "../../../server/modules/sharing";
 import {
-	decodeSocketMessage,
-	isSocketDecodeError,
+	decodeSocketRequest,
 	readSyncTokenFromRequest,
 	syncAccessPublicError,
 	SYNC_WEBSOCKET_PROTOCOL,
@@ -158,11 +157,8 @@ export function createNodeWebSocketUpgradeHandler(
 
 			ws.on("message", (data, isBinary) => {
 				const frame = isBinary ? (data instanceof ArrayBuffer ? data : null) : decodeText(data);
-				const parsed = decodeSocketMessage(frame);
-				if (isSocketDecodeError(parsed)) {
-					coordinator.socketGateway.sendSocketMessage(connectionId, parsed);
-					return;
-				}
+				const parsed = decodeSocketRequest(coordinator.socketGateway, connectionId, frame);
+				if (!parsed) return;
 				track(coordinator.socketMessageHandler.handle(connectionId, parsed))
 					.catch((error: unknown) => {
 						console.error("[node-websocket] message handling failed", error);

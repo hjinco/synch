@@ -11,8 +11,17 @@ for (const client of CLIENT_KINDS) {
 	}
 }
 
-export function requiresClientUpdate(client: { type: ClientKind; version: string }): boolean {
+type ClientRelease = { type: ClientKind; version: string };
+
+export function requiresClientUpdate(client: ClientRelease): boolean {
 	return compareStrictSemver(client.version, metadata.minClientVersion[client.type]) < 0;
+}
+
+// A newly accepted socket can still be waiting for its first hello. Older
+// attachments with neither a pending hello nor a release must reconnect.
+export function requiresSessionUpdate(session: { helloPending?: boolean; client?: ClientRelease }): boolean {
+	if (session.client === undefined) return session.helloPending !== true;
+	return requiresClientUpdate(session.client);
 }
 
 export const MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION = metadata.minClientVersion["obsidian-plugin"];

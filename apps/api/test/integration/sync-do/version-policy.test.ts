@@ -23,13 +23,33 @@ async function openSocket() {
 
 const hello = { type: "hello", requestId: "hello", lastKnownCursor: 0 };
 
-it.each(["cli", "obsidian-plugin"])("rejects outdated %s before hello_ack", async clientType => {
+it.each([
+	{},
+	{ clientType: "obsidian-plugin" },
+	{ clientVersion: "0.8.0" },
+	{ clientType: "unknown", clientVersion: "0.8.0" },
+	{ clientType: "cli", clientVersion: "0.1" },
+	{ clientType: "obsidian-plugin", clientVersion: "0.7.99" },
+	{ clientType: "cli", clientVersion: "0.0.99" },
+])("rejects an unsupported or unidentified client before hello_ack: %j", async fields => {
 	const { socket, closed } = await openSocket();
 	const messages: unknown[] = [];
 	socket.addEventListener("message", event => messages.push(event.data));
-	socket.send(JSON.stringify({ ...hello, clientType, clientVersion: "0.0.0" }));
+	socket.send(JSON.stringify({ ...hello, ...fields }));
 	expect(await closed).toMatchObject({ code: 4406, reason: "update_required" });
 	expect(messages).toEqual([]);
+});
+
+it.each([
+	["cli", "0.1.0"],
+	["obsidian-plugin", "0.8.0"],
+])("accepts the minimum %s version and requires identity on every hello", async (clientType, clientVersion) => {
+	const { socket, closed } = await openSocket();
+	const reply = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
+	socket.send(JSON.stringify({ ...hello, clientType, clientVersion }));
+	expect(JSON.parse(String((await reply).data))).toMatchObject({ type: "hello_ack" });
+	socket.send(JSON.stringify(hello));
+	expect(await closed).toMatchObject({ code: 4406, reason: "update_required" });
 });
 
 it("requires hello before accepting sync requests", async () => {
@@ -38,7 +58,11 @@ it("requires hello before accepting sync requests", async () => {
 	expect(await closed).toMatchObject({ code: 1008, reason: "hello required" });
 });
 
-it("rechecks an attached client on wake and closes it if the minimum has risen", async () => {
+it.each([
+	undefined,
+	{ type: "cli", version: "0.0.0" },
+	{ type: "obsidian-plugin", version: "invalid" },
+])("rechecks the attached client on wake: %j", async client => {
 	const { socket, closed, vaultId } = await openSocket();
 	const reply = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
 	socket.send(JSON.stringify({ ...hello, clientType: "cli", clientVersion: "99.0.0" }));
@@ -49,7 +73,7 @@ it("rechecks an attached client on wake and closes it if the minimum has risen",
 		expect(original).toMatchObject({ client: { type: "cli", version: "99.0.0" } });
 		new CoordinatorSocketService(state).revalidateSockets();
 		expect(server.readyState).toBe(WebSocket.OPEN);
-		server.serializeAttachment({ ...original, client: { type: "cli", version: "0.0.0" } });
+		server.serializeAttachment({ ...original, client });
 		new CoordinatorSocketService(state).revalidateSockets();
 	});
 	expect(await closed).toMatchObject({ code: 4406, reason: "update_required" });

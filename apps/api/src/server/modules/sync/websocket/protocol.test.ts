@@ -43,6 +43,7 @@ describe("sync protocol schema", () => {
 		const parsed = parseClientControlMessage({
 			type: "hello",
 			requestId: "request-hello",
+			clientType: "cli", clientVersion: "0.1.0",
 			lastKnownCursor: 0,
 		});
 
@@ -54,6 +55,7 @@ describe("sync protocol schema", () => {
 		expect(parsed.data).toEqual({
 			type: "hello",
 			requestId: "request-hello",
+			clientType: "cli", clientVersion: "0.1.0",
 			lastKnownCursor: 0,
 		});
 	});
@@ -62,6 +64,7 @@ describe("sync protocol schema", () => {
 		const parsed = parseClientControlMessage({
 			type: "hello",
 			requestId: "request-hello",
+			clientType: "cli", clientVersion: "0.1.0",
 			lastKnownCursor: -1,
 		});
 

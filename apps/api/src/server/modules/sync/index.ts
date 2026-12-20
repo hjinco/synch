@@ -27,7 +27,7 @@ export { registerBlobTransferRoutes } from "./transfer/routes";
 export { BlobTransferService } from "./transfer/service";
 export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
 export { coordinatorWriteSchemas } from "./websocket/requests";
-export { decodeSocketMessage, isSocketDecodeError } from "./websocket/protocol";
+export { decodeSocketRequest } from "./websocket/protocol";
 export { SOCKET_FILES } from "./v3/socket-files";
 export { readBlockBatch } from "./v3/block-batch";
 export { emptyBody } from "./v3/request";

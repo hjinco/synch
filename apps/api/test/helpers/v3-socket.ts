@@ -81,7 +81,8 @@ export function testSocket(
 	}
 	function request(type: string, input: Frame = {}) {
 		const requestId = id();
-		send({ ...input, type, requestId });
+		const client = type === "hello" ? { clientType: "cli", clientVersion: "0.1.0" } : {};
+		send({ ...client, ...input, type, requestId });
 		return next(msg => msg.requestId === requestId || msg.type === "session_error");
 	}
 	return { send, sendBinary: (frame: ArrayBuffer) => socket.send(frame), next, request, close, closed: closed.promise, messages };

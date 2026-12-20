@@ -114,6 +114,7 @@ export class Device {
       } },
     };
     this.runtime = createRuntime({
+      clientInfo: { type: "obsidian-plugin", version: "0.8.0" },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.
       ...requests,

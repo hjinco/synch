@@ -33,6 +33,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   ) {
     this.key = key;
     this.runtime = createSyncEngine({
+      clientInfo: { type: "obsidian-plugin", version: "0.8.0" },
       confirmDeployment,
       readDeployment,
       contentRuntime, vaultAdapter: this.vault, vaultConfigSource: configSource?.(() => this.configRules) ?? { listFiles: async () => [] },

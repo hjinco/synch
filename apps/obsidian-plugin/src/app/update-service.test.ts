@@ -26,6 +26,7 @@ it("restores a self-hosted notice offline, then clears it when the same server u
   const { service, refreshUi, notify, onSyncBlocked } = setup();
   await confirmDeployment(base, "v2");
   await service.restoreServerNotice();
+  expect(service.clearServerBlock()).toBe(false);
   service.confirmServer(base, "v2");
   expect(service.getServerCompatibilityStatus()).toMatchObject({
     state: "server_update_recommended", message: t("plugin.serverUpdateRecommended", { deadline }),
@@ -63,9 +64,10 @@ it.each(["https://api.synch.run", "https://preview.api.synch.run"])(
     });
     expect(notify).toHaveBeenCalledWith(t("sync.unavailable"), 0);
     expect(onSyncBlocked).toHaveBeenCalledOnce();
-    service.resetServerCompatibility();
+    expect(service.clearServerBlock()).toBe(true);
     expect(service.isSyncBlocked()).toBe(false);
     expect(service.handleCompatibilityError(new runtime.SyncRealtimeError("update_required", "Update client"))).toBe(true);
+    expect(service.clearServerBlock()).toBe(false);
     expect(service.getServerCompatibilityStatus()).toMatchObject({ state: "update_required" });
   },
 );

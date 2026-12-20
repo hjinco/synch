@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "bun:test";
 import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
 import { ObsidianAuthSessionTokenStore } from "./adapters/auth-session-storage";
 import { writeStoredRemoteVaultKeySecret } from "./adapters/remote-vault-device-storage";
+import { confirmDeployment, readDeployment } from "./adapters/deployment-store";
+import { SyncController } from "./app/sync-controller";
 import { createDexieSyncStore } from "./adapters/dexie-store";
 import { bootstrapResponse, storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
@@ -132,7 +134,7 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   ]);
   expect(paths).toEqual(["/v1/auth/get-session"]);
   return {
-    plugin, statusBar, commands, layout, auth, bootstrap, paths, peer, syncNow,
+    plugin, settings: settingTabs[0]!, statusBar, commands, layout, auth, bootstrap, paths, peer, syncNow,
     noticeHidden: noticeHidden.promise, bootstrapRequested: bootstrapRequested.promise,
   };
 }
@@ -332,6 +334,33 @@ it.each([
     app.plugin.onunload();
   }
 });
+
+it.each(["https://api.synch.run", "https://self-hosted.example.org"])(
+  "offers vault creation and connection after disconnecting a blocked vault on %s",
+  async apiBaseUrl => {
+    vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockRejectedValue(new Error("Offline"));
+    const app = await loadPlugin({ apiBaseUrl });
+    try {
+      await confirmDeployment(apiBaseUrl, "v3");
+      app.layout.resolve();
+      app.auth.resolve(verified);
+      app.bootstrap.resolve(bootstrapResponse());
+      await app.peer.helloSent;
+      app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+      await app.noticeHidden;
+      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({ name: t("sync.paused") }));
+      const disconnect = app.commands.get("disconnect-vault")!.callback!;
+      await disconnect();
+      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({
+        name: t("sync.label"), aliases: [t("vault.create"), t("vault.connect")],
+      }));
+      expect(getNotices().some(notice => notice.timeout === 0)).toBe(false);
+      expect(await readDeployment(apiBaseUrl)).toBe("v3");
+    } finally {
+      app.plugin.onunload();
+    }
+  },
+);
 
 it("ignores a vault restore response received after unload", async () => {
   const app = await loadPlugin();

@@ -91,6 +91,13 @@ export class SynchPluginUpdateService {
     this.communityPluginUpdateCheckPromise = null;
   }
 
+  clearServerBlock(): boolean {
+    const { state } = this.serverCompatibilityStatus;
+    if (state !== "server_update_required" && state !== "sync_unavailable") return false;
+    this.resetServerCompatibility();
+    return true;
+  }
+
   resetServerCompatibility(): void {
     this.updateNotice?.hide();
     this.updateNotice = undefined;
