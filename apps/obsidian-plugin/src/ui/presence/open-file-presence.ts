@@ -62,33 +62,32 @@ export class SynchOpenFilePresence implements PresenceRelay {
     this.host.setPresenceRelay(this);
     this.plugin.registerEditorExtension(
       createSynchPresenceEditorExtension(() => {
-        this.handleWorkspaceChange();
+        this.handleLocalPresenceChange();
       }),
     );
     this.plugin.registerDomEvent(window, "blur", () => {
-      this.handleWorkspaceChange();
+      this.handleLocalPresenceChange();
     });
     this.plugin.registerDomEvent(window, "focus", () => {
-      this.handleWorkspaceChange();
+      this.handleLocalPresenceChange();
     });
     this.plugin.registerEvent(
       this.plugin.app.workspace.on("layout-change", () => {
-        this.handleWorkspaceChange(true);
+        this.handleWorkspaceChange();
       }),
     );
     this.plugin.registerEvent(
       this.plugin.app.workspace.on("file-open", () => {
-        this.handleWorkspaceChange(true);
+        this.handleWorkspaceChange();
       }),
     );
     this.plugin.registerEvent(
       this.plugin.app.workspace.on("active-leaf-change", () => {
-        this.handleWorkspaceChange(true);
+        this.handleWorkspaceChange();
       }),
     );
     this.plugin.registerEvent(
       this.plugin.app.workspace.on("editor-change", () => {
-        this.render();
         this.schedulePublish();
       }),
     );
@@ -138,20 +137,23 @@ export class SynchOpenFilePresence implements PresenceRelay {
         return;
       }
       this.started = true;
-      this.handleWorkspaceChange(true);
+      this.handleWorkspaceChange();
       return;
     }
 
     this.stop();
   }
 
-  private handleWorkspaceChange(updateWatch = false): void {
+  private handleLocalPresenceChange(): void {
+    this.publishGeneration += 1;
+    this.schedulePublish();
+  }
+
+  private handleWorkspaceChange(): void {
     this.publishGeneration += 1;
     this.render();
     this.schedulePublish();
-    if (updateWatch) {
-      void this.syncPresenceWatch();
-    }
+    void this.syncPresenceWatch();
   }
 
   private syncPresenceWatch(): Promise<void> {
@@ -231,7 +233,6 @@ export class SynchOpenFilePresence implements PresenceRelay {
       } else {
         this.host.clearPresence();
       }
-      this.render();
     } catch {
       // Keep sync running even if a presence publish fails.
     }
