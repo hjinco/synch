@@ -49,7 +49,15 @@
     "accountLoginFailed": "로그인을 다시 시작하지 못했습니다. 다시 시도해 주세요.",
     "accountLoadFailed": "탈퇴 조건을 확인하지 못했습니다. 다시 시도해 주세요.",
     "accountDeleteFailed": "계정 삭제 여부를 확인하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.",
-    "accountChanged": "계정 상태가 변경되었습니다. 탈퇴 조건을 다시 확인해 주세요."
+    "accountChanged": "계정 상태가 변경되었습니다. 탈퇴 조건을 다시 확인해 주세요.",
+    "signedIn": "로그인됨",
+    "signOut": "로그아웃",
+    "unableToSignOut": "로그아웃할 수 없습니다.",
+    "organization": "조직",
+    "navPrimary": "주요 탐색",
+    "navVaults": "원격 vault",
+    "navOrganization": "조직",
+    "navBilling": "결제"
   },
   "signin": {
     "accountDeleted": "계정이 삭제되었습니다.",

@@ -49,7 +49,15 @@
     "accountLoginFailed": "無法重新開始登入，請再試一次。",
     "accountLoadFailed": "無法檢查刪除條件，請再試一次。",
     "accountDeleteFailed": "無法確認帳戶是否已刪除。請檢查網路連線後再試一次。",
-    "accountChanged": "帳戶狀態已變更，請重新檢查刪除條件。"
+    "accountChanged": "帳戶狀態已變更，請重新檢查刪除條件。",
+    "signedIn": "已登入",
+    "signOut": "登出",
+    "unableToSignOut": "無法登出。",
+    "organization": "組織",
+    "navPrimary": "主導覽",
+    "navVaults": "遠端 Vault",
+    "navOrganization": "組織",
+    "navBilling": "帳單"
   },
   "signin": {
     "accountDeleted": "帳戶已刪除。",

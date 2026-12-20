@@ -524,4 +524,16 @@ describe("organization vault sharing", () => {
 		setPlan("plus");
 		expect(await access.require("owner", "vault-a")).toBe(1);
 	});
+
+	it("includes sharing policy and billingUrl in listOrganizations summary", async () => {
+		const { service, setPlan } = await setup({ billingBaseURL: "https://synch.run" });
+		const [plusOrg] = await service.listOrganizations("owner");
+		expect(plusOrg.sharing).toMatchObject({ enabled: true });
+		expect(plusOrg.billingUrl).toBe("https://synch.run/billing?organizationId=org");
+
+		setPlan("free");
+		const [freeOrg] = await service.listOrganizations("owner");
+		expect(freeOrg.sharing).toMatchObject({ enabled: false });
+		expect(freeOrg.billingUrl).toBe("https://synch.run/billing?organizationId=org");
+	});
 });

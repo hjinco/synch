@@ -26,7 +26,15 @@
     "accountLoginFailed": "Couldn’t restart sign-in. Please try again.",
     "accountLoadFailed": "Couldn’t check your account. Please try again.",
     "accountDeleteFailed": "Couldn’t confirm account deletion. Check your connection and try again.",
-    "accountChanged": "Your account changed. Review the requirements again."
+    "accountChanged": "Your account changed. Review the requirements again.",
+    "signedIn": "Signed in",
+    "signOut": "Sign out",
+    "unableToSignOut": "Unable to sign out.",
+    "organization": "Organization",
+    "navPrimary": "Primary",
+    "navVaults": "Remote vaults",
+    "navOrganization": "Organization",
+    "navBilling": "Billing"
   },
   "signin": {
     "accountDeleted": "Your account has been deleted.",

@@ -4,12 +4,13 @@ import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import {
   BusyButton,
-  PageHeader,
   Spinner,
   Status,
   type StatusValue,
 } from "../components/common";
-import { ApiError, errorMessage, getSession, request } from "../lib/api";
+import { AuthenticatedHeader } from "../components/authenticated-header";
+import { ManagementHeader } from "../components/management-header";
+import { ApiError, errorMessage, getSession, request, type User } from "../lib/api";
 import { signIn, supportedReturnUri } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { useShape } from "@/lib/shape-context";
@@ -27,6 +28,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
   const displayCode =
     code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
   const returnUri = supportedReturnUri(params.get("return_uri"));
+  const [user, setUser] = useState<User | null>(null);
   const [identity, setIdentity] = useState("");
   const [deviceStatus, setDeviceStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,10 +46,11 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
         );
         if (controller.signal.aborted) return;
         const account = session?.user?.email || session?.user?.name;
-        if (!account) {
+        if (!account || !session?.user) {
           signIn(locale);
           return;
         }
+        setUser(session.user);
         setIdentity(t("loggedInAs", { account }));
         if (!code) {
           setStatus({ message: t("openFromObsidian") });
@@ -112,8 +115,16 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
   const checking = !deviceStatus && !status.tone && Boolean(!identity || code);
 
   return (
-    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[432px] justify-center py-8 sm:py-12">
-      <PageHeader title={t("title")} />
+    <>
+      <AuthenticatedHeader
+        activeRoute="device"
+        locale={locale}
+        t={t}
+        user={user}
+        disabled={busy}
+      />
+      <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[432px] justify-center py-8 sm:py-12">
+        <ManagementHeader title={t("title")} />
       <div className="grid gap-3">
         {identity && (
           <Elevated
@@ -209,5 +220,6 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
       </div>
 
     </main>
+    </>
   );
 }
