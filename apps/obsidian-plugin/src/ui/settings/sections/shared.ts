@@ -9,10 +9,6 @@ export interface StorageRowSettingControls {
   refreshStorageStatus(): void;
 }
 
-export interface SyncDiagnosticsSettingControls {
-  refreshSyncLogs(): void;
-}
-
 export interface FileSizeBlockedWarningControls {
   refreshFileSizeBlockedWarning(): void;
 }

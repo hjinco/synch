@@ -106,11 +106,8 @@ export const zhTw = {
     "deleted.failedCount": ({ count }: { count: number }) => `${count} 個失敗`,
     done: "完成",
     "checks.title": "外掛診斷",
-    "checks.explain": "在此裝置上執行檢查。結果不會自動傳送。",
     "checks.run": "執行診斷",
     "diagnostics.header": "同步診斷記錄",
-    "diagnostics.desc": ({ count }: { count: number }) =>
-      count > 0 ? `有 ${count} 筆最近的診斷記錄。` : "沒有診斷記錄。",
     "diagnostics.open": "檢視並複製記錄",
     "diagnostics.title": "同步診斷記錄",
     "diagnostics.copy": "複製記錄",

@@ -45,9 +45,8 @@ it("refreshes status indicators only for sync and storage events", () => {
     mobileStatusIndicator: { refresh: mobile },
   });
 
-  plugin["handleUiEvent"]({ type: "sync-log-changed" });
   plugin["handleUiEvent"]({ type: "file-size-blocked-changed" });
-  expect(handleUiEvent).toHaveBeenCalledWith({ type: "sync-log-changed" });
+  expect(handleUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });
   expect(queueRefresh).toHaveBeenCalledOnce();
   expect(desktop).not.toHaveBeenCalled();
   expect(mobile).not.toHaveBeenCalled();
@@ -58,7 +57,7 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(syncSession).toHaveBeenCalledOnce();
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
-  expect(handleUiEvent).toHaveBeenCalledTimes(4);
+  expect(handleUiEvent).toHaveBeenCalledTimes(3);
 });
 
 async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0, apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787" } = {}) {

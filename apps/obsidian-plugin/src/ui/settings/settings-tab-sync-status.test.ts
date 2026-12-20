@@ -240,7 +240,6 @@ describe("SynchSettingTab sync status", () => {
     });
     const getSyncLogs = vi.fn(() => ({ count: logCount, text: logText }));
     openConnectedSettingsTab({
-      getSyncLogCount: () => logCount,
       getSyncLogs,
       clearSyncLogs,
       subscribeSyncLogs: (listener) => {

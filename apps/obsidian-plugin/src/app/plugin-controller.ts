@@ -91,7 +91,6 @@ export class SynchPluginController implements SynchSettingsController {
   private startup: Promise<void> | null = null;
   private readonly plugin = this.deps.plugin;
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
-  private diagnosticsUnsubscribe: (() => void) | null = null;
   private readonly pluginDataStore = new SynchPluginDataStore(this.plugin);
   private readonly settingsStore = new SynchSettingsStore(this.pluginDataStore);
   private needsMoreStorage = false;
@@ -294,11 +293,7 @@ export class SynchPluginController implements SynchSettingsController {
     },
   });
 
-  constructor(private readonly deps: SynchPluginControllerDeps) {
-    this.diagnosticsUnsubscribe = this.diagnostics.subscribe(() => {
-      this.emitUiEvent({ type: "sync-log-changed" });
-    });
-  }
+  constructor(private readonly deps: SynchPluginControllerDeps) {}
 
   async initialize(layoutReady: Promise<void>): Promise<void> {
     void this.diagnostics.initialize();
@@ -342,8 +337,6 @@ export class SynchPluginController implements SynchSettingsController {
     this.lifetime.abort();
     this.updateService.resetServerCompatibility();
     this.syncController.suspendVaultEvents();
-    this.diagnosticsUnsubscribe?.();
-    this.diagnosticsUnsubscribe = null;
     await this.diagnostics.close(this.syncController.stop());
   }
 
@@ -463,10 +456,6 @@ export class SynchPluginController implements SynchSettingsController {
 
   getSyncProgress(): UserVisibleSyncProgress {
     return this.syncController.getSyncProgress();
-  }
-
-  getSyncLogCount(): number {
-    return this.diagnostics.count;
   }
 
   getSyncLogs(): SynchSyncLogs {

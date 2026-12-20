@@ -36,7 +36,6 @@ export interface SynchSettingsController {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
   getSyncProgress(): UserVisibleSyncProgress;
-  getSyncLogCount(): number;
   getSyncLogs(): SynchSyncLogs;
   clearSyncLogs(): void | Promise<void>;
   subscribeSyncLogs(listener: () => void): () => void;

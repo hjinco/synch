@@ -34,7 +34,6 @@ import {
 } from "./sections";
 import type {
   StorageRowSettingControls,
-  SyncDiagnosticsSettingControls,
   SyncRowSettingControls,
 } from "./sections";
 
@@ -61,7 +60,6 @@ export interface SynchSettingDefinitionsHost {
   requestRefresh(): void;
   setSyncRowControls(controls: SyncRowSettingControls | null): void;
   setStorageRowControls(controls: StorageRowSettingControls | null): void;
-  setSyncDiagnosticsControls(controls: SyncDiagnosticsSettingControls | null): void;
 }
 
 /**
@@ -315,16 +313,11 @@ export function buildSynchSettingDefinitions(
 
   definitions.push({
     name: t("diagnostics.header"),
-    render: (setting) => {
-      host.setSyncDiagnosticsControls(
-        populateSyncDiagnosticsSetting(setting, host.app, controller),
-      );
-    },
+    render: setting => populateSyncDiagnosticsSetting(setting, host.app, controller),
   });
 
   definitions.push({
     name: t("checks.title"),
-    desc: t("checks.explain"),
     render: setting => populateDiagnosticChecksSetting(setting, host.app, host.manifest),
   });
 

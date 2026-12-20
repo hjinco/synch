@@ -106,11 +106,8 @@ export const ja = {
     "deleted.failedCount": ({ count }: { count: number }) => `${count}件失敗`,
     done: "完了",
     "checks.title": "プラグイン診断",
-    "checks.explain": "この端末でチェックを実行します。結果は自動送信されません。",
     "checks.run": "診断を実行",
     "diagnostics.header": "同期診断ログ",
-    "diagnostics.desc": ({ count }: { count: number }) =>
-      count > 0 ? `最近の診断ログが${count}件あります。` : "診断ログがありません。",
     "diagnostics.open": "ログを表示してコピー",
     "diagnostics.title": "同期診断ログ",
     "diagnostics.copy": "ログをコピー",

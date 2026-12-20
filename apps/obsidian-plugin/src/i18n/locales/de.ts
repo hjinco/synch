@@ -113,13 +113,8 @@ export const de = {
     "deleted.failedCount": ({ count }: { count: number }) => `${count} fehlgeschlagen`,
     done: "Fertig",
     "checks.title": "Plugin-Diagnose",
-    "checks.explain": "Die Prüfungen laufen auf diesem Gerät. Ergebnisse werden nicht automatisch gesendet.",
     "checks.run": "Diagnose starten",
     "diagnostics.header": "Sync-Diagnose",
-    "diagnostics.desc": ({ count }: { count: number }) =>
-      count > 0
-        ? `${count === 1 ? "Ein aktueller Diagnoseeintrag ist" : `${count} aktuelle Diagnoseeinträge sind`} verfügbar.`
-        : "Es wurden keine Diagnoselogs aufgezeichnet.",
     "diagnostics.open": "Logs anzeigen und kopieren",
     "diagnostics.title": "Sync-Diagnose",
     "diagnostics.copy": "Logs kopieren",

@@ -93,7 +93,6 @@ export function createSettingsTab(
     getSyncState: () => "not_ready",
     getSyncPercent: () => 0,
     getSyncProgress: () => ({ completedEntries: 0, totalEntries: 0 }),
-    getSyncLogCount: () => 0,
     getSyncLogs: () => ({ count: 0, text: "Synch sync diagnostics" }),
     clearSyncLogs: vi.fn(() => {}),
     subscribeSyncLogs: () => () => {},
