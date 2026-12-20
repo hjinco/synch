@@ -39,9 +39,18 @@ interface MarkdownRenderCall {
 
 class MockElement {
   text = "";
+  private shown = true;
   private readonly eventListeners = new Map<string, Array<() => void>>();
 
   constructor(private readonly record: StoredElementRecord | null = null) {}
+
+  isShown(): boolean {
+    return this.shown;
+  }
+
+  setShown(shown: boolean): void {
+    this.shown = shown;
+  }
 
   empty(): void {}
 
@@ -475,6 +484,7 @@ export class PluginSettingTab {
 export class WorkspaceLeaf {}
 
 export class ItemView {
+  containerEl = new MockElement();
   contentEl = new MockElement();
 
   constructor(public leaf: WorkspaceLeaf) {}
