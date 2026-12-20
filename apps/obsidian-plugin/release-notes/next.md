@@ -3,6 +3,7 @@
 ## Added
 
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and encrypted sizes for whole-file versions in the history list and preview.
+- Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 
 ## Changed
 
