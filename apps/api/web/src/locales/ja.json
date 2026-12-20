@@ -53,7 +53,15 @@
     "accountLoginFailed": "サインインを再開できませんでした。もう一度お試しください。",
     "accountLoadFailed": "削除の条件を確認できませんでした。もう一度お試しください。",
     "accountDeleteFailed": "削除が完了したか確認できませんでした。接続を確認して再度お試しください。",
-    "accountChanged": "アカウントの状態が変わりました。削除の条件を再度ご確認ください。"
+    "accountChanged": "アカウントの状態が変わりました。削除の条件を再度ご確認ください。",
+    "signedIn": "サインイン中",
+    "signOut": "サインアウト",
+    "unableToSignOut": "サインアウトできませんでした。",
+    "organization": "組織",
+    "navPrimary": "メインナビゲーション",
+    "navVaults": "リモート Vault",
+    "navOrganization": "組織",
+    "navBilling": "請求"
   },
   "signin": {
     "accountDeleted": "アカウントを削除しました。",
