@@ -6,8 +6,7 @@ var IV_BYTES = 12;
 var PUBLIC_KEY_BYTES = 1216;
 var PAYLOAD_BYTES = ENCAPSULATION_BYTES + IV_BYTES + 32 + 16;
 function canonicalBase64(value, bytes) {
-  if (typeof value !== "string" || value.length !== 4 * Math.ceil(bytes / 3))
-    return false;
+  if (typeof value !== "string" || value.length !== 4 * Math.ceil(bytes / 3)) return false;
   try {
     const binary = atob(value);
     return binary.length === bytes && btoa(binary) === value;
