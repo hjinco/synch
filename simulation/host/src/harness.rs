@@ -883,6 +883,136 @@ mod tests {
         Ok(())
     }
 
+    fn stop_upload_at(world: &World, phase: sync_vault_store::UploadPhase) -> Result<()> {
+        let device = &world.devices[0];
+        world.clock.run(async {
+            let mut push = std::pin::pin!(device.drain(true));
+            poll_fn(|cx| {
+                let progress = push.as_mut().poll(cx);
+                let current = device
+                    .store
+                    .local_state("b.md")
+                    .and_then(|s| s.dirty)
+                    .and_then(|p| p.upload_phase());
+                if current == Some(phase) && progress.is_pending() {
+                    return Poll::Ready(Ok(()));
+                }
+                progress.map(|result| result.and(Err(format!("missed upload phase {phase:?}"))))
+            })
+            .await
+        })
+    }
+
+    #[test]
+    fn a_move_never_retires_an_unresolved_upload() -> Result<()> {
+        use sync_vault_store::{
+            Op, PushWrite,
+            UploadPhase::{Committing, Planning, Sending},
+        };
+        for phase in [Sending, Committing, Planning] {
+            let world = World::new(2, |ids| ids[0])?;
+            world.write(0, "a.md", b"published".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            world.write(0, "b.md", b"old".to_vec())?;
+            stop_upload_at(&world, phase)?;
+            let d = &world.devices[0];
+            if phase == Planning {
+                // A journal for another vault is never evidence of an unsent edit here.
+                let state = d.store.local_state("b.md").unwrap();
+                let foreign = "00000000-0000-4000-8000-000000000099".parse().unwrap();
+                let (write, _) =
+                    PushWrite::upload(Some(state.clone()), state.into(), phase, foreign);
+                assert!(
+                    world
+                        .clock
+                        .run(sync_vault_store::run(&d.store, Op::CommitPush(vec![write])))?
+                );
+            }
+            let before = d.store.local_state("b.md").unwrap();
+            world.clock.run(d.vault.remove("b.md"))?;
+            world.rename(0, "a.md", "b.md")?;
+            assert_eq!(d.store.local_state("b.md"), Some(before));
+            assert!(d.store.local_state("a.md").is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_rename_over_an_abandoned_create_also_publishes_the_new_source() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"published".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?["a.md"].clone();
+        world.write(0, "b.md", b"abandoned".to_vec())?;
+        let d = &world.devices[0];
+        world.clock.run(d.vault.remove("b.md"))?;
+        world.clock.run(d.vault.rename("a.md", "b.md"))?;
+        d.vault.put("a.md", b"replacement".to_vec());
+        world.clock.run(d.observe(
+            "b.md",
+            Change::Rename {
+                old_path: "a.md".into(),
+                from_included: true,
+                has_file: true,
+            },
+        ))?;
+        world.push(0)?;
+        world.pull_all()?;
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids, world.verify_store(1)?);
+        assert_eq!(ids["b.md"], original);
+        assert_ne!(ids["a.md"], original);
+        assert_eq!(world.files(1)["a.md"], b"replacement");
+        assert_eq!(world.files(1)["b.md"], b"published");
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_published_file_over_an_abandoned_create_preserves_history() -> Result<()> {
+        use sync_vault_store::UploadPhase::Planning;
+        for (phase, draft, edited) in [
+            (None, b"old".as_slice(), false),
+            (None, b"published", false),
+            (Some(Planning), b"old", false),
+            (Some(Planning), b"old", true),
+        ] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "a.md", b"published".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let original = world.verify_store(0)?["a.md"].clone();
+            // The other name disappeared before its create could be
+            // sent. Its watcher was lost, so the local draft remains.
+            world.write(0, "b.md", draft.to_vec())?;
+            if let Some(phase) = phase {
+                stop_upload_at(&world, phase)?;
+            }
+            let expected = if edited {
+                world.write(0, "a.md", b"updated".to_vec())?;
+                b"updated".as_slice()
+            } else {
+                b"published".as_slice()
+            };
+            world.clock.run(world.devices[0].vault.remove("b.md"))?;
+            world.rename(0, "a.md", "b.md")?;
+            world.reopen(0)?;
+            world.push(0)?;
+            world.pull_all()?;
+            let fresh = world.join()?;
+            world.pull(fresh)?;
+            for peer in [0, 1, fresh] {
+                let ids = world.verify_store(peer)?;
+                assert_eq!(ids.len(), 1);
+                assert_eq!(ids["b.md"], original, "phase={phase:?} edited={edited}");
+                assert_eq!(world.files(peer)["b.md"], expected);
+            }
+            assert_eq!(world.cursor(), 2);
+        }
+        Ok(())
+    }
+
     #[test]
     fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result<()> {
         for deleted in [false, true] {

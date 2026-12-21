@@ -1,0 +1,97 @@
+//! A missed removal can leave an unsent create at a rename destination.
+//! An exact path match on the next scan would give that draft the moved
+//! file's contents, then delete the published owner and its history.
+use super::*;
+use crate::VAULT_KEY_VERSION;
+use sync_vault_store::{PushWrite, StateInput, StateRow};
+
+// Planning has not sent a single block. Confirm the vault binding even
+// for that phase. A later phase still needs cancellation or a receipt.
+async fn editable<E: Events>(io: &E, state: &StateRow) -> Result<bool, E::Error> {
+    if !state.editable_v3(VAULT_KEY_VERSION) {
+        return Ok(false);
+    }
+    if state
+        .dirty
+        .as_ref()
+        .is_some_and(|edit| edit.upload_attempt().is_some())
+    {
+        return Ok(io
+            .upload_vault()
+            .await?
+            .is_some_and(|vault| state.matches_upload(vault)));
+    }
+    Ok(true)
+}
+
+/// The watcher holds both names and their discovered entries. Anything
+/// already published or awaiting a commit receipt keeps its original claim.
+pub(super) async fn over_claim<E: Events>(
+    io: &E,
+    coordinator: &Coordinator,
+    source: &Row,
+    path: &str,
+    event: &Event,
+    owners: read::PathOwners,
+) -> Result<Recording, E::Error> {
+    let Event::Write {
+        hash,
+        old_path: Some(from),
+        stat,
+        ..
+    } = event
+    else {
+        return Ok(Recording::Rescan);
+    };
+    let Some(id) = owners.visible else {
+        return Ok(Recording::Rescan);
+    };
+    if owners.remote.is_some()
+        || id == source.entry_id
+        || io.local_protocol() != Some(SyncProtocol::V3)
+        || source.live_hash(from) != Some(hash)
+        || coordinator.recovery_pending(&source.entry_id)
+        || coordinator.recovery_pending(&id)
+    {
+        return Ok(Recording::Rescan);
+    }
+    let states = io.query(read::States(&[&source.entry_id, &id])).await?;
+    let [Some(published), Some(draft)] = states.as_slice() else {
+        return Ok(Recording::Rescan);
+    };
+    if published.local.as_ref() != Some(source)
+        || !published.remote_matches_live_v3_base()
+        || draft.base.revision != 0
+        || draft.base.path.is_some()
+        || draft.local.as_ref().and_then(Row::live_path) != Some(path)
+        || !editable(io, published).await?
+        || !editable(io, draft).await?
+    {
+        return Ok(Recording::Rescan);
+    }
+
+    let base = published.remote.clone().map(Into::into);
+    let edit = mutation::EditIntent {
+        entry_id: &source.entry_id,
+        remote_path: path,
+        base: base.as_ref(),
+        edit: Edit::Upsert {
+            local_path: path,
+            hash,
+            previous: Some(source),
+            stat: *stat,
+        },
+    }
+    .prepare(io, None)
+    .await?;
+    let mut next = StateInput::from(published.clone());
+    next.local = Some(edit.local);
+    next.dirty = Some(edit.dirty.into());
+    // Compare both snapshots and transfer the name atomically. A stale
+    // planning task cannot dispatch after its draft has been retired.
+    // A late watcher may also have missed a new file at the old name.
+    Ok(Recording::QueueAndRescan(Op::CommitPush(vec![
+        PushWrite::retire_draft(draft.clone()),
+        PushWrite::observed(Some(published.clone()), next, false).queue_block(),
+    ])))
+}

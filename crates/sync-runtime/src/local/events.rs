@@ -1,5 +1,6 @@
 pub mod dispatch;
 mod gate;
+mod rename;
 use super::*;
 use crate::mutation::Edit;
 use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
@@ -22,6 +23,11 @@ pub trait Events: Paths {
     fn protect_legacy(&self) -> bool {
         self.local_protocol() != Some(SyncProtocol::V2)
     }
+    /// Bind interrupted uploads to the current vault before using them
+    /// to resolve a move, during either a watcher event or a full scan.
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>, Self::Error> {
+        Ok(None)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Self::Error>;
     async fn commit(&self, op: Op) -> Result<(), Self::Error>;
@@ -38,6 +44,7 @@ enum Recording {
     Pending,
     Local(Op),
     Queue(Op),
+    QueueAndRescan(Op),
 }
 
 pub(super) enum Event {
@@ -159,6 +166,11 @@ pub(super) async fn record<E: Events>(
         Recording::Pending => return Ok(true),
         Recording::Local(op) => (op, false),
         Recording::Queue(op) => (op, true),
+        Recording::QueueAndRescan(op) => {
+            let _rescan = coordinator.rescan_after_write();
+            io.commit(op).await?;
+            return Ok(true);
+        }
     };
     io.commit(op).await?;
     Ok(queued)
@@ -271,19 +283,15 @@ async fn plan<E: Events>(
         } => (hash, *stat, old_path, *source),
     };
     let (existing, source) = owner(io, path, old.as_deref(), source, hash).await?;
-    // A save following a deferred move can create a second draft. Moving
-    // it back cannot replace the original journal or publish a second ID.
-    // Keep both rows intact until a scan can reconcile the two live paths.
     if matches!(source, Source::Rename)
         && let Some(row) = &existing
         && row.v3.is_some()
         && row.path.as_deref() != Some(path)
-        && io
-            .query(read::OwnersAt(path))
-            .await?
-            .claimed_by_other(&row.entry_id)
     {
-        return Ok(Recording::Rescan);
+        let owners = io.query(read::OwnersAt(path)).await?;
+        if owners.claimed_by_other(&row.entry_id) {
+            return rename::over_claim(io, coordinator, row, path, event, owners).await;
+        }
     }
     let owner_id = match &existing {
         Some(r) => Some(r.entry_id.clone()),

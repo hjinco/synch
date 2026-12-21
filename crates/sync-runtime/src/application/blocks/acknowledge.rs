@@ -9,7 +9,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // overlapping scan can otherwise consume it while the old journal
     // still protects both names.
     pub(super) fn rescan_after_dispatch(&self) -> impl Drop + '_ {
-        crate::application::OnDrop(|| self.coordinator.request_rescan())
+        self.coordinator.rescan_after_write()
     }
 
     pub(super) async fn acknowledge(

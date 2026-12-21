@@ -116,6 +116,18 @@ impl Coordinator {
         self.0.borrow_mut().rescan = Some(Rc::new(()));
     }
 
+    // A scan overlapping a store write can still see the old claims.
+    // Publish the request once the write finishes or gets cancelled.
+    pub(crate) fn rescan_after_write(&self) -> impl Drop + '_ {
+        struct Rescan<'a>(&'a Coordinator);
+        impl Drop for Rescan<'_> {
+            fn drop(&mut self) {
+                self.0.request_rescan();
+            }
+        }
+        Rescan(self)
+    }
+
     pub(crate) fn rescan_path(&self, path: &str, hash: &str) {
         self.0
             .borrow_mut()

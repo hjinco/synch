@@ -231,6 +231,12 @@ impl Store {
         record.local_path.clone()
     }
 
+    #[cfg(all(test, feature = "correctness"))]
+    pub(crate) fn local_state(&self, path: &str) -> Option<sync_vault_store::StateRow> {
+        let db = self.0.db.borrow();
+        db.entries.get(db.local.get(path)?).map(|r| r.state())
+    }
+
     // A watcher may request a rescan without replacing the live upload
     // journal. A later drain must first cancel that exact upload.
     #[cfg(feature = "correctness")]

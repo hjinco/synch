@@ -24,6 +24,9 @@ impl Events for Local<'_> {
     fn protect_legacy(&self) -> bool {
         !self.0.0.v2.get()
     }
+    async fn upload_vault(&self) -> Result<Option<Id>, String> {
+        Ok(Some(self.0.blocks().vault))
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, String> {
         store::local_at(&self.0.0.tables, path).await
     }
@@ -47,10 +50,6 @@ impl ScanRules<String> for Local<'_> {
     }
 }
 impl Scan for Local<'_> {
-    async fn upload_vault(&self) -> Result<Option<Id>, String> {
-        Ok(Some(self.0.blocks().vault))
-    }
-
     type Error = String;
     type Local = Self;
     fn local(&self) -> &Self {

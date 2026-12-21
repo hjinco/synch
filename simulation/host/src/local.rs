@@ -81,6 +81,9 @@ impl Paths for Local<'_> {
 }
 
 impl Events for Local<'_> {
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
+        Ok(Some(vault_id()))
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         store::local_at(&self.device.store, path).await
     }
@@ -88,7 +91,10 @@ impl Events for Local<'_> {
         store::query(&self.device.store, query).await
     }
     async fn commit(&self, op: Op) -> Result<()> {
-        store::run(&self.device.store, op).await.map(drop)
+        store::run(&self.device.store, op)
+            .await?
+            .then_some(())
+            .ok_or_else(|| self.device.store.stale())
     }
 }
 
@@ -207,10 +213,6 @@ impl ScanRules<String> for Device {
 }
 
 impl<'a> Scan for Listing<'a> {
-    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
-        Ok(Some(vault_id()))
-    }
-
     type Error = String;
     type Local = Local<'a>;
     type Budget = ();

@@ -292,6 +292,9 @@ impl<P> Events for Io<P> {
             None => self.edits.protocol != Some(SyncProtocol::V2),
         }
     }
+    async fn upload_vault(&self) -> Result<Option<Id>, JsValue> {
+        self.draft_vault().await.map(Some)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, JsValue> {
         self.tables.local_at(path).await
     }
@@ -300,7 +303,11 @@ impl<P> Events for Io<P> {
     }
     async fn commit(&self, op: Op) -> Result<(), JsValue> {
         self.stages.check()?;
-        self.tables.run(op).await.map(drop)
+        self.tables
+            .run(op)
+            .await?
+            .then_some(())
+            .ok_or_else(|| self.host.stale())
     }
 }
 
@@ -311,10 +318,6 @@ pub(crate) struct ScanSource {
 
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
-    async fn upload_vault(&self) -> Result<Option<Id>, JsValue> {
-        self.draft_vault().await.map(Some)
-    }
-
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
     }

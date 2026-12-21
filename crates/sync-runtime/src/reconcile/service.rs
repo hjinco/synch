@@ -88,11 +88,6 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
-    /// Bind a missing upload to the attached vault before deferring a
-    /// possible move. A host without a binding cannot vouch for an upload.
-    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>, Self::Error> {
-        Ok(None)
-    }
     /// Current bound on outstanding hash futures, including pending reads.
     fn hash_concurrency(&self, requested: usize) -> usize {
         requested
@@ -414,7 +409,7 @@ async fn protect_transfers<S: Scan>(
                     {
                         let resolve = vault.is_none() && edit.upload_attempt().is_some();
                         if resolve {
-                            vault = Some(io.upload_vault().await?);
+                            vault = Some(io.local().upload_vault().await?);
                         }
                         if edit.upload_attempt().is_none()
                             || vault.flatten().is_some_and(|id| state.matches_upload(id))
