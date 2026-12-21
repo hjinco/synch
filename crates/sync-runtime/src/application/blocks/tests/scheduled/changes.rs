@@ -292,6 +292,77 @@ fn a_manifest_rename_does_not_open_another_transfer() {
 }
 
 #[test]
+fn a_save_at_the_old_name_during_a_successful_rename_gets_a_new_identity() {
+    for bytes in [b"initial".as_slice(), b"edited"] {
+        let (_, client) = pair();
+        let server = &client.0.server;
+        client.change(Some((MOVED, bytes)));
+        server.save_on_commit.set(Some(PATH));
+        let report = block_on(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(client.received(), b"saved");
+        assert_eq!(client.writer().files.borrow()[MOVED], bytes);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert!(report.has_more);
+        let local = block_on(store::local_at(&client.0.tables, PATH))
+            .unwrap()
+            .unwrap();
+        assert_ne!(local.entry_id, client.state().entry_id);
+        server.page(34, false);
+        assert_eq!(
+            block_on(client.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(server.commit.borrow()["entryId"], local.entry_id);
+        assert_eq!(server.commit.borrow()["baseRevision"], 0);
+    }
+}
+
+#[test]
+fn a_completed_rename_checks_the_old_name_after_the_journal_write() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for recreated in [false, true] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::BeforeEntryCommit, 2);
+        let scans = Cell::new(0);
+        let queue = client.queue();
+        let mut send = Box::pin(queue.push_with_scan(
+            vec![],
+            || false,
+            async || {
+                scans.update(|n| n + 1);
+                super::scan::rescan(&client).await
+            },
+        ));
+        assert!(send.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::BeforeEntryCommit);
+        if recreated {
+            client.write(b"new");
+            super::scan::scan(&client);
+            assert!(
+                block_on(store::local_at(&client.0.tables, PATH))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        faults.resume();
+        assert_eq!(block_on(send).unwrap().mutations_pushed, 1);
+        assert_eq!(scans.get(), usize::from(recreated));
+        assert_eq!(
+            block_on(store::local_at(&client.0.tables, PATH))
+                .unwrap()
+                .is_some(),
+            recreated
+        );
+    }
+}
+
+#[test]
 fn saves_during_metadata_commits_survive_receipts_and_authenticated_echoes() {
     for lost in [false, true] {
         for rename in [false, true] {

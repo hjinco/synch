@@ -28,12 +28,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .as_deref()
                     .is_some_and(|v| dispatch::metadata_only(&journal, v))
             });
-        let _rescan = metadata_replay.then(|| self.rescan_after_dispatch());
+        let old_name = journal
+            .base
+            .path
+            .as_ref()
+            .filter(|old| !row.deleted && Some(*old) != row.path.as_ref())
+            .cloned();
+        let rescan = std::cell::Cell::new(metadata_replay || old_name.is_some());
+        let _guard = crate::application::OnDrop(|| {
+            if rescan.get() {
+                self.coordinator.request_rescan();
+            }
+        });
         // A scan while the upload was dispatched had to skip this path.
         // Once the receipt releases it, let the normal scanner reconcile
         // a missing source or a save that no longer fits the read grant.
         let unverified = async |journal, row: RemoteRow| {
-            let _rescan = (!metadata_replay).then(|| self.rescan_after_dispatch());
+            rescan.set(true);
             self.persist(Some(journal), installed(row)).await
         };
         let path = row
@@ -73,7 +84,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         self.check(path, upload)?;
         self.finish_ack(journal, row, entry, (hash, length), upload)
-            .await
+            .await?;
+        // Both names were protected until the receipt was stored. Only skip
+        // the follow-up scan if the old name is still vacant after that write.
+        if let Some(old) = old_name.filter(|_| !metadata_replay)
+            && self.admit(&old, upload).await.is_ok()
+            && matches!(self.host.writer().exists(&old).await, Ok(false))
+        {
+            rescan.set(false);
+        }
+        Ok(())
     }
 
     pub(super) async fn finish_ack(
