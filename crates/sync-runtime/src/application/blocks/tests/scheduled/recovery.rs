@@ -738,21 +738,21 @@ fn an_ambiguous_conflict_source_keeps_both_the_journal_and_the_live_bytes() {
 
 #[test]
 fn restarting_after_refresh_protects_the_destination_of_a_remote_rename() {
-    for renamed in [false, true] {
+    for path in [PATH, MOVED, "archive/moved.txt"] {
+        let renamed = path != PATH;
         let (a, b) = pair();
         b.edit(b"mine");
         a.push(1, b"theirs").unwrap();
         let b = interrupt(&b, true);
         b.write(b"mine plus");
         if renamed {
-            a.change(Some((MOVED, b"theirs")));
+            a.change(Some((path, b"theirs")));
             block_on(a.queue().push(vec![], || false)).unwrap();
         }
         b.0.tables.faults.fail(Point::EntryStored, 1);
         a.0.server.page(35, true);
         assert!(block_on(b.queue().pull(None)).is_err());
         let b = restart(&b);
-        let path = if renamed { MOVED } else { PATH };
         assert_eq!(b.0.markers.borrow()[0].path, path);
         assert_eq!(
             b.0.markers.borrow()[0].revision,
@@ -761,7 +761,7 @@ fn restarting_after_refresh_protects_the_destination_of_a_remote_rename() {
         assert!(b.state().dirty.unwrap().queued_block());
         assert_eq!(b.received(), b"mine plus");
         if renamed {
-            b.edit_at(id(3), MOVED, b"new file");
+            b.edit_at(id(3), path, b"new file");
         }
         assert_eq!(
             block_on(b.queue().push(vec![], || false))
@@ -1282,4 +1282,168 @@ fn identical_bytes_at_the_original_name_do_not_prove_a_merge_move() {
     assert_eq!(b.state(), before);
     assert_eq!(b.received(), b"mine");
     assert_eq!(b.writer().files.borrow().len(), 1);
+}
+
+#[test]
+fn a_save_before_moving_a_renamed_conflict_keeps_both_edits_and_the_reused_name() {
+    for reused in [false, true] {
+        for newer in [false, true] {
+            let (a, b) = pair();
+            b.change(Some((MOVED, b"mine")));
+            if reused {
+                b.recreate_source();
+            }
+            a.push(1, b"theirs").unwrap();
+            let b = interrupt(&b, true);
+            let draft = b.0.tables.get(&id(3).to_string());
+            let save = "mine\n다시 적은 글\n".as_bytes();
+            b.write_at(MOVED, save);
+            if newer {
+                a.push(2, b"latest").unwrap();
+            }
+            omitted(&b, 35);
+            assert_eq!(
+                b.state().base.revision,
+                if newer { 3 } else { 2 },
+                "reused: {reused} newer: {newer}"
+            );
+            assert_eq!(b.0.tables.get(&id(3).to_string()), draft);
+            let files = b.writer().files.borrow();
+            assert_eq!(
+                files[if reused { MOVED } else { PATH }],
+                if newer { b"latest" } else { b"theirs" }
+            );
+            if reused {
+                assert_eq!(files[PATH], b"new");
+            }
+            assert_eq!(files.len(), 2 + usize::from(reused));
+            assert!(
+                files
+                    .iter()
+                    .any(|(p, v)| p.contains(" (conflict ") && v == save)
+            );
+        }
+    }
+}
+
+#[test]
+fn moved_drafts_require_the_full_verified_prefix_and_an_unpublished_copy() {
+    for (save, occupied, excluded) in [
+        (b"mine plus".as_slice(), true, false),
+        (b"mine plus", false, true),
+        (b"others", false, false),
+        (b"mine\xff", false, false),
+    ] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"mine")));
+        b.recreate_source();
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, true);
+        let draft = b.state();
+        let copy = draft.conflict_path().unwrap();
+        if occupied {
+            b.write_at(&copy, b"another");
+        }
+        if excluded {
+            b.0.excluded.borrow_mut().push(copy);
+        }
+        b.write_at(MOVED, save);
+        let files = b.writer().files.borrow().clone();
+        omitted(&b, 35);
+        assert_eq!(b.state(), draft);
+        assert_eq!(*b.writer().files.borrow(), files);
+    }
+}
+
+#[test]
+fn never_reinterpret_a_moved_replacement_as_an_append_to_the_preimage() {
+    let their_note = b"mine plus all remote edits";
+    for save in [
+        b"mine plus".as_slice(),
+        b"mine plus all remote edits and more",
+        their_note,
+    ] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"mine")));
+        b.recreate_source();
+        b.0.prefer_remote.set(true);
+        a.push(1, their_note).unwrap();
+        let b = interrupt(&b, false);
+        let journal = b.state();
+        b.write_at(MOVED, save);
+        omitted(&b, 35);
+        if save == their_note {
+            assert_eq!(b.state().base.revision, 2);
+        } else {
+            assert_eq!(b.state(), journal);
+        }
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[PATH], b"new");
+        assert_eq!(files[MOVED], save);
+    }
+}
+
+#[test]
+fn a_short_append_to_a_renamed_draft_is_checked_against_the_incoming_bytes() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"mine")));
+    b.recreate_source();
+    a.push(1, b"a much longer remote edit").unwrap();
+    let b = interrupt(&b, true);
+    b.write_at(MOVED, b"mine plus");
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 2);
+    let files = b.writer().files.borrow();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[PATH], b"new");
+    assert_eq!(files[MOVED], b"a much longer remote edit");
+    assert!(
+        files
+            .iter()
+            .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
+    );
+}
+
+#[test]
+fn a_manifest_replacement_can_prove_a_short_append_to_a_moved_draft() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"mine")));
+    b.recreate_source();
+    let remote = vec![b'a'; sync_content::v3::MAX_BLOCK + 10];
+    a.push(1, &remote).unwrap();
+    let b = interrupt(&b, true);
+    b.write_at(MOVED, b"mine plus");
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 2);
+    let files = b.writer().files.borrow();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[PATH], b"new");
+    assert_eq!(files[MOVED], remote);
+    assert!(
+        files
+            .iter()
+            .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
+    );
+}
+
+#[test]
+fn a_superseding_extension_change_preserves_the_original_markdown_append() {
+    let (a, b) = pair();
+    b.edit(b"mine");
+    a.push(1, b"theirs").unwrap();
+    let b = interrupt(&b, true);
+    b.write(b"mine plus");
+    a.change(Some(("later.txt", b"latest")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 3);
+    let files = b.writer().files.borrow();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files["later.txt"], b"latest");
+    assert!(
+        files
+            .iter()
+            .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
+    );
 }

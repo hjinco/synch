@@ -426,3 +426,22 @@ fn an_excluded_conflict_copy_holds_only_the_affected_move_until_reinclusion() {
         assert_eq!(files.len(), 3);
     }
 }
+
+#[test]
+fn a_recreated_preimage_source_cannot_replace_the_journal_after_the_merge_move() {
+    let (_a, b, body, published) = late_merge(false, "remote.md");
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(resume_merge(&b, 36, body.clone()).is_err());
+    let b = restart(&b);
+    let journal = b.state();
+    b.write_at(MOVED, b"mine\nb\nc\nextra");
+    let before = b.writer().files.borrow().clone();
+    resume_merge(&b, 36, body.clone()).unwrap();
+    assert_eq!(b.state(), journal);
+    assert_eq!(*b.writer().files.borrow(), before);
+    b.writer().files.borrow_mut().remove(MOVED).unwrap();
+    resume_merge(&b, 36, body).unwrap();
+    assert_eq!(b.state().base.revision, 3);
+    assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), published);
+    assert_eq!(b.writer().files.borrow()["remote.md"], b"mine\nb\ntheirs\n");
+}

@@ -5,10 +5,15 @@ use crate::pull::PathFilter;
 
 enum Publication {
     Download(FileDigest),
-    Conflict(String),
+    Conflict {
+        copy: String,
+        replacement: Option<FileDigest>,
+    },
 }
 
 struct Source<'a> {
+    old: &'a RemoteRow,
+    target: &'a str,
     path: &'a str,
     digest: FileDigest,
     publication: Publication,
@@ -16,6 +21,8 @@ struct Source<'a> {
 
 fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Source<'a>> {
     let old = state.remote.as_ref()?;
+    let target = old.path.as_deref()?;
+    let remote = old.v3.as_ref()?;
     let local = state.local.as_ref()?;
     let path = local.live_path()?;
     let info = local.v3.as_ref()?;
@@ -24,12 +31,10 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
         || state.base.revision == 0
         || state.base.v3.is_none()
         || old.deleted
-        || old.v3.is_none()
         || old.revision <= state.base.revision
         || old.revision > head.revision
         || old.revision == head.revision && old != head
-        || old.path != local.path
-        || state.base.path != local.path
+        || state.merge_output().is_some()
         || old.hash == local.hash
         || !matches!(info.content_ref, Some(ContentRef::Block(_)))
         || length == 0
@@ -42,7 +47,30 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
                 && pending.blocked.is_none()
                 && pending.matches_v3_edit(local, &state.base) =>
         {
-            Publication::Conflict(state.conflict_path_for(old)?)
+            let copy = changes::recorded_conflict(state, old)?;
+            // A same-name conflict needs only the authenticated local
+            // prefix. A move can also have installed replacement bytes.
+            if (old.path != local.path || state.base.path != local.path)
+                && !matches!(
+                    remote.content_ref,
+                    Some(ContentRef::Block(_) | ContentRef::Manifest(_))
+                )
+            {
+                return None;
+            }
+            // A moved replacement can reach the live name before the
+            // entry commit. Check it before adopting an apparent append.
+            let replacement = if state.base.path != local.path
+                && (old.path == state.base.path || target == path)
+            {
+                Some(FileDigest {
+                    length: remote.length?,
+                    sha256: crate::mutation::parse_digest(old.hash.as_deref()?).ok()?,
+                })
+            } else {
+                None
+            };
+            Publication::Conflict { copy, replacement }
         }
         Some(_) => return None,
         None => Publication::Download(download::interrupted_note(state, old)?),
@@ -52,6 +80,8 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
         sha256: crate::mutation::parse_digest(local.hash.as_deref()?).ok()?,
     };
     Some(Source {
+        old,
+        target,
         path,
         digest,
         publication,
@@ -67,6 +97,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let Some(Source {
+            old,
+            target,
             path,
             digest,
             publication,
@@ -81,7 +113,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let entry = state.entry_id.parse().map_err(H::invalid)?;
         let mut paths = vec![path];
         let incoming = match &publication {
-            Publication::Conflict(copy) => {
+            Publication::Conflict { copy, replacement } => {
                 self.protect_dispatch(replay, entry, path, head).await?;
                 if self.excluded(copy).await? {
                     // PreferRemote can finish this exact replay without
@@ -97,7 +129,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     return Ok(blocks.host.verification_size(path).await? == Some(digest.length));
                 }
                 paths.push(copy);
-                None
+                *replacement
             }
             // Without durable markers the original journal is the only
             // way to rediscover an omitted head after another restart.
@@ -110,6 +142,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(bytes) = blocks.move_cost(size) else {
             return Ok(true);
         };
+        // Lock all names identifying the journal and the next head. The
+        // original name may already belong to an independent draft.
+        let touched = paths.len();
+        if matches!(publication, Publication::Conflict { .. }) {
+            for name in [
+                state.base.path.as_deref(),
+                old.path.as_deref(),
+                head.path.as_deref().filter(|_| !head.deleted),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if paths.contains(&name) {
+                    continue;
+                }
+                if blocks.host.config_path(name)? != rules::ConfigPath::Ordinary
+                    || self.excluded(name).await?
+                    || paths
+                        .iter()
+                        .any(|p| rules::path_alias_key(p) == rules::path_alias_key(name))
+                {
+                    return Ok(true);
+                }
+                paths.push(name);
+            }
+        }
         let resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: paths.iter().map(|s| s.to_string()).collect(),
@@ -131,13 +189,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             for name in &paths {
                 attempt.admit(name, false).await?;
             }
-            if !attempt.still_owned(state, &paths).await?
-                || !attempt.host.writer().exists(path).await?
+            let owner = attempt.ownership(entry, &paths).await?;
+            attempt.check_generation()?;
+            let writer = attempt.host.writer();
+            if !owner.permits(&paths[..touched])
+                || owner.state.as_ref() != Some(state)
+                || !writer.exists(path).await?
             {
                 return Ok::<_, H::Error>(None);
             }
-            if let Publication::Conflict(copy) = &publication
-                && attempt.host.writer().exists(copy).await?
+            // A completed move can leave the preimage at the target.
+            // Never replace its digest with a later save at the source.
+            if let Publication::Conflict { copy, .. } = &publication
+                && (writer.exists(copy).await?
+                    || target != path
+                        && !(old.path == state.base.path && owner.recreated_source())
+                        && writer.exists(target).await?)
             {
                 return Ok(None);
             }
@@ -156,7 +223,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let Some((before, _, _)) = snapshot(None).await? else {
                 return Ok(true);
             };
-            let old = state.remote.as_ref().unwrap();
             let Some(prefix) = self
                 .incoming_prefix(entry, old, interrupted, download, size)
                 .await?
@@ -176,7 +242,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut next: StateInput = state.clone().into();
         // A queued conflict already has a chosen outcome. A clean source
         // must be reconciled against the revision the user actually edited.
-        if incoming.is_some() {
+        if matches!(publication, Publication::Download(_)) {
             self.protect_dispatch(replay, entry, path, head).await?;
             next.remote = Some(revision::from_base(&state.base));
         }
@@ -211,7 +277,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .await?
             {
                 if version.op != Operation::Upsert
-                    || !matches!(version.content_ref, Some(ContentRef::Block(_)))
+                    || !matches!(
+                        version.content_ref,
+                        Some(ContentRef::Block(_) | ContentRef::Manifest(_))
+                    )
                 {
                     return Ok(None);
                 }
@@ -229,7 +298,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let row = &target.row;
         let same_note = row.entry_id == old.entry_id
             && row.path == old.path
-            && matches!(target.payload, Payload::Direct(_));
+            && matches!(target.payload, Payload::Direct(_) | Payload::Manifest(_));
         let exact = remote.revision == old.revision;
         if exact {
             // History timestamps can differ, but the authenticated content
@@ -262,7 +331,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 bytes,
                 Purpose::Other,
                 stages::OperationKind::Download {
-                    manifest: false,
+                    manifest: matches!(target.payload, Payload::Manifest(_)),
                     snapshot: false,
                 },
             )

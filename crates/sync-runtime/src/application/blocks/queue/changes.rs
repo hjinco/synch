@@ -14,6 +14,16 @@ use paths::Paths;
 use plan::{Plan, plan_change};
 use prepare::Admission;
 
+// An interrupted rename can instead be carrying an edit or replacing
+// unmodified content. Only a conflict has a draft to refresh in place.
+pub(super) fn recorded_conflict(state: &StateRow, old: &RemoteRow) -> Option<String> {
+    let plan = plan_change(state, old, old.path.as_deref()?, &Incoming::Recorded, false).ok()?;
+    match plan {
+        Plan::Conflict(name) => Some(name),
+        _ => None,
+    }
+}
+
 pub(super) enum Action {
     Install,
     Done,
