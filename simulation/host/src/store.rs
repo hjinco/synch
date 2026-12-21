@@ -209,16 +209,31 @@ impl Store {
     }
 
     #[cfg(feature = "correctness")]
-    pub(crate) fn verify_heads(&self, heads: &[serde_json::Value]) -> Result<()> {
+    pub(crate) fn verify_heads(
+        &self,
+        heads: &[serde_json::Value],
+        files: &BTreeMap<String, crate::vault::File>,
+    ) -> Result<()> {
         let db = self.0.db.borrow();
         let mut live = 0;
+        let mut seen = HashSet::new();
         for head in heads {
-            live += usize::from(head["deleted"] == false);
             let id = head["entryId"].as_str().ok_or("Invalid entry ID")?;
+            if !seen.insert(id) {
+                return Err("Duplicate server entry".into());
+            }
+            let deleted = head["deleted"].as_bool().ok_or("Missing deletion flag")?;
+            if deleted
+                && (head.get("contentRef") != Some(&serde_json::Value::Null)
+                    || head.get("rootCipherBytes") != Some(&serde_json::Value::Null))
+            {
+                return Err("Invalid server tombstone".into());
+            }
+            live += usize::from(!deleted);
             // An offline peer can first learn of a private file after it is
             // already deleted. Unknown tombstones intentionally have no row.
             let Some(row) = db.entries.get(id) else {
-                if head["deleted"] == true {
+                if deleted {
                     continue;
                 }
                 return Err("Missing live server entry".into());
@@ -226,14 +241,66 @@ impl Store {
             if !row.remote_known
                 || row.remote_revision != row.base_revision
                 || head["revision"] != row.remote_revision
-                || head["deleted"] != row.remote_deleted
+                || deleted != row.remote_deleted
                 || row.base_deleted != row.remote_deleted
             {
                 return Err("Server revision mismatch".into());
             }
+            if !deleted {
+                Self::verify_content(row, head, files)?;
+            }
         }
         if live != db.entries.values().filter(|r| !r.remote_deleted).count() {
             return Err("Unexpected local entry without a server head".into());
+        }
+        Ok(())
+    }
+
+    // A correct digest alone cannot reveal a stale byte count or an
+    // incorrect root that would break the next edit or download.
+    #[cfg(feature = "correctness")]
+    fn verify_content(
+        row: &Record,
+        head: &serde_json::Value,
+        files: &BTreeMap<String, crate::vault::File>,
+    ) -> Result<()> {
+        use sync_content::{
+            ContentRef,
+            v3::{MAX_INDEX_CIPHER, OVERHEAD},
+        };
+
+        let info = row.remote_v3.as_ref().ok_or("Missing V3 metadata")?;
+        let file = row
+            .local_path
+            .as_ref()
+            .and_then(|path| files.get(path))
+            .ok_or("Missing installed file")?;
+        let length = file.bytes.len();
+        let size = head["rootCipherBytes"]
+            .as_u64()
+            .ok_or("Missing root size")?;
+        let valid_size = match info.content_ref {
+            Some(ContentRef::Block(_)) => size == (length + OVERHEAD) as u64,
+            Some(ContentRef::Manifest(_)) => {
+                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&size)
+            }
+            _ => false,
+        };
+        if !row.local_known
+            || row.local_deleted
+            || row.base_path != row.remote_path
+            || row.local_v3 != row.remote_v3
+            || row.base_v3 != row.remote_v3
+            || !info.uses_key(sync_runtime::VAULT_KEY_VERSION)
+            || !valid_size
+            || head["contentRef"] != serde_json::json!(info.content_ref)
+            || info.length != Some(length as u64)
+            || row.local_size.is_some_and(|size| size != length as f64)
+        {
+            return Err(format!(
+                "Installed V3 content mismatch for {}",
+                row.entry_id
+            ));
         }
         Ok(())
     }

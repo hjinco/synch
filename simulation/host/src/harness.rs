@@ -280,16 +280,18 @@ impl World {
     }
 
     pub fn verify_store(&self, peer: usize) -> Result<BTreeMap<String, String>> {
-        let files = self
-            .files(peer)
-            .into_iter()
-            .map(|(p, b)| (p, crate::digest(&b)))
+        let device = &self.devices[peer];
+        let files = device.vault.files.borrow();
+        let hashes = files
+            .iter()
+            .map(|(path, file)| (path.clone(), crate::digest(&file.bytes)))
             .collect();
-        let store = &self.devices[peer].store;
-        store.verify(&files, self.cursor())?;
-        store.verify_heads(&self.remote.borrow().heads()?)?;
-        crate::admission::checked(&self.devices[peer])?;
-        Ok(store.identities())
+        device.store.verify(&hashes, self.cursor())?;
+        device
+            .store
+            .verify_heads(&self.remote.borrow().heads()?, &files)?;
+        crate::admission::checked(device)?;
+        Ok(device.store.identities())
     }
 }
 
@@ -582,6 +584,57 @@ mod tests {
         assert_eq!(world.cursor(), 2);
         world.pull_all()?;
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        Ok(())
+    }
+
+    #[test]
+    fn revision_numbers_alone_cannot_prove_the_same_server_contents() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"first".to_vec())?;
+        world.write(0, "b.md", b"other".to_vec())?;
+        world.push(0)?;
+        let device = &world.devices[0];
+        let heads = world.remote.borrow().heads()?;
+        assert_eq!(heads.len(), 2);
+        let verify = |rows: &[serde_json::Value]| {
+            device
+                .store
+                .verify_heads(rows, &device.vault.files.borrow())
+        };
+        verify(&heads)?;
+        let mut forged = heads.clone();
+        forged[0]["contentRef"] = heads[1]["contentRef"].clone();
+        assert!(verify(&forged).is_err());
+        let mut truncated = heads.clone();
+        truncated[0]["rootCipherBytes"] = json!(1);
+        assert!(verify(&truncated).is_err());
+        assert!(verify(&[heads[0].clone(), heads[0].clone()]).is_err());
+        device.vault.put("a.md", b"longer".to_vec());
+        assert!(verify(&heads).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tombstone_cannot_retain_a_live_root_even_on_a_new_replica() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "gone.md", b"first".to_vec())?;
+        world.push(0)?;
+        let live = world.remote.borrow().heads()?;
+        world.delete(0, "gone.md")?;
+        world.push(0)?;
+        let heads = world.remote.borrow().heads()?;
+        assert_eq!(heads[0]["deleted"], true);
+        for device in &world.devices {
+            let files = device.vault.files.borrow();
+            device.store.verify_heads(&heads, &files)?;
+            for field in ["contentRef", "rootCipherBytes"] {
+                let mut stale = heads.clone();
+                stale[0][field] = live[0][field].clone();
+                assert!(device.store.verify_heads(&stale, &files).is_err());
+                stale[0].as_object_mut().unwrap().remove(field);
+                assert!(device.store.verify_heads(&stale, &files).is_err());
+            }
+        }
         Ok(())
     }
 
