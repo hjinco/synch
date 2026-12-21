@@ -265,8 +265,8 @@ fn bulk_growth_and_restarts_leave_the_protected_bytes_available() {
         protected_bytes: 3,
         ..Default::default()
     };
-    let owner = Memory::fixed(
-        FixedProfile::Cli,
+    let owner = Memory::adaptive(
+        ResourceProfile::Cli,
         None,
         caps,
         Default::default(),
@@ -276,7 +276,7 @@ fn bulk_growth_and_restarts_leave_the_protected_bytes_available() {
     assert!(owner.fits_bulk(7));
     assert!(!owner.fits_bulk(8));
     assert!(owner.request_bulk(8).now_or_never().unwrap().is_err());
-    // Fixed profiles charge unclassified v2 transfers and v3 slots together.
+    // Scheduled budgets charge unclassified v2 transfers and v3 slots together.
     assert!(owner.request(8.).now_or_never().unwrap().is_err());
     let first = acquire(&owner, 3.);
     assert!(first.retain(4.).is_err());

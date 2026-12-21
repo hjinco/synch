@@ -9,7 +9,6 @@ export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
   widths?: ScanWidths;
   localWork?: "cpu" | "disk" | "combined" | "read-ahead";
-  scheduler?: "fixed" | "adaptive";
   id: string;
   version: 1;
   fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
@@ -64,24 +63,24 @@ export const tuningScenarios: Scenario[] = [
   operation: "reconcile", widths,
 }));
 
-// Identical fixture and transport for each pair. Only the measured client
-// opts into the shared stage scheduler.
-export const schedulingScenarios: Scenario[] = (["push", "pull"] as const).flatMap(operation =>
-  (["fixed", "adaptive"] as const).map(scheduler => ({
-    ...direct, id: `${operation}-mixed-${scheduler}`, fixture: "mixed" as const, operation, scheduler,
-    uploadDelayMs: 40, downloadDelayMs: 40,
-    ...(operation === "pull" ? { bandwidth: [
-      { afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 },
-      { afterMs: 1000, bytesPerSecond: 512 * 1024 },
-      { afterMs: 2500, bytesPerSecond: 4 * 1024 ** 2 },
-    ] } : {}),
-  })));
+export const schedulingScenarios: Scenario[] = (["push", "pull"] as const).map(operation => ({
+  ...direct, id: `${operation}-mixed-adaptive`, fixture: "mixed", operation,
+  uploadDelayMs: 40, downloadDelayMs: 40,
+  ...(operation === "pull" ? { bandwidth: [
+    { afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 },
+    { afterMs: 1000, bytesPerSecond: 512 * 1024 },
+    { afterMs: 2500, bytesPerSecond: 4 * 1024 ** 2 },
+  ] } : {}),
+}));
 
-export const localScenarios: Scenario[] = (["cpu", "disk", "combined", "read-ahead"] as const).flatMap(localWork =>
-  (["fixed", "adaptive"] as const).map(scheduler => ({
-    ...direct, id: `local-${localWork}-${scheduler}`, fixture: "mixed" as const, operation: "push" as const,
-    scheduler, localWork, uploadDelayMs: localWork === "combined" ? 40 : 0,
-  })));
+export function isSchedulingScenario(id: string) {
+  return schedulingScenarios.some(s => s.id === id);
+}
+
+export const localScenarios: Scenario[] = (["cpu", "disk", "combined", "read-ahead"] as const).map(localWork => ({
+  ...direct, id: `local-${localWork}-adaptive`, fixture: "mixed", operation: "push",
+  localWork, uploadDelayMs: localWork === "combined" ? 40 : 0,
+}));
 
 export function selectScenarios(suite: string, id?: string) {
   if (!["local", "scheduling", "reconcile-tuning", "reconcile", "smoke", "quick", "full", "bandwidth", "memory"].includes(suite)) {

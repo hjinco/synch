@@ -150,7 +150,7 @@ impl<P> Io<P> {
         let protocol = edits.protocol;
         // Before first contact, the host must still account for both copies
         // of an Obsidian snapshot. The draft remains v2 compatible.
-        self.snapshot = if self.budget.fixed_limits().is_some()
+        self.snapshot = if self.budget.resource_limits().is_some()
             || self
                 .host
                 .unchecked_ref::<crate::platform::VaultFiles>()
@@ -362,7 +362,7 @@ impl Scan for Scanner {
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
-        if budget.fixed_limits().is_some() {
+        if budget.resource_limits().is_some() {
             return self
                 .stages
                 .hash(

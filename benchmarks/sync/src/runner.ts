@@ -6,7 +6,7 @@ import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { FilesystemVault } from "./vault";
 import { materialize, verifyVault } from "./fixtures";
 import { Worker } from "./worker";
-import { smokeIds, type Client, type Scenario, type Runtime } from "./profiles";
+import { isSchedulingScenario, smokeIds, type Client, type Scenario, type Runtime } from "./profiles";
 import type { PreparationTimings, Sample } from "./report";
 
 /** One server, store, and client process per sample. Seeding clients stay separate. */
@@ -78,7 +78,8 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
         type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
-        ...(name === "client" && scenario.scheduler ? { scheduler: scenario.scheduler, localWork: scenario.localWork } : {}),
+        ...(name === "client" && isSchedulingScenario(scenario.id) ? { measureHttp: true } : {}),
+        ...(name === "client" && scenario.localWork ? { localWork: scenario.localWork } : {}),
         ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),
       });
       if (!session.policy) throw new Error("Server did not advertise policy");

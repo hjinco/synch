@@ -1,5 +1,5 @@
 import { createSyncAccess } from "@synch/sync-client/access";
-import type { Plugin } from "obsidian";
+import { Platform, type Plugin } from "obsidian";
 
 import { confirmDeployment, readDeployment, type Protocol } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
@@ -15,6 +15,7 @@ import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
+  | "adaptiveProfile"
   | "clientInfo"
   | "confirmDeployment"
   | "readDeployment"
@@ -57,6 +58,7 @@ export function createObsidianSyncRuntime(
     clientInfo: {
       type: "obsidian-plugin", version: plugin.manifest.version,
     },
+    adaptiveProfile: Platform.isMobile ? "mobile" : "desktop",
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,

@@ -206,7 +206,7 @@ it("rechecks the v2 upload stat before a snapshot and discards replacement bytes
   }
 });
 
-it("refuses unbudgeted fallback for fixed v2 and keeps compatibility reads for other hosts", async () => {
+it("refuses unbudgeted fallback for scheduled v2 and keeps compatibility reads for other hosts", async () => {
   const { readBytes } = fixture();
   const files = fileReads({ readBytes }, createTestContentRuntime());
   await expect(files.readUpload(path, 3, 1, true)).rejects.toThrow(/snapshot/);

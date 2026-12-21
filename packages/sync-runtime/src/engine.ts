@@ -58,7 +58,7 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
 export function createEngineHost(deps: SyncEngineDeps, Content: typeof SyncContentRuntime) {
   const { contentRuntime, maxBytesInFlight } = deps;
   if (contentRuntime) checkBorrowedBudget(contentRuntime[runtimeBudget], maxBytesInFlight);
-  const content = contentRuntime ?? new Content({ maxBytesInFlight });
+  const content = contentRuntime ?? new Content({ maxBytesInFlight, adaptiveProfile: deps.adaptiveProfile });
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)

@@ -1,6 +1,6 @@
 import { afterAll, aroundEach, beforeAll, beforeEach, onTestFinished, describe, expect, it, vi } from "bun:test";
 import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
-import { seedLegacy } from "../fixed/legacy";
+import { seedLegacy } from "../adaptive/legacy";
 import { startUpgradeServer, startServer, type TestServer } from "@synch/sync-testkit/server";
 import { Device } from "../harness/device";
 import { testRuntimes } from "../harness/server";

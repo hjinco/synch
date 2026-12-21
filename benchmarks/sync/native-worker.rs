@@ -109,7 +109,7 @@ impl SessionObserver for Observations {
 enum Command {
     Init {
         directory: PathBuf,
-        scheduler: Option<String>,
+        local_work: Option<String>,
         base_url: String,
         vault_id: String,
         token: Zeroizing<String>,
@@ -231,7 +231,7 @@ async fn handle(
 ) -> Result<Value> {
     if let Command::Init {
         directory,
-        scheduler,
+        local_work,
         base_url,
         vault_id,
         token,
@@ -247,29 +247,31 @@ async fn handle(
             include_other_files: true,
             ..Default::default()
         };
-        let run = if let Some(mode) = scheduler {
+        let run = if let Some(mode) = local_work {
+            if mode != "read-ahead" {
+                return Err(invalid("Unexpected local workload"));
+            }
             #[cfg(not(synch_local_tuning))]
-            return Err(invalid(&format!(
-                "Unsupported local scheduling mode {mode}"
-            )));
+            return Err(invalid("Local tuning unavailable"));
             #[cfg(synch_local_tuning)]
             {
-                use sync_resources::memory::{ByteBudget, FixedProfile, LocalTuning};
-                let budget = ByteBudget::fixed(
-                    FixedProfile::Cli,
+                use sync_resources::memory::{ByteBudget, LocalTuning};
+                // Only the profile type name differs on older adaptive checkouts.
+                #[cfg(synch_legacy_profile)]
+                use sync_resources::memory::FixedProfile as ResourceProfile;
+                #[cfg(not(synch_legacy_profile))]
+                use sync_resources::memory::ResourceProfile;
+                let budget = ByteBudget::adaptive(
+                    ResourceProfile::Cli,
                     None,
                     Default::default(),
                     Default::default(),
                     invalid,
                 )?;
-                if mode == "adaptive" {
-                    budget.set_local_tuning(LocalTuning {
-                        read_ahead: true,
-                        ..Default::default()
-                    })?;
-                } else if mode != "fixed" {
-                    return Err(invalid("Unexpected scheduling mode"));
-                }
+                budget.set_local_tuning(LocalTuning {
+                    read_ahead: true,
+                    ..Default::default()
+                })?;
                 budget.enable_metrics();
                 Run::open_with_budget(
                     store.clone(),

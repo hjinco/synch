@@ -508,7 +508,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             _ => Hold::current(),
         };
         let budget = self.host.budget();
-        let started = (self.pipeline.is_some() && budget.adaptive_http()).then(|| self.host.now());
+        let started = (self.pipeline.is_some() && budget.resource_limits().is_some())
+            .then(|| self.host.now());
         let reply = request
             .send_held(self.host.http(), body, hold, move || {
                 host.budget().check()?;

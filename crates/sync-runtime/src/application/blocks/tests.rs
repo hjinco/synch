@@ -975,7 +975,7 @@ fn buffered_admission_counts_both_live_copies_against_one_budget() {
 
 #[test]
 fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
-    use crate::memory::{FixedProfile, ResourceLimits};
+    use crate::memory::{ResourceLimits, ResourceProfile};
     use futures_util::FutureExt;
 
     for (read_limit, reader) in [
@@ -990,8 +990,8 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
                 protected_bytes: 1,
                 ..Default::default()
             };
-            let budget = ByteBudget::fixed(
-                FixedProfile::Cli,
+            let budget = ByteBudget::adaptive(
+                ResourceProfile::Cli,
                 None,
                 caps,
                 Default::default(),

@@ -120,21 +120,20 @@ export class Device {
     },
   });
 
-  private readonly scheduled?: { content: testing.SyncContentRuntime; budget: ReturnType<typeof testing.createFixedBudget> };
+  private readonly scheduled?: { content: testing.SyncContentRuntime; budget: ReturnType<typeof testing.createAdaptiveBudget> };
 
   private readonly pressure?: ScanPressure;
   private maxEventLoopDelayMs = 0;
 
-  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, scheduler?: Scenario["scheduler"], localWork?: Scenario["localWork"]) {
+  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, localWork?: Scenario["localWork"], measureHttp = false) {
     const pressure = localWork ? new ScanPressure(localWork) : undefined;
     this.pressure = pressure;
-    if (scheduler) {
-      const http = scheduler === "adaptive" && (!localWork || localWork === "combined");
-      const create = http ? testing.createAdaptiveBudget : testing.createFixedBudget;
-      const budget = create(false, undefined, {}, {});
-      if (localWork && scheduler === "adaptive") budget.tuneLocal(localWork !== "disk", localWork !== "cpu");
+    // Explicit injection also selects adaptive HTTP on revisions predating adaptiveProfile.
+    if (measureHttp || pressure) {
+      const budget = testing.createAdaptiveBudget(false, undefined, {}, {});
       const content = new testing.SyncContentRuntime({ byteBudget: budget });
       if (pressure) {
+        budget.tuneLocal(localWork !== "disk", localWork !== "cpu");
         const hash = content.hashAndReturnBytes.bind(content);
         content.hashAndReturnBytes = bytes => pressure.run("cpu", () => hash(bytes));
       }
@@ -160,7 +159,7 @@ export class Device {
     };
     let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
-      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : {}),
+      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : { adaptiveProfile: "desktop" as const }),
       readDeployment: async () => protocol,
       async confirmDeployment(_base, observed) {
         if (protocol !== "v3") protocol = observed;

@@ -1081,10 +1081,10 @@ fn manifest_echo_and_post_install_replay_do_not_download_twice() {
 
 #[test]
 fn cancelled_download_releases_lease_and_reservation() {
-    for fixed in [false, true] {
+    for scheduled in [false, true] {
         let s = Rc::default();
         let a = Client::new(&s);
-        let b = if fixed {
+        let b = if scheduled {
             Client::with_budget(&s, pricing::mobile(64 << 20))
         } else {
             Client::new(&s)

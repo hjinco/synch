@@ -1,4 +1,4 @@
-import { InMemoryVaultAdapter, SyncContentRuntime, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
+import { InMemoryVaultAdapter, SyncContentRuntime, createBytesInFlightBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished } from "bun:test";
@@ -26,7 +26,7 @@ export class SnapshotVault extends InMemoryVaultAdapter {
 }
 
 export async function wasm(baseUrl: string, remote: TestVault, vault = new SnapshotVault(), store = createTestSyncStore(undefined, null), limit = 64 * 1024 ** 2) {
-  const budget = createFixedBudget(true, undefined, {}, { bytes: limit });
+  const budget = createBytesInFlightBudget(limit, true);
   const content = new SyncContentRuntime({ byteBudget: budget });
   const device = new Device("snapshot", baseUrl, remote, remote.key, vault, store, content);
   device.runtime.enableAdmissionMetrics();

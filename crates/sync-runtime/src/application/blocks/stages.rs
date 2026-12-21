@@ -141,7 +141,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         if stage == ResourceStage::Http
             && let Err(error) = &result
-            && budget.adaptive_http()
+            && budget.resource_limits().is_some()
             && H::http_congested(error)
             && self.check_generation().is_ok()
         {

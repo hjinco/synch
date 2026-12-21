@@ -4,7 +4,7 @@
 
 Evaluate local block reuse on download and selective rereads on upload
 independently. Keep the protocol, schema, encrypted formats and
-[runtime limits](../crates/sync-resources/src/memory/fixed.rs) unchanged.
+[runtime limits](../crates/sync-resources/src/memory/profile.rs) unchanged.
 Keep Obsidian on whole-file snapshots.
 
 ## Local block reuse

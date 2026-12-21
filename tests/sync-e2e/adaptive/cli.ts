@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished } from "bun:test";
 
-const bin = fileURLToPath(new URL(`../../../target/fixed-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
+const bin = fileURLToPath(new URL(`../../../target/adaptive-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;
 
 export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false) {
-  const root = await mkdtemp(join(tmpdir(), "synch-fixed-"));
+  const root = await mkdtemp(join(tmpdir(), "synch-adaptive-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const data = join(root, "state");
   const vault = join(root, "vault");
@@ -40,7 +40,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       child.once("close", resolve);
     });
     child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
-    const failure = cancel ? "Cancelled fixed transfer" : expectedError;
+    const failure = cancel ? "Cancelled adaptive transfer" : expectedError;
     const status = await done;
     stderr = error;
     expect(status, error + output).toBe(failure ? 1 : 0);
@@ -49,7 +49,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     return output;
   }
   function report(output: string) {
-    const stats = JSON.parse(output.match(/^Fixed test (.+)$/m)?.[1] ?? "null");
+    const stats = JSON.parse(output.match(/^Adaptive test (.+)$/m)?.[1] ?? "null");
     expect(stats, output).toMatchObject({ closed: true });
     expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);
     expect(stats.metrics.peakLegacyOverageBytes).toBe(0);

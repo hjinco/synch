@@ -1,8 +1,8 @@
-//! Only built by tests/sync-e2e/fixed. Observe the real CLI command through
+//! Only built by tests/sync-e2e/adaptive. Observe the real CLI command through
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;
-use sync_resources::memory::{FixedProfile, ResourceLimits};
+use sync_resources::memory::{ResourceLimits, ResourceProfile};
 use sync_runtime::application::pull::PullStore;
 use sync_runtime::transport::v3::{Reply, Request};
 use sync_vault_store::{Lookup, Tables};
@@ -13,7 +13,7 @@ pub(super) async fn open(
     key: Zeroizing<Vec<u8>>,
     tasks: LocalTasks<Error>,
 ) -> Result<Run> {
-    sync_runtime::realtime::fixed_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
+    sync_runtime::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
     let caps = ResourceLimits {
         bytes: 44 << 20,
         protected_bytes: 8 << 20,
@@ -21,7 +21,7 @@ pub(super) async fn open(
         http_requests: 2,
         ..Default::default()
     };
-    let budget = ByteBudget::fixed(FixedProfile::Cli, None, caps, Default::default(), invalid)?;
+    let budget = ByteBudget::for_sync(ResourceProfile::Cli, caps, invalid)?;
     budget.enable_metrics();
     access.probe = Some(Probe {
         store: store.clone(),
@@ -79,7 +79,7 @@ impl Probe {
                 .is_some_and(|row| row.base_revision == 1 && !row.dirty)
             {
                 self.interrupted.set(true);
-                self.budget.cancel(invalid("Cancelled fixed transfer"));
+                self.budget.cancel(invalid("Cancelled adaptive transfer"));
             }
         }
         Ok(())
@@ -87,7 +87,7 @@ impl Probe {
 }
 
 impl Run {
-    pub(super) async fn report_fixed(&self) -> Result<()> {
+    pub(super) async fn report_admission(&self) -> Result<()> {
         let budget = &self.live.budget;
         let stages = self.live.stages.as_ref().unwrap();
         let probe = self.access.probe.as_ref().unwrap();
@@ -98,7 +98,7 @@ impl Run {
             }
         })
         .await
-        .map_err(|_| invalid("Fixed budget did not drain"))?;
+        .map_err(|_| invalid("Adaptive budget did not drain"))?;
         // Bind each ID to its fixture name without logging arbitrary vault
         // paths or any payload, digest or key material.
         let upgrade = if std::env::var_os("SYNCH_TEST_GRACE").is_some() {
@@ -131,7 +131,7 @@ impl Run {
             "cursor":self.store.identity()?.2, "pending":self.store.progress()?.1,
             "closed":stages.generation().is_none() && !self.engine.has_in_flight_sync(),
         });
-        println!("Fixed test {stats}");
+        println!("Adaptive test {stats}");
         Ok(())
     }
 }

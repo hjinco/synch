@@ -13,7 +13,7 @@ const production = [
   "normalizeSyncFileRules", "normalizeVaultConfigSyncRules", "normalizeVaultPath",
   "queryEntries", "runEntryOp", "serverUpgradeDeadline", "shouldSyncPath", "shouldSyncVaultConfigPath",
   "socketDefaults", "socketUrl", "syncPercent", "vaultPathAliasKey",
-  "sharedbudget_dispose", "sharedbudget_fixedLimits", "sharedbudget_new",
+  "sharedbudget_dispose", "sharedbudget_resourceLimits", "sharedbudget_new",
   ...[
     "attachVault", "clearPresence", "closeStore", "detachLocalVaultFromServer",
     "disposeSession", "drain", "getPresenceEntryIds", "getPresencePath", "hasInFlightSyncWork",

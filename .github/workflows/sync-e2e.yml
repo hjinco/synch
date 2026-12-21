@@ -36,12 +36,12 @@ jobs:
         include:
           - suite: sync-e2e
             outputs: target/debug/synch
-          - suite: sync-e2e-fixed
+          - suite: sync-e2e-adaptive
             outputs: |
-              target/fixed-e2e/release/synch
-              target/fixed-e2e/bindings.js
-              target/fixed-e2e/crypto-fixtures.js
-              target/fixed-e2e/vault-bindings.js
+              target/adaptive-e2e/release/synch
+              target/adaptive-e2e/bindings.js
+              target/adaptive-e2e/crypto-fixtures.js
+              target/adaptive-e2e/vault-bindings.js
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,14 +57,14 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
-      # Keep fixed test hooks isolated and rebuild both suites for plugin releases.
-      - name: Cache E2E binaries and fixed bindings
+      # Keep adaptive test hooks isolated and rebuild both suites for plugin releases.
+      - name: Cache E2E binaries and adaptive bindings
         id: cache
         if: github.workflow != 'Release Obsidian plugin'
         uses: actions/cache@v4
         with:
           path: ${{ matrix.outputs }}
-          key: ${{ matrix.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/cli/Cargo.toml', 'apps/cli/src/**', 'apps/cli/build.rs', 'crates/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/build-sync-wasm.mjs', 'tests/sync-e2e/fixed/build.mjs', '.github/actions/setup-sync-wasm/action.yml', '.github/workflows/sync-e2e.yml') }}
+          key: ${{ matrix.suite }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/cli/Cargo.toml', 'apps/cli/src/**', 'apps/cli/build.rs', 'crates/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/build-sync-wasm.mjs', 'tests/sync-e2e/adaptive/build.mjs', '.github/actions/setup-sync-wasm/action.yml', '.github/workflows/sync-e2e.yml') }}
       - uses: ./.github/actions/setup-sync-wasm
         if: matrix.suite == 'sync-e2e' || steps.cache.outputs.cache-hit != 'true'
         with:
@@ -79,9 +79,9 @@ jobs:
         env:
           SYNC_E2E_CLI_BIN: ${{ github.workspace }}/target/debug/synch
         run: pnpm -C tests/sync-e2e test:e2e
-      - name: Build fixed Wasm and CLI
-        if: matrix.suite == 'sync-e2e-fixed' && steps.cache.outputs.cache-hit != 'true'
-        run: pnpm -C tests/sync-e2e exec node fixed/build.mjs
+      - name: Build adaptive Wasm and CLI
+        if: matrix.suite == 'sync-e2e-adaptive' && steps.cache.outputs.cache-hit != 'true'
+        run: pnpm -C tests/sync-e2e exec node adaptive/build.mjs
       - name: Verify plugin upgrades, offline recovery and CLI interoperability
-        if: matrix.suite == 'sync-e2e-fixed'
-        run: pnpm -C tests/sync-e2e test:fixed:built
+        if: matrix.suite == 'sync-e2e-adaptive'
+        run: pnpm -C tests/sync-e2e test:adaptive:built

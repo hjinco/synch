@@ -244,7 +244,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
         // Reprice pending edits from the current stat. Unknown or unsupported
         // snapshots stay pending without blocking the rest of the drain.
         let budget = self.host.uploads().retry_cache().budget();
-        if (budget.fixed_limits().is_some() || self.host.uploads().uses_snapshot())
+        if (budget.resource_limits().is_some() || self.host.uploads().uses_snapshot())
             && !source
                 .bytes
                 .is_some_and(|size| payload::upload_fits(budget, size.0))

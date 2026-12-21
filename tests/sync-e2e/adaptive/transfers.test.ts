@@ -6,6 +6,7 @@ import { cli } from "./cli";
 import { sample } from "../harness/sample";
 import { digest, SnapshotVault, wasm } from "./wasm";
 
+const diskSlots = 4;
 const MiB = 1024 ** 2;
 const scratch = 36 * MiB - 4 * (8 * MiB + 32);
 let server: TestServer;
@@ -184,7 +185,7 @@ it("discards late Wasm block completions and restarts from the same store in bot
     if (upload) vault.seedFile("fits.png", bytes);
     const http = device.network.httpClient;
     const request = http.request.bind(http);
-    const stop = new Error("Cancelled fixed transfer");
+    const stop = new Error("Cancelled adaptive transfer");
     let cancelled = false;
     http.request = async input => {
       const reply = await request(input);
@@ -222,6 +223,16 @@ it("discards late Wasm block completions and restarts from the same store in bot
   }
 });
 
+function holdRead(content: Awaited<ReturnType<typeof wasm>>["content"], finish: Promise<void>) {
+  const started = Promise.withResolvers<void>();
+  const busy = content.hashFile(1, async () => {
+    started.resolve();
+    await finish;
+    return new Uint8Array(1);
+  });
+  return { started: Promise.race([started.promise, busy]), busy };
+}
+
 it("rechecks a growing queued event and preserves the offline v3 draft across restart", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const first = await wasm(server.baseUrl, remote);
@@ -235,14 +246,9 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
   const { device, content } = offline;
   const token = vi.spyOn(remote, "token").mockRejectedValue(new Error("offline"));
   const finish = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
-  const busy = content.hashFile(1, async () => {
-    started.resolve();
-    await finish.promise;
-    return new Uint8Array(1);
-  });
+  const blockers = Array.from({ length: diskSlots }, () => holdRead(content, finish.promise));
   try {
-    await Promise.race([started.promise, busy]);
+    await Promise.all(blockers.map(blocker => blocker.started));
     vault.reads.length = 0;
     const stat = (await vault.statFile(path))!;
     const pending = device.change({
@@ -266,7 +272,7 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
     expect(device.errors).toEqual([]);
   } finally {
     finish.resolve();
-    await busy;
+    await Promise.all(blockers.map(blocker => blocker.busy));
     token.mockRestore();
     await offline.close();
   }
@@ -287,6 +293,9 @@ it("keeps a cancelled listing charged until it settles and never deletes from it
   expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
   const listing = Promise.withResolvers<Awaited<ReturnType<typeof vault.listFiles>>>();
   const list = vi.spyOn(vault, "listFiles").mockReturnValueOnce(listing.promise);
+  const finish = Promise.withResolvers<void>();
+  const extra = Array.from({ length: diskSlots - 1 }, () => holdRead(content, finish.promise));
+  await Promise.all(extra.map(blocker => blocker.started));
   const scan = device.runtime.reconcileOnce();
   try {
     await expect.poll(() => list.mock.calls.length).toBeGreaterThan(0);
@@ -306,6 +315,8 @@ it("keeps a cancelled listing charged until it settles and never deletes from it
     expect(rows).toHaveLength(1);
   } finally {
     listing.resolve([]);
+    finish.resolve();
+    await Promise.all(extra.map(blocker => blocker.busy));
     list.mockRestore();
   }
 });

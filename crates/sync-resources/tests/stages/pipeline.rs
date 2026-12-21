@@ -214,10 +214,10 @@ fn a_late_send_pins_the_payload_and_stage_across_session_shutdown() {
 
 #[test]
 fn desktop_bounds_active_bodies_and_waiters_independently_across_sessions() {
-    let memory = Memory::fixed(
-        FixedProfile::Cli,
+    let memory = Memory::adaptive(
+        ResourceProfile::Cli,
         None,
-        Default::default(),
+        desktop_caps(),
         Default::default(),
         str::to_owned,
     )

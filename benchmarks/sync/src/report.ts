@@ -1,5 +1,11 @@
-import { localScenarios, schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
+import { isSchedulingScenario, localScenarios, schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
+// Schema v1 archives can include the former comparison labels. Normalize
+// only for lookup so old reports remain readable without adding runnable modes.
+function workloadId(id: string) {
+  return id.replace(/-fixed$/, "-adaptive");
+}
+
 const reconcileFields = [
   "filesScanned", "filesQueuedForUpsert", "filesQueuedForDelete", "filesPerSec", "effectiveMiBPerSec",
   "storeTransactions", "storeRowsWritten", "listMs", "readCalls", "readBytes", "statCalls", "storeWriteMs", "sampledRssIncreaseBytes", "maxEventLoopDelayMs",
@@ -104,18 +110,23 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     const reconcile = scenario.operation === "reconcile";
     const delays = ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"];
     if (scenario.version !== 1 || reconcile !== (options.isolation === "fresh-process/local-store")) fail();
-    const scheduled = schedulingScenarios.find(s => s.id === scenario.id);
-    const local = localScenarios.find(s => s.id === scenario.id);
+    const id = workloadId(scenario.id);
+    const scheduled = schedulingScenarios.find(s => s.id === id);
+    const local = localScenarios.find(s => s.id === id);
+    const archivedFixed = id !== scenario.id;
+    if (scenario.scheduler !== undefined || archivedFixed) {
+      if ((!local && !scheduled) || scenario.scheduler !== (archivedFixed ? "fixed" : "adaptive")) fail();
+    }
     if (scenario.localWork !== local?.localWork) fail();
     if (local) {
       if (client !== (local.localWork === "read-ahead" ? "rust-native" : "node-wasm")
-        || scenario.scheduler !== local.scheduler || scenario.fixture !== local.fixture
+        || scenario.fixture !== local.fixture
         || scenario.operation !== local.operation || delays.some(k => scenario[k] !== record(local)[k])
         || scenario.bandwidth !== undefined) fail();
     } else if (scheduled) {
-      if (client !== "node-wasm" || scenario.scheduler !== scheduled.scheduler
+      if (client !== "node-wasm"
         || scenario.fixture !== scheduled.fixture || scenario.operation !== scheduled.operation) fail();
-    } else if (scenario.scheduler !== undefined) fail();
+    }
     const tuning = tuningScenarios.find(s => s.id === scenario.id);
     if (tuning) {
       const widths = record(scenario.widths);
@@ -177,16 +188,16 @@ export function validateReport(input: unknown): asserts input is Report | Compar
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
       if (sample.status === "passed" && local) {
         const stats = record(metrics.local), fixture = record(sample.fixture), scheduling = record(metrics.scheduling);
-        const fixed = local.scheduler === "fixed", mode = local.localWork;
+        const mode = local.localWork;
         if (!nonnegative(metrics.noteAppliedP95Ms) || metrics.noteAppliedP95Ms > Number(metrics.totalMs)
           || !nonnegative(metrics.scanMs) || !nonnegative(metrics.peakChargedBytes) || !scheduling.peakHttpRequests
           || metrics.filesApplied !== fixture.files || stats.scanFiles !== fixture.files || stats.scanBytes !== fixture.bytes
-          || (fixed && scheduling.targetChanges !== 0)
-          || ((fixed || mode === "disk" || mode === "read-ahead") && stats.cpuChanges !== 0)
-          || ((fixed || mode === "cpu" || mode === "read-ahead") && stats.diskChanges !== 0)) fail();
+          || (archivedFixed && scheduling.targetChanges !== 0)
+          || ((archivedFixed || mode === "disk" || mode === "read-ahead") && stats.cpuChanges !== 0)
+          || ((archivedFixed || mode === "cpu" || mode === "read-ahead") && stats.diskChanges !== 0)) fail();
         if (mode === "read-ahead") {
           const plan = record(metrics.planning);
-          if (!plan.calls || (fixed && plan.windowChanges !== 0) || scheduling.targetChanges !== 0
+          if (!plan.calls || (archivedFixed && plan.windowChanges !== 0)
             || Number(plan.bytes) - Number(plan.discardedBytes) !== fixture.bytes) fail();
         } else if (!nonnegative(metrics.maxEventLoopDelayMs) || metrics.planning !== undefined) fail();
       }
@@ -194,7 +205,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         if (!nonnegative(metrics.noteAppliedP95Ms) || !nonnegative(metrics.effectiveMiBPerSec)
           || !nonnegative(metrics.peakChargedBytes) || !nonnegative(metrics.peakSampledRssBytes)
           || !record(metrics.scheduling).peakHttpRequests
-          || (scheduled.scheduler === "fixed" && record(metrics.scheduling).targetChanges !== 0)) fail();
+          || (archivedFixed && record(metrics.scheduling).targetChanges !== 0)) fail();
       }
       if (sample.status === "passed" && reconcile) {
         const fixture = record(sample.fixture);
@@ -323,14 +334,14 @@ export function renderReport(input: Report | Comparison): string {
       }
     }
   }
-  if (current.scenarios.some(group => group.scenario.scheduler && !group.scenario.localWork)) {
+  if (current.scenarios.some(group => isSchedulingScenario(workloadId(group.scenario.id)))) {
     text += "\n### Scheduling medians\n\n";
     text += "| Scenario | Run | MiB/s | Note completion p95 (ms) | Peak charged (MiB) | Peak RSS (MiB) | Peak HTTP | Target changes |\n";
     text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
     for (const [index, report] of reports.entries()) {
       const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
       for (const { scenario, samples } of report.scenarios) {
-        if (!scenario.scheduler || scenario.localWork) continue;
+        if (!isSchedulingScenario(workloadId(scenario.id))) continue;
         const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
         const format = (read: (m: Metrics) => number) => median(measured.map(read))?.toFixed(1) ?? "—";
         const values = [

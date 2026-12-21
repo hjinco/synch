@@ -1,6 +1,6 @@
 //! One HTTP controller per ledger. Only completed content requests earn
 //! probes. Throttling on control requests also backs off the shared target.
-use super::{ByteBudget, FixedProfile, Kind, Policy, ResourceLimits};
+use super::{ByteBudget, Kind, Policy, ResourceLimits, ResourceProfile};
 use sync_platform::Bytes;
 
 const WINDOW_MS: f64 = 500.;
@@ -68,7 +68,6 @@ impl Window {
 
 #[derive(Default)]
 pub(super) struct Controller {
-    pub seed: u64,
     window: Window,
     previous: Option<Sample>,
     probing: bool,
@@ -80,10 +79,7 @@ pub(super) struct Controller {
 
 impl Controller {
     pub fn reset(&mut self) {
-        *self = Self {
-            seed: self.seed,
-            ..Default::default()
-        };
+        *self = Self::default();
     }
 
     fn backoff(&mut self, now: f64, target: u64) -> u64 {
@@ -185,39 +181,32 @@ enum Feedback {
 }
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
-    /// Same byte and stage limits as fixed. HTTP can use the full dispatch
-    /// window, subject to both explicit caps. Start at the fixed width.
+    /// HTTP starts at the adaptive profile width and can grow to the dispatch window.
+    /// Apply host and caller caps after selecting the wider adaptive profile.
     pub fn adaptive(
-        profile: FixedProfile,
+        profile: ResourceProfile,
         total: Option<f64>,
         host: ResourceLimits,
         overrides: ResourceLimits,
         invalid: fn(&str) -> E,
     ) -> Result<Self, E> {
-        let budget = Self::fixed(profile, total, host, overrides, invalid)?;
-        {
-            let mut ledger = budget.inner.borrow_mut();
-            let schedule = ledger.fixed.as_mut().unwrap();
-            let limits = &mut schedule.limits;
-            let seed = limits.http_requests;
-            limits.http_requests = (limits.max_blocks + limits.lookahead)
-                .max(seed)
-                .min(host.http_requests)
-                .min(overrides.http_requests);
-            schedule.adaptive = Some(Controller {
-                seed,
-                ..Default::default()
-            });
-        }
-        Ok(budget)
+        let limits = profile.resolve(total, host, overrides).map_err(invalid)?;
+        Self::scheduled(profile, limits, invalid)
     }
 
-    pub fn adaptive_http(&self) -> bool {
-        self.inner
-            .borrow()
-            .fixed
-            .as_ref()
-            .is_some_and(|s| s.adaptive.is_some())
+    /// Application defaults. Sequential planning read-ahead remains experimental.
+    pub fn for_sync(
+        profile: ResourceProfile,
+        host: ResourceLimits,
+        invalid: fn(&str) -> E,
+    ) -> Result<Self, E> {
+        let budget = Self::adaptive(profile, None, host, ResourceLimits::default(), invalid)?;
+        budget.set_local_tuning(super::LocalTuning {
+            cpu: true,
+            disk: true,
+            read_ahead: false,
+        })?;
+        Ok(budget)
     }
 
     /// Sample before releasing the HTTP permit so demand includes this request.
@@ -237,11 +226,11 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         }
         let targets = {
             let mut ledger = self.inner.borrow_mut();
-            let super::Budget { fixed, waiting, .. } = &mut *ledger;
-            let Some(schedule) = fixed else { return };
-            let Some(controller) = &mut schedule.adaptive else {
-                return;
-            };
+            let super::Budget {
+                schedule, waiting, ..
+            } = &mut *ledger;
+            let Some(schedule) = schedule else { return };
+            let controller = &mut schedule.http;
             let mut targets = schedule.targets;
             let target = targets.http_requests;
             targets.http_requests = match feedback {
@@ -274,6 +263,12 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                     )
                 }
             };
+            if !schedule.manual_blocks && targets.http_requests != target {
+                // Keep one request waiting while probing the live dispatch window.
+                let limits = schedule.limits;
+                targets.blocks = (targets.http_requests.saturating_sub(targets.lookahead) + 1)
+                    .clamp(limits.initial_blocks, limits.max_blocks);
+            }
             targets
         };
         self.apply_targets(targets, false);

@@ -53,7 +53,7 @@ struct Io {
 }
 impl Io {
     fn send_frame(&self, frame: &Value) -> Result<()> {
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.access.probe
             && frame["type"] == "commit_mutations"
         {

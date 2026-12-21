@@ -5,7 +5,7 @@ import type { Scenario } from "./profiles";
 
 export type Command =
   | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"] }
-  | { type: "init"; scheduler?: Scenario["scheduler"]; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
+  | { type: "init"; measureHttp?: boolean; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
   | { type: "queue"; paths: string[] }
   | { type: "sync" }
   | { type: "change"; fixture: Fixture }
@@ -17,7 +17,7 @@ async function handle(command: Command) {
   if (command.type === "init") {
     const remote = attachVault(command.baseUrl, command.cookie, command.vaultId, new Uint8Array(command.key));
     // Every receiver independently fetches and unwraps the real server envelope.
-    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command.scheduler, command.localWork);
+    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command.localWork, command.measureHttp);
     await device.initialize(remote);
     await device.connect();
     return { cursor: device.cursor, policy: device.policy };

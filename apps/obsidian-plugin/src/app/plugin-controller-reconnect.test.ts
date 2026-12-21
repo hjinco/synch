@@ -24,14 +24,16 @@ it.each([
   const plugin = await createConnectedPlugin();
   const note = { path: "reconnected.md", stat: { mtime: 1, size: 1 } };
   let noteExists = false;
+  const readBinary = async () => Uint8Array.of(7).buffer;
   Object.assign(plugin.app, {
     vault: {
       configDir: ".obsidian",
       adapter: {
+        readBinary,
         stat: async (path: string) => noteExists && path === note.path ? { type: "file", ctime: 1, ...note.stat } : null,
       },
       getFiles: () => noteExists ? [note] : [],
-      readBinary: async () => Uint8Array.of(7).buffer,
+      readBinary,
     },
     workspace: { getLeavesOfType: () => [] },
   });

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:fixed": "node fixed/build.mjs && pnpm run test:fixed:built",
-    "test:fixed:built": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./fixed/setup.mjs ./fixed",
+    "test:adaptive": "node adaptive/build.mjs && pnpm run test:adaptive:built",
+    "test:adaptive:built": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./adaptive/setup.mjs ./adaptive",
     "test:e2e": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./scenarios",
     "test:docker-upgrade": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./docker",
     "typecheck": "bun check --noEmit"

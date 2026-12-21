@@ -8,11 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 // Keep Cargo outputs separate as well as bindings. Concurrent builds must never
 // publish a test-enabled binary to the plugin.
-const fixedTest = process.argv.includes("--fixed-e2e");
+const adaptiveTest = process.argv.includes("--adaptive-e2e");
 const productionOnly = process.argv.includes("--production");
-assert(!(fixedTest && productionOnly));
-const target = join(root, "target", fixedTest ? "fixed-e2e" : "");
-const testTarget = fixedTest ? target : join(target, "test-wasm");
+assert(!(adaptiveTest && productionOnly));
+const target = join(root, "target", adaptiveTest ? "adaptive-e2e" : "");
+const testTarget = adaptiveTest ? target : join(target, "test-wasm");
 const runtime = join(root, "packages/sync-runtime");
 const src = join(runtime, "src");
 const wasm = join(src, "wasm");
@@ -25,7 +25,7 @@ const run = (command, args, env = process.env) =>
 const buildEnv = {
   ...process.env,
   CARGO_ENCODED_RUSTFLAGS: [
-    ...(fixedTest ? ["--cfg=synch_fixed_e2e"] : []),
+    ...(adaptiveTest ? ["--cfg=synch_adaptive_e2e"] : []),
     "--remap-path-prefix=" + root + "=./",
     "--remap-path-prefix=" + cargoHome + "=/cargo",
     "--remap-path-prefix=" + sysroot + "=/rust",
@@ -33,7 +33,7 @@ const buildEnv = {
 };
 const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown"];
 const syncBuild = [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib"];
-if (!fixedTest) run("cargo", [...syncBuild, "--target-dir", target], buildEnv);
+if (!adaptiveTest) run("cargo", [...syncBuild, "--target-dir", target], buildEnv);
 if (!productionOnly) {
   run("cargo", [...syncBuild, "--features", "test-support", "--example", "crypto_fixtures",
     "--target-dir", testTarget], buildEnv);
@@ -117,11 +117,11 @@ function wrapBase64(base64) {
   return lines.join("\n");
 }
 
-const testWasm = fixedTest ? target : join(runtime, "tests/wasm");
+const testWasm = adaptiveTest ? target : join(runtime, "tests/wasm");
 const modules = [
-  ["vault-bindings", target, "vault-crypto-release/vault_crypto.wasm", fixedTest ? target : join(root, "packages/vault-crypto/src/wasm")],
+  ["vault-bindings", target, "vault-crypto-release/vault_crypto.wasm", adaptiveTest ? target : join(root, "packages/vault-crypto/src/wasm")],
 ];
-if (!fixedTest) modules.push(["bindings", target, "release/sync_runtime_wasm.wasm", wasm]);
+if (!adaptiveTest) modules.push(["bindings", target, "release/sync_runtime_wasm.wasm", wasm]);
 if (!productionOnly) {
   modules.push(["bindings", testTarget, "release/sync_runtime_wasm.wasm", testWasm]);
   modules.push(["crypto-fixtures", testTarget, "release/examples/crypto_fixtures.wasm", testWasm]);
@@ -143,8 +143,8 @@ for (const [name, buildDir, module, dest] of modules) {
     ["js", decoder + `export const wasmBase64 = ${JSON.stringify(embedded)};`],
     ["d.ts", "export declare const wasmBase64: string;" + (isVaultCrypto ? "" : "\nexport declare function ensureInitialized(): void;")],
   ]) {
-    // Fixed E2E redirects only JS at runtime and uses the normal declarations.
-    if (fixedTest && extension === "d.ts") continue;
+    // Adaptive E2E redirects only JS at runtime and uses the normal declarations.
+    if (adaptiveTest && extension === "d.ts") continue;
     const file = name + "." + extension;
     let source = readFileSync(join(out, file), "utf8").replace(/^ *\/\* (?:tslint:disable|eslint-disable) \*\/\n/gm, "");
     // Host type paths in Rust are relative to src/wasm.
@@ -163,7 +163,7 @@ for (const [name, buildDir, module, dest] of modules) {
   }
 }
 
-if (fixedTest) process.exit(0);
+if (adaptiveTest) process.exit(0);
 
 // Materialize Rust defaults at build time so importing settings stays lazy.
 const rules = await import(pathToFileURL(join(wasm, "bindings.js")).href);

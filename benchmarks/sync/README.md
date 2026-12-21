@@ -52,10 +52,10 @@ pending mutations. Compare only complete, passing runs.
 pnpm bench:sync -- --suite reconcile-tuning --warmup 1 --iterations 3 --output "$PWD/benchmark-results/reconcile-tuning.json"
 ```
 
-Each scenario uses the 10k notes fixture. In `tune-10k-h16-m8`, up to 16 file
-reads with hashing can be in progress, and the metadata preparation group
-size is eight. The sweep changes one limit at a time. The runtime still
-enforces its resource budget. Overrides require a test Wasm build with both
+Each scenario uses the 10k notes fixture. In `tune-10k-h16-m8`, the scan can
+submit 16 read-and-hash jobs and prepare metadata in groups of eight.
+The desktop scheduler starts with eight active readers and can reduce that
+number under load. The sweep changes one limit at a time. Overrides require a test Wasm build with both
 hooks. Use the regular reconcile suite for comparisons with older builds.
 
 The hash breakdown records the elapsed time of each pre-read stat, file
@@ -71,11 +71,11 @@ pnpm build:wasm
 pnpm bench:sync -- --suite local --iterations 3 --output "$PWD/benchmark-results/local.json"
 ```
 
-Each pair scans and pushes the same 240 notes and one 8 MiB attachment.
+Each scenario scans and pushes the same 240 notes and one 8 MiB attachment.
 The measured client enables admission counters before the scan. The receiver
-uses its usual defaults and verifies every file. Compare medians within a pair.
+uses its usual defaults and verifies every file. Compare medians across revisions.
 
-| Pair | Measured client | Workload |
+| Scenario | Measured client | Workload |
 | --- | --- | --- |
 | CPU | Node/Wasm | Simulate overlapping digest jobs with a 10 ms main-thread stall |
 | Disk | Node/Wasm | Add 12 ms of latency to overlapping reads |
@@ -83,8 +83,7 @@ uses its usual defaults and verifies every file. Compare medians within a pair.
 | Read-ahead | Rust native | Vary only the sequential planning window on the local filesystem |
 
 Each simulated load adds a 2 ms delay per operation so jobs can overlap.
-The combined pair counts concurrent reads and digests separately. Its adaptive
-run enables all three controllers. Check the change counts to see which
+The combined scenario counts concurrent reads and digests separately. It enables all three controllers. Check the change counts to see which
 controllers adjusted concurrency. Scan pressure ends before upload.
 The 10 ms timer measures the largest event loop delay during the scan.
 This synthetic measure cannot establish responsiveness on a real device.

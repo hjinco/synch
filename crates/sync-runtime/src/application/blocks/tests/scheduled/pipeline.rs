@@ -285,14 +285,14 @@ fn push_uses_live_lookahead_during_assembly_and_between_batches() {
     let budget = client.budget();
     let mut targets = budget.scheduling_targets().unwrap();
     targets.lookahead = 1;
-    // Shrink while assembling the first batch. Restore the fixed width of
+    // Shrink while assembling the first batch. Restore the starting width of
     // three on the first acknowledgement, before the next batch starts.
     let totals = RefCell::new(Vec::new());
     let report = |progress: crate::Progress| {
         if progress.total_entries == 1 {
             budget.set_scheduling_targets(targets)?;
         } else if progress.completed_entries == 1 {
-            budget.set_scheduling_targets(budget.fixed_limits().unwrap().fixed_targets())?;
+            budget.set_scheduling_targets(budget.scheduling_snapshot().unwrap().baseline)?;
         }
         totals
             .borrow_mut()
@@ -311,7 +311,7 @@ fn push_uses_live_lookahead_during_assembly_and_between_batches() {
 
 #[test]
 fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
-    use crate::memory::FixedProfile;
+    use crate::memory::ResourceProfile;
     let server = Rc::default();
     let sender = Client::new(&server);
     sender.push(0, b"ok").unwrap();
@@ -342,8 +342,8 @@ fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
         .collect();
     server.page(6, false);
     server.pages.borrow_mut()[0]["entries"] = json!(entries);
-    let budget = ByteBudget::fixed(
-        FixedProfile::ObsidianDesktop,
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::ObsidianDesktop,
         None,
         Default::default(),
         Default::default(),
@@ -398,7 +398,7 @@ fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
 #[test]
 fn control_throttling_reduces_http_only_for_live_adaptive_sessions() {
     let budget = ByteBudget::adaptive(
-        crate::memory::FixedProfile::Cli,
+        crate::memory::ResourceProfile::Cli,
         None,
         Default::default(),
         Default::default(),
@@ -407,7 +407,7 @@ fn control_throttling_reduces_http_only_for_live_adaptive_sessions() {
     .unwrap();
     let client = Client::with_budget(&Rc::default(), budget);
     let blocks = client.blocks();
-    for (error, expected) in [("lost", 4), ("throttled", 2), ("throttled", 2)] {
+    for (error, expected) in [("lost", 12), ("throttled", 6), ("throttled", 6)] {
         let result =
             run_ready(blocks.control(Stage::Http, async { Err::<(), _>(error.to_owned()) }));
         assert_eq!(result.unwrap_err(), error);
@@ -422,7 +422,7 @@ fn control_throttling_reduces_http_only_for_live_adaptive_sessions() {
 #[test]
 fn note_puts_can_open_one_more_slot_for_a_waiting_attachment() {
     let budget = ByteBudget::adaptive(
-        crate::memory::FixedProfile::Cli,
+        crate::memory::ResourceProfile::Cli,
         None,
         Default::default(),
         Default::default(),
@@ -432,7 +432,7 @@ fn note_puts_can_open_one_more_slot_for_a_waiting_attachment() {
     let server = Rc::<Server>::default();
     let client = Client::with_budget(&server, budget.clone());
     let queue = client.stages().unwrap();
-    let busy: Vec<_> = (0..3)
+    let busy: Vec<_> = (0..11)
         .map(|_| run_ready(queue.request(0, work(Stage::Http))).unwrap())
         .collect();
     let attachment = queue.request(0, work(Stage::Http));
@@ -447,7 +447,7 @@ fn note_puts_can_open_one_more_slot_for_a_waiting_attachment() {
         .collect();
     let result = run_ready(client.queue().push(ids, || false)).unwrap();
     assert_eq!(result.mutations_pushed, 8);
-    assert_eq!(budget.scheduling_targets().unwrap().http_requests, 5);
+    assert_eq!(budget.scheduling_targets().unwrap().http_requests, 13);
     drop(run_ready(attachment).unwrap());
     drop(busy);
     idle(&client);

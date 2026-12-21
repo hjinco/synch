@@ -1,34 +1,40 @@
-use super::{ByteBudget, FixedProfile::*, ResourceLimits};
+use super::{ByteBudget, ResourceLimits, ResourceProfile::*};
 
 type Memory = ByteBudget<Vec<u8>, String>;
 const MIB: u64 = 1024 * 1024;
 
 #[test]
-fn profiles_cap_unknown_ram_without_changing_production_defaults() {
+fn profiles_share_the_device_memory_ceiling() {
     let desktop = ResourceLimits {
-        bytes: 160 * MIB,
+        bytes: 512 * MIB,
         protected_bytes: 24 * MIB,
-        initial_blocks: 2,
-        max_blocks: 3,
-        lookahead: 8,
-        cpu_jobs: 2,
-        disk_reads: 2,
-        http_requests: 4,
+        initial_blocks: 4,
+        max_blocks: 8,
+        lookahead: 24,
+        cpu_jobs: 8,
+        disk_reads: 8,
+        http_requests: 32,
     };
     let mobile = ResourceLimits {
-        bytes: 64 * MIB,
+        bytes: 256 * MIB,
         protected_bytes: 8 * MIB,
-        initial_blocks: 1,
-        max_blocks: 1,
-        lookahead: 2,
-        cpu_jobs: 1,
-        disk_reads: 1,
-        http_requests: 2,
+        initial_blocks: 2,
+        max_blocks: 2,
+        lookahead: 6,
+        cpu_jobs: 4,
+        disk_reads: 4,
+        http_requests: 8,
     };
     let caps = ResourceLimits::default();
     for (profile, expected) in [
         (ObsidianDesktop, desktop),
-        (Cli, desktop),
+        (
+            Cli,
+            ResourceLimits {
+                cpu_jobs: std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
+                ..desktop
+            },
+        ),
         (ObsidianMobile, mobile),
     ] {
         for total in [
@@ -38,17 +44,41 @@ fn profiles_cap_unknown_ram_without_changing_production_defaults() {
             Some(f64::INFINITY),
             Some(8e9),
         ] {
-            let budget = Memory::fixed(profile, total, caps, caps, str::to_owned).unwrap();
-            assert_eq!(budget.fixed_limits(), Some(expected));
-            assert!(budget.fits(expected.bytes));
-            assert!(!budget.fits(expected.bytes + 1));
+            let adaptive = Memory::adaptive(profile, total, caps, caps, str::to_owned).unwrap();
+            assert_eq!(adaptive.resource_limits(), Some(expected));
+            assert_eq!(
+                adaptive.bulk_capacity(),
+                expected.bytes - expected.protected_bytes
+            );
+            assert!(adaptive.fits(expected.bytes));
+            assert!(!adaptive.fits(expected.bytes + 1));
         }
     }
 
     let legacy = Memory::new(None, str::to_owned).unwrap();
-    assert_eq!(legacy.fixed_limits(), None);
+    assert_eq!(legacy.resource_limits(), None);
     assert!(legacy.fits(512 * MIB));
     assert!(!legacy.fits(512 * MIB + 1));
+}
+
+#[test]
+fn known_ram_below_the_ceiling_limits_admission() {
+    let total = 2048 * MIB;
+    for (profile, bytes) in [
+        (ObsidianDesktop, total / 5),
+        (Cli, total / 5),
+        (ObsidianMobile, total / 10),
+    ] {
+        let budget = Memory::adaptive(
+            profile,
+            Some(total as f64),
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap();
+        assert_eq!(budget.resource_limits().unwrap().bytes, bytes);
+    }
 }
 
 #[test]
@@ -113,7 +143,7 @@ fn invalid_caps_are_rejected_even_if_the_other_cap_would_hide_them() {
         },
     ] {
         for (host, caller) in [(tiny, invalid), (invalid, tiny)] {
-            assert!(Memory::fixed(Cli, None, host, caller, str::to_owned).is_err());
+            assert!(Memory::adaptive(Cli, None, host, caller, str::to_owned).is_err());
         }
     }
 }

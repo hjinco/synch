@@ -205,9 +205,9 @@ async fn a_same_length_edit_before_open_discards_the_plan() {
 }
 
 fn tuned() -> ByteBudget<Vec<u8>, Error> {
-    use sync_resources::memory::{FixedProfile, LocalTuning};
-    let budget = ByteBudget::fixed(
-        FixedProfile::Cli,
+    use sync_resources::memory::{LocalTuning, ResourceProfile};
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
         None,
         Default::default(),
         Default::default(),

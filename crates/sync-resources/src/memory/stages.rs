@@ -53,7 +53,7 @@ impl<B: Bytes + Clone, E: Clone> Pending<B, E> {
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn stages(&self) -> Option<StageQueue<B, E>> {
-        self.fixed_limits()?;
+        self.resource_limits()?;
         Some(StageQueue {
             budget: self.clone(),
             generation: Cell::new(Some(0)),
@@ -174,7 +174,7 @@ impl<B, E> StageQueue<B, E> {
                 .filter_map(Weak::upgrade)
                 .filter_map(|lease| lease.reclaim(&mut budget))
                 .collect::<Vec<_>>();
-            budget.fixed.as_mut().unwrap().flow.notify_all(&mut wake);
+            budget.schedule.as_mut().unwrap().flow.notify_all(&mut wake);
             wake.extend(budget.drain());
             wake
         };

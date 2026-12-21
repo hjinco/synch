@@ -176,7 +176,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .blocks
             .host
             .budget()
-            .fixed_limits()
+            .resource_limits()
             .is_none()
             .then(|| self.snapshot_width());
         move || snapshot.unwrap_or_else(|| self.scheduled_width().unwrap())

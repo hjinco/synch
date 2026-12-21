@@ -163,7 +163,7 @@ export async function measureReconcile(directory: string, fixture: Fixture, widt
   const store = new ScanStore(widths);
   if (reopen) await seedClean(store, directory, fixture);
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const contentRuntime = new TimedContent();
+  const contentRuntime = new TimedContent({ adaptiveProfile: "desktop" });
   const runtime = createSyncEngine({
     readDeployment: async () => "unknown", confirmDeployment: unexpected,
     contentRuntime,

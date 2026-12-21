@@ -1,4 +1,4 @@
-import { SyncContentRuntime, applyReconcileEntryUpdates, createBytesInFlightBudget, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, applyReconcileEntryUpdates, createBytesInFlightBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, startUpgradeServer, type TestServer } from "@synch/sync-testkit/server";
@@ -27,7 +27,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
   describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, platform => {
     const mobile = platform === "mobile";
     async function setup(
-      bulk?: number | "legacy" | "release",
+      bulk?: number | "legacy",
       existing?: {
         remote: Awaited<ReturnType<typeof createVault>>;
         vault?: ReturnType<typeof snapshotVault>;
@@ -37,9 +37,10 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
       const vault = existing?.vault ?? snapshotVault(mobile);
       const protectedBytes = (mobile ? 8 : 24) * MiB;
-      const budget = bulk === "legacy" || bulk === "release"
-        ? createBytesInFlightBudget((bulk === "legacy" ? 4 : mobile ? 128 : 512) * MiB)
-        : createFixedBudget(mobile, undefined, {}, bulk ? { bytes: protectedBytes + bulk } : {});
+      const limit = typeof bulk === "number" ? protectedBytes + bulk : undefined;
+      const budget = bulk === "legacy"
+        ? createBytesInFlightBudget(4 * MiB)
+        : createBytesInFlightBudget(limit, mobile);
       const content = new SyncContentRuntime({ byteBudget: budget });
       const store = existing?.store ?? createTestSyncStore(undefined, null);
       const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, store, content, vault.configSource);
@@ -66,10 +67,12 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     const settings = ".obsidian/app.json";
     const encode = (value: string) => new TextEncoder().encode(value);
+    // Adaptive can prepare the whole small batch while earlier commits or
+    // installs wait. Its HTTP target limits concurrent requests, not total requests.
     it.runIf(protocol === "v3")("syncs independent notes while the first commit and copy are waiting", async () => {
-      const sender = await setup("release");
-      const notes = ["a.md", "b.md", "c.md", "d.md", "e.md"];
-      const width = mobile ? 2 : 4;
+      const sender = await setup();
+      const width = mobile ? 8 : 12;
+      const notes = Array.from({ length: width }, (_, i) => `note-${i}.md`);
       for (const name of notes) await sender.vault.save(name, encode(name));
       const gate = sender.device.network.holdNextCommit();
       const push = sender.runtime.syncOnce(undefined);
@@ -84,7 +87,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await sender.store.getCursor()).toBe(notes.length);
       expect(await sender.store.listDirtyEntries()).toEqual([]);
 
-      const peer = await setup("release", { remote: sender.remote });
+      const peer = await setup(undefined, { remote: sender.remote });
       const copy = Promise.withResolvers<void>();
       peer.vault.duringNextRead(() => copy.promise);
       const pull = peer.runtime.pullOnlyOnce();
@@ -101,7 +104,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("finishes active uploads after a sibling fails and retries only pending notes", async () => {
-      const sender = await setup("release");
+      const sender = await setup();
       const width = mobile ? 2 : 4;
       for (let i = 0; i <= width; i++) await sender.vault.save(`note-${i}.md`, encode(String(i)));
       const http = sender.device.network.httpClient;
@@ -121,13 +124,15 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       };
       const push = sender.runtime.syncOnce(undefined);
       try {
-        await expect.poll(() => attempts, { timeout: 5000 }).toBe(width);
+        await expect.poll(() => attempts, { timeout: 5000 }).toBeGreaterThanOrEqual(width);
       } finally {
         gate.resolve();
       }
       expect((await push).complete).toBe(false);
       expect(await sender.store.getCursor()).toBe(0);
-      expect(await sender.store.listDirtyEntries()).toHaveLength(2);
+      // One PUT failed. Any notes that had not started must also remain dirty.
+      expect(attempts).toBeLessThanOrEqual(width + 1);
+      expect(await sender.store.listDirtyEntries()).toHaveLength(width + 2 - attempts);
       expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
       expect(await sender.store.getCursor()).toBe(width + 1);
       expect(await sender.store.listDirtyEntries()).toEqual([]);
@@ -135,13 +140,13 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("waits for an active vault copy when a sibling install fails", async () => {
-      const sender = await setup("release");
+      const sender = await setup();
       const width = mobile ? 2 : 4;
       const notes = Array.from({ length: width + 1 }, (_, i) => `note-${i}.md`);
       for (const name of notes) await sender.vault.save(name, encode(name));
       expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
 
-      const peer = await setup("release", { remote: sender.remote });
+      const peer = await setup(undefined, { remote: sender.remote });
       const { adapter } = peer.vault;
       const create = adapter.writeBytesIfAbsent.bind(adapter);
       const gate = Promise.withResolvers<void>();
@@ -168,7 +173,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         gate.resolve();
       }
       expect(await pull).toMatchObject({ error: { message: "sibling install failed" }, copied: true });
-      expect(peer.device.network.downloads).toHaveLength(width);
+      expect(peer.device.network.downloads).toHaveLength(notes.length);
       expect(await peer.store.getCursor()).toBe(0);
       adapter.writeBytesIfAbsent = create;
       await peer.runtime.pullOnlyOnce();
@@ -337,7 +342,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("retries managed settings after publishing a v2 file without a metadata hash", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const peer = await setup();
       peer.device.updateConfigRules(enabled);
       await seedLegacy(server.baseUrl, peer.remote, { [settings]: encode("first") });
@@ -368,7 +373,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("filters private v2 paths and restores only allowed managed settings", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const peer = await setup();
       const privatePaths = [".obsidian/workspace.json", ".obsidian/workspace-mobile.json", ".obsidian/plugins/synch/data.json", ".obsidian/plugins/Synch/main.js"];
       await seedLegacy(server.baseUrl, peer.remote, {
@@ -408,7 +413,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("applies an authenticated v2 deletion and leaves a new path owner alone", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const peer = await setup();
       const bytes = new TextEncoder().encode("original");
       await seedLegacy(server.baseUrl, peer.remote, { [path]: bytes }, {
@@ -436,7 +441,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3").each(["v2", "v3"])("replays a deletion excluded by %s before a new ID reuses the original path", async version => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const peer = await setup();
       const bytes = new TextEncoder().encode("original");
       const finalPath = "Archive/deleted.png";
@@ -690,7 +695,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       const a = await setup();
       if (history === "retained") {
         // Conversion retains the exact common base for a three-way merge.
-        const { seedLegacy } = await import("../fixed/legacy");
+        const { seedLegacy } = await import("../adaptive/legacy");
         await seedLegacy(server.baseUrl, a.remote, { [from]: base });
         await a.runtime.pullOnlyOnce();
         await a.vault.save(from, base);
@@ -857,7 +862,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("recovers a lost v2 reply before sending a later offline save", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const old = await setup();
       const submitted = encode("submitted");
       const latest = encode("newer offline save");
@@ -904,7 +909,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     it.runIf(protocol === "v3").each(["rename", "delete", "edit"])(
       "converts an unsent v2 %s once after restart", async kind => {
-        const { seedLegacy } = await import("../fixed/legacy");
+        const { seedLegacy } = await import("../adaptive/legacy");
         const { createSyncCryptoContext } = await import("@synch/sync-runtime/testing/crypto");
         const old = await setup();
         const original = encode("original");
@@ -974,7 +979,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     );
 
     it.runIf(protocol === "v3")("keeps the v2 base after a watcher-late save during deletion", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const peer = await setup();
       const original = encode("original");
       const saved = encode("modified");
@@ -1000,7 +1005,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.runIf(protocol === "v3")("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const old = await setup();
       const files = old.vault.adapter;
       const bytes = new TextEncoder().encode("before upgrade");
@@ -1040,7 +1045,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     }
 
     async function seedRestoreHistory(a: Replica, name: string, size: number, omitHash: boolean) {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const before = encode("old text\n");
       const current = new Uint8Array(size).fill(65);
       await seedLegacy(server.baseUrl, a.remote, { [name]: before }, undefined, { omitHash });
@@ -1084,7 +1089,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     }
 
     it.runIf(protocol === "v3")("restores a deleted batch of legacy files on a new replica using the last names", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const a = await setup();
       const name = "old.md";
       const finalPath = "moved.md";
@@ -1437,7 +1442,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     it.runIf(protocol === "v3").each([1, 2])(
       "recovers a rejected upload after %i remote edits and a late local save", async count => {
-        const { seedLegacy } = await import("../fixed/legacy");
+        const { seedLegacy } = await import("../adaptive/legacy");
         const a = await setup();
         const name = "concurrent.md";
         const original = encode("first\nmiddle\nlast\n");
@@ -1484,7 +1489,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     );
 
     it.runIf(protocol === "v3")("merges against a retained whole base after a constrained restart", async () => {
-      const { seedLegacy } = await import("../fixed/legacy");
+      const { seedLegacy } = await import("../adaptive/legacy");
       const sender = await setup();
       const name = "merge.md";
       const encode = (s: string) => new TextEncoder().encode(s);
@@ -1765,7 +1770,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     if (protocol === "v2") {
-      it("uses the Obsidian snapshot reader on the release budget too", async () => {
+      it("uses the Obsidian snapshot reader with a v2 byte-only budget", async () => {
         const { vault, runtime, store } = await setup("legacy");
         const bytes = new Uint8Array(3 * MiB).fill(65);
         await vault.save(path, bytes);
@@ -1778,7 +1783,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       });
     } else {
       it("installs a large v2 envelope through the Obsidian adapter and checks the live file", async () => {
-        const { seedLegacy } = await import("../fixed/legacy");
+        const { seedLegacy } = await import("../adaptive/legacy");
         const { remote, runtime, vault, store, budget } = await setup(4 * MiB);
         const bytes = new Uint8Array(10 * MiB).fill(74);
         await seedLegacy(server.baseUrl, remote, { [path]: bytes });

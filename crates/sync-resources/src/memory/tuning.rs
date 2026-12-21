@@ -1,6 +1,6 @@
 //! Local pressure is sampled while a permit is still live. Combined scans
 //! keep atomic admission and report separate read and digest durations.
-use super::{ByteBudget, FixedProfile, Stage};
+use super::{ByteBudget, ResourceProfile, Stage};
 use std::sync::{Arc, Mutex};
 use sync_platform::Bytes;
 
@@ -124,7 +124,7 @@ impl Lane {
             self.samples = 0;
             self.slow = 0;
             return if self.trial.take().is_some() {
-                cap
+                (width + 1).min(cap)
             } else {
                 width
             };
@@ -176,7 +176,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn set_local_tuning(&self, options: LocalTuning) -> Result<(), E> {
         self.check()?;
         let mut ledger = self.inner.borrow_mut();
-        let Some(schedule) = ledger.fixed.as_mut() else {
+        let Some(schedule) = ledger.schedule.as_mut() else {
             drop(ledger);
             return Err((self.invalid)("Budget has no scheduler."));
         };
@@ -199,7 +199,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 
     pub fn measure_scan(&self) -> bool {
         let ledger = self.inner.borrow();
-        ledger.fixed.as_ref().is_some_and(|s| {
+        ledger.schedule.as_ref().is_some_and(|s| {
             ledger.metrics.is_some()
                 || s.local
                     .as_ref()
@@ -211,9 +211,9 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn planning_reads(&self) -> PlanningReads {
         let ledger = self.inner.borrow();
         let Some(schedule) = ledger
-            .fixed
+            .schedule
             .as_ref()
-            .filter(|s| s.profile == FixedProfile::Cli)
+            .filter(|s| s.profile == ResourceProfile::Cli)
         else {
             return PlanningReads::default();
         };
@@ -260,8 +260,10 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     // target can wake another session and change demand synchronously.
     fn observe_local(&self, started: f64, now: f64, disk: Option<f64>, cpu: Option<f64>) {
         let mut ledger = self.inner.borrow_mut();
-        let super::Budget { fixed, waiting, .. } = &mut *ledger;
-        let Some(schedule) = fixed else { return };
+        let super::Budget {
+            schedule, waiting, ..
+        } = &mut *ledger;
+        let Some(schedule) = schedule else { return };
         let Some(local) = &mut schedule.local else {
             return;
         };
@@ -316,20 +318,21 @@ mod tests {
 
     #[test]
     fn interrupted_batches_cannot_start_or_keep_a_trial() {
+        // A previously accepted reduction must survive an interrupted trial.
         let mut lane = Lane::default();
         for i in 1..=15 {
             let now = 10. + 5. * i as f64;
-            assert_eq!(lane.observe(now - 10., now, 10., true, 2, 2), 2);
+            assert_eq!(lane.observe(now - 10., now, 10., true, 2, 8), 2);
         }
-        assert_eq!(lane.observe(80., 90., 10., false, 2, 2), 2);
-        assert_eq!(lane.observe(90., 100., 10., true, 2, 2), 2);
+        assert_eq!(lane.observe(80., 90., 10., false, 2, 8), 2);
+        assert_eq!(lane.observe(90., 100., 10., true, 2, 8), 2);
         let mut width = 2;
         for i in 1..=15 {
             let now = 100. + 5. * i as f64;
-            width = lane.observe(now - 10., now, 10., true, width, 2);
+            width = lane.observe(now - 10., now, 10., true, width, 8);
         }
         assert_eq!(width, 1);
-        assert_eq!(lane.observe(198., 200., 2., false, width, 2), 2);
+        assert_eq!(lane.observe(198., 200., 2., false, width, 8), 2);
     }
 
     #[test]

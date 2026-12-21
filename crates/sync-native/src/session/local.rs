@@ -324,7 +324,8 @@ impl operations::ScanHost for Run {
         impl AsyncFn() -> Result<Listing>,
     )> {
         let stages = LocalStages::new(self.live.stages.as_ref(), now);
-        let options = sync_runtime::reconcile::Options::new(true, true, true, None);
+        let width = self.live.budget.resource_limits().is_some().then_some(16.);
+        let options = sync_runtime::reconcile::Options::new(true, true, true, width);
         Ok((options, async move || {
             let vault = self.vault.clone();
             Ok(Listing {

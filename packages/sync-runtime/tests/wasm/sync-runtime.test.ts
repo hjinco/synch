@@ -1,4 +1,4 @@
-import { SyncContentRuntime, createAdaptiveBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createAdaptiveBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
@@ -51,9 +51,9 @@ describe("SyncRuntime", () => {
       const metrics = syncRuntime.admissionMetrics()!;
       expect(metrics.local).toMatchObject({ scanFiles: 8, scanBytes: 32, cpuChanges: 0, diskChanges: 0 });
       expect(metrics.local!.scanReadMs + metrics.local!.scanDigestMs).toBeGreaterThan(0);
-      expect(metrics.scheduling).toMatchObject({ peakCpuJobs: 1, peakDiskReads: 1 });
+      expect(metrics.scheduling).toMatchObject({ peakCpuJobs: 4, peakDiskReads: 4 });
       expect(oversized).not.toHaveBeenCalled();
-      expect(metrics.peakChargedBytes).toBe(8); // Four-byte snapshot plus the bridge copy.
+      expect(metrics.peakChargedBytes).toBe(32); // Four four-byte snapshots plus bridge copies.
       expect(metrics.peakChargedBytes).toBeLessThanOrEqual(byteBudget.limit!);
     } finally {
       await syncRuntime.dispose();
@@ -761,7 +761,7 @@ describe("SyncRuntime", () => {
     const sealed = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
     await applyRemoteState(store, { entryId: "entry-config", path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
     for (const limit of [64, 8 * 1024 ** 2 + 160, 9 * 1024 ** 2]) {
-      const byteBudget = createFixedBudget(true, undefined, {}, { bytes: limit });
+      const byteBudget = createAdaptiveBudget(true, undefined, {}, { bytes: limit });
       const contentRuntime = new SyncContentRuntime({ byteBudget });
       const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
         contentRuntime,
