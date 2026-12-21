@@ -745,6 +745,12 @@ fn markdown_pair() -> (Client, Client, Vec<u8>) {
 }
 
 pub(super) fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, Vec<u8>) {
+    let (sender, first, body) = markdown_base(original);
+    first.edit(local);
+    (sender, first, body)
+}
+
+pub(super) fn markdown_base(original: &[u8]) -> (Client, Client, Vec<u8>) {
     let server = Rc::<Server>::default();
     let sender = Client::new(&server);
     sender.push(0, original).unwrap();
@@ -762,7 +768,6 @@ pub(super) fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, 
     first.0.next.set(300);
     server.page(33, true);
     block_on(first.queue().pull(None)).unwrap();
-    first.edit(local);
     (sender, first, body)
 }
 

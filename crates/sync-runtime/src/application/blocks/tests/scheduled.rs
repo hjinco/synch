@@ -47,7 +47,7 @@ impl SessionStore for Client {
         &self.0.tables
     }
     fn deferred(&self) -> bool {
-        true
+        self.0.deferred.get()
     }
     async fn cursor(&self) -> Result<u64, String> {
         Ok(self.0.cursor.get())

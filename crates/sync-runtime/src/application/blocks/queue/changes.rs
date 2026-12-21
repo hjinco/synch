@@ -127,8 +127,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if !self.read_only
             && !settings_only
-            && let Some(record) = record.as_ref().filter(|r| r.dirty)
-            && !Box::pin(self.reconcile_dispatch(record, &row, &item.encrypted_metadata, replay))
+            && let Some(record) = record
+                .as_ref()
+                .filter(|r| r.dirty || r.has_pending_install())
+            && !Box::pin(self.reconcile_pending(record, &row, &item.encrypted_metadata, replay))
                 .await?
         {
             return Ok(false);

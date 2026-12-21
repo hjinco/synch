@@ -219,6 +219,146 @@ fn a_superseded_append_rechecks_the_reader_after_waiting_for_the_path() {
 }
 
 #[test]
+fn a_save_on_the_previous_note_before_publication_survives_replay() {
+    for newer in [false, true] {
+        for save in [
+            b"initial local!".as_slice(),
+            "initial 덧붙인 문장".as_bytes(),
+        ] {
+            let (a, b) = pair();
+            a.push(1, b"initial remote").unwrap();
+            let b = interrupt(&b, true);
+            b.write(save);
+            if newer {
+                a.push(2, b"latest remote!").unwrap();
+            }
+            omitted(&b, 35);
+            assert_eq!(b.0.cursor.get(), 35);
+            assert_eq!(b.state().base.revision, if newer { 3 } else { 2 });
+            assert!(b.0.markers.borrow().is_empty());
+            assert_eq!(
+                b.received(),
+                if newer {
+                    b"latest remote!"
+                } else {
+                    b"initial remote"
+                }
+            );
+            let b = restart(&b);
+            let files = b.writer().files.borrow();
+            assert_eq!(files.len(), 2);
+            assert!(
+                files
+                    .iter()
+                    .any(|(path, body)| path.contains(" (conflict ") && body == save)
+            );
+            drop(files);
+            for count in [1, 0] {
+                assert_eq!(
+                    block_on(b.queue().push(vec![], || false))
+                        .unwrap()
+                        .mutations_pushed,
+                    count
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_incoming_note_that_extends_the_old_one_is_recognized_before_a_local_append() {
+    for save in [b"initial remote".as_slice(), b"initial remote plus"] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote").unwrap();
+        let b = interrupt(&b, false);
+        b.write(save);
+        let gets = a.0.server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 2);
+        assert_eq!(
+            b.state().dirty.is_some(),
+            save.len() > b"initial remote".len()
+        );
+        assert_eq!(b.writer().files.borrow().len(), 1);
+        assert_eq!(b.received(), save);
+        assert_eq!(a.0.server.gets.get(), gets);
+    }
+}
+
+#[test]
+fn a_short_prefix_of_an_incoming_note_cannot_become_a_local_edit() {
+    let (a, b) = pair();
+    a.push(1, b"initial remote").unwrap();
+    let b = interrupt(&b, true);
+    b.write(b"initial rem");
+    let journal = b.state();
+    omitted(&b, 35);
+    assert_eq!(b.state(), journal);
+    assert_eq!(b.received(), b"initial rem");
+    assert_eq!(b.0.cursor.get(), 34);
+}
+
+#[test]
+fn restoring_an_edited_base_requires_a_durable_retry_for_the_remote_head() {
+    for markers in [false, true] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote").unwrap();
+        let b = interrupt(&b, true);
+        b.write(b"initial local!");
+        b.0.cursor.set(35);
+        b.0.deferred.set(markers);
+        let before = b.state();
+        if !markers {
+            omitted(&b, 35);
+            assert_eq!(b.state(), before);
+            assert!(b.0.markers.borrow().is_empty());
+            assert_eq!(b.received(), b"initial local!");
+            continue;
+        }
+        b.0.tables.faults.fail(Point::EntryStored, 1);
+        a.0.server.page(35, false);
+        a.0.server.page(35, true);
+        assert!(block_on(b.queue().pull(None)).is_err());
+        let b = restart(&b);
+        assert_eq!(b.0.markers.borrow()[0].revision, 2);
+        assert_eq!(b.state().base.revision, 1);
+        assert!(b.state().dirty.unwrap().queued_block());
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        omitted(&b, 35);
+        assert_eq!(b.received(), b"initial remote");
+        assert_eq!(b.state().base.revision, 2);
+        assert!(b.0.markers.borrow().is_empty());
+        assert!(
+            b.writer()
+                .files
+                .borrow()
+                .values()
+                .any(|v| v == b"initial local!")
+        );
+    }
+}
+
+#[test]
+fn an_append_before_install_can_still_merge_against_the_original_revision() {
+    let (a, b, body) = changes::markdown_base(b"a\nb\nc\n");
+    a.push(1, b"theirs\nb\nc\n").unwrap();
+    let b = interrupt(&b, true);
+    b.write(b"a\nb\nc\nmy extra line\n");
+    a.0.server.retained.replace(Some(body));
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 2);
+    assert_eq!(b.state().dirty.unwrap().base_revision, 2);
+    assert_eq!(b.received(), b"theirs\nb\nc\nmy extra line\n");
+    assert_eq!(b.writer().files.borrow().len(), 1);
+}
+
+#[test]
 fn an_append_to_the_old_note_cannot_undo_a_remote_truncation() {
     let (a, b) = pair();
     a.push(1, b"ini").unwrap();

@@ -10,7 +10,10 @@ pub(in crate::application::blocks) struct Append<'a> {
     pub size: u64,
 }
 
-fn interrupted_note(state: &StateRow, row: &RemoteRow) -> Option<FileDigest> {
+pub(in crate::application::blocks) fn interrupted_note(
+    state: &StateRow,
+    row: &RemoteRow,
+) -> Option<FileDigest> {
     let base = &state.base;
     let info = row.v3.as_ref()?;
     let length = info.length?;
@@ -128,7 +131,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             installed,
             size,
         } = note;
-        let file = self.read_append(path, size, installed, reserved).await?;
+        let file = self
+            .read_append(path, size, installed, reserved, None)
+            .await?;
         let Some(file) = file else {
             return Ok(false);
         };
@@ -151,6 +156,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         size: u64,
         installed: FileDigest,
         reserved: u64,
+        incoming: Option<FileDigest>,
     ) -> Result<Option<FileDigest>, H::Error> {
         if self.move_cost(size).is_none_or(|bytes| bytes > reserved) {
             return Ok(None);
@@ -166,7 +172,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if bytes.len() as u64 != size {
                 return Ok(None);
             }
-            Ok(verified_append(&bytes.to_vec(), installed))
+            let body = bytes.to_vec();
+            // The remote edit may itself extend the old note. A full
+            // incoming prefix belongs to normal install acknowledgement.
+            if let Some(other) = incoming
+                && (size < other.length || FileDigest::of(&body[..other.length as usize]) == other)
+            {
+                return Ok(None);
+            }
+            Ok(verified_append(&body, installed))
         })
         .await
     }

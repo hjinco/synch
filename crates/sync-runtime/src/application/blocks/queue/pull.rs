@@ -519,11 +519,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 continue;
             }
             if !self.read_only
-                && let Some(row) = record.as_ref().filter(|r| r.dirty)
+                && let Some(row) = record
+                    .as_ref()
+                    .filter(|r| r.dirty || r.has_pending_install())
             {
                 self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
-                let recovered = Box::pin(self.reconcile_dispatch(
+                let recovered = Box::pin(self.reconcile_pending(
                     row,
                     &target.row,
                     &remote.encrypted_metadata,
@@ -562,7 +564,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             let independent = width > 1
                 && record.is_none_or(|row| {
-                    !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())
+                    !row.dirty
+                        && !row.has_pending_install()
+                        && row.base_path.as_deref() == Some(target.path.as_str())
                 });
             if !independent || batch.len() >= width || !paths.add(&target.path) {
                 self.install_batch(&mut batch, None, deferred, run).await?;

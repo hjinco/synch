@@ -280,16 +280,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(false);
         }
-        let previous = RemoteRow {
-            entry_id: base.entry_id.clone(),
-            path: base.path.clone(),
-            revision: base.revision,
-            v3: base.v3.clone(),
-            blob_id: base.blob_id.clone(),
-            hash: base.hash.clone(),
-            deleted: false,
-            updated_at: 0.,
-        };
+        let previous = revision::from_base(base);
         self.check_generation()?;
         store::run(
             self.tables,
