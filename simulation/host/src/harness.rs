@@ -697,6 +697,35 @@ mod tests {
     }
 
     #[test]
+    fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
+        for bytes in [b"initial".as_slice(), b"changed"] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            world.rename(0, "note.md", "temp.md")?;
+            if bytes != b"initial" {
+                world.write(0, "temp.md", bytes.to_vec())?;
+            }
+            world.interrupt(0, Fault::AfterCommit)?;
+            assert_eq!(
+                world.rename(0, "temp.md", "note.md").err().as_deref(),
+                Some("Unresolved v3 revision")
+            );
+            world.write(0, "note.md", b"last save".to_vec())?;
+            assert_eq!(world.cursor(), 2);
+            world.push(0)?;
+            world.pull_all()?;
+            for peer in 0..2 {
+                assert_eq!(world.files(peer).len(), 1);
+                assert_eq!(world.files(peer)["note.md"], b"last save");
+            }
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
         let mut world = World::new(2, |ids| ids[0])?;
         world.write(0, "first.md", b"first".to_vec())?;

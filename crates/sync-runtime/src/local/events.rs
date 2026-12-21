@@ -224,17 +224,23 @@ async fn plan<E: Events>(
         && row.v3.is_some()
         && row.path.as_deref() != Some(path)
         && io
-            .query(read::ClaimedByOther {
-                path,
-                entry_id: &row.entry_id,
-            })
+            .query(read::OwnersAt(path))
             .await?
+            .claimed_by_other(&row.entry_id)
     {
         return Ok(Recording::Rescan);
     }
     let owner_id = match &existing {
         Some(r) => Some(r.entry_id.clone()),
-        None => visible(io, path).await?,
+        None => {
+            let owners = io.query(read::OwnersAt(path)).await?;
+            // Saving at the old name can follow an ignored reverse rename.
+            // A new draft here would block resolution of the first receipt.
+            if owners.visible.is_none() && owners.remote.is_some_and(|r| r.v3.is_some()) {
+                return Ok(Recording::Rescan);
+            }
+            owners.visible
+        }
     };
     let (id, base) = match owner_id {
         Some(id) => {
