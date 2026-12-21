@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn a_restart_after_a_receipt_does_not_lose_a_pending_rename_or_delete() {
-        for seed in [1_517_645_894, 3_320_992_503, 3_953_469_940] {
+        for seed in [1_517_645_894, 1_676_092_577, 3_320_992_503, 3_953_469_940] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             assert_eq!(run.trace.replay().unwrap(), expected);

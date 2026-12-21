@@ -54,6 +54,96 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
 }
 
 #[test]
+fn an_upload_echo_reconciles_a_removal_skipped_while_the_commit_was_pending() {
+    for moved in [false, true] {
+        let (_, b) = pair();
+        let server = &b.0.server;
+        b.edit(b"submitted");
+        server.lose_ack.set(true);
+        assert!(push(&b).is_err());
+        let next = restart(&b);
+        next.writer().files.borrow_mut().remove(PATH);
+        let to = "notes/moved.md";
+        if moved {
+            next.write_at(to, b"submitted");
+        }
+        super::scan::scan(&next);
+        assert!(!next.state().dirty.unwrap().queued_block());
+        server.page(34, true);
+        block_on(next.queue().pull(None)).unwrap();
+        let state = next.state();
+        assert_eq!(state.base.revision, 2);
+        let pending = state.dirty.expect("missed removal after upload echo");
+        assert_eq!(pending.op, Operation::Delete);
+        assert_eq!(pending.base_revision, 2);
+        assert!(pending.queued_block());
+        assert!(!next.writer().files.borrow().contains_key(PATH));
+        if moved {
+            assert_eq!(next.writer().files.borrow()[to], b"submitted");
+            let local = block_on(store::local_at(&next.0.tables, to))
+                .unwrap()
+                .unwrap();
+            assert!(next.0.tables.get(&local.entry_id).unwrap().has_pending());
+        }
+        assert_eq!(server.commits.borrow().len(), 2);
+    }
+}
+
+#[test]
+fn a_removal_during_a_lost_upload_cannot_delete_an_unseen_successor() {
+    let (a, b) = pair();
+    let server = &a.0.server;
+    b.edit(b"submitted");
+    server.lose_ack.set(true);
+    assert!(push(&b).is_err());
+    let accepted = server.commit.borrow().clone();
+    let next = restart(&b);
+    next.writer().files.borrow_mut().remove(PATH);
+    super::scan::scan(&next);
+
+    server.page(34, true);
+    a.writer().compare_bytes.set(true);
+    block_on(a.queue().pull(None)).unwrap();
+    a.push(2, b"newer edit").unwrap();
+    server.receipt.replace(Some(accepted));
+    server.page(35, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert!(server.receipt.borrow().is_none());
+    assert_eq!(next.state().base.revision, 2);
+    assert_eq!(next.state().dirty.unwrap().op, Operation::Delete);
+    assert_eq!(next.0.markers.borrow()[0].revision, 3);
+    assert_eq!(push(&next).unwrap().mutations_pushed, 0);
+    server.page(35, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(next.state().base.revision, 3);
+    assert_eq!(next.received(), b"newer edit");
+    assert!(next.state().dirty.is_none());
+    assert!(next.0.markers.borrow().is_empty());
+    assert_eq!(push(&next).unwrap().mutations_pushed, 0);
+}
+
+#[test]
+fn a_save_outgrowing_the_upload_receipt_budget_gets_one_follow_up_scan() {
+    let server = Rc::default();
+    let client = Client::with_budget(&server, super::super::pricing::mobile(8 << 20));
+    client.0.upload_limit.set(u32::MAX.into());
+    client.edit(b"small");
+    server.page(0, false);
+    server.grow_on_commit.set(Some(4097));
+    let result = push(&client).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert!(result.has_more);
+    assert_eq!(client.state().base.revision, 1);
+    assert!(client.state().dirty.unwrap().queued_block());
+    assert_eq!(client.received(), vec![7; 4097]);
+    assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+    assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+    assert_eq!(client.state().base.revision, 2);
+    assert!(client.state().dirty.is_none());
+    assert_eq!(client.budget().usage().reserved, 0.);
+}
+
+#[test]
 fn an_authenticated_successor_can_settle_an_expired_dispatch_without_resending() {
     for deleted in [false, true] {
         let (_, client) = pair();

@@ -29,16 +29,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .is_some_and(|v| dispatch::metadata_only(&journal, v))
             });
         let _rescan = metadata_replay.then(|| self.rescan_after_receipt());
+        // A scan while the upload was dispatched had to skip this path.
+        // Once the receipt releases it, let the normal scanner reconcile
+        // a missing source or a save that no longer fits the read grant.
+        let unverified = async |journal, row: RemoteRow| {
+            let _rescan = (!row.deleted && !metadata_replay).then(|| self.rescan_after_receipt());
+            self.persist(Some(journal), installed(row)).await
+        };
         let path = row
             .path
             .as_deref()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
         let Some(cost) = self.verification_cost(path, length) else {
-            return self.persist(Some(journal), installed(row)).await;
+            return unverified(journal, row).await;
         };
         if !self.host.writer().exists(path).await? {
-            return self.persist(Some(journal), installed(row)).await;
+            return unverified(journal, row).await;
         }
         let (hash, length) = match self
             .stage(
@@ -51,7 +58,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Err(error) => {
                 // Leave the live file untouched and editable by the next scan.
                 self.check(path, upload)?;
-                self.persist(Some(journal), installed(row)).await?;
+                unverified(journal, row).await?;
                 return if self.host.deferred_snapshot(&error) {
                     Ok(())
                 } else {

@@ -8,5 +8,6 @@
 
 - Fixed a sync stall when adding text to a note during an interrupted download. Sync can now verify shorter edits even when the interrupted version has left version history, provided a newer copy still contains it in full.
 - Fixed a sync stall when a file was edited or recreated while a rename or deletion was awaiting confirmation.
+- Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
 - Fixed a misleading integrity error when you saved a file again during upload without changing its size.
 - Fixed a stall when adding text to a local note while sync was interrupted before creating a conflict copy.
