@@ -428,6 +428,16 @@ impl blocks::Host for Direct {
         let operation = format!("{}-{}", revision.entry_id, revision.revision);
         self.move_verified(from, to, hash, &operation).await
     }
+    async fn move_aligned_conflict(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        let operation = format!("{}-{}-f", revision.entry_id, revision.revision);
+        self.move_verified(from, to, hash, &operation).await
+    }
     async fn undo_conflict_move(
         &self,
         copy: &str,

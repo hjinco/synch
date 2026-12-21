@@ -6,6 +6,7 @@ use sync_vault_store::Record;
 enum Overlap {
     None,
     RecreatedSource(Box<Record>),
+    PublishedSource,
     WaitingForRename,
     QueuedReplacement(Box<StateRow>),
     Other,
@@ -43,6 +44,10 @@ impl Ownership {
         matches!(self.overlap, Overlap::RecreatedSource(_))
     }
 
+    pub(super) fn published_source(&self) -> bool {
+        matches!(self.overlap, Overlap::PublishedSource)
+    }
+
     pub(super) fn into_source_draft(self) -> Option<Box<Record>> {
         match self.overlap {
             Overlap::RecreatedSource(record) => Some(record),
@@ -56,7 +61,7 @@ impl Ownership {
         if self.exclusive() {
             return true;
         }
-        self.recreated_source()
+        (self.recreated_source() || self.published_source())
             && self
                 .state
                 .as_ref()
@@ -103,6 +108,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             && draft.matches_upload(self.vault)
     }
 
+    // Once a move or deletion releases the remote name, it is
+    // absent from both live indexes. An independent create there may
+    // have committed before the interrupted move can finish.
+    fn source_was_published(moved: &StateRow, other: &StateRow) -> bool {
+        let Some(base) = moved.base.path.as_deref() else {
+            return false;
+        };
+        let away = |name: &str| rules::path_alias_key(name) != rules::path_alias_key(base);
+        moved.base.v3.is_some()
+            && !moved.base.deleted
+            && moved
+                .local
+                .as_ref()
+                .and_then(|l| l.live_path())
+                .is_some_and(away)
+            && moved.remote.as_ref().is_some_and(|r| {
+                r.v3.is_some()
+                    && r.revision > moved.base.revision
+                    && (r.deleted || r.path.as_deref().is_some_and(away))
+            })
+            && other.remote_matches_live_v3_base()
+            && other.base.path.as_deref() == Some(base)
+            && other.local.as_ref().and_then(|l| l.live_path()) == Some(base)
+    }
+
     fn replaces_delete(&self, draft: &StateRow, deletion: &StateRow) -> bool {
         deletion
             .dirty
@@ -133,6 +163,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let competing = other.state();
         if self.shares_source(state, &competing) {
             Overlap::RecreatedSource(Box::new(other))
+        } else if Self::source_was_published(state, &competing) {
+            Overlap::PublishedSource
         } else if self.shares_source(&competing, state) {
             Overlap::WaitingForRename
         } else if self.replaces_delete(state, &competing) || self.replaces_delete(&competing, state)

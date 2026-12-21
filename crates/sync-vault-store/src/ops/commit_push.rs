@@ -13,6 +13,8 @@ pub struct PushWrite {
     #[serde(skip)]
     upload_attempt: Option<Value>,
     #[serde(skip)]
+    merge_output: Option<Value>,
+    #[serde(skip)]
     retire: bool,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
@@ -66,11 +68,24 @@ impl PushWrite {
         Self {
             queue_block: false,
             upload_attempt: None,
+            merge_output: None,
             retire: false,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
         }
+    }
+
+    /// Preserve the original edit and the new remote path across the
+    /// conditional write. The next CAS also compares the output marker.
+    pub fn prepare_merge(expected: StateRow, hash: &str, length: u64) -> Option<(Self, StateRow)> {
+        let marker = expected.merge_binding(hash, length)?;
+        let mut write =
+            Self::observed(Some(expected.clone()), expected.clone().into(), false).queue_block();
+        write.merge_output = Some(marker.clone());
+        let mut journal = expected;
+        journal.dirty.as_mut()?.merge_output = Some(marker);
+        Some((write, journal))
     }
 
     /// Retire a local draft only in the transaction that transfers its
@@ -196,6 +211,15 @@ pub(super) fn apply(
         // one mutation so unrelated writes can never mark a later upload unsent.
         let replaced = record.pending_mutation_id.as_ref()
             != current.and_then(|r| r.pending_mutation_id.as_ref());
+        if let Some(output) = &write.merge_output {
+            record
+                .extra
+                .insert(Record::MERGE_OUTPUT.into(), output.clone());
+        } else if write.queue_block {
+            // Requeuing the same verified preimage can abandon a merge
+            // without changing the mutation or its conflict path.
+            record.extra.remove(Record::MERGE_OUTPUT);
+        }
         if let Some(attempt) = &write.upload_attempt {
             record
                 .extra

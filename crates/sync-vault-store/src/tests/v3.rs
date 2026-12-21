@@ -704,3 +704,58 @@ fn persisted_upload_phase_guards_the_entry_and_its_parts_after_restart() {
     assert_eq!(reopened.get(ENTRY).unwrap().state(), projected);
     assert!(part().is_none());
 }
+
+#[test]
+fn a_merge_output_is_bound_to_the_queued_move_and_exact_remote_head() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let prior = store.get(ENTRY).unwrap().state();
+    let mut next = json!(prior);
+    next["remote"]["revision"] = json!(42);
+    next["remote"]["path"] = json!("their.md");
+    next["dirty"] = pending_edit(&block());
+    next["local"]["path"] = json!("mine.md");
+    next["local"]["hash"] = next["dirty"]["hash"].clone();
+    next["local"]["v3"] = next["dirty"]["v3"].clone();
+    let (start, queued) = PushWrite::queued_edit(prior, serde_json::from_value(next).unwrap());
+    let commit = |w| block_on(run(&store, Op::CommitPush(vec![w]))).unwrap();
+    assert!(commit(start));
+    let hash = "ef".repeat(32);
+    let (prepare, expected) = PushWrite::prepare_merge(queued.clone(), &hash, 11).unwrap();
+    assert!(commit(prepare));
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let state = reopened.get(ENTRY).unwrap().state();
+    assert_eq!(state, expected);
+    assert_eq!(state.merge_output(), Some((hash.as_str(), 11)));
+    assert_eq!(json!(state), json!(queued));
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.dirty.as_mut().unwrap().mutation_id = ID.into(),
+        |s| s.local.as_mut().unwrap().path = Some("another.md".into()),
+        |s| s.remote.as_mut().unwrap().revision += 1,
+        |s| s.remote.as_mut().unwrap().path = Some("another.md".into()),
+        |s| s.remote.as_mut().unwrap().hash = Some("00".repeat(32)),
+        |s| s.base.path = Some("another.md".into()),
+        |s| s.dirty.as_mut().unwrap().merge_output.as_mut().unwrap()["length"] = json!(12),
+    ];
+    for change in changes {
+        let mut changed = state.clone();
+        change(&mut changed);
+        assert!(changed.merge_output().is_none());
+    }
+    let mut changed: StateInput = state.clone().into();
+    changed.remote.as_mut().unwrap().revision += 1;
+    assert!(!commit(PushWrite::observed(
+        Some(queued),
+        changed.clone(),
+        false
+    )));
+    assert!(commit(PushWrite::observed(Some(state), changed, false)));
+    assert!(
+        !store
+            .get(ENTRY)
+            .unwrap()
+            .extra
+            .contains_key("v3MergeOutput")
+    );
+}

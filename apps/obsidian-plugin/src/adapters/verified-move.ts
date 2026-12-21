@@ -9,7 +9,7 @@ export async function moveVerified(
   limit: number, operation: string, signal?: AbortSignal | null, allowed: () => boolean = () => true,
 ): Promise<boolean> {
   if (!/^[a-f0-9-]+$/.test(operation) || !Number.isSafeInteger(limit) || limit < 0) return false;
-  const dir = ".trash/synch-" + operation;
+  let dir = ".trash/synch-" + operation;
   const matches = async (path: string) => await digest(storage, path, limit) === hash;
   try {
     if (signal?.aborted) return false;
@@ -26,7 +26,13 @@ export async function moveVerified(
     if (starting) {
       if (to !== null && await storage.exists(to)) return false;
       await ensureDirectory(storage, dir);
-    } else if (!await storage.exists(dir)) return false;
+    } else if (!await storage.exists(dir)) {
+      // Older clients used the original capture for a conflict at the
+      // new name. Never fall back when a separate capture already exists.
+      if (!/-[0-9]+-f$/.test(operation)) return false;
+      dir = dir.slice(0, -2);
+      if (!await storage.exists(dir)) return false;
+    }
 
     const { files } = await storage.list(dir);
     // A successful direct rename can outlive the entry commit.

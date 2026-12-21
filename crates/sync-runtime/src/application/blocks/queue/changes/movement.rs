@@ -1,7 +1,7 @@
 //! Resolve the local side of a move, removal or conflict. Replays use the
 //! journal to verify an existing destination before trusting the vacancy.
 use super::{
-    Action, Apply, FileDigest, Host, Id, Plan, Rescan, ResourceStage, Writer, installed, manifest,
+    Action, Apply, FileDigest, Host, Plan, Rescan, ResourceStage, Writer, installed, manifest,
     resolved,
 };
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
@@ -61,7 +61,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             }
         }
 
-        let copy = self.conflict_copy(exists).await?;
+        let copy = if let Some((id, name)) = change.conflict {
+            let preserve = host.conflict_policy()?.preserve_copy(true);
+            if (!exists || preserve) && host.exclusion(name).await?.excluded() {
+                return Ok(Action::Defer);
+            }
+            // A previous policy may already have published the copy.
+            // Never discard it if the setting changed during a restart.
+            let published = if !exists && self.replay {
+                blocks.admit(name, false).await?;
+                host.writer().exists(name).await?
+            } else {
+                false
+            };
+            (published || preserve).then_some((id, name))
+        } else {
+            None
+        };
         let destination = copy
             .map(|(_, name)| name)
             .or((!row.deleted && !change.replacing).then_some(paths.target.as_str()));
@@ -144,24 +160,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         Ok(Action::Done)
     }
 
-    async fn conflict_copy(&self, exists: bool) -> Result<Option<(Id, &str)>, H::Error> {
-        let Some((id, name)) = self.change.conflict else {
-            return Ok(None);
-        };
-        // Finish a published copy even when the device policy changed after
-        // a restart. The move still has to verify those bytes.
-        let published = if !exists && self.replay {
-            self.blocks.admit(name, false).await?;
-            self.blocks.host.writer().exists(name).await?
-        } else {
-            false
-        };
-        Ok(
-            (published || self.blocks.host.conflict_policy()?.preserve_copy(true))
-                .then_some((id, name)),
-        )
-    }
-
     fn supported(&self, row: &RemoteRow, exists: bool, destination: Option<&str>) -> bool {
         let host = &self.blocks.host;
         let writes = host.writes(&self.change.paths.source);
@@ -229,8 +227,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     return Ok(false);
                 }
                 blocks.check(&paths.source, false)?;
-                host.move_checked(&paths.source, destination, hash, self.change.revision)
+                if matches!(self.change.plan, Plan::Conflict(_))
+                    && paths.base != paths.source
+                    && paths.source == paths.target
+                {
+                    host.move_aligned_conflict(
+                        &paths.source,
+                        destination,
+                        hash,
+                        self.change.revision,
+                    )
                     .await
+                } else {
+                    host.move_checked(&paths.source, destination, hash, self.change.revision)
+                        .await
+                }
             })
             .await
     }

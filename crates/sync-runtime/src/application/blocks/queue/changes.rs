@@ -327,6 +327,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !state.keys_available(blocks.version) {
             return Ok(Action::Defer);
         }
+        if let Some(output) = state.merge_output() {
+            let Some(current) = Box::pin(self.recover_merge_output(&state, &row, output)).await?
+            else {
+                return Ok(Action::Defer);
+            };
+            state = current;
+        }
         // A move may leave a durable vacancy. Resolve that vacancy under
         // a fresh snapshot before handing the head to the ordinary planner.
         while let Some(old) = state.remote.as_ref().filter(|old| {
@@ -394,7 +401,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     async fn plan_and_apply(
         &self,
-        state: StateRow,
+        mut state: StateRow,
         revision: Revision,
         mut row: RemoteRow,
         envelope: &str,
@@ -409,7 +416,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
-        let plan = plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
+        let mut plan =
+            plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
         let mut paths = Paths::new(&state, path, row.deleted, &plan);
         if paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
@@ -418,11 +426,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(Action::Defer);
         }
-        if matches!(plan, Plan::Conflict(_))
+        if let Plan::Conflict(ref copy) = plan
             && let Incoming::File(remote, target) = incoming
-            && let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await?
         {
-            return Ok(result);
+            if let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await? {
+                return Ok(result);
+            }
+            if state.remote.as_ref() == Some(&row)
+                && paths.base != path
+                && (paths.source != path || state.merge_output().is_some())
+            {
+                if let Some(moved) =
+                    Box::pin(self.align_before_conflict(&state, &row, paths.owned(), copy)).await?
+                {
+                    state = moved;
+                    plan = plan_change(&state, &row, path, &incoming, config_delete)
+                        .map_err(H::invalid)?;
+                    paths = Paths::new(&state, path, row.deleted, &plan);
+                } else if state.merge_output().is_some() {
+                    return Ok(Action::Defer);
+                }
+            }
         }
         paths.keep_name |= blocks.conflict_keeps_move(&state, &row, &plan).await?;
         // An older client could stop after moving the edit back to the

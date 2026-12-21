@@ -182,3 +182,45 @@ it("resumes an interrupted conflict rollback without replacing the forward captu
   expect(await storage.read(original)).toBe("base");
   expect(await storage.exists(target)).toBe(false);
 });
+
+it.each(["note (conflict abc).md", null])("preserves the merge capture during conflict fallback to %s", async to => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const [first] = (await storage.list(dir)).files;
+  expect(await moveVerified(storage, target, to, hash, 4, operation)).toBe(false);
+  const fallback = () => moveVerified(storage, target, to, hash, 4, operation + "-f");
+  if (to) {
+    vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+    await expect(fallback()).rejects.toThrow("Interrupted");
+  }
+  expect(await fallback()).toBe(true);
+  expect(await fallback()).toBe(true);
+  expect(await storage.exists(target)).toBe(false);
+  expect(await storage.read(first)).toBe("base");
+  if (to) expect(await storage.read(to)).toBe("base");
+  expect((await storage.list(dir + "-f")).files).toHaveLength(1);
+});
+
+it("resumes an older conflict capture with no separate fallback directory", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+  await expect(move(target)).rejects.toThrow("Interrupted");
+  expect(await moveVerified(storage, from, target, hash, 4, operation + "-f")).toBe(true);
+  expect(await storage.read(target)).toBe("base");
+});
+
+it("does not substitute the original capture for a changed fallback capture", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const fallback = () => moveVerified(storage, target, null, hash, 4, operation + "-f");
+  expect(await fallback()).toBe(true);
+  const [capture] = (await storage.list(dir + "-f")).files;
+  await storage.write(capture, "edit");
+  expect(await fallback()).toBe(false);
+  const [original] = (await storage.list(dir)).files;
+  expect(await storage.read(original)).toBe("base");
+  expect(await storage.read(capture)).toBe("edit");
+});

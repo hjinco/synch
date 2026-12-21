@@ -42,6 +42,51 @@ impl StateRow {
         }))
     }
 
+    // The preimage remains the queued edit until the conditional write is
+    // verified. Only the exact remote head and edit can use this output.
+    pub(super) fn merge_binding(&self, hash: &str, length: u64) -> Option<serde_json::Value> {
+        let p = self.dirty.as_ref()?;
+        let local = self.local.as_ref()?;
+        let remote = self.remote.as_ref()?;
+        if !p.queued_block
+            || p.upload_attempt.is_some()
+            || p.blocked.is_some()
+            || !p.matches_v3_edit(local, &self.base)
+            || self.base.v3.is_none()
+            || self.base.deleted
+            || remote.deleted
+            || remote.revision <= self.base.revision
+            || remote.v3.is_none()
+            || remote.hash.is_none()
+            || local.hash.is_none()
+            || local.live_path()? == self.base.path.as_deref()?
+            || remote.path == self.base.path
+        {
+            return None;
+        }
+        let snapshot = serde_json::to_vec(&(
+            &self.entry_id,
+            &self.base,
+            remote,
+            &local.path,
+            p,
+            hash,
+            length,
+        ))
+        .ok()?;
+        Some(serde_json::json!({
+            "hash": hash, "length": length,
+            "snapshot": STANDARD.encode(sync_content::v3::FileDigest::of(&snapshot).sha256),
+        }))
+    }
+
+    pub fn merge_output(&self) -> Option<(&str, u64)> {
+        let marker = self.dirty.as_ref()?.merge_output.as_ref()?;
+        let hash = marker["hash"].as_str()?;
+        let length = marker["length"].as_u64()?;
+        (self.merge_binding(hash, length)? == *marker).then_some((hash, length))
+    }
+
     pub fn matches_upload(&self, vault: Id) -> bool {
         let Some(p) = self.dirty.as_ref().filter(|p| p.upload_attempt.is_some()) else {
             return true;

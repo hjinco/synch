@@ -5,56 +5,7 @@ use super::{changes::Action, *};
 use crate::conflict::merge_for_text_writer;
 use sync_merge::{MergeFailure, MergeStrategy};
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    pub(super) async fn recover_merge_move(
-        &self,
-        state: &StateRow,
-        entry: Id,
-        path: &str,
-        length: u64,
-        paths: &[&str],
-    ) -> Result<bool, H::Error> {
-        let (Some(local), Some(base)) = (state.local.as_ref(), state.base.path.as_deref()) else {
-            return Ok(false);
-        };
-        let (Some(from), Some(hash), Some(strategy)) = (
-            local.live_path(),
-            local.hash.as_ref(),
-            merge_for_text_writer(path),
-        ) else {
-            return Ok(false);
-        };
-        // A merge aimed at the base keeps the local name. Neither the
-        // original name nor an alias of the source can prove a move.
-        let target = rules::path_alias_key(path);
-        if [from, base].into_iter().any(|p| {
-            rules::path_alias_key(p) == target || rules::merge_strategy(p) != Some(strategy)
-        }) || !state.dirty.as_ref().is_some_and(|p| p.queued_block())
-            || !self.host.fits_verification(path).await?
-            || self
-                .stage(ResourceStage::ReadAndHash, self.host.local_digest(path))
-                .await?
-                != (hash.clone(), length)
-        {
-            return Ok(false);
-        }
-        let file = FileDigest {
-            length,
-            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
-        };
-        let mut aligned = installed(revision::from_base(&state.base));
-        self.draft_edit(&mut aligned, entry, path, file).await?;
-        self.admit(path, true).await?;
-        if !self.still_owns_files(state, paths, &[from, path]).await?
-            || self.host.writer().exists(from).await?
-        {
-            return Ok(false);
-        }
-        self.write_block(PushWrite::observed(Some(state.clone()), aligned, false).queue_block())
-            .await?;
-        Ok(true)
-    }
-}
+mod recovery;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
@@ -82,7 +33,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .dirty
             .as_ref()
             .is_some_and(|p| dispatch::can_merge(p, remote.revision, remote.content_ref));
-        if !eligible || replay && source == path {
+        if !eligible || replay && source == path && target.path == base_path {
+            return Ok(None);
+        }
+        // A superseding head can find the preimage already aligned at
+        // the destination while the original name belongs to a new file.
+        // Other in-place replays follow ordinary conflict recovery.
+        if replay
+            && source == path
+            && !blocks
+                .ownership(remote.entry_id, &[base_path, source])
+                .await?
+                .published_source()
+        {
             return Ok(None);
         }
         let Some(strategy) = merge_for_text_writer(path) else {
@@ -253,8 +216,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // must leave an editable draft. Only a proven stale dispatch can
         // be returned to the queue, still based on the original revision.
         let mut journal = state.clone();
+        if !journal.matches_upload(blocks.vault) {
+            return Ok(Some(Action::Defer));
+        }
         if let Some(p) = journal.dirty.as_mut()
-            && !p.queued_block()
+            && (!p.queued_block() || owner.published_source() && p.upload_attempt().is_some())
         {
             p.reopen();
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
@@ -291,7 +257,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 )));
             }
         }
-        if source != path {
+        if owner.published_source() {
+            // Reclaiming the base's remote path would displace the new
+            // file there. Keep both the head and the original edit until
+            // the conditional write has been verified, even on restart.
+            let output = digest(&file.sha256);
+            if journal.merge_output() != Some((output.as_str(), file.length)) {
+                let Some((write, prepared)) =
+                    PushWrite::prepare_merge(journal, &output, file.length)
+                else {
+                    return Ok(Some(Action::Defer));
+                };
+                attempt.write_block(write).await?;
+                journal = prepared;
+            }
+        } else if source != path {
             // The move and conditional write are separate operations. If
             // the second one loses a race or its receipt, the next scan
             // must find the editable bytes at the new name on the old base.

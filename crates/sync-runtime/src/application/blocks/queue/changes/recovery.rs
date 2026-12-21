@@ -1,6 +1,7 @@
 //! A newer head can make the journaled payload unavailable. Establish
 //! what actually reached the vault before planning against the new head.
 use super::*;
+use crate::pull::PathFilter;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(super) async fn recover_install(
@@ -36,6 +37,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Plan::Conflict(name) => Some(name.as_str()),
             _ => None,
         };
+        // A newer head cannot bypass a copy made by an older policy.
+        // Keep just this entry pending if we cannot inspect the copy.
+        if let Some(copy) = candidate
+            && self.excluded(copy).await?
+        {
+            return Ok(false);
+        }
         let mut paths: Vec<_> = [
             source,
             (!old.deleted).then_some(path),
@@ -180,7 +188,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return attempt
                     .recover_source(
                         owner,
-                        old,
+                        (old, head),
                         name,
                         check_publication,
                         candidate.zip(copy_id),
@@ -213,9 +221,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         && from != destination
                         && !writer.exists(copy).await?
                     {
-                        return attempt
-                            .recover_merge_move(state, entry, destination, previous, &paths)
-                            .await;
+                        return Ok(attempt
+                            .recover_merge_move(
+                                state,
+                                entry,
+                                destination,
+                                previous,
+                                &paths,
+                                owner.published_source().then_some(head),
+                            )
+                            .await?
+                            .is_some());
                     }
                     return Ok(false);
                 }
@@ -319,12 +335,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn recover_source(
         &self,
         mut owner: ownership::Ownership,
-        old: &RemoteRow,
+        revisions: (&RemoteRow, &RemoteRow),
         name: &str,
         check_publication: bool,
         candidate: Option<(&str, Id)>,
         previous: u64,
     ) -> Result<bool, H::Error> {
+        let (old, head) = revisions;
         let Some(state) = owner.state.take() else {
             return Ok(false);
         };
@@ -370,6 +387,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if local.and_then(|r| r.hash.as_ref()) != Some(&hash) || base.deleted || base.revision == 0
         {
             return Ok(false);
+        }
+        if owner.published_source() {
+            // Restoring the old remote index would collide with the new
+            // file. The unchanged local edit can instead stay journaled
+            // against the authenticated head, without changing its base.
+            if !self
+                .can_retarget_published(base.path.as_deref(), name, head)
+                .await?
+            {
+                return Ok(false);
+            }
+            self.check_generation()?;
+            let mut next: StateInput = state.clone().into();
+            next.remote = Some(head.clone());
+            self.persist(Some(state), next).await?;
+            return Ok(true);
         }
         let previous = revision::from_base(base);
         self.check_generation()?;

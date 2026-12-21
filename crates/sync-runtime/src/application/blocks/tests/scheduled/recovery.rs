@@ -1,6 +1,8 @@
 use super::{changes::pair, stale::restart, *};
 use crate::test_support::faults::Point;
 
+mod published;
+
 const MOVED: &str = "archive/moved.md";
 
 fn interrupt(client: &Client, before_write: bool) -> Client {

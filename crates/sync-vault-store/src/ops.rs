@@ -145,6 +145,12 @@ impl Draft {
             }
         }
         if let Some(next) = &mut record
+            && next.extra.contains_key(Record::MERGE_OUTPUT)
+            && next.state().merge_output().is_none()
+        {
+            next.extra.remove(Record::MERGE_OUTPUT);
+        }
+        if let Some(next) = &mut record
             && !next.has_pending()
         {
             next.extra.remove(Record::UPLOAD_ATTEMPT);

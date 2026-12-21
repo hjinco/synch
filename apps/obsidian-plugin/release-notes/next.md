@@ -9,7 +9,7 @@
 - Fixed a sync stall when adding text to a note during an interrupted download. Sync can now verify shorter edits even when the interrupted version has left version history, provided a newer copy still contains it in full.
 - Fixed missed edits when a file was recreated during a rename or deletion, including large files. Reusing the original name now works even if you delete the moved file or edit it on two devices before sync finishes.
 - Fixed duplicate file errors when moving a file back and saving it before an upload or rename was confirmed. After a restart, sync protects the destination of a remote move and can resume if the file moves again and its original name is reused.
-- Fixed sync stalls when two devices moved the same file and one restored its original name or used that name for a new file.
+- Fixed sync stalls when two devices moved the same file and one restored its original name or used that name for a new file. The interrupted move can finish even if the new file synced first.
 - Fixed a stall if another edit arrived after sync moved a note but before it finished merging the changes.
 - Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
 - Fixed a sync stall after an edit, deletion, or reversed rename interrupted an upload. Saving again after undoing a rename keeps the original file history.

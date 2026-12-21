@@ -243,6 +243,17 @@ pub trait Host: Clone + 'static {
         }
         Ok(!writer.exists(from).await?)
     }
+    /// The merge move may already have retained a protected capture for
+    /// this revision. Its subsequent conflict move must be replayable too.
+    async fn move_aligned_conflict(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        self.move_checked(from, to, hash, revision).await
+    }
     /// Roll back a conflict move into a vacant name. Hosts that retain a
     /// capture even after a successful move need a separate, replayable
     /// operation for the reverse direction.

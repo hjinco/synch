@@ -121,7 +121,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
     ) -> Result<Action, H::Error> {
         if let Some((id, name)) = self.change.conflict {
             // A published replacement can be visible at the old local
-            // name while its conflict copy still lacks an entry.
+            // name while its conflict copy still lacks an entry. If the
+            // policy changed after the move, wait for permission to check.
+            if self.blocks.host.exclusion(name).await?.excluded() {
+                return Ok(Action::Defer);
+            }
             self.blocks.admit(name, false).await?;
             if self.blocks.host.writer().exists(name).await? {
                 let Some(hash) = state.local.as_ref().and_then(|l| l.hash.as_deref()) else {

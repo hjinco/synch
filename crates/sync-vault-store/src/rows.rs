@@ -97,6 +97,9 @@ pub struct PendingRow {
     /// Internal snapshot guard stored in the entry's extra fields.
     #[serde(skip)]
     pub(crate) upload_attempt: Option<Value>,
+    /// A conditional merge that might have reached the working copy.
+    #[serde(skip)]
+    pub(crate) merge_output: Option<Value>,
     pub mutation_id: String,
     pub entry_id: String,
     pub op: Operation,
@@ -398,6 +401,7 @@ impl Record {
         let status = self.pending_status?;
         Some(PendingRow {
             upload_attempt: self.extra.get(Record::UPLOAD_ATTEMPT).cloned(),
+            merge_output: self.extra.get(Record::MERGE_OUTPUT).cloned(),
             deleted_after_v2: self
                 .extra
                 .get(Record::DELETED_AFTER_V2)
