@@ -443,7 +443,7 @@ async fn protect_transfers<S: Scan>(
                         if edit.upload_attempt().is_none()
                             || vault.flatten().is_some_and(|id| state.matches_upload(id))
                         {
-                            missing.track(state, path);
+                            missing.track(state, path, watch, files);
                         }
                         if resolve {
                             // Do not reuse read-ahead across a host lookup.
@@ -533,7 +533,7 @@ pub(crate) async fn attempt<S: Scan>(
         &mut exclusions,
     )
     .await?;
-    let owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
+    let mut owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
     check()?;
     let mut summary = Summary::default();
     let mut requested = vec![];
@@ -564,6 +564,7 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
+    owners.recover_moves(&entries, &requested, &hashes, &watch);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;
     let now = io.local().now();
@@ -606,28 +607,28 @@ pub(crate) async fn attempt<S: Scan>(
             });
             continue;
         }
-        let renamed = if existing.is_none() && current.is_none() {
-            candidates
-                .get_mut(hash.as_str())
-                .and_then(VecDeque::pop_front)
-                .map(|i| {
-                    reused.insert(i);
-                    &entries[i]
-                })
-        } else {
-            None
-        };
         if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
             continue;
         }
-        if existing.is_none()
-            && current.is_none()
-            && renamed.is_none()
-            && let Some(owner) = dispatched.owner(&hash, rules, &mut exclusions).await?
-        {
-            watch.defer_move(owner, path, &hash);
-            continue;
-        }
+        let renamed = if existing.is_none() && current.is_none() {
+            // An explicit watcher beats a missing copy with identical
+            // contents. An inferred dispatch must still yield to that copy.
+            let matching = candidates.get_mut(hash.as_str());
+            let missing = matching.as_ref().is_some_and(|ids| !ids.is_empty());
+            if let Some(owner) = dispatched
+                .owner(path, &hash, missing, rules, &mut exclusions)
+                .await?
+            {
+                watch.defer_move(owner, path, &hash);
+                continue;
+            }
+            matching.and_then(VecDeque::pop_front).map(|i| {
+                reused.insert(i);
+                &entries[i]
+            })
+        } else {
+            None
+        };
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
         let alias = match local::alias(io.local(), path, existing, base).await? {

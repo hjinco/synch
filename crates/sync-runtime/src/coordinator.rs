@@ -59,8 +59,9 @@ struct State {
     // A scan may have skipped the old and new names of an unconfirmed edit.
     // Keep the obligation across socket changes and cancelled scans.
     rescan: Option<Rc<()>>,
-    // A possible move is not editable until the dispatched entry is released.
-    deferred_moves: HashMap<Key, (String, String)>,
+    // Keep the destination attached to its owner through the receipt
+    // rescan, even when the published name has been reused.
+    deferred_moves: HashMap<Key, DeferredMove>,
     // An explicit watcher can arrive after a scan recorded a create
     // and a deletion. Keep each candidate only while the draft is pending.
     scanned_moves: HashMap<String, ScannedMove>,
@@ -76,6 +77,14 @@ pub(crate) struct ScannedMove {
     pub(crate) path: String,
     pub(crate) hash: String,
     pub(crate) deletion: Id,
+}
+
+struct DeferredMove {
+    // Only an explicit rename notification identifies both paths.
+    from: Option<String>,
+    path: String,
+    hash: String,
+    waiting: bool,
 }
 
 impl State {
@@ -152,6 +161,37 @@ impl Coordinator {
             .rescan_path(path.to_owned(), hash.to_owned());
     }
 
+    pub(crate) fn rescan_move(&self, entry: &str, from: &str, path: &str, hash: &str) {
+        let mut state = self.0.borrow_mut();
+        let key = Key::Entry(entry.to_owned());
+        let waiting = state.deferred_moves.get(&key).is_some_and(|m| m.waiting);
+        state.deferred_moves.insert(
+            key,
+            DeferredMove {
+                from: Some(from.to_owned()),
+                path: path.to_owned(),
+                hash: hash.to_owned(),
+                waiting,
+            },
+        );
+        state.rescan_path(path.to_owned(), hash.to_owned());
+    }
+
+    // The first destination may still have no local row when the user
+    // moves it a second time. Only extend a unique, unchanged observation.
+    pub(crate) fn follow_move(&self, from: &str, path: &str, hash: &str) {
+        let mut state = self.0.borrow_mut();
+        let mut found = state
+            .deferred_moves
+            .values_mut()
+            .filter(|m| m.path == from && m.hash == hash);
+        if let Some(m) = found.next()
+            && found.next().is_none()
+        {
+            m.path = path.to_owned();
+        }
+    }
+
     pub(crate) fn awaiting_scan(&self, path: &str, hash: &str) -> bool {
         let state = self.0.borrow();
         state
@@ -161,7 +201,7 @@ impl Coordinator {
             || state
                 .deferred_moves
                 .values()
-                .any(|(p, h)| p == path && h == hash)
+                .any(|m| m.path == path && m.hash == hash)
     }
 
     pub(crate) async fn rescan_if_needed<E>(
@@ -180,6 +220,7 @@ impl Coordinator {
         {
             state.rescan = None;
             state.unclaimed.clear();
+            state.deferred_moves.retain(|_, m| m.waiting);
         }
         Ok(true)
     }
@@ -196,6 +237,18 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn move_target(
+        &self,
+        entry: &str,
+        from: &str,
+        hash: &str,
+    ) -> Option<(String, bool)> {
+        let state = self.coordinator.0.borrow();
+        let m = state.deferred_moves.get(&Key::Entry(entry.to_owned()))?;
+        (m.hash == hash && m.from.as_deref().is_none_or(|p| p == from))
+            .then(|| (m.path.clone(), m.from.is_some()))
+    }
+
     pub(crate) fn remember_move(&self, edit: ScannedMove) {
         self.coordinator
             .0
@@ -224,13 +277,31 @@ impl Watch {
     pub(crate) fn defer_move(&self, entry: &str, path: &str, hash: &str) {
         let key = Key::Entry(entry.to_owned());
         let mut state = self.coordinator.0.borrow_mut();
-        if self.changed.borrow().contains(&key) && !state.active.contains(&key) {
-            // The receipt could have arrived while the scan was hashing.
-            state.rescan_path(path.to_owned(), hash.to_owned());
+        // The receipt could have arrived while the scan was hashing.
+        let waiting = !self.changed.borrow().contains(&key) || state.active.contains(&key);
+        let changed = self.changed.borrow();
+        let observed = state.deferred_moves.get_mut(&key).filter(|m| {
+            m.from.is_some()
+                && ((m.path == path && m.hash == hash)
+                    || changed.contains(&Key::Path(m.path.clone())))
+        });
+        if let Some(m) = observed {
+            m.waiting = waiting;
         } else {
-            state
-                .deferred_moves
-                .insert(key, (path.to_owned(), hash.to_owned()));
+            // The scan can infer a later move only after the observed
+            // target disappeared. Never override a concurrent watcher.
+            state.deferred_moves.insert(
+                key,
+                DeferredMove {
+                    from: None,
+                    path: path.to_owned(),
+                    hash: hash.to_owned(),
+                    waiting,
+                },
+            );
+        }
+        if !waiting {
+            state.rescan_path(path.to_owned(), hash.to_owned());
         }
     }
 
@@ -279,10 +350,13 @@ impl Drop for Guard {
             for key in &self.keys {
                 if self.active {
                     state.active.remove(key);
-                    if let Some((path, hash)) = state.deferred_moves.remove(key) {
+                    if let Some(m) = state.deferred_moves.get_mut(key)
+                        && std::mem::take(&mut m.waiting)
+                    {
                         // Recheck even when the old name reappeared and the
                         // receipt verified its bytes. A scan that still sees
                         // the journal will wait for the next release.
+                        let (path, hash) = (m.path.clone(), m.hash.clone());
                         state.rescan_path(path, hash);
                     }
                 }

@@ -311,6 +311,12 @@ async fn plan<E: Events>(
         Some(r) => Some(r.entry_id.clone()),
         None => {
             let owners = io.query(read::OwnersAt(path)).await?;
+            if let Some(from) = old.as_deref()
+                && owners.visible.is_none()
+                && io.local_protocol() == Some(SyncProtocol::V3)
+            {
+                coordinator.follow_move(from, path, hash);
+            }
             // Saving at the old name can follow an ignored reverse rename.
             // A new draft here would block resolution of the first receipt.
             if owners.visible.is_none() && owners.remote.is_some_and(|r| r.v3.is_some()) {
@@ -335,8 +341,19 @@ async fn plan<E: Events>(
             let result = edit_base(io, &id, intent, protected).await;
             // Another watcher event with identical bytes must wait for
             // the owner's receipt too. A different save is still an edit.
-            if result.is_err() && old.is_some() && io.local_protocol() == Some(SyncProtocol::V3) {
-                coordinator.rescan_path(path, hash);
+            if result.is_err()
+                && let Some(from) = old.as_deref()
+                && io.local_protocol() == Some(SyncProtocol::V3)
+            {
+                if from != path
+                    && existing
+                        .as_ref()
+                        .is_some_and(|r| r.live_hash(from) == Some(hash))
+                {
+                    coordinator.rescan_move(&id, from, path, hash);
+                } else {
+                    coordinator.rescan_path(path, hash);
+                }
             }
             let base = match result? {
                 Base::Pending(result) => return Ok(result),

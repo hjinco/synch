@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod delayed_rename;
 #[cfg(test)]
+mod interrupted_moves;
+#[cfg(test)]
 mod replacement;
 #[cfg(test)]
 mod retirement;
@@ -340,6 +342,7 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    use super::interrupted_moves::stop_upload_at;
     use super::*;
     use serde_json::json;
     use sync_content::{ContentRef, Operation, v3::Revision};
@@ -887,26 +890,6 @@ mod tests {
             assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
         }
         Ok(())
-    }
-
-    fn stop_upload_at(world: &World, phase: sync_vault_store::UploadPhase) -> Result<()> {
-        let device = &world.devices[0];
-        world.clock.run(async {
-            let mut push = std::pin::pin!(device.drain(true));
-            poll_fn(|cx| {
-                let progress = push.as_mut().poll(cx);
-                let current = device
-                    .store
-                    .local_state("b.md")
-                    .and_then(|s| s.dirty)
-                    .and_then(|p| p.upload_phase());
-                if current == Some(phase) && progress.is_pending() {
-                    return Poll::Ready(Ok(()));
-                }
-                progress.map(|result| result.and(Err(format!("missed upload phase {phase:?}"))))
-            })
-            .await
-        })
     }
 
     #[test]

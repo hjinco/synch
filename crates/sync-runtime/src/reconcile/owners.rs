@@ -1,5 +1,8 @@
 use super::*;
-use crate::local::{Paths, Spellings};
+use crate::{
+    coordinator::Watch,
+    local::{Paths, Spellings},
+};
 use sync_vault_store::Row;
 
 // Preserve listing order when stale spellings are removed and reinserted.
@@ -59,9 +62,59 @@ pub(super) struct Owners {
     local: HashMap<String, usize>,
     visible: HashMap<String, usize>,
     deletes: HashMap<String, usize>,
+    returned: Vec<usize>,
     pub missing: Vec<usize>,
 }
 impl Owners {
+    // The published name is only a fallback for an undone rename. A
+    // second move seen during dispatch takes priority if its destination
+    // still has the queued bytes. A scan alone needs a unique match.
+    pub fn recover_moves(
+        &mut self,
+        entries: &[Entry],
+        files: &[Listed],
+        hashes: &[String],
+        watch: &Watch,
+    ) {
+        if self.returned.is_empty() {
+            return;
+        }
+        let mut by_path = HashMap::new();
+        let mut unclaimed = HashMap::new();
+        for (file, hash) in files.iter().zip(hashes) {
+            let path = file.path.as_str();
+            by_path.insert(path, hash.as_str());
+            if self.rows(entries, path) == (None, None) {
+                unclaimed
+                    .entry(hash.as_str())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(path));
+            }
+        }
+        for &i in &self.returned {
+            let e = &entries[i];
+            let Some(original) = live(e.remote.as_ref()) else {
+                continue;
+            };
+            let Some(local) = &e.local else { continue };
+            let (Some(from), Some(hash)) = (local.live_path(), local.hash.as_deref()) else {
+                continue;
+            };
+            let Some((path, observed)) = watch.move_target(&e.entry_id, from, hash) else {
+                continue;
+            };
+            if by_path.get(path.as_str()) == Some(&hash)
+                && self.rows(entries, &path) == (None, None)
+                && (observed
+                    || (by_path.get(original).is_some_and(|&h| h != hash)
+                        && unclaimed.get(hash) == Some(&Some(path.as_str()))))
+            {
+                self.visible.remove(original);
+                self.visible.insert(path, i);
+            }
+        }
+    }
+
     pub fn pending_delete(&self, entries: &[Entry], path: &str) -> bool {
         self.tracked(entries, path)
             .and_then(|e| e.dirty.as_ref())
@@ -93,10 +146,19 @@ struct Dispatch {
 }
 
 #[derive(Default)]
-pub(super) struct DispatchedMoves(HashMap<String, Option<Dispatch>>);
+pub(super) struct DispatchedMoves {
+    inferred: HashMap<String, Option<Dispatch>>,
+    observed: HashMap<String, (String, Dispatch)>,
+}
 
 impl DispatchedMoves {
-    pub fn track(&mut self, state: &sync_vault_store::StateRow, local: &str) {
+    pub fn track(
+        &mut self,
+        state: &sync_vault_store::StateRow,
+        local: &str,
+        watch: &Watch,
+        files: &Files,
+    ) {
         let Some(hash) = state.dirty.as_ref().and_then(|p| p.hash.as_ref()) else {
             return;
         };
@@ -114,16 +176,21 @@ impl DispatchedMoves {
         {
             return;
         }
-        self.0
-            .entry(hash.clone())
-            .and_modify(|v| *v = None)
-            .or_insert_with(|| {
-                Some(Dispatch {
-                    entry: state.entry_id.clone(),
-                    local: local.to_owned(),
-                    base: state.base.path.clone().filter(|p| p != local),
-                })
-            });
+        let dispatch = Dispatch {
+            entry: state.entry_id.clone(),
+            local: local.to_owned(),
+            base: state.base.path.clone().filter(|p| p != local),
+        };
+        if let Some((path, true)) = watch.move_target(&state.entry_id, local, hash)
+            && (files.contains(&path) || dispatch.base.as_ref() == Some(&path))
+        {
+            self.observed.insert(path, (hash.clone(), dispatch));
+        } else {
+            self.inferred
+                .entry(hash.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(dispatch));
+        }
     }
 
     // Several new files with the same bytes (e.g. empty notes) do not
@@ -135,27 +202,35 @@ impl DispatchedMoves {
         files: &[Listed],
         hashes: &[String],
     ) {
-        if self.0.is_empty() {
+        if self.inferred.is_empty() {
             return;
         }
         let mut seen = HashSet::new();
         for (file, hash) in files.iter().zip(hashes) {
-            if self.0.contains_key(hash)
+            if self.inferred.contains_key(hash)
                 && owners.rows(entries, &file.path) == (None, None)
                 && !seen.insert(hash)
             {
-                self.0.remove(hash);
+                self.inferred.remove(hash);
             }
         }
     }
 
     pub async fn owner<E>(
         &self,
+        path: &str,
         hash: &str,
+        missing_owner: bool,
         rules: &impl ScanRules<E>,
         exclusions: &mut selection::Exclusions,
     ) -> Result<Option<&str>, E> {
-        let Some(Some(dispatch)) = self.0.get(hash) else {
+        let Some(dispatch) = self
+            .observed
+            .get(path)
+            .filter(|(h, _)| h == hash)
+            .map(|(_, d)| d)
+            .or_else(|| self.inferred.get(hash)?.as_ref().filter(|_| !missing_owner))
+        else {
             return Ok(None);
         };
         for path in std::iter::once(&dispatch.local).chain(&dispatch.base) {
@@ -351,6 +426,7 @@ pub(super) async fn index<S: Scan>(
             && !scan.owners.visible.contains_key(original)
         {
             scan.owners.visible.insert(original.to_owned(), i);
+            scan.owners.returned.push(i);
             return false;
         }
         true
