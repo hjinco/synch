@@ -112,8 +112,21 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             {
                 policy.reset();
             }
+            let cpu_changed = schedule.targets.cpu_jobs != targets.cpu_jobs;
+            let disk_changed = schedule.targets.disk_reads != targets.disk_reads;
+            if manual
+                && (cpu_changed || disk_changed)
+                && let Some(local) = &mut schedule.local
+            {
+                local.reset(cpu_changed, disk_changed);
+            }
             schedule.targets = targets;
             if let Some(metrics) = &mut ledger.metrics {
+                if cpu_changed || disk_changed {
+                    let local = metrics.local.get_or_insert_default();
+                    local.cpu_changes += u64::from(cpu_changed);
+                    local.disk_changes += u64::from(disk_changed);
+                }
                 let stats = metrics.scheduling.get_or_insert_default();
                 stats.target_changes = stats.target_changes.saturating_add(1);
             }

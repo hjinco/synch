@@ -63,3 +63,33 @@ read, digest and post-read stat. The report takes the median of each sum
 across runs. The sums include scheduling and queue delays. Several files
 can be in progress together, so use the **Hashing** wall time when comparing
 throughput across concurrency levels.
+
+## Local scheduling
+
+```sh
+pnpm build:wasm
+pnpm bench:sync -- --suite local --iterations 3 --output "$PWD/benchmark-results/local.json"
+```
+
+Each pair scans and pushes the same 240 notes and one 8 MiB attachment.
+The measured client enables admission counters before the scan. The receiver
+uses its usual defaults and verifies every file. Compare medians within a pair.
+
+| Pair | Measured client | Workload |
+| --- | --- | --- |
+| CPU | Node/Wasm | Simulate overlapping digest jobs with a 10 ms main-thread stall |
+| Disk | Node/Wasm | Add 12 ms of latency to overlapping reads |
+| Combined | Node/Wasm | Apply both scan loads, then add 40 ms upload delay |
+| Read-ahead | Rust native | Vary only the sequential planning window on the local filesystem |
+
+Each simulated load adds a 2 ms delay per operation so jobs can overlap.
+The combined pair counts concurrent reads and digests separately. Its adaptive
+run enables all three controllers. Check the change counts to see which
+controllers adjusted concurrency. Scan pressure ends before upload.
+The 10 ms timer measures the largest event loop delay during the scan.
+This synthetic measure cannot establish responsiveness on a real device.
+
+Scan time and transfer time are separate. Note p95 is elapsed time from
+transfer start through file completion. Charged bytes include both phases.
+Planning reads include the EOF probe. Use the native cancellation and
+snapshot replacement tests to check discarded reads on interrupted passes.

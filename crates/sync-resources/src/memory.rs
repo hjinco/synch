@@ -12,6 +12,8 @@ mod targets;
 pub use targets::{SchedulingSnapshot, SchedulingTargets};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
+mod tuning;
+pub use tuning::{LocalMetrics, LocalTuning, PlanningMetrics, PlanningReads};
 mod local;
 pub use local::LocalStages;
 mod stages;
@@ -178,6 +180,10 @@ pub struct AdmissionMetrics {
     /// Omitted until stage activity or a target change is observed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<SchedulingMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<PlanningMetrics>,
 }
 
 /// K identifies the scope in which V can be reused.

@@ -190,15 +190,46 @@ impl Vault {
         expected: Option<Stat>,
         check: impl Fn() -> Result<()>,
     ) -> Result<(String, u64)> {
+        self.scan_digest(path, expected, check, false)
+            .map(|(hash, bytes, _, _)| (hash, bytes))
+    }
+
+    pub(crate) fn scan_digest(
+        &self,
+        path: &str,
+        expected: Option<Stat>,
+        check: impl Fn() -> Result<()>,
+        measure: bool,
+    ) -> Result<(String, u64, f64, f64)> {
+        use std::time::Instant;
+        let started = measure.then(Instant::now);
+        let mut cpu = std::time::Duration::ZERO;
         let mut digest = Sha256::new();
         let mut buffer = [0; Self::DIGEST_WINDOW];
         check()?;
         let len = read_chunks(&mut self.source(path, expected)?, &mut buffer, |bytes| {
             check()?;
+            let start = measure.then(Instant::now);
             digest.update(bytes);
+            if let Some(start) = start {
+                cpu += start.elapsed();
+            }
             Ok(())
         })?;
-        Ok((format!("{:x}", digest.finalize()), len))
+        let start = measure.then(Instant::now);
+        let hash = format!("{:x}", digest.finalize());
+        if let Some(start) = start {
+            cpu += start.elapsed();
+        }
+        let read = started
+            .map(|s| s.elapsed().saturating_sub(cpu))
+            .unwrap_or_default();
+        Ok((
+            hash,
+            len,
+            read.as_secs_f64() * 1000.,
+            cpu.as_secs_f64() * 1000.,
+        ))
     }
 
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {

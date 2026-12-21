@@ -15,10 +15,14 @@ describe("local admission measurements", () => {
         peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 3, peakBulkHttpRequests: 2,
         peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 4, targetChanges: 0,
       },
+      local: { scanFiles: 3, scanBytes: 100, scanReadMs: 1, scanDigestMs: 2, cpuChanges: 1, diskChanges: 0 },
+      planning: { calls: 3, bytes: 100, discardedBytes: 5, peakReadBytes: 50, windowChanges: 1 },
       stageTimings: { cpu: timing, disk: timing, readAndHash: timing, http: timing },
     };
     const live = {
       ...counters, path: "private.md", vaultId: "private", entryId: 42,
+      local: { ...counters.local, path: "private" },
+      planning: { ...counters.planning, id: "private" },
       scheduling: { ...counters.scheduling, vaultId: "private" },
       stageTimings: { ...counters.stageTimings, http: { ...timing, path: "private.md" } },
     };

@@ -90,9 +90,23 @@ async function readVaultFile<T>(
 
 export function hashVaultFile(
   runtime: SyncContentRuntime, vault: ReadPort,
-  path: string, read: () => Promise<Uint8Array>, listed?: FileSnapshot, maxBytes?: number,
+  path: string, read: () => Promise<Uint8Array>, listed?: FileSnapshot, maxBytes?: number, times?: Float64Array,
 ) {
-  return readVaultFile(vault, path, read, bytes => runtime.hashAndReturnBytes(bytes), listed, maxBytes);
+  if (!times) return readVaultFile(vault, path, read, bytes => runtime.hashAndReturnBytes(bytes), listed, maxBytes);
+  // Keep the same snapshot checks and ownership transfer. The read time
+  // includes the two identity checks, but excludes waiting for the digest.
+  const start = performance.now();
+  let digestMs = 0;
+  return readVaultFile(vault, path, read, async bytes => {
+    const digest = performance.now();
+    const result = await runtime.hashAndReturnBytes(bytes);
+    digestMs = performance.now() - digest;
+    return result;
+  }, listed, maxBytes).then(result => {
+    times[0] = Math.max(0, performance.now() - start - digestMs);
+    times[1] = digestMs;
+    return result;
+  });
 }
 
 export function fileReads(

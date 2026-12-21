@@ -15,6 +15,21 @@ export interface AdmissionMetrics {
   admissionWaits: number;
   admissionCancellations: number;
   cacheEvictions: number;
+  local?: {
+    scanFiles: number;
+    scanBytes: number;
+    scanReadMs: number;
+    scanDigestMs: number;
+    cpuChanges: number;
+    diskChanges: number;
+  };
+  planning?: {
+    calls: number;
+    bytes: number;
+    discardedBytes: number;
+    peakReadBytes: number;
+    windowChanges: number;
+  };
   scheduling?: {
     peakCpuJobs: number;
     peakDiskReads: number;

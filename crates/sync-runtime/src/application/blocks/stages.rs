@@ -133,6 +133,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let finished = self.host.now();
         let budget = self.host.budget();
         budget.record_stage(stage, start - queued, finished - start);
+        if result.is_ok()
+            && matches!(stage, ResourceStage::Cpu | ResourceStage::Disk)
+            && self.check_generation().is_ok()
+        {
+            budget.local_completed(stage, start, finished);
+        }
         if stage == ResourceStage::Http
             && let Err(error) = &result
             && budget.adaptive_http()

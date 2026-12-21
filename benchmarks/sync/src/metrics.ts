@@ -66,7 +66,15 @@ export class SyncMetrics {
       admissionCancellations: admission.admissionCancellations,
       cacheEvictions: admission.cacheEvictions,
     };
-    const { scheduling, stageTimings } = admission;
+    const { scheduling, stageTimings, local, planning } = admission;
+    if (local) {
+      const { scanFiles, scanBytes, scanReadMs, scanDigestMs, cpuChanges, diskChanges } = local;
+      this.admission.local = { scanFiles, scanBytes, scanReadMs, scanDigestMs, cpuChanges, diskChanges };
+    }
+    if (planning) {
+      const { calls, bytes, discardedBytes, peakReadBytes, windowChanges } = planning;
+      this.admission.planning = { calls, bytes, discardedBytes, peakReadBytes, windowChanges };
+    }
     if (scheduling) {
       this.admission.scheduling = {
         peakCpuJobs: scheduling.peakCpuJobs,

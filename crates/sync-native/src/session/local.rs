@@ -234,20 +234,28 @@ impl Scan for Listing {
         let vault = self.io.vault.clone();
         let path = f.path.clone();
         let stat = f.stat;
+        let budget = &self.io.live.budget;
         self.io
             .stages
             .hash(
                 upload_purpose(&f.path),
                 Vault::DIGEST_WINDOW as u64,
                 async move |hold| {
-                    blocking_read_held(&self.io.tasks, hold, move |check| {
-                        vault.digest(&path, Some(stat), check)
-                    })
-                    .await
+                    let started = budget.measure_scan().then(now);
+                    let measure = started.is_some();
+                    let (hash, bytes, read, cpu) =
+                        blocking_read_held(&self.io.tasks, hold, move |check| {
+                            vault.scan_digest(&path, Some(stat), check, measure)
+                        })
+                        .await?;
+                    self.io.stages.check()?;
+                    if let Some(started) = started {
+                        budget.scan_completed(started, now(), bytes, read, cpu);
+                    }
+                    Ok(hash)
                 },
             )
             .await
-            .map(|(hash, _)| hash)
     }
 }
 impl<S> LocalIo<S> {

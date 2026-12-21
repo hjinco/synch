@@ -287,6 +287,7 @@ impl blocks::Host for Direct {
             expected,
             self.policy.host.tasks.clone(),
             grant.hold(0)?,
+            self.budget().planning_reads(),
         )
         .await
     }

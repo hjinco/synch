@@ -5,6 +5,7 @@ export class SharedBudget {
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
+    tuneLocal(cpu: boolean, disk: boolean): void;
     readonly fixedLimits: import('../../src/content/runtime').ResourceLimits | undefined;
     readonly limit: number | undefined;
 }
@@ -196,6 +197,7 @@ export interface InitOutput {
     readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
     readonly sharedbudget_limit: (a: number) => [number, number];
     readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
+    readonly sharedbudget_tuneLocal: (a: number, b: number, c: number) => [number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];

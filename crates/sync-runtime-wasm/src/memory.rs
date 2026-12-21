@@ -149,6 +149,16 @@ impl SharedBudget {
     }
 
     #[cfg(feature = "test-support")]
+    #[wasm_bindgen(js_name = tuneLocal)]
+    pub fn tune_local(&self, cpu: bool, disk: bool) -> Result<(), JsValue> {
+        self.budget.set_local_tuning(memory::LocalTuning {
+            cpu,
+            disk,
+            read_ahead: false,
+        })
+    }
+
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(getter)]
     pub fn limit(&self) -> Option<f64> {
         self.budget

@@ -1,4 +1,4 @@
-import { schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
+import { localScenarios, schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
 const reconcileFields = [
   "filesScanned", "filesQueuedForUpsert", "filesQueuedForDelete", "filesPerSec", "effectiveMiBPerSec",
@@ -105,7 +105,14 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     const delays = ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"];
     if (scenario.version !== 1 || reconcile !== (options.isolation === "fresh-process/local-store")) fail();
     const scheduled = schedulingScenarios.find(s => s.id === scenario.id);
-    if (scheduled) {
+    const local = localScenarios.find(s => s.id === scenario.id);
+    if (scenario.localWork !== local?.localWork) fail();
+    if (local) {
+      if (client !== (local.localWork === "read-ahead" ? "rust-native" : "node-wasm")
+        || scenario.scheduler !== local.scheduler || scenario.fixture !== local.fixture
+        || scenario.operation !== local.operation || delays.some(k => scenario[k] !== record(local)[k])
+        || scenario.bandwidth !== undefined) fail();
+    } else if (scheduled) {
       if (client !== "node-wasm" || scenario.scheduler !== scheduled.scheduler
         || scenario.fixture !== scheduled.fixture || scenario.operation !== scheduled.operation) fail();
     } else if (scenario.scheduler !== undefined) fail();
@@ -146,7 +153,14 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         if (n !== null && !nonnegative(n)) fail();
       }
       for (const [key, metric] of Object.entries(metrics)) {
-        if (key === "scheduling") {
+        if (key === "local") {
+          const stats = fields(metric, ["scanFiles", "scanBytes", "scanReadMs", "scanDigestMs", "cpuChanges", "diskChanges"]);
+          if (![stats.scanFiles, stats.scanBytes, stats.cpuChanges, stats.diskChanges].every(count)
+            || !nonnegative(stats.scanReadMs) || !nonnegative(stats.scanDigestMs)) fail();
+        } else if (key === "planning") {
+          const stats = fields(metric, ["calls", "bytes", "discardedBytes", "peakReadBytes", "windowChanges"]);
+          if (!Object.values(stats).every(count) || Number(stats.discardedBytes) > Number(stats.bytes)) fail();
+        } else if (key === "scheduling") {
           const peaks = fields(metric, [
             "peakCpuJobs", "peakDiskReads", "peakHttpRequests", "peakBulkHttpRequests",
             "peakBulkPayloads", "peakProtectedPayloads", "peakWaitingPayloads", "targetChanges",
@@ -161,6 +175,21 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed" && local) {
+        const stats = record(metrics.local), fixture = record(sample.fixture), scheduling = record(metrics.scheduling);
+        const fixed = local.scheduler === "fixed", mode = local.localWork;
+        if (!nonnegative(metrics.noteAppliedP95Ms) || metrics.noteAppliedP95Ms > Number(metrics.totalMs)
+          || !nonnegative(metrics.scanMs) || !nonnegative(metrics.peakChargedBytes) || !scheduling.peakHttpRequests
+          || metrics.filesApplied !== fixture.files || stats.scanFiles !== fixture.files || stats.scanBytes !== fixture.bytes
+          || (fixed && scheduling.targetChanges !== 0)
+          || ((fixed || mode === "disk" || mode === "read-ahead") && stats.cpuChanges !== 0)
+          || ((fixed || mode === "cpu" || mode === "read-ahead") && stats.diskChanges !== 0)) fail();
+        if (mode === "read-ahead") {
+          const plan = record(metrics.planning);
+          if (!plan.calls || (fixed && plan.windowChanges !== 0) || scheduling.targetChanges !== 0
+            || Number(plan.bytes) - Number(plan.discardedBytes) !== fixture.bytes) fail();
+        } else if (!nonnegative(metrics.maxEventLoopDelayMs) || metrics.planning !== undefined) fail();
+      }
       if (sample.status === "passed" && scheduled) {
         if (!nonnegative(metrics.noteAppliedP95Ms) || !nonnegative(metrics.effectiveMiBPerSec)
           || !nonnegative(metrics.peakChargedBytes) || !nonnegative(metrics.peakSampledRssBytes)
@@ -274,14 +303,34 @@ export function renderReport(input: Report | Comparison): string {
       text += `| ${group.client ?? "node-wasm"} | ${group.scenario.id} | ${event} | ${base ? duration(base, note) : "—"} | ${duration(current, note)} | ${push && base ? duration(base, "scanMs") : "—"} | ${push ? duration(current, "scanMs") : "—"} |\n`;
     }
   }
-  if (current.scenarios.some(group => group.scenario.scheduler)) {
+  if (current.scenarios.some(group => group.scenario.localWork)) {
+    text += "\n### Local work medians\n\n";
+    text += "| Scenario | Run | Scan (ms) | Max loop delay (ms) | Note p95 (ms) | Peak charged (MiB) | CPU changes | Disk changes | Plan reads | Discarded bytes | Window changes |\n";
+    text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const [index, report] of reports.entries()) {
+      const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+      for (const { scenario, samples } of report.scenarios) {
+        if (!scenario.localWork) continue;
+        const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
+        const format = (read: (m: Metrics) => number | undefined) =>
+          median(measured.map(read).filter((n): n is number => n !== undefined))?.toFixed(1) ?? "—";
+        const values = [
+          format(m => m.scanMs), format(m => m.maxEventLoopDelayMs), format(m => m.noteAppliedP95Ms!),
+          format(m => m.peakChargedBytes! / 1024 ** 2), format(m => m.local?.cpuChanges), format(m => m.local?.diskChanges),
+          format(m => m.planning?.calls), format(m => m.planning?.discardedBytes), format(m => m.planning?.windowChanges),
+        ];
+        text += `| ${scenario.id} | ${label} | ${values.join(" | ")} |\n`;
+      }
+    }
+  }
+  if (current.scenarios.some(group => group.scenario.scheduler && !group.scenario.localWork)) {
     text += "\n### Scheduling medians\n\n";
     text += "| Scenario | Run | MiB/s | Note completion p95 (ms) | Peak charged (MiB) | Peak RSS (MiB) | Peak HTTP | Target changes |\n";
     text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
     for (const [index, report] of reports.entries()) {
       const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
       for (const { scenario, samples } of report.scenarios) {
-        if (!scenario.scheduler) continue;
+        if (!scenario.scheduler || scenario.localWork) continue;
         const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
         const format = (read: (m: Metrics) => number) => median(measured.map(read))?.toFixed(1) ?? "—";
         const values = [

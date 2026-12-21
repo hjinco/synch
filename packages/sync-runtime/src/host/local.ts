@@ -104,10 +104,10 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
-        async hashListed(handle, limit) {
+        async hashListed(handle, limit, times) {
           const file = handles[handle], snapshot = snapshots[handle];
           if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
-          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit);
+          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit, times);
           return result.hash;
         },
       };

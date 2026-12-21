@@ -255,3 +255,51 @@ describe("offline reconcile results", () => {
     expect(() => validateReport(transfer)).toThrow("Invalid");
   });
 });
+
+it("isolates local work experiments by client and validates aggregate counters", () => {
+  const groups = options(["--suite", "local"]).groups;
+  expect(groups.map(g => g.client)).toEqual([...Array(6).fill("node-wasm"), "rust-native", "rust-native"]);
+  expect(() => options(["--scenario", "local-read-ahead-fixed", "--client", "node-wasm"])).toThrow("No local");
+  for (const group of groups) {
+    const run = report();
+    run.scenarios[0] = { ...group, samples: run.scenarios[0].samples };
+    const metrics = run.scenarios[0].samples[0].metrics!;
+    const local = { scanFiles: 1, scanBytes: 100, scanReadMs: 5, scanDigestMs: 3, cpuChanges: 0, diskChanges: 0 };
+    const planning = { calls: 1, bytes: 100, discardedBytes: 0, peakReadBytes: 100, windowChanges: 0 };
+    Object.assign(metrics, {
+      local, filesApplied: 1, scanMs: 20, maxEventLoopDelayMs: 2, noteAppliedP95Ms: 90, peakChargedBytes: 1024 ** 2,
+      scheduling: { peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 2, peakBulkHttpRequests: 1,
+        peakBulkPayloads: 1, peakProtectedPayloads: 1, peakWaitingPayloads: 3, targetChanges: 0 },
+      ...(group.client === "rust-native" ? { planning } : {}),
+    });
+    expect(renderReport(run)).toContain("Local work medians");
+    const base = structuredClone(run);
+    base.scenarios[0].samples[0].metrics!.scanMs = 45;
+    const comparison = renderReport({ schemaVersion: 1, kind: "comparison", base, candidate: run });
+    expect(comparison).toContain(`| ${group.scenario.id} | Base | 45.0 |`);
+    expect(comparison).toContain(`| ${group.scenario.id} | Candidate | 20.0 |`);
+    metrics.filesApplied = 0;
+    expect(() => validateReport(run)).toThrow("Invalid");
+    metrics.filesApplied = 1;
+    metrics.noteAppliedP95Ms = 101;
+    expect(() => validateReport(run)).toThrow("Invalid");
+    metrics.noteAppliedP95Ms = 90;
+    if (group.scenario.scheduler === "fixed") {
+      local.cpuChanges = 1;
+      expect(() => validateReport(run)).toThrow("Invalid");
+      local.cpuChanges = 0;
+      if (group.client === "rust-native") {
+        planning.windowChanges = 1;
+        expect(() => validateReport(run)).toThrow("Invalid");
+        planning.windowChanges = 0;
+      }
+    }
+    if (group.client === "rust-native") {
+      planning.discardedBytes = 101;
+      expect(() => validateReport(run)).toThrow("Invalid");
+      planning.discardedBytes = 0;
+    }
+    Object.assign(local, { path: "private" });
+    expect(() => validateReport(run)).toThrow("Invalid");
+  }
+});

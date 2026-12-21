@@ -38,12 +38,16 @@ export function options(args: string[], compare = false): BenchmarkOptions {
     throw new Error("Cannot mix reconcile and transfer scenarios");
   }
   if (runtime !== "self-host" && scenarios.some(s => s.operation === "reconcile")) throw new Error("Reconcile runs locally with Node/Wasm");
-  const supportsNative = scenarios.every(s => smokeIds.includes(s.id));
+  const local = scenarios.every(s => s.localWork);
+  const supportsNative = local || scenarios.every(s => smokeIds.includes(s.id));
   const selected = values.client ?? (supportsNative ? "all" : "node-wasm");
   if (selected !== "all" && selected !== "node-wasm" && selected !== "rust-native") throw new Error(`Unknown client: ${selected}`);
-  if (selected !== "node-wasm" && !supportsNative) throw new Error("Native measurements currently support only the smoke scenarios");
+  if (selected !== "node-wasm" && !supportsNative) throw new Error("Native measurements support smoke and local read-ahead scenarios");
   const clients: Client[] = selected === "all" ? ["node-wasm", "rust-native"] : [selected];
-  const groups = clients.flatMap(client => scenarios.map(scenario => ({ client, scenario })));
+  const groups = clients.flatMap(client => scenarios
+    .filter(s => !local || (client === "rust-native") === (s.localWork === "read-ahead"))
+    .map(scenario => ({ client, scenario })));
+  if (groups.length === 0) throw new Error("No local scheduling scenarios for this client");
   const iterations = Number(values.iterations), warmup = Number(values.warmup);
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > 100 || !Number.isInteger(warmup) || warmup < 0 || warmup > 10) throw new Error("iterations must be 1..100; warmup must be 0..10");
   return { runtime, groups, iterations, warmup, output: resolve(values.output), base: typeof values.base === "string" ? values.base : undefined, candidate: typeof values.candidate === "string" ? values.candidate : undefined };
@@ -131,6 +135,10 @@ export async function runReport(report: Report, output: string, template?: strin
 export function nativeBuildArgs(checkout: string) {
   const args = ["--release", "--locked", "--target-dir", join(checkout, "target"),
     "-p", "sync-native", "--example", "sync-benchmark-worker"];
+  // Older comparison checkouts do not have the local policy API.
+  if (existsSync(join(checkout, "crates/sync-resources/src/memory/tuning.rs"))) {
+    return ["rustc", ...args, "--", "--check-cfg=cfg(synch_local_tuning)", "--cfg=synch_local_tuning"];
+  }
   if (existsSync(join(checkout, "crates/sync-vault-store/Cargo.toml"))) return ["build", ...args];
   // Select the old import only for the worker. Both checkouts must hash the same definition.
   return ["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"];

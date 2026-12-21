@@ -183,6 +183,10 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
     drop(reservation);
     let metrics = run.admission_metrics().unwrap();
     assert_eq!(metrics.peak_charged, Vault::DIGEST_WINDOW as f64);
+    let local = metrics.local.unwrap();
+    assert_eq!(local.scan_files, 1);
+    assert_eq!(local.scan_bytes, (Vault::DIGEST_WINDOW * 3) as u64);
+    assert!(local.scan_read_ms >= 0. && local.scan_digest_ms >= 0.);
     let times = metrics.stage_timings.unwrap();
     assert_eq!((times.disk.calls, times.read_and_hash.calls), (1, 2));
 

@@ -112,6 +112,9 @@ it("allows adaptive HTTP probes within the dispatch window and explicit caps", (
   const mobile = createAdaptiveBudget(true, undefined, {}, {});
   const capped = createAdaptiveBudget(false, undefined, { httpRequests: 6 }, { httpRequests: 5 });
   try {
+    desktop.tuneLocal(true, true);
+    mobile.tuneLocal(true, false);
+    expect(mobile.fixedLimits).toMatchObject({ cpuJobs: 1, diskReads: 1 });
     expect(desktop.fixedLimits?.httpRequests).toBe(11);
     expect(mobile.fixedLimits?.httpRequests).toBe(3);
     expect(capped.fixedLimits?.httpRequests).toBe(5);

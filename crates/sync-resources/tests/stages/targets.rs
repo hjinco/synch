@@ -376,3 +376,160 @@ fn adaptive_feedback_rechecks_waiters_on_the_shared_ledger_and_preserves_local_t
         2
     );
 }
+
+#[test]
+fn measured_scans_throttle_only_the_slow_resource_and_preserve_http() {
+    for cpu in [true, false] {
+        let memory = Memory::adaptive(
+            FixedProfile::Cli,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap();
+        memory
+            .set_local_tuning(LocalTuning {
+                cpu: true,
+                disk: true,
+                read_ahead: true,
+            })
+            .unwrap();
+        assert!(memory.planning_reads().adaptive);
+        memory.enable_metrics();
+        let queue = memory.stages().unwrap();
+        let mut active: Vec<_> = (0..2)
+            .map(|_| run_immediate(queue.request(0, edit(Stage::ReadAndHash, 1))).unwrap())
+            .collect();
+        let waiting = queue.request(0, edit(Stage::ReadAndHash, 1));
+        let fixed = memory.scheduling_targets().unwrap();
+        let peer = memory.clone();
+        for i in 0..16 {
+            let (read, digest) = if cpu { (1., 11.) } else { (11., 1.) };
+            peer.scan_completed(10. * i as f64, 12. + 10. * i as f64, 42, read, digest);
+        }
+        let reduced = memory.scheduling_targets().unwrap();
+        assert_eq!(reduced.cpu_jobs, if cpu { 1 } else { 2 });
+        assert_eq!(reduced.disk_reads, if cpu { 2 } else { 1 });
+        assert_eq!(memory.scheduling_snapshot().unwrap().active.cpu, 2);
+        assert_eq!(memory.pending(), 1);
+        drop(active.pop());
+        memory.http_congested(165.);
+        for i in 0..16 {
+            peer.scan_completed(170. + 5. * i as f64, 172. + 5. * i as f64, 42, 1., 1.);
+        }
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: 2,
+                ..reduced
+            }
+        );
+        for i in 0..16 {
+            peer.scan_completed(801. + 5. * i as f64, 803. + 5. * i as f64, 42, 1., 1.);
+        }
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: 2,
+                ..fixed
+            }
+        );
+        let local = memory.metrics().unwrap().local.unwrap();
+        assert_eq!((local.scan_files, local.scan_bytes), (48, 48 * 42));
+        assert_eq!(
+            (local.cpu_changes, local.disk_changes),
+            if cpu { (2, 0) } else { (0, 2) }
+        );
+        drop(active);
+        drop(run_immediate(waiting).unwrap());
+        idle(&memory);
+    }
+}
+
+#[test]
+fn tuning_respects_manual_caps_and_cancellation_and_needs_no_metrics() {
+    let memory = desktop();
+    let queue = memory.stages().unwrap();
+    let fixed = memory.scheduling_targets().unwrap();
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            disk: false,
+            read_ahead: true,
+        })
+        .unwrap();
+    assert!(!memory.planning_reads().adaptive);
+    let active: Vec<_> = (0..2)
+        .map(|_| run_immediate(queue.request(0, edit(Stage::ReadAndHash, 1))).unwrap())
+        .collect();
+    for i in 0..32 {
+        memory.scan_completed(10. * i as f64, 60. + 10. * i as f64, 1, 30., 30.);
+    }
+    assert_eq!(memory.scheduling_targets(), Some(fixed));
+    let waiting = queue.request(0, edit(Stage::ReadAndHash, 1));
+    for i in 0..16 {
+        memory.scan_completed(400. + 10. * i as f64, 460. + 10. * i as f64, 1, 30., 30.);
+    }
+    assert_eq!(
+        memory.scheduling_targets(),
+        Some(SchedulingTargets {
+            cpu_jobs: 1,
+            ..fixed
+        })
+    );
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(memory.scheduling_targets().unwrap().cpu_jobs, 1);
+    memory.set_local_tuning(Default::default()).unwrap();
+    assert_eq!(memory.scheduling_targets(), Some(fixed));
+    memory.cancel("done".into());
+    assert!(memory.set_local_tuning(Default::default()).is_err());
+    assert!(run_immediate(waiting).is_err());
+    drop(active);
+    assert_eq!(memory.metrics(), None);
+    idle(&memory);
+    let unscheduled = Memory::bounded(100, str::to_owned).unwrap();
+    assert!(unscheduled.set_local_tuning(Default::default()).is_err());
+}
+
+#[test]
+fn a_manual_disk_change_preserves_the_cpu_trial() {
+    let memory = desktop();
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let queue = memory.stages().unwrap();
+    let job = || queue.request(0, edit(Stage::Cpu, 1));
+    let first = run_immediate(job()).unwrap();
+    let second = run_immediate(job()).unwrap();
+    let waiting = job();
+    for i in 0..16 {
+        let start = i as f64 * 10.;
+        memory.local_completed(Stage::Cpu, start, start + 10.);
+    }
+    let trial = memory.scheduling_targets().unwrap();
+    assert_eq!(trial.cpu_jobs, 1);
+    drop(second);
+    memory
+        .set_scheduling_targets(SchedulingTargets {
+            disk_reads: 1,
+            ..trial
+        })
+        .unwrap();
+    for i in 16..32 {
+        let start = i as f64 * 10.;
+        memory.local_completed(Stage::Cpu, start, start + 10.);
+    }
+    let recovered = memory.scheduling_targets().unwrap();
+    assert_eq!((recovered.cpu_jobs, recovered.disk_reads), (2, 1));
+    drop((first, run_immediate(waiting).unwrap()));
+    idle(&memory);
+}

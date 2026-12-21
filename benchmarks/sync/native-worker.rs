@@ -35,6 +35,7 @@ struct Metrics {
     scan_ms: f64,
     files_applied: usize,
     first_note_applied_ms: Option<f64>,
+    note_applied_p95_ms: Option<f64>,
     first_commit_ack_ms: Option<f64>,
     first_note_commit_ack_ms: Option<f64>,
     #[serde(flatten)]
@@ -49,6 +50,7 @@ struct Observations {
     files: RefCell<HashSet<String>>,
     notes: RefCell<HashSet<String>>,
     first_note: Cell<Option<f64>>,
+    note_times: RefCell<Vec<f64>>,
     first_ack: Cell<Option<f64>>,
     first_note_ack: Cell<Option<f64>>,
     failed: Cell<bool>,
@@ -68,9 +70,12 @@ impl SessionObserver for Observations {
     fn file(&self, path: &str, status: FileStatus<'_>) {
         match (self.started.get(), status) {
             (Some(start), FileStatus::FileSyncCompleted { .. }) => {
-                self.files.borrow_mut().insert(path.into());
-                if path.ends_with(".md") && self.first_note.get().is_none() {
-                    self.first_note.set(Some(millis(start)));
+                if self.files.borrow_mut().insert(path.into()) && path.ends_with(".md") {
+                    let elapsed = millis(start);
+                    self.note_times.borrow_mut().push(elapsed);
+                    if self.first_note.get().is_none() {
+                        self.first_note.set(Some(elapsed));
+                    }
                 }
             }
             (_, FileStatus::FileSyncStarted) => (),
@@ -104,6 +109,7 @@ impl SessionObserver for Observations {
 enum Command {
     Init {
         directory: PathBuf,
+        scheduler: Option<String>,
         base_url: String,
         vault_id: String,
         token: Zeroizing<String>,
@@ -199,7 +205,10 @@ impl Device {
         let cursor = self.cursor()?;
         let total = millis(start);
         o.started.set(None);
+        let notes = o.note_times.borrow();
+        let rank = (notes.len() * 95).div_ceil(100);
         let metrics = Metrics {
+            note_applied_p95_ms: rank.checked_sub(1).map(|i| notes[i]),
             total_ms: total,
             scan_ms: self.scan_ms,
             files_applied: o.files.borrow().len(),
@@ -222,6 +231,7 @@ async fn handle(
 ) -> Result<Value> {
     if let Command::Init {
         directory,
+        scheduler,
         base_url,
         vault_id,
         token,
@@ -237,15 +247,52 @@ async fn handle(
             include_other_files: true,
             ..Default::default()
         };
-        let run = Run::open_with_options(
-            store.clone(),
-            access,
-            key,
-            tasks.clone(),
-            rules,
-            Some(observations.clone()),
-        )
-        .await?;
+        let run = if let Some(mode) = scheduler {
+            #[cfg(not(synch_local_tuning))]
+            return Err(invalid(&format!(
+                "Unsupported local scheduling mode {mode}"
+            )));
+            #[cfg(synch_local_tuning)]
+            {
+                use sync_resources::memory::{ByteBudget, FixedProfile, LocalTuning};
+                let budget = ByteBudget::fixed(
+                    FixedProfile::Cli,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                    invalid,
+                )?;
+                if mode == "adaptive" {
+                    budget.set_local_tuning(LocalTuning {
+                        read_ahead: true,
+                        ..Default::default()
+                    })?;
+                } else if mode != "fixed" {
+                    return Err(invalid("Unexpected scheduling mode"));
+                }
+                budget.enable_metrics();
+                Run::open_with_budget(
+                    store.clone(),
+                    access,
+                    key,
+                    tasks.clone(),
+                    rules,
+                    Some(observations.clone()),
+                    budget,
+                )
+                .await?
+            }
+        } else {
+            Run::open_with_options(
+                store.clone(),
+                access,
+                key,
+                tasks.clone(),
+                rules,
+                Some(observations.clone()),
+            )
+            .await?
+        };
         if !run.engine.start(&run).await? {
             return Err(invalid("Could not start native session"));
         }

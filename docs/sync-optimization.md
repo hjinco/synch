@@ -43,10 +43,29 @@ For experiments, use the same fixed profile and host caps in both runs.
     40 ms transfer delay. Pull also drops and restores bandwidth.
     Compare throughput, charged memory, RSS and note completion p95 from
     sync start. Check these end-to-end results before production rollout.
-- [ ] **A02. Tune local work.** Vary CPU jobs, disk reads and CLI read-ahead
-  separately. Measure wasted reads and UI delay under CPU and disk contention.
-  Verify identical block boundaries and keep Obsidian whole-file reads
-  within the memory budget.
+- [x] **A02. Tune local work.** Call `set_local_tuning(LocalTuning { ... })`
+  on a scheduled budget to select CPU, disk and CLI read-ahead independently.
+  The [local policy](../crates/sync-resources/src/memory/tuning.rs) works
+  with either fixed or adaptive HTTP. All three switches default to off.
+  - CPU and disk start at their resolved caps (2 each on desktop and CLI,
+    1 each on mobile). With queued demand, try one fewer permit when at
+    least 8 of 16 saturated completions took 8 ms or more. Undo the trial
+    if the next batch stays slow or its completion rate falls by over 10%.
+    A break in demand clears the batch and rolls back an unfinished trial.
+    Exclude jobs started before the trial. Existing grants drain normally.
+    Retry higher concurrency after recovery.
+  - Scans keep atomic read-and-hash admission. The local counters separate
+    digest time from file access including identity checks. These durations
+    include host waits and can overlap across files. Unsplit combined stages
+    contribute only to `stageTimings.readAndHash`.
+  - [CLI planning](../crates/sync-native/src/session/manifest/read_ahead.rs)
+    starts with reads up to 128 KiB. Four fast full reads double the request
+    size up to the reserved window. A slow read halves it down to 16 KiB or
+    the smaller file limit. The reservation still covers the maximum buffer.
+    `planning.discardedBytes` counts bytes from failed or cancelled planning
+    passes and plans whose digest no longer matches the expected file.
+  - Run the [local scheduling suite](../benchmarks/sync/README.md#local-scheduling)
+    to compare each switch and the combined HTTP and local policies.
 - [ ] **A03. Respond to device pressure.** Reduce new work on memory, battery
   or thermal warnings. Let active work drain and fall back to fixed limits
   when signals disappear. Test missing signals, suspension and recovery.

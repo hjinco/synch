@@ -8,6 +8,7 @@ export const reconcileIds = [
 export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
   widths?: ScanWidths;
+  localWork?: "cpu" | "disk" | "combined" | "read-ahead";
   scheduler?: "fixed" | "adaptive";
   id: string;
   version: 1;
@@ -76,13 +77,22 @@ export const schedulingScenarios: Scenario[] = (["push", "pull"] as const).flatM
     ] } : {}),
   })));
 
+export const localScenarios: Scenario[] = (["cpu", "disk", "combined", "read-ahead"] as const).flatMap(localWork =>
+  (["fixed", "adaptive"] as const).map(scheduler => ({
+    ...direct, id: `local-${localWork}-${scheduler}`, fixture: "mixed" as const, operation: "push" as const,
+    scheduler, localWork, uploadDelayMs: localWork === "combined" ? 40 : 0,
+  })));
+
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "scheduling" && suite !== "reconcile-tuning" && suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (!["local", "scheduling", "reconcile-tuning", "reconcile", "smoke", "quick", "full", "bandwidth", "memory"].includes(suite)) {
+    throw new Error(`Unknown suite: ${suite}`);
+  }
   if (id) {
-    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id) ?? tuningScenarios.find(s => s.id === id) ?? schedulingScenarios.find(s => s.id === id);
+    const selected = [...scenarios, ...reconcileScenarios, ...tuningScenarios, ...schedulingScenarios, ...localScenarios].find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
+  if (suite === "local") return localScenarios;
   if (suite === "scheduling") return schedulingScenarios;
   if (suite === "reconcile-tuning") return tuningScenarios;
   if (suite === "reconcile") return reconcileScenarios;

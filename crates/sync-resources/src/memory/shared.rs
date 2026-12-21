@@ -124,6 +124,11 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
                 peak_pending: budget.pending(),
                 ..Default::default()
             }));
+            if let Some(schedule) = &mut budget.fixed
+                && schedule.profile == FixedProfile::Cli
+            {
+                schedule.planning = Some(Default::default());
+            }
             budget.record_charge();
             budget.record_schedule();
         }
@@ -150,7 +155,15 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
 
     /// Measurements remain readable after cancellation.
     pub fn metrics(&self) -> Option<AdmissionMetrics> {
-        self.inner.borrow().metrics.as_deref().copied()
+        let ledger = self.inner.borrow();
+        let mut metrics = *ledger.metrics.as_deref()?;
+        if let Some(stats) = ledger.fixed.as_ref().and_then(|s| s.planning.as_ref()) {
+            let snapshot = *stats.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.calls != 0 {
+                metrics.planning = Some(snapshot);
+            }
+        }
+        Some(metrics)
     }
 }
 

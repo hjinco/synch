@@ -36,7 +36,7 @@ export function checkBorrowedBudget(budget: SharedBudget, maximum?: number): voi
 }
 
 export interface LocalReader {
-  hashListed(handle: number, limit?: number): Promise<string>;
+  hashListed(handle: number, limit?: number, times?: Float64Array): Promise<string>;
 }
 
 export interface SyncContentRuntimeDeps {

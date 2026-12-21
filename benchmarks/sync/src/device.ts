@@ -43,6 +43,28 @@ async function attachBenchmarkVault(
   return localVaultId;
 }
 
+// Repeatable pressure during the scan only. Concurrent reads model a
+// serialized disk. Concurrent digest jobs add a main-thread CPU stall.
+class ScanPressure {
+  private readonly active = { cpu: 0, disk: 0 };
+  enabled = false;
+  constructor(private readonly kind: Scenario["localWork"]) {}
+
+  async run<T>(stage: "cpu" | "disk", work: () => Promise<T>): Promise<T> {
+    if (!this.enabled || (this.kind !== "combined" && stage !== this.kind)) return work();
+    const competing = this.active[stage]++ > 0;
+    try {
+      await delay(2);
+      if (competing && stage === "disk") await delay(12);
+      if (competing && stage === "cpu") {
+        const until = performance.now() + 10;
+        while (performance.now() < until) { /* controlled CPU load */ }
+      }
+      return await work();
+    } finally { this.active[stage]--; }
+  }
+}
+
 export class Device {
   readonly store = createTestSyncStore(undefined, null);
   readonly vault: FilesystemVault;
@@ -100,13 +122,29 @@ export class Device {
 
   private readonly scheduled?: { content: testing.SyncContentRuntime; budget: ReturnType<typeof testing.createFixedBudget> };
 
-  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, scheduler?: Scenario["scheduler"]) {
+  private readonly pressure?: ScanPressure;
+  private maxEventLoopDelayMs = 0;
+
+  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, scheduler?: Scenario["scheduler"], localWork?: Scenario["localWork"]) {
+    const pressure = localWork ? new ScanPressure(localWork) : undefined;
+    this.pressure = pressure;
     if (scheduler) {
-      const create = scheduler === "adaptive" ? testing.createAdaptiveBudget : testing.createFixedBudget;
+      const http = scheduler === "adaptive" && (!localWork || localWork === "combined");
+      const create = http ? testing.createAdaptiveBudget : testing.createFixedBudget;
       const budget = create(false, undefined, {}, {});
-      this.scheduled = { budget, content: new testing.SyncContentRuntime({ byteBudget: budget }) };
+      if (localWork && scheduler === "adaptive") budget.tuneLocal(localWork !== "disk", localWork !== "cpu");
+      const content = new testing.SyncContentRuntime({ byteBudget: budget });
+      if (pressure) {
+        const hash = content.hashAndReturnBytes.bind(content);
+        content.hashAndReturnBytes = bytes => pressure.run("cpu", () => hash(bytes));
+      }
+      this.scheduled = { budget, content };
     }
     this.vault = new FilesystemVault(directory);
+    if (pressure) {
+      const read = this.vault.readBytes.bind(this.vault);
+      this.vault.readBytes = path => pressure.run("disk", () => read(path));
+    }
     const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
     const requests: SyncRequestDeps = {
       getApiBaseUrl: () => baseUrl,
@@ -153,8 +191,26 @@ export class Device {
     if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
   }
   async queue(paths: string[]) {
+    let last = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      this.maxEventLoopDelayMs = Math.max(this.maxEventLoopDelayMs, now - last - 10);
+      last = now;
+    };
+    const timer = this.pressure ? setInterval(tick, 10) : undefined;
+    if (this.pressure) {
+      this.pressure.enabled = true;
+      this.runtime.enableAdmissionMetrics();
+    }
     this.scan.start();
-    try { await this.runtime.reconcileOnce(); } finally { this.scan.stop(); }
+    try { await this.runtime.reconcileOnce(); } finally {
+      this.scan.stop();
+      if (this.pressure) {
+        clearInterval(timer);
+        tick();
+        this.pressure.enabled = false;
+      }
+    }
     const entries = new Map((await listEntries(this.store)).map(e => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
     if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
@@ -186,6 +242,7 @@ export class Device {
     finally { this.measuring = false; this.metrics.stop(); }
     const scan = this.scan.snapshot();
     return { ...this.metrics.snapshot(),
+      ...(this.pressure ? { maxEventLoopDelayMs: this.maxEventLoopDelayMs } : {}),
       scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
       scanRssIncreaseBytes: scan.sampledRssIncreaseBytes, scanMs: scan.totalMs,
       pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
