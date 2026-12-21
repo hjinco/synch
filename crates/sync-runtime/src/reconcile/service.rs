@@ -505,6 +505,16 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("loadEntriesMs")?;
     let entries = io.entries().await?;
     check()?;
+    watch.retain_moves(
+        entries
+            .iter()
+            .filter(|e| {
+                e.dirty
+                    .as_ref()
+                    .is_some_and(|p| p.base_revision == 0 && p.v3.is_some())
+            })
+            .map(|e| e.entry_id.as_str()),
+    );
     #[cfg(feature = "test-support")]
     io.phase("selectionMs")?;
     let mut changes = Changes::default();

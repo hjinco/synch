@@ -61,11 +61,21 @@ struct State {
     rescan: Option<Rc<()>>,
     // A possible move is not editable until the dispatched entry is released.
     deferred_moves: HashMap<Key, (String, String)>,
+    // An explicit watcher can arrive after a scan recorded a create
+    // and a deletion. Keep each candidate only while the draft is pending.
+    scanned_moves: HashMap<String, ScannedMove>,
     // Multiple moves can target the same name before the next scan.
     // Older receipts must not replace a newer edit's digest.
     unclaimed: HashMap<String, HashSet<String>>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
+}
+
+pub(crate) struct ScannedMove {
+    pub(crate) draft: String,
+    pub(crate) path: String,
+    pub(crate) hash: String,
+    pub(crate) deletion: Id,
 }
 
 impl State {
@@ -106,6 +116,12 @@ impl<K: PartialEq> Coordinators<K> {
 pub struct Coordinator(Rc<RefCell<State>>);
 
 impl Coordinator {
+    pub(crate) fn scanned_deletion(&self, draft: &str, path: &str, hash: &str) -> Option<Id> {
+        let state = self.0.borrow();
+        let candidate = state.scanned_moves.get(draft)?;
+        (candidate.path == path && candidate.hash == hash).then_some(candidate.deletion)
+    }
+
     pub(crate) fn deferred_recovery(&self, ids: HashSet<String>) {
         self.0.borrow_mut().deferred_recovery = ids;
     }
@@ -180,6 +196,27 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn remember_move(&self, edit: ScannedMove) {
+        self.coordinator
+            .0
+            .borrow_mut()
+            .scanned_moves
+            .insert(edit.draft.clone(), edit);
+    }
+
+    pub(crate) fn retain_moves<'a>(&self, drafts: impl Iterator<Item = &'a str>) {
+        let mut state = self.coordinator.0.borrow_mut();
+        let moves = &mut state.scanned_moves;
+        if moves.is_empty() {
+            return;
+        }
+        let live: HashSet<_> = drafts.filter(|id| moves.contains_key(*id)).collect();
+        let changed = self.changed.borrow();
+        moves.retain(|id, _| {
+            live.contains(id.as_str()) || changed.contains(&Key::Entry(id.clone()))
+        });
+    }
+
     pub(crate) fn recovery_pending(&self, id: &str) -> bool {
         self.coordinator.recovery_pending(id)
     }

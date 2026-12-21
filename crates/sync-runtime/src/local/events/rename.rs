@@ -57,7 +57,6 @@ pub(super) async fn over_claim<E: Events>(
     let Event::Write {
         hash,
         old_path: Some(from),
-        stat,
         ..
     } = event
     else {
@@ -106,15 +105,94 @@ pub(super) async fn over_claim<E: Events>(
         retirement
     };
 
+    transfer(io, published, path, event, destination).await
+}
+
+/// An edited file cannot be paired by digest during the scan. Use only
+/// a subsequent explicit rename and the exact delete/create observations
+/// from that scan. Never merge an independent draft or a committed upload.
+pub(super) async fn after_scan<E: Events>(
+    io: &E,
+    coordinator: &Coordinator,
+    draft: &Row,
+    path: &str,
+    event: &Event,
+) -> Result<Option<Recording>, E::Error> {
+    let Event::Write {
+        hash,
+        old_path: Some(from),
+        ..
+    } = event
+    else {
+        return Ok(None);
+    };
+    if io.local_protocol() != Some(SyncProtocol::V3)
+        || from == path
+        || draft.live_hash(path) != Some(hash)
+        || coordinator.recovery_pending(&draft.entry_id)
+    {
+        return Ok(None);
+    }
+    let Some(deletion) = coordinator.scanned_deletion(&draft.entry_id, path, hash) else {
+        return Ok(None);
+    };
+    let owners = io.query(read::OwnersAt(from)).await?;
+    let Some(base) = owners.remote.filter(|_| owners.visible.is_none()) else {
+        return Ok(None);
+    };
+    if base.entry_id == draft.entry_id || coordinator.recovery_pending(&base.entry_id) {
+        return Ok(None);
+    }
+    let states = io
+        .query(read::States(&[&base.entry_id, &draft.entry_id]))
+        .await?;
+    let [Some(published), Some(created)] = states.as_slice() else {
+        return Ok(None);
+    };
+    if published.remote.as_ref() != Some(&base)
+        || !published.deleting_v3_path(from, VAULT_KEY_VERSION)
+        || !published
+            .dirty
+            .as_ref()
+            .is_some_and(|p| p.queued_block() && p.mutation_id.parse().ok() == Some(deletion))
+        || created.local.as_ref() != Some(draft)
+        || created.base.revision != 0
+        || created.base.path.is_some()
+        || created.remote.is_some()
+    {
+        return Ok(None);
+    }
+    let claims = io.query(read::OwnersAt(path)).await?;
+    if claims.visible.as_deref() != Some(&draft.entry_id) || claims.remote.is_some() {
+        return Ok(None);
+    }
+    let Some(retirement) = retire(io, created).await? else {
+        return Ok(None);
+    };
+    transfer(io, published, path, event, retirement)
+        .await
+        .map(Some)
+}
+
+async fn transfer<E: Events>(
+    io: &E,
+    published: &StateRow,
+    path: &str,
+    event: &Event,
+    destination: PushWrite,
+) -> Result<Recording, E::Error> {
+    let Event::Write { hash, stat, .. } = event else {
+        return Ok(Recording::Rescan);
+    };
     let base = published.remote.clone().map(Into::into);
     let edit = mutation::EditIntent {
-        entry_id: &source.entry_id,
+        entry_id: &published.entry_id,
         remote_path: path,
         base: base.as_ref(),
         edit: Edit::Upsert {
             local_path: path,
             hash,
-            previous: Some(source),
+            previous: published.local.as_ref(),
             stat: *stat,
         },
     }

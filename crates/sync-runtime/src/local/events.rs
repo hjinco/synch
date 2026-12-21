@@ -295,11 +295,16 @@ async fn plan<E: Events>(
     if matches!(source, Source::Rename)
         && let Some(row) = &existing
         && row.v3.is_some()
-        && row.path.as_deref() != Some(path)
     {
-        let owners = io.query(read::OwnersAt(path)).await?;
-        if owners.claimed_by_other(&row.entry_id) {
-            return rename::over_claim(io, coordinator, row, path, event, owners).await;
+        if row.path.as_deref() == Some(path) {
+            if let Some(recording) = rename::after_scan(io, coordinator, row, path, event).await? {
+                return Ok(recording);
+            }
+        } else {
+            let owners = io.query(read::OwnersAt(path)).await?;
+            if owners.claimed_by_other(&row.entry_id) {
+                return rename::over_claim(io, coordinator, row, path, event, owners).await;
+            }
         }
     }
     let owner_id = match &existing {
