@@ -14,6 +14,24 @@ use crate::{
     scheduler::StopReason,
 };
 
+impl queue::Queue<'_, Client, Memory, Client> {
+    pub(super) async fn pull(&self, ids: Option<Vec<String>>) -> Result<(), String> {
+        self.pull_with_scan(ids, async || scan::rescan(self.store).await)
+            .await
+    }
+
+    pub(super) async fn push(
+        &self,
+        priority: Vec<String>,
+        should_yield: impl Fn() -> bool,
+    ) -> Result<crate::scheduler::PushResult, String> {
+        self.push_with_scan(priority, should_yield, async || {
+            scan::rescan(self.store).await
+        })
+        .await
+    }
+}
+
 impl SessionStore for Client {
     async fn has_write_journals(&self) -> Result<bool, String> {
         Ok(false)

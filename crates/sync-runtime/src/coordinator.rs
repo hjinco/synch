@@ -49,6 +49,9 @@ struct State {
     // The last completed journal pass can leave an excluded install or
     // merge in place even when the entry's other path is included.
     deferred_recovery: HashSet<String>,
+    // A scan may have skipped the old and new names of an unconfirmed edit.
+    // Keep the obligation across socket changes and cancelled scans.
+    rescan: Option<Rc<()>>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
 }
@@ -90,6 +93,29 @@ impl Coordinator {
 
     pub(crate) fn recovery_pending(&self, id: &str) -> bool {
         self.0.borrow().deferred_recovery.contains(id)
+    }
+
+    pub(crate) fn request_rescan(&self) {
+        self.0.borrow_mut().rescan = Some(Rc::new(()));
+    }
+
+    pub(crate) async fn rescan_if_needed<E>(
+        &self,
+        scan: impl AsyncFnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some(request) = self.0.borrow().rescan.clone() else {
+            return Ok(false);
+        };
+        scan().await?;
+        let mut state = self.0.borrow_mut();
+        if state
+            .rescan
+            .as_ref()
+            .is_some_and(|r| Rc::ptr_eq(r, &request))
+        {
+            state.rescan = None;
+        }
+        Ok(true)
     }
 
     pub(crate) fn same_store(&self, other: &Self) -> bool {

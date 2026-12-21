@@ -222,6 +222,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         (self.check)()
     }
 
+    // Run only outside the guarded transfer and its path locks. A cancelled
+    // scan must be retried before the next transfer on the same store.
+    async fn reconcile_receipts(
+        &self,
+        scan: impl AsyncFnOnce() -> Result<(), H::Error>,
+    ) -> Result<bool, H::Error> {
+        if self.read_only {
+            return Ok(false);
+        }
+        self.blocks
+            .coordinator
+            .rescan_if_needed(async || {
+                self.check()?;
+                scan().await?;
+                self.check()
+            })
+            .await
+    }
+
     // Dropping a future does not cancel a host copy or commit. On error,
     // keep the locks of started operations until they settle, without
     // starting queued peers or reporting progress past the failure.

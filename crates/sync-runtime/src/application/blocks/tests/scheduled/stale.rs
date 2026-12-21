@@ -312,6 +312,134 @@ fn a_crash_after_the_hold_cannot_resend_the_rejected_request() {
 }
 
 #[test]
+fn dispatched_metadata_replays_exactly_once_after_a_later_save() {
+    for deleted in [true, false] {
+        let (_, b) = pair();
+        let server = &b.0.server;
+        let path = if deleted { PATH } else { "notes/renamed.md" };
+        b.change((!deleted).then_some((path, b"initial".as_slice())));
+        server.lose_ack.set(true);
+        assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
+        let accepted = server.commit.borrow().clone();
+        let original = b.state().dirty.unwrap();
+        assert!(!original.queued_block());
+        server.receipt.replace(Some(accepted));
+        b.write_at(path, b"later save");
+        let next = restart(&b);
+        push(&next).unwrap();
+        assert!(server.receipt.borrow().is_none());
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(next.state().base.deleted, deleted);
+        assert_eq!(next.writer().files.borrow()[path], b"later save");
+        for _ in 0..2 {
+            push(&next).unwrap();
+        }
+        assert_eq!(server.commits.borrow().len(), 4);
+        assert_eq!(server.puts.get(), 2);
+        let follow_up = server.commit.borrow();
+        assert_ne!(follow_up["mutationId"], original.mutation_id);
+        assert_eq!(follow_up["baseRevision"], if deleted { 0 } else { 2 });
+        assert_eq!(follow_up["entryId"] == original.entry_id, !deleted);
+    }
+}
+
+#[test]
+fn replay_rescans_large_saves_and_undone_renames_skipped_while_dispatched() {
+    for pull_first in [false, true] {
+        for (deleted, undo) in [(true, false), (false, false), (false, true)] {
+            let (_, b) = pair();
+            let server = &b.0.server;
+            let to = "notes/new.md";
+            b.change((!deleted).then_some((to, b"initial".as_slice())));
+            server.lose_ack.set(true);
+            assert!(push(&b).is_err());
+            server.receipt.replace(Some(server.commit.borrow().clone()));
+            let next = Client::with_budget(server, super::super::pricing::mobile(64 << 20));
+            next.0.next.set(600);
+            next.0.upload_limit.set(u32::MAX.into());
+            b.0.tables.reopen_into(&next.0.tables);
+            next.0.cursor.set(b.0.cursor.get());
+            let path = if deleted || undo { PATH } else { to };
+            let save = vec![b'a'; 8192];
+            next.write_at(path, &save);
+            super::scan::scan(&next);
+            assert!(!next.state().dirty.unwrap().queued_block());
+            if pull_first {
+                server.page(34, true);
+                block_on(next.queue().pull(None)).unwrap();
+                assert_eq!(next.0.cursor.get(), 34);
+            } else {
+                assert!(push(&next).unwrap().has_more);
+                assert!(server.receipt.borrow().is_none());
+            }
+            assert_eq!(next.writer().files.borrow()[path], save);
+            let local = block_on(store::local_at(&next.0.tables, path))
+                .unwrap()
+                .unwrap();
+            assert_eq!(local.hash, Some(digest(&FileDigest::of(&save).sha256)));
+            let updated = next.0.tables.get(&local.entry_id).unwrap();
+            assert!(updated.has_pending());
+            assert_eq!(updated.pending_op, Some(Operation::Upsert));
+            if undo {
+                assert!(
+                    block_on(store::local_at(&next.0.tables, to))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_follow_up_scan_is_retried_after_reconnecting() {
+    let (_, b) = pair();
+    let server = &b.0.server;
+    b.change(None);
+    server.lose_ack.set(true);
+    assert!(push(&b).is_err());
+    server.receipt.replace(Some(server.commit.borrow().clone()));
+    let next = restart(&b);
+    let result = block_on(next.queue().push_with_scan(
+        vec![],
+        || false,
+        async || Err("scan cancelled".into()),
+    ));
+    assert_eq!(result.err().as_deref(), Some("scan cancelled"));
+    assert!(next.state().dirty.is_none());
+    let count = std::cell::Cell::new(0);
+    for _ in 0..2 {
+        block_on(next.queue().push_with_scan(
+            vec![],
+            || false,
+            async || {
+                count.update(|n| n + 1);
+                super::scan::rescan(&next).await
+            },
+        ))
+        .unwrap();
+    }
+    assert_eq!(count.get(), 1);
+    assert_eq!(server.commits.borrow().len(), 3);
+}
+
+#[test]
+fn dispatched_metadata_cannot_retry_a_changed_file_after_receipt_expiry() {
+    let (_, b) = pair();
+    let server = &b.0.server;
+    b.change(None);
+    server.lose_ack.set(true);
+    assert!(push(&b).is_err());
+    let journal = b.state();
+    b.write(b"new file");
+    b.0.now.update(|n| n + 86_400_000);
+    assert_eq!(push(&b).unwrap().mutations_pushed, 0);
+    assert_eq!(server.commits.borrow().len(), 2);
+    assert_eq!(b.state(), journal);
+    assert_eq!(b.received(), b"new file");
+}
+
+#[test]
 fn receipt_expiry_during_replay_keeps_the_original_rename_ambiguous() {
     for during in [false, true] {
         let (a, b) = pair();

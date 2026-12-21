@@ -76,14 +76,19 @@ impl WindowPaths {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
-    pub(in crate::application::blocks) async fn push(
+    pub(in crate::application::blocks) async fn push_with_scan(
         &self,
         priority: Vec<String>,
         should_yield: impl Fn() -> bool,
+        scan: impl AsyncFn() -> Result<(), H::Error>,
     ) -> Result<PushResult, H::Error> {
-        self.blocks
+        self.reconcile_receipts(&scan).await?;
+        let mut result = self
+            .blocks
             .guarded(self.push_inner(priority, should_yield))
-            .await
+            .await?;
+        result.has_more |= self.reconcile_receipts(scan).await?;
+        Ok(result)
     }
 
     async fn push_inner(

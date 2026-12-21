@@ -5,6 +5,13 @@ use super::*;
 use sync_content::v3::{MAX_BLOCK, MAX_FILE};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // Publish the request when the write finishes or is cancelled. An
+    // overlapping scan can otherwise consume it while the old journal
+    // still protects both names.
+    pub(super) fn rescan_after_receipt(&self) -> impl Drop + '_ {
+        crate::application::OnDrop(|| self.coordinator.request_rescan())
+    }
+
     pub(super) async fn acknowledge(
         &self,
         journal: StateRow,
@@ -12,6 +19,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         entry: Id,
         upload: bool,
     ) -> Result<(), H::Error> {
+        // An authenticated echo or a receipt on a later head can resolve
+        // a rename/delete on pull, before the push queue ever sees it.
+        let metadata_replay = !upload
+            && journal.dirty.as_ref().is_some_and(|pending| {
+                pending
+                    .v3
+                    .as_deref()
+                    .is_some_and(|v| dispatch::metadata_only(&journal, v))
+            });
+        let _rescan = metadata_replay.then(|| self.rescan_after_receipt());
         let path = row
             .path
             .as_deref()

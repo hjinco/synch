@@ -143,7 +143,9 @@ impl Device {
     }
     pub async fn drain(&self, upload: bool) -> Result<()> {
         self.session
-            .drain(self.clone(), &self.store, vault_id(), upload)
+            .drain(self.clone(), &self.store, vault_id(), upload, async || {
+                self.scan().await.map(drop)
+            })
             .await
     }
 }

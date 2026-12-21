@@ -67,7 +67,23 @@ struct Install {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
-    pub(in crate::application::blocks) async fn pull(
+    pub(in crate::application::blocks) async fn pull_with_scan(
+        &self,
+        ids: Option<Vec<String>>,
+        scan: impl AsyncFn() -> Result<(), H::Error>,
+    ) -> Result<(), H::Error> {
+        let before = self.reconcile_receipts(&scan).await?;
+        self.pull_without_scan(ids).await?;
+        let after = self.reconcile_receipts(scan).await?;
+        if (before || after)
+            && let Some(schedule) = self.schedule
+        {
+            schedule.borrow_mut().queue(crate::scheduler::Work::Push);
+        }
+        Ok(())
+    }
+
+    pub(in crate::application::blocks) async fn pull_without_scan(
         &self,
         ids: Option<Vec<String>>,
     ) -> Result<(), H::Error> {

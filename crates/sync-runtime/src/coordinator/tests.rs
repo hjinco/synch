@@ -164,6 +164,26 @@ fn stale_preparation_returns_immediately_and_continuous_edits_have_a_bound() {
 }
 
 #[test]
+fn a_cancelled_or_superseded_scan_cannot_clear_another_receipt() {
+    let state = Coordinator::default();
+    state.request_rescan();
+    let cancelled = state.rescan_if_needed(async || std::future::pending::<Result<(), ()>>().await);
+    assert!(cancelled.now_or_never().is_none());
+    let another = state.rescan_if_needed(async || {
+        state.request_rescan();
+        Ok::<_, ()>(())
+    });
+    assert_eq!(another.now_or_never(), Some(Ok(true)));
+    let retry = || {
+        state
+            .rescan_if_needed(async || Ok::<_, ()>(()))
+            .now_or_never()
+    };
+    assert_eq!(retry(), Some(Ok(true)));
+    assert_eq!(retry(), Some(Ok(false)));
+}
+
+#[test]
 fn retry_is_bounded_and_preserves_non_state_errors() {
     for (error, expected) in [("stale", 3), ("storage", 1)] {
         let mut attempts = 0;

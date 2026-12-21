@@ -39,6 +39,7 @@ impl Session {
         store: &impl PullStore<Error = H::Error>,
         vault: Id,
         upload: bool,
+        scan: impl AsyncFn() -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
         let generation = {
             let mut schedule = self.schedule.borrow_mut();
@@ -74,14 +75,16 @@ impl Session {
                 };
                 let completed = match next {
                     Action::Pull => {
-                        queue.pull(None).await?;
+                        queue.pull_with_scan(None, &scan).await?;
                         Completed::Pull
                     }
                     Action::Push { priority_entry_ids } => {
                         let result = queue
-                            .push(priority_entry_ids, || {
-                                self.schedule.borrow().should_yield_push(generation)
-                            })
+                            .push_with_scan(
+                                priority_entry_ids,
+                                || self.schedule.borrow().should_yield_push(generation),
+                                &scan,
+                            )
                             .await?;
                         Completed::Push {
                             has_more: result.has_more,

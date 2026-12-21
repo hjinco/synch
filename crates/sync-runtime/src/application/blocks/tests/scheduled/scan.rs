@@ -104,16 +104,21 @@ impl Scan for Local<'_> {
 }
 
 pub(super) fn scan(client: &Client) {
+    block_on(rescan(client)).unwrap();
+}
+
+pub(super) async fn rescan(client: &Client) -> Result<(), String> {
     let local = Local(client);
-    block_on(reconcile::attempt(
+    reconcile::attempt(
         &local,
         &local,
         reconcile::Options::new(false, false, false, None),
         client.0.coordinator.watch(),
         || Ok(()),
         || {},
-    ))
-    .unwrap();
+    )
+    .await
+    .map(drop)
 }
 
 #[test]

@@ -84,25 +84,35 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
         }
         let verify = async |expected: &StateRow| {
+            let changed = || H::invalid("Local metadata edit changed");
             blocks.admit(source, true).await?;
             if !deleted {
                 blocks.admit(path, true).await?;
             }
-            if blocks.host.writer().exists(source).await?
-                || !deleted
-                    && (!blocks.host.writer().exists(path).await?
-                        || Some(
-                            blocks
-                                .stage(
-                                    ResourceStage::ReadAndHash,
-                                    blocks.host.upload_digest(path, length),
-                                )
-                                .await?
-                                .0,
-                        ) != pending.hash)
-                || blocks.owned(entry, &[source, path]).await?.as_ref() != Some(expected)
-            {
-                return Err(H::invalid("Local metadata edit changed"));
+            // Check the live files on both sides of the first dispatch.
+            // Once dispatched, only the journal can identify the request.
+            // A later save is reconciled when its receipt is acknowledged.
+            if pending.queued_block() {
+                if blocks.host.writer().exists(source).await? {
+                    return Err(changed());
+                }
+                if !deleted {
+                    if !blocks.host.writer().exists(path).await? {
+                        return Err(changed());
+                    }
+                    let (hash, _) = blocks
+                        .stage(
+                            ResourceStage::ReadAndHash,
+                            blocks.host.upload_digest(path, length),
+                        )
+                        .await?;
+                    if pending.hash.as_ref() != Some(&hash) {
+                        return Err(changed());
+                    }
+                }
+            }
+            if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(expected) {
+                return Err(changed());
             }
             self.check()?;
             blocks.check(source, true)?;
@@ -165,6 +175,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
         }
+        let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_receipt());
         blocks
             .acknowledge(
                 journal,
