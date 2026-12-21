@@ -234,7 +234,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         mut observe: impl AsyncFnMut(Window<'_, J, F::Output>) -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
         let mut active = FuturesUnordered::new();
-        let budget = self.blocks.host.budget();
         let limit = pending.len();
         let mut foreground = false;
         let mut flush = false;
@@ -244,9 +243,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 // one admission check before releasing this window's claims.
                 while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
                 {
-                    let window = budget.preparation_window();
-                    let width =
-                        window.map_or(limit, |n| n as usize) + self.blocks.waiting_metadata();
+                    let window = self.blocks.preparation_window();
+                    let width = window.unwrap_or(limit) + self.blocks.waiting_metadata();
                     // Attachments waiting for bulk grants can fill the window
                     // while protected capacity is idle. Allow one foreground
                     // offer to reach admission. Every resource limit still applies.
@@ -283,10 +281,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     }
                     let waiting = || {
                         self.blocks.waiting_metadata()
-                            + budget.preparation_window().unwrap_or(0) as usize
+                            + self.blocks.preparation_window().unwrap_or(0)
                     };
                     let before = waiting();
                     let next = active.poll_next_unpin(cx);
+                    if next.is_pending()
+                        && pending.is_empty()
+                        && let Some(batches) = &self.blocks.batches
+                    {
+                        batches.flush_tail(active.len());
+                    }
                     if next.is_pending()
                         && (flush || (!stop.get() && !pending.is_empty() && waiting() > before))
                     {

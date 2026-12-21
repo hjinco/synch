@@ -52,6 +52,16 @@ impl<E> Default for Commits<E> {
     }
 }
 
+impl<E> Commits<E> {
+    pub(super) fn waiting(&self) -> usize {
+        self.collector.waiting()
+    }
+
+    pub(super) fn flush_tail(&self) {
+        self.collector.flush_tail();
+    }
+}
+
 impl<E: Clone> Commits<E> {
     pub(in crate::application::blocks) async fn submit<
         H: Host<Error = E>,
@@ -105,12 +115,12 @@ impl<E: Clone> Commits<E> {
             .map_err(|_| H::invalid("Invalid commit item"))?
             .len()
             + 1;
-        // Only compact notes replace preparation work. The independent
+        // Only compact transfers replace preparation work. The independent
         // metadata lane never holds back a short final dispatch.
-        let prepared = blocks.pipeline.as_ref().and_then(|p| p.batch_slot());
+        let prepared = blocks.pipeline.as_ref().and_then(|p| p.transfer_slot());
         let limit = if prepared.is_some() && !metadata {
             Limit {
-                coalesce_at: READY_NOTES,
+                coalesce_at: LIMIT.items,
                 ..LIMIT
             }
         } else {
@@ -136,9 +146,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     pub(in crate::application::blocks) fn waiting_metadata(&self) -> usize {
-        self.batches
-            .as_ref()
-            .map_or(0, |b| b.metadata.collector.waiting())
+        self.batches.as_ref().map_or(0, |b| b.metadata.waiting())
     }
 
     pub(in crate::application::blocks) fn commit_queue(

@@ -11,6 +11,7 @@ use std::{
 
 struct Slot<J, T, E> {
     cost: usize,
+    flush: Cell<bool>,
     input: Cell<Option<J>>,
     output: Cell<Option<Result<T, E>>>,
     waiter: Cell<Option<Waker>>,
@@ -99,6 +100,18 @@ impl<J, T, E> Collector<J, T, E> {
         self.waiting.get()
     }
 
+    pub(super) fn flush_tail(&self) {
+        let waker = self.ready.borrow().front().and_then(|slot| {
+            if slot.flush.replace(true) {
+                return None;
+            }
+            slot.waiter.take()
+        });
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
     fn notify(&self) {
         let waker = self.ready.borrow().front().and_then(|p| p.waiter.take());
         if let Some(waker) = waker {
@@ -126,6 +139,7 @@ impl<J, T, E> Collector<J, T, E> {
             pool: self,
             slot: Rc::new(Slot {
                 cost,
+                flush: Cell::new(false),
                 input: Cell::new(Some(input)),
                 output: Cell::default(),
                 waiter: Cell::default(),
@@ -169,6 +183,7 @@ impl<J, T, E> Collector<J, T, E> {
                 count += 1;
             }
             if self.active.get() >= 2
+                && !slot.flush.get()
                 && count == ready.len()
                 && count < limit.items.min(limit.coalesce_at)
             {

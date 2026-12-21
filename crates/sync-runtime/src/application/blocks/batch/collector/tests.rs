@@ -177,3 +177,41 @@ fn cancelling_a_full_socket_request_unblocks_the_next_group() {
     assert_eq!(run_ready(tail), [Ok(2), Ok(3), Ok(4)]);
     assert_eq!(pool.active.get(), 0);
 }
+
+#[test]
+fn the_final_partial_group_can_leave_while_two_requests_are_stalled() {
+    let pool = Pool::default();
+    let stalled = |id| {
+        pool.run(
+            id,
+            8,
+            LIMIT,
+            str::to_owned,
+            std::future::ready(Ok(())),
+            async |_| std::future::pending().await,
+        )
+    };
+    let mut first = Box::pin(stalled(1));
+    let mut second = Box::pin(stalled(2));
+    for job in [&mut first, &mut second] {
+        for _ in 0..2 {
+            assert!(job.as_mut().now_or_never().is_none());
+        }
+    }
+    let mut tail = Box::pin(pool.run(
+        3,
+        1,
+        LIMIT,
+        str::to_owned,
+        std::future::ready(Ok(())),
+        async |items| Ok(items.into_iter().map(Ok).collect()),
+    ));
+    for _ in 0..2 {
+        assert!(tail.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(pool.waiting(), 3);
+    pool.flush_tail();
+    assert_eq!(run_ready(tail), Ok(3));
+    drop((first, second));
+    assert_eq!(pool.waiting(), 0);
+}

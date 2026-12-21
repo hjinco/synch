@@ -27,14 +27,12 @@ fn independent_path(state: &StateRow) -> Option<&str> {
 // page alone may require legacy lookups, each capped at PAGE entries.
 fn batch_candidate(state: &StateRow) -> bool {
     fresh_metadata(state)
-        || independent_path(state).is_some_and(|path| {
-            rules::is_markdown(path)
-                && state
-                    .dirty
-                    .as_ref()
-                    .and_then(|p| p.v3.as_ref()?.length)
-                    .is_some_and(|n| n <= (128 << 10) && upload::direct_create(state, n))
-        })
+        || independent_path(state).is_some()
+            && state
+                .dirty
+                .as_ref()
+                .and_then(|p| p.v3.as_ref()?.length)
+                .is_some_and(|n| n <= pricing::BATCH_BYTES && upload::direct_create(state, n))
 }
 
 fn pending_page(skip: &HashSet<String>) -> Lookup {

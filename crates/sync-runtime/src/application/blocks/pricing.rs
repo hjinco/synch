@@ -19,10 +19,13 @@ pub(super) struct UploadCost {
 // Leave the existing allowance for crypto, indexes and worker scratch.
 const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
 
-// A fresh direct note has no base index, planning database or manifest.
+// A fresh direct file has no base index, planning database or manifest.
 // Keep room for digest scratch, framing, metadata and the worker handoff
 // in addition to all variable-size copies in the ordinary calculation.
 const DIRECT_SCRATCH: u64 = 256 * 1024;
+// This only sizes local preparation. The wire also checks ciphertext
+// overhead and the negotiated item and frame limits before dispatch.
+pub(super) const BATCH_BYTES: u64 = crate::realtime::BlockBatch::MAX_ITEM_CIPHER_BYTES as u64;
 
 pub(super) struct DownloadCost {
     pub bytes: u64,
@@ -89,13 +92,12 @@ impl<H: Host, T> Blocks<'_, H, T> {
                     && matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })),
             }));
         }
-        let new_note = observed
+        let new_direct = observed
             .is_none_or(|state| state.base.revision == 0 && state.local.is_none())
             && self.host.stages().is_some()
-            && rules::is_markdown(path)
             && matches!(target.payload, Payload::Direct(_))
             && length <= sync_content::v3::MIN_BLOCK as u64;
-        let purpose = if new_note {
+        let purpose = if new_direct && rules::is_markdown(path) {
             Purpose::Note
         } else {
             Purpose::Other
@@ -115,7 +117,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
         } else {
             None
         };
-        Ok(self.download_cost(target, previous, purpose))
+        let compact = new_direct && self.batches.is_some() && length <= BATCH_BYTES;
+        Ok(self.priced_download(target, previous, purpose, compact))
     }
 
     pub(super) fn download_cost(
@@ -124,10 +127,20 @@ impl<H: Host, T> Blocks<'_, H, T> {
         previous: Option<u64>,
         purpose: Purpose,
     ) -> Option<DownloadCost> {
+        self.priced_download(target, previous, purpose, false)
+    }
+
+    fn priced_download(
+        &self,
+        target: &Target,
+        previous: Option<u64>,
+        purpose: Purpose,
+        compact: bool,
+    ) -> Option<DownloadCost> {
         let budget = self.host.budget();
         let verification_limit = previous.unwrap_or_else(|| target.length());
         let scratch = if previous.is_none()
-            && matches!(purpose, Purpose::Note)
+            && (compact || matches!(purpose, Purpose::Note))
             && matches!(target.payload, Payload::Direct(_))
         {
             DIRECT_SCRATCH
@@ -146,7 +159,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
             } else {
                 // Native staging streams. A protected direct note still needs a
                 // smaller grant to run alongside a large transfer.
-                let bytes = if matches!(purpose, Purpose::Note) {
+                let bytes = if compact || matches!(purpose, Purpose::Note) {
                     target.buffered_bytes(previous, scratch)?
                 } else {
                     SLOT
@@ -228,7 +241,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
         let reader = self.host.reader()?;
         let scheduled = budget.resource_limits().is_some();
         let purpose = upload_purpose(path);
-        let bytes = if direct && scheduled && matches!(purpose, Purpose::Note) {
+        let compact = self.batches.is_some() && length <= BATCH_BYTES;
+        let bytes = if direct && scheduled && (compact || matches!(purpose, Purpose::Note)) {
             reader.reservation_with(length, scheduled, DIRECT_SCRATCH)?
         } else {
             reader.reservation(length, scheduled)?

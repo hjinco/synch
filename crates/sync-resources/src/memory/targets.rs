@@ -40,14 +40,19 @@ impl SchedulingTargets {
         self.blocks.saturating_add(self.lookahead)
     }
 
-    /// Budget one group of prepared notes per HTTP slot, independently
-    /// of the descriptor queue. A single-slot pipeline keeps its old bound.
-    pub(super) fn batch_window(self) -> u64 {
-        if self.blocks == 1 {
+    /// Limit prepared files to one transfer group per HTTP slot and
+    /// two more to expose demand as requests finish together.
+    pub fn batch_window(self, items: u64) -> u64 {
+        if self.blocks == 1 || items < 2 {
             return self.file_window();
         }
-        self.file_window()
-            .max(self.http_requests.saturating_mul(self.lookahead).min(256))
+        let group = items.min(self.lookahead.saturating_add(self.disk_reads));
+        let extra = self.http_requests.saturating_add(2).saturating_mul(group);
+        self.file_window().saturating_add(extra.min(512))
+    }
+
+    pub(super) fn max_batch_window(self) -> u64 {
+        self.batch_window(self.lookahead + self.disk_reads)
     }
 
     fn fits(self, limits: ResourceLimits) -> bool {

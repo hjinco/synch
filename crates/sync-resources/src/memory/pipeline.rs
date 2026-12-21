@@ -47,7 +47,8 @@ impl Listeners {
 #[derive(Default)]
 pub(super) struct Flow {
     pub usage: PipelineUsage,
-    batched: u64,
+    batched_notes: u64,
+    batched_bulk: u64,
     space: Listeners,
     cancellation: Listeners,
 }
@@ -58,25 +59,43 @@ impl Flow {
     }
 
     pub(super) fn window(&self, targets: SchedulingTargets) -> u64 {
-        (targets.file_window() + self.batched).min(targets.batch_window())
+        (targets.file_window() + self.batched_notes + self.batched_bulk)
+            .min(targets.max_batch_window())
     }
 
     pub fn remaining(&self, request: &Descriptor, targets: SchedulingTargets) -> u64 {
         if request.policy.bulk() {
-            targets.blocks.saturating_sub(self.usage.bulk)
+            // Only another small attachment may use a parked transfer's place.
+            // Large files and manifests still need a full block slot.
+            let parked = if request.work.is_some_and(compact_attachment) {
+                self.batched_bulk
+                    .min(targets.max_batch_window() - targets.file_window())
+            } else {
+                0
+            };
+            (targets.blocks + parked).saturating_sub(self.usage.bulk)
         } else {
             // Prepared notes retain their byte grants. As a batch returns,
             // let continuations and foreground edits drain the excess.
-            let mut window = self.window(targets);
-            if targets.batch_window() > targets.file_window()
-                && (self.batched != 0 || self.usage.protected > targets.file_window())
+            let mut window =
+                (targets.file_window() + self.batched_notes).min(targets.max_batch_window());
+            if targets.max_batch_window() > targets.file_window()
+                && (self.batched_notes != 0 || self.usage.protected > targets.file_window())
                 && request
                     .work
                     .is_some_and(|w| w.priority == super::Priority::Interactive)
             {
-                window = targets.batch_window() + 1;
+                window = targets.max_batch_window() + 1;
             }
             window.saturating_sub(self.usage.protected)
+        }
+    }
+
+    fn batched(&mut self, bulk: bool) -> &mut u64 {
+        if bulk {
+            &mut self.batched_bulk
+        } else {
+            &mut self.batched_notes
         }
     }
 
@@ -312,13 +331,20 @@ impl Drop for Running<'_> {
 struct Batched<'a, B: Bytes + Clone + 'static, E: Clone> {
     queue: &'a StageQueue<B, E>,
     active: &'a Cell<bool>,
+    bulk: bool,
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> Drop for Batched<'_, B, E> {
     fn drop(&mut self) {
         self.active.set(false);
-        self.queue.flow().batched -= 1;
+        *self.queue.flow().batched(self.bulk) -= 1;
     }
+}
+
+fn compact_attachment(work: Work) -> bool {
+    work.priority == super::Priority::Attachment
+        && matches!(work.purpose, Purpose::Other)
+        && work.bytes < (1 << 20)
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
@@ -333,14 +359,25 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
     /// Temporarily let a producer prepare another file while this small
     /// note shares a request. Keep its payload, bytes and stage limits.
     pub fn batch_slot(&self) -> Option<impl Drop + '_> {
-        if !self.compact_note() || self.running.get() || self.batched.replace(true) {
+        self.park(self.compact_note())
+    }
+
+    /// A direct block joining a negotiated transfer can share a request
+    /// while retaining its own byte charge and original HTTP priority.
+    pub fn transfer_slot(&self) -> Option<impl Drop + '_> {
+        self.park(self.compact_note() || compact_attachment(self.work))
+    }
+
+    fn park(&self, eligible: bool) -> Option<impl Drop + '_> {
+        if !eligible || self.running.get() || self.batched.replace(true) {
             return None;
         }
         let guard = Batched {
             queue: self.queue,
             active: &self.batched,
+            bulk: self.bulk(),
         };
-        self.queue.flow().batched += 1;
+        *self.queue.flow().batched(guard.bulk) += 1;
         let wake = self.queue.budget.inner.borrow_mut().drain();
         for waker in wake {
             waker.wake();

@@ -427,3 +427,43 @@ fn attachments_large_notes_and_single_slot_sessions_keep_the_original_window() {
     }
     drained(&memory, &queue);
 }
+
+#[test]
+fn batched_attachments_keep_their_bytes_and_cannot_admit_an_extra_large_file() {
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        desktop_caps(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let queue = memory.stages().unwrap();
+    let work = Work {
+        priority: Priority::Attachment,
+        bytes: MIB / 2,
+        ..bulk(Stage::Disk, 0)
+    };
+    let start = || run_immediate(queue.start(0, work, 0)).unwrap();
+    let mut first = start();
+    let mut second = start();
+    run_immediate(finish(&mut first)).unwrap();
+    run_immediate(finish(&mut second)).unwrap();
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    let parked = first.transfer_slot().unwrap();
+    assert!(first.transfer_slot().is_none());
+    assert!(
+        queue
+            .start(0, bulk(Stage::Disk, 2), 0)
+            .now_or_never()
+            .is_none()
+    );
+    let third = start();
+    assert!(third.bulk());
+    assert_eq!(memory.usage().reserved, (3 * work.bytes) as f64);
+    drop(parked);
+    drop(third);
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    drop((first, second));
+    drained(&memory, &queue);
+}

@@ -4,6 +4,7 @@
 
 ## Changed
 
+- Synch transfers small attachments in parallel batches and adjusts the number of requests as network conditions change.
 - When syncing many notes, Synch checks paths and saves progress in fewer local database transactions.
 - Moving or deleting many files syncs faster because Synch sends independent changes together.
 - First sync is faster for vaults with many small notes. On supported servers, Synch prepares the next notes while a batch uploads or downloads.

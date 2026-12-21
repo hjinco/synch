@@ -503,6 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn small_attachments_share_requests_and_probe_past_the_initial_http_limit() {
+        let count = 1_500;
+        let mut sample = input(Workload::InitialPush, count);
+        sample.config.concurrency = 32;
+        sample.config.readers = 8;
+        sample.config.memory_mib = 512;
+        let link = &mut sample.config.environment;
+        link.rtt_ms = 160.;
+        link.read_ms = 0.2;
+        link.disk_bytes_per_second = 500 << 20;
+        link.links[0].upload = 20 << 20;
+        link.links[0].download = 100 << 20;
+        for entry in &mut sample.entries {
+            entry.path = format!("assets/{}.txt", entry.seed);
+            entry.size = 1024;
+        }
+        let max_time = 15. * link.rtt_ms;
+        let result = run(sample).unwrap();
+        let metrics = &result["metrics"];
+        assert_eq!(metrics["filesApplied"], count);
+        assert!(metrics["uploadRequests"].as_u64().unwrap() < 100);
+        assert!(metrics["scheduling"]["peakHttpRequests"].as_u64().unwrap() > 12);
+        assert!(
+            metrics["virtualMs"].as_f64().unwrap() < max_time,
+            "{metrics}"
+        );
+    }
+
+    #[test]
     fn a_page_refill_keeps_unbatched_downloads_parallel_on_a_stable_link() {
         let count = 1_500;
         let mut sample = input(Workload::InitialPull, count);
