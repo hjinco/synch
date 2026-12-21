@@ -94,7 +94,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 self.protect_dispatch(replay, entry, claimed, head.revision)
                     .await?;
                 if self.excluded(copy).await? {
-                    return Ok(false);
+                    // PreferRemote can finish this exact replay without
+                    // touching a copy if the source is still in place.
+                    // The move rechecks both its hash and the live policy
+                    // under the path lock. A later head needs copy recovery.
+                    if state.remote.as_ref() != Some(head)
+                        || blocks.host.conflict_policy()?.preserve_copy(true)
+                    {
+                        return Ok(false);
+                    }
+                    blocks.admit(path, false).await?;
+                    return Ok(blocks.host.verification_size(path).await? == Some(digest.length));
                 }
                 paths.push(copy);
                 None

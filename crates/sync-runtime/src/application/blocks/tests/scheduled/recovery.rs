@@ -645,6 +645,56 @@ fn a_save_before_the_conflict_move_preserves_the_entire_appended_draft() {
 }
 
 #[test]
+fn an_excluded_unpublished_copy_only_blocks_recovery_when_needed() {
+    for (before, prefer_remote) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        b.0.prefer_remote.set(before);
+        let b = interrupt(&b, true);
+        b.0.prefer_remote.set(prefer_remote);
+        let journal = b.state();
+        let copy = journal.conflict_path().unwrap();
+        b.0.excluded.borrow_mut().push(copy.clone());
+        omitted(&b, 35);
+        if prefer_remote {
+            assert_eq!(b.state().base.revision, 2);
+            assert_eq!(b.0.cursor.get(), 35);
+            assert!(b.0.markers.borrow().is_empty());
+            assert_eq!(b.received(), b"theirs");
+        } else {
+            assert_eq!(b.state(), journal);
+            assert_eq!(b.received(), b"mine");
+        }
+        assert!(!b.writer().files.borrow().contains_key(&copy));
+    }
+}
+
+#[test]
+fn changing_to_prefer_remote_never_claims_an_excluded_copy_or_a_later_save() {
+    for later_save in [None, Some(b"mine plus".as_slice()), Some(b"edit")] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, true);
+        let journal = b.state();
+        let copy = journal.conflict_path().unwrap();
+        if let Some(bytes) = later_save {
+            b.write(bytes);
+        } else {
+            b.writer().files.borrow_mut().remove(PATH);
+            b.write_at(&copy, b"mine");
+        }
+        b.0.prefer_remote.set(true);
+        b.0.excluded.borrow_mut().push(copy);
+        let before = b.writer().files.borrow().clone();
+        omitted(&b, 35);
+        assert_eq!(b.state(), journal);
+        assert_eq!(*b.writer().files.borrow(), before);
+    }
+}
+
+#[test]
 fn an_ambiguous_conflict_source_keeps_both_the_journal_and_the_live_bytes() {
     for (save, occupied, excluded) in [
         (b"other text".as_slice(), false, false),
