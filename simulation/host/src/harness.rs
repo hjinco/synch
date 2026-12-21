@@ -264,6 +264,13 @@ impl World {
         self.remote.borrow().cursor
     }
 
+    pub fn cursors_aligned(&self) -> bool {
+        let remote = self.cursor();
+        self.devices
+            .iter()
+            .all(|d| d.store.cursor_value() == remote)
+    }
+
     pub fn stale_rejections(&self) -> usize {
         self.remote.borrow().stale_rejections
     }

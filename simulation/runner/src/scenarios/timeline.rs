@@ -185,6 +185,20 @@ pub fn valid(peers: usize, events: &[Timed]) -> bool {
     events.len() <= 64 && Model::default().plan(peers, events).is_some()
 }
 
+fn settle(world: &World, peers: usize) -> Result<()> {
+    // A pull can queue a conflict copy or free a name for a deferred
+    // installation. The latter advances no server writes on its own.
+    for _ in 0..=peers + 2 {
+        let before = world.writes();
+        world.pull_all()?;
+        world.push_all()?;
+        if world.writes() == before && world.cursors_aligned() {
+            return Ok(());
+        }
+    }
+    Err("sync did not settle after healing".into())
+}
+
 pub fn execute(
     mut world: World,
     peers: usize,
@@ -201,19 +215,7 @@ pub fn execute(
     world.pull_all()?;
     let initial = world.verify_store(0)?;
     world.play(steps, activity, race_edits)?;
-    // A pull can queue conflict copies for a later push. Require a quiet
-    // round under a bounded number of full exchanges after healing.
-    for round in 0..=peers + 2 {
-        let before = world.writes();
-        world.pull_all()?;
-        world.push_all()?;
-        if world.writes() == before {
-            break;
-        }
-        if round == peers + 2 {
-            return Err("sync did not settle after healing".into());
-        }
-    }
+    settle(&world, peers)?;
     let files = world.files(0);
     let ids = world.verify_store(0)?;
     for path in SHARED {
@@ -251,6 +253,29 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_round_can_still_have_a_deferred_name_to_install() -> Result<()> {
+        let world = World::new(2, |ready| ready[0])?;
+        world.write(0, "note.md", b"old".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        world.rename(0, "note.md", "temp.md")?;
+        world.push(0)?;
+        world.write(0, "note.md", b"new".to_vec())?;
+        world.push(0)?;
+        world.delete(0, "temp.md")?;
+        world.push(0)?;
+        let before = world.writes();
+        settle(&world, 2)?;
+        assert_eq!(world.writes(), before);
+        assert_eq!(world.verify_store(1)?, world.verify_store(0)?);
+        assert_eq!(
+            world.files(1),
+            Files::from([("note.md".into(), b"new".to_vec())])
+        );
+        Ok(())
+    }
 
     #[test]
     fn rejects_invalid_timing_paths_and_duplicate_intents() {
