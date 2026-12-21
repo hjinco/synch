@@ -331,6 +331,59 @@ fn a_shorter_verified_append_survives_if_it_differs_from_the_incoming_prefix() {
 }
 
 #[test]
+fn a_later_note_can_prove_a_missing_interrupted_version_in_full() {
+    for latest in [
+        b"initial remote and more".as_slice(),
+        b"initial remote and more, plus a later edit",
+    ] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote and more").unwrap();
+        let b = interrupt(&b, true);
+        b.write(b"initial local");
+        a.push(2, latest).unwrap();
+        let server = &a.0.server;
+        let gets = server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert!(b.0.markers.borrow().is_empty());
+        assert_eq!(server.gets.get(), gets + 2);
+        assert_eq!(b.received(), latest);
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|(path, body)| path.contains(" (conflict ") && body == b"initial local")
+        );
+    }
+}
+
+#[test]
+fn a_later_note_cannot_authorize_an_ambiguous_short_save() {
+    for (latest, save) in [
+        (
+            b"initial remote and MORE, different".as_slice(),
+            b"initial local".as_slice(),
+        ),
+        (b"initial remote and more, extended", b"initial rem"),
+    ] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote and more").unwrap();
+        let b = interrupt(&b, true);
+        b.write(save);
+        let journal = b.state();
+        a.push(2, latest).unwrap();
+        let gets = a.0.server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(a.0.server.gets.get(), gets + 1);
+        assert_eq!(b.0.cursor.get(), 34);
+        assert_eq!(b.state(), journal);
+        assert_eq!(b.received(), save);
+    }
+}
+
+#[test]
 fn a_short_save_is_held_if_the_journaled_version_is_gone_or_unverified() {
     for body in [b"initial local".as_slice(), b"initial\xff", b"unrelated"] {
         let (a, b) = pair();

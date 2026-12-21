@@ -150,14 +150,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Ok(Some((file, attempt, guard)))
         };
 
-        let exclude = if incoming.is_some_and(|file| size < file.length) {
+        let exclude = if let Some(interrupted) = incoming.filter(|file| size < file.length) {
             // Never request history for unrelated local bytes. Release
             // both the path lock and the grant before fetching anything.
             let Some((before, _, _)) = snapshot(None).await? else {
                 return Ok(true);
             };
             let old = state.remote.as_ref().unwrap();
-            let Some(prefix) = self.incoming_prefix(entry, old, download, size).await? else {
+            let Some(prefix) = self
+                .incoming_prefix(entry, old, interrupted, download, size)
+                .await?
+            else {
                 return Ok(true);
             };
             if before == prefix {
@@ -190,6 +193,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         entry: Id,
         old: &RemoteRow,
+        interrupted: FileDigest,
         download: Option<(&Remote, &Target)>,
         size: u64,
     ) -> Result<Option<FileDigest>, H::Error> {
@@ -199,17 +203,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let (remote, target) =
             if let Some(current) = download.filter(|(r, _)| r.revision == old.revision) {
                 current
-            } else {
-                let Some(version) = blocks
-                    .find_version(
-                        entry,
-                        |v| v.source_revision == old.revision,
-                        || self.check(),
-                    )
-                    .await?
-                else {
-                    return Ok(None);
-                };
+            } else if let Some(version) = blocks
+                .find_version(
+                    entry,
+                    |v| v.source_revision == old.revision,
+                    || self.check(),
+                )
+                .await?
+            {
                 if version.op != Operation::Upsert
                     || !matches!(version.content_ref, Some(ContentRef::Block(_)))
                 {
@@ -221,19 +222,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 };
                 original = authenticated;
                 (&retained, &original)
+            } else if let Some(later) = download {
+                later
+            } else {
+                return Ok(None);
             };
-        // The history timestamp may differ. The identity and the entire
-        // authenticated content descriptor must still match the journal.
         let row = &target.row;
-        if row.entry_id != old.entry_id
-            || row.revision != old.revision
-            || row.path != old.path
-            || row.v3 != old.v3
-            || row.hash != old.hash
-            || !matches!(target.payload, Payload::Direct(_))
-            || target.length() <= size
+        let same_note = row.entry_id == old.entry_id
+            && row.path == old.path
+            && matches!(target.payload, Payload::Direct(_));
+        let exact = remote.revision == old.revision;
+        if exact {
+            // History timestamps can differ, but the authenticated content
+            // descriptor must still match the journal.
+            if !same_note
+                || row.revision != old.revision
+                || row.v3 != old.v3
+                || row.hash != old.hash
+                || target.length() != interrupted.length
+            {
+                return Err(H::invalid("Interrupted download revision changed"));
+            }
+        } else if !same_note
+            || row.revision <= old.revision
+            || target.length() < interrupted.length
+            || target.length() == interrupted.length && row.hash != old.hash
         {
-            return Err(H::invalid("Interrupted download revision changed"));
+            return Ok(None);
         }
         let Some(bytes) = target
             .buffered_peak(None)
@@ -256,6 +271,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.check()?;
         let body = attempt.verified_bytes(remote, target).await?;
         self.check()?;
+        // History may coalesce consecutive saves. Only a full digest match
+        // proves the later body contains the entire interrupted revision.
+        if !exact && FileDigest::of(&body[..interrupted.length as usize]) != interrupted {
+            return Ok(None);
+        }
         Ok(Some(FileDigest::of(&body[..size as usize])))
     }
 }

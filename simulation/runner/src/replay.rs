@@ -209,6 +209,15 @@ mod tests {
     }
 
     #[test]
+    fn racing_edits_survive_a_gap_in_the_interrupted_notes_history() {
+        for seed in [500_134_710, 2_228_592_789] {
+            let run = record(Scenario::generate_with_edits(seed, true));
+            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            assert_eq!(run.trace.replay().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn a_scan_racing_an_append_retries_with_the_current_note_size() {
         // A scan inside a pull and a standalone watcher rescan, respectively.
         for seed in [3_878_743_001, 3_011_989_412] {
