@@ -297,13 +297,20 @@ impl Device {
     // the durable cursor, including when resuming a cancelled installation.
     async fn sync(&self, upload: bool) -> Result<()> {
         let mut pull_first = false;
-        for _ in 0..4 {
+        let mut last_retry = None;
+        loop {
             let result = self.drain(upload && !pull_first).await;
             match result {
-                Err(e)
-                    if e == "invalid_reference"
-                        && self.store.cursor_value() < self.remote.borrow().cursor =>
-                {
+                Err(e) if e == "invalid_reference" => {
+                    // Several writers can each retire a different version.
+                    // Re-list only while behind, and never retry the same
+                    // stalled cursor pair. A successful pull still owes a push.
+                    let remote = self.remote.borrow().cursor;
+                    let local = self.store.cursor_value();
+                    if local >= remote || last_retry.is_some_and(|p| (remote, local) <= p) {
+                        return Err(e);
+                    }
+                    last_retry = Some((remote, local));
                     pull_first = true;
                 }
                 Ok(()) if pull_first && upload => {
@@ -312,7 +319,6 @@ impl Device {
                 other => return other,
             }
         }
-        Err("superseded download did not recover".into())
     }
 }
 

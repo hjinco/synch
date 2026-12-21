@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn interrupted_scans_and_superseded_downloads_recover() {
-        for seed in [19, 22, 519, 4098, 5540, 9515] {
+        for seed in [19, 22, 519, 4098, 5540, 9515, 932_024_701] {
             let run = record(Scenario::generate(seed));
             run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         }
