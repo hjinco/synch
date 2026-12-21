@@ -937,10 +937,7 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     let mut queue = reader.queue();
     queue.blocks.batches = Some(Default::default());
     let mut pull = Box::pin(queue.pull(None));
-    // Offers yield once to the other file before starting HTTP.
-    for _ in 0..2 {
-        assert!(pull.as_mut().now_or_never().is_none());
-    }
+    server.wait_for_body(pull.as_mut());
     assert_eq!(*server.get_batches.borrow(), [2]);
     reader.stages().unwrap().invalidate();
     assert!(run_ready(pull).is_err());

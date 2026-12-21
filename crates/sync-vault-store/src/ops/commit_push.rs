@@ -5,7 +5,7 @@ use crate::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PushWrite {
     #[serde(skip)]
@@ -24,7 +24,7 @@ pub struct PushWrite {
 
 /// Host callers provide an exact JSON snapshot (including field presence). Rust
 /// callers retain the typed projection of the same fields through the write.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Expected {
     Observed(Option<Box<StateRow>>),
     Host(Value),

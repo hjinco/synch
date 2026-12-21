@@ -287,6 +287,29 @@ describe("Dexie reconcile pages", () => {
     expect(await scan(store)).toEqual(snapshot);
   });
 
+  it("retires upload ranges atomically and keeps unrelated cursors across batches", async () => {
+    const { db, store } = await fixture(40);
+    const ids = records(40).map(row => row.entryId);
+    const parts = ids.flatMap(entryId => ["old", "current"].flatMap(mutation =>
+      ["root", "cursor"].map(part => ({ entryId, mutation, part, value: part })),
+    ));
+    await db.uploadParts.bulkPut(parts);
+    const before = await scan(store);
+    const publish = (path: string) => store.transactEntries({ op: "commitPush", entries: [], blobs: [] }, () => ({
+      retireUploads: ids.map(id => [id, "old"]),
+      remove: ["0001"], put: [clean("0001", path)], blobs: [],
+      progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    // A unique path failure after all the deletes must roll them back.
+    await expect(publish("0002.md")).rejects.toThrow();
+    expect(await db.uploadParts.count()).toBe(parts.length);
+    expect(await scan(store)).toEqual(before);
+    expect(await publish("moved.md")).toBe(true);
+    expect(await db.uploadParts.toArray()).toEqual(parts.filter(p => p.mutation === "current")
+      .sort((a, b) => a.entryId.localeCompare(b.entryId) || a.part.localeCompare(b.part)));
+    expect((await db.entries.get("0001"))?.localPath).toBe("moved.md");
+  });
+
   it.each([1, undefined])("keeps pages disabled after a downgrade to progress version %s", async version => {
     const { db, open, store } = await fixture(500);
     await store.writeSyncConnection({

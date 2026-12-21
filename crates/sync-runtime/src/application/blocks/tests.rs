@@ -66,6 +66,20 @@ struct Server {
 }
 
 impl Server {
+    // Run only scheduled polls up to the host I/O boundary. The number
+    // of store and transport turns depends on which peers can join.
+    fn wait_for_body(&self, mut task: std::pin::Pin<&mut impl Future>) {
+        use std::task::Poll;
+        crate::test_support::run_ready(std::future::poll_fn(|cx| {
+            assert!(task.as_mut().poll(cx).is_pending());
+            if self.late_body.borrow().is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }));
+    }
+
     fn remote(&self) -> Remote {
         let mut value = self.commit.borrow().clone();
         value["revision"] = json!(value["baseRevision"].as_u64().unwrap() + 1);
@@ -296,7 +310,7 @@ impl Host for Client {
             capabilities: Capabilities {
                 block_put_batch: self.0.server.batch_put.enabled.get().then_some(
                     crate::realtime::BlockBatch {
-                        max_items: 3,
+                        max_items: self.0.server.batch_put.max_items(),
                         max_item_cipher_bytes: 128 * 1024,
                     },
                 ),

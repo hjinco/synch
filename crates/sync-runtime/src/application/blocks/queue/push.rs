@@ -227,10 +227,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .schedule
                     .filter(|_| regular && parallel && !paths.claimed.0.is_empty())
                     .map(|s| s.borrow_mut().watch_saves());
+                let mut published = Vec::new();
                 self.run_window(&stop, signal.as_deref(), jobs, start, async |event| {
                     self.check()?;
-                    let (p, path, completed) = match event {
-                        Window::Finished(item) => item,
+                    // A save hint can arrive while the original commit is
+                    // in flight. Resolve its ownership before promotion.
+                    if !published.is_empty()
+                        && (matches!(event, Window::Flush)
+                            || published.len() == PAGE
+                            || self.schedule.is_some_and(|s| s.borrow().has_saves()))
+                    {
+                        result.has_more |= self
+                            .recheck_publications(
+                                &mut published,
+                                &mut skip,
+                                &mut paths,
+                                signal.is_some(),
+                            )
+                            .await?;
+                    }
+                    let ((p, path, completed), flush) = match event {
+                        Window::Flush => return Ok(()),
+                        Window::Finished(item, flush) => (item, flush),
                         Window::Admitting { waiting, may_start } => {
                             if self.blocks.quota_exceeded() {
                                 result.stop_reason = Some(StopReason::StorageQuotaExceeded);
@@ -323,28 +341,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     result.files_deleted += usize::from(op == Operation::Delete);
                     progress.completed_entries += 1;
                     (self.report)(progress)?;
-                    // An edit during acknowledgement may have queued another revision.
-                    let pending = store::by_id(self.blocks.tables, p.entry_id.clone())
-                        .await
-                        .map_err(Into::into)?
-                        .is_some_and(|r| r.has_pending());
-                    if pending {
-                        result.has_more = true;
-                    } else {
-                        // Only unresolved entries must be excluded from subsequent pages.
-                        skip.remove(&p.entry_id);
-                    }
-                    if signal.is_some()
-                        && let Some(schedule) = self.schedule
-                        && let Some(path) = path.filter(|name| rules::is_markdown(name))
-                    {
-                        // A save hint may have arrived and been consumed while
-                        // the original commit was still in flight.
-                        if pending {
-                            schedule.borrow_mut().saved(&path);
-                        }
-                        paths.published.insert(p.entry_id, path);
-                    }
+                    published.push((p.entry_id, path));
+                    *flush = true;
                     Ok(())
                 })
                 .await?;
@@ -363,6 +361,48 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         progress.total_known = !result.has_more;
         (self.report)(progress)?;
         Ok(result)
+    }
+
+    // Re-read after reporting progress. A late save during acknowledgement
+    // can already have queued a successor. Only unresolved entries remain
+    // excluded from the next local page.
+    async fn recheck_publications(
+        &self,
+        published: &mut Vec<(String, Option<String>)>,
+        skip: &mut HashSet<String>,
+        paths: &mut WindowPaths,
+        live_saves: bool,
+    ) -> Result<bool, H::Error> {
+        let ids: Vec<_> = published
+            .iter()
+            .map(|(id, _)| Lookup::Id(id.clone()))
+            .collect();
+        let rows = store::read_checked(self.blocks.tables, &ids)
+            .await
+            .map_err(Into::into)?;
+        self.check()?;
+        let mut pending = false;
+        for ((id, path), mut records) in published.drain(..).zip(rows) {
+            let record = records.pop();
+            if !records.is_empty() || record.as_ref().is_some_and(|r| r.entry_id != id) {
+                return Err(H::invalid("Mismatched published entry"));
+            }
+            let queued = record.is_some_and(|r| r.has_pending());
+            if !queued {
+                skip.remove(&id);
+            }
+            pending |= queued;
+            if live_saves
+                && let Some(schedule) = self.schedule
+                && let Some(path) = path.filter(|name| rules::is_markdown(name))
+            {
+                if queued {
+                    schedule.borrow_mut().saved(&path);
+                }
+                paths.published.insert(id, path);
+            }
+        }
+        Ok(pending)
     }
 
     async fn promote_saves(

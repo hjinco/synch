@@ -250,7 +250,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             std::mem::take(batch).into(),
             start,
             async |event| {
-                if let Window::Finished(Some((index, entry, seq, result))) = event {
+                if let Window::Finished(Some((index, entry, seq, result)), _) = event {
                     self.applied(entry, seq, result, deferred, run)?;
                     if deferred.is_none()
                         && !run.paused

@@ -4,6 +4,7 @@
 
 ## Changed
 
+- When syncing many notes, Synch checks paths and saves progress in fewer local database transactions.
 - Moving or deleting many files syncs faster because Synch sends independent changes together.
 - First sync is faster for vaults with many small notes. On supported servers, Synch prepares the next notes while a batch uploads or downloads.
 - Synch checks new files in batches and saves progress during large downloads, so an interrupted first sync can resume without rechecking the whole vault.

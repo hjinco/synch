@@ -2,6 +2,7 @@
 //! borrow the HTTP permit of just one member for the actual request.
 mod collector;
 mod commit;
+mod journal;
 mod put;
 use super::*;
 use collector::{Collector, Limit};
@@ -16,6 +17,7 @@ struct Download<H: Host> {
 
 struct Lane<H: Host> {
     commits: commit::Commits<H::Error>,
+    upload_started: std::cell::Cell<bool>,
     uploads: Collector<put::Upload<H>, wire::Outcome, H::Error>,
     downloads: Collector<Download<H>, Option<Charged<H::Bytes>>, H::Error>,
 }
@@ -24,6 +26,7 @@ impl<H: Host> Default for Lane<H> {
     fn default() -> Self {
         Self {
             commits: Default::default(),
+            upload_started: Default::default(),
             uploads: Default::default(),
             downloads: Default::default(),
         }
@@ -33,6 +36,7 @@ impl<H: Host> Default for Lane<H> {
 pub(super) struct Batches<H: Host> {
     quota: std::cell::Cell<bool>,
     metadata: commit::Commits<H::Error>,
+    journal: journal::Journal<H::Error>,
     notes: Lane<H>,
     bulk_notes: Lane<H>,
     attachments: Lane<H>,
@@ -43,6 +47,7 @@ impl<H: Host> Default for Batches<H> {
         Self {
             quota: Default::default(),
             metadata: Default::default(),
+            journal: Default::default(),
             notes: Default::default(),
             bulk_notes: Default::default(),
             attachments: Default::default(),

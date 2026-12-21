@@ -39,7 +39,6 @@ use crate::{
     transport::v3::{self as http, Reply},
 };
 use download::{Payload, Target};
-use std::fmt::Write as _;
 use sync_content::{
     ContentRef,
     crypto::Cipher,
@@ -371,9 +370,11 @@ impl<S: crate::application::pull::PullStore> Attachment<S> {
 }
 
 fn digest(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(64);
-    for b in bytes {
-        write!(hex, "{b:02x}").unwrap();
+    for &b in bytes {
+        hex.push(HEX[(b >> 4) as usize] as char);
+        hex.push(HEX[(b & 15) as usize] as char);
     }
     hex
 }
@@ -471,6 +472,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !rules::portable(path) || rules::normalize(path) != path {
             return Err(H::invalid("Invalid block path"));
         }
+        self.check_session(path, upload)
+    }
+
+    fn check_session(&self, path: &str, upload: bool) -> Result<(), H::Error> {
         sync_vault_io::writable(self.host.writer(), path)?;
         self.check_generation()?;
         if self.host.session(path, upload)?.protocol != SyncProtocol::V3 {
@@ -484,7 +489,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.host.exclusion(path).await?.excluded() {
             return Err(H::invalid("Excluded block path"));
         }
-        self.check(path, upload)
+        // The borrowed spelling cannot change during the exclusion check.
+        // The session, generation and writer permissions can.
+        self.check_session(path, upload)
     }
 
     async fn send(
@@ -595,11 +602,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Lookup::RemotePath(path.into()),
             ]);
         }
-        let mut rows = store::read_checked(self.tables, &lookups)
-            .await
-            .map_err(Into::into)?
-            .into_iter();
-        let record = rows.next().and_then(|mut matches| matches.pop());
+        let mut rows = self.read_owners(lookups).await?.into_iter();
+        let mut matches = rows.next().unwrap();
+        let record = matches.pop();
+        if !matches.is_empty() || record.as_ref().is_some_and(|r| r.entry_id != entry) {
+            return Err(H::invalid("Mismatched block owner"));
+        }
         if record.as_ref().is_some_and(|r| {
             r.dirty && !r.has_pending()
                 || [
@@ -642,8 +650,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     async fn write_block(&self, write: PushWrite) -> Result<(), H::Error> {
         self.check_generation()?;
-        let op = Op::CommitPush(vec![write]);
-        if !store::run(self.tables, op).await.map_err(Into::into)? {
+        if !self.write_journal(write).await? {
             return Err(H::invalid("Block snapshot changed"));
         }
         Ok(())

@@ -160,7 +160,10 @@ enum Window<'a, J, T> {
         waiting: &'a mut VecDeque<J>,
         may_start: &'a mut bool,
     },
-    Finished(T),
+    Finished(T, &'a mut bool),
+    // No immediately ready completion remains. Flush any follow-up reads
+    // before waiting for a slower peer or giving up the window's claims.
+    Flush,
 }
 
 pub(super) struct Queue<'a, H: Host, T, S> {
@@ -234,6 +237,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let budget = self.blocks.host.budget();
         let limit = pending.len();
         let mut foreground = false;
+        let mut flush = false;
         let result = async {
             loop {
                 // The final acknowledgement can expose a new save. Give it
@@ -269,7 +273,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         active.push(async move { (extra, work.await) });
                     }
                 }
-                if active.is_empty() {
+                if active.is_empty() && !flush {
                     return Ok(());
                 }
                 let item = std::future::poll_fn(|cx| {
@@ -283,7 +287,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     };
                     let before = waiting();
                     let next = active.poll_next_unpin(cx);
-                    if next.is_pending() && !stop.get() && !pending.is_empty() && waiting() > before
+                    if next.is_pending()
+                        && (flush || (!stop.get() && !pending.is_empty() && waiting() > before))
                     {
                         // A file joined a batch without a job finishing.
                         return Poll::Ready(None);
@@ -291,11 +296,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     next
                 })
                 .await;
-                let Some((extra, item)) = item else { continue };
+                let Some((extra, item)) = item else {
+                    if flush {
+                        observe(Window::Flush).await?;
+                        flush = false;
+                    }
+                    continue;
+                };
                 if extra {
                     foreground = false;
                 }
-                observe(Window::Finished(item)).await?;
+                observe(Window::Finished(item, &mut flush)).await?;
             }
         }
         .await;

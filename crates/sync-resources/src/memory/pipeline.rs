@@ -322,16 +322,18 @@ impl<B: Bytes + Clone + 'static, E: Clone> Drop for Batched<'_, B, E> {
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+    /// A protected note priced for a small transfer and its metadata.
+    pub fn compact_note(&self) -> bool {
+        !self.bulk()
+            && self.priority() == super::Priority::Note
+            && matches!(self.work.purpose, Purpose::Note)
+            && self.work.bytes <= (1 << 20)
+    }
+
     /// Temporarily let a producer prepare another file while this small
     /// note shares a request. Keep its payload, bytes and stage limits.
     pub fn batch_slot(&self) -> Option<impl Drop + '_> {
-        if self.bulk()
-            || self.priority() != super::Priority::Note
-            || !matches!(self.work.purpose, Purpose::Note)
-            || self.work.bytes > (1 << 20)
-            || self.running.get()
-            || self.batched.replace(true)
-        {
+        if !self.compact_note() || self.running.get() || self.batched.replace(true) {
             return None;
         }
         let guard = Batched {

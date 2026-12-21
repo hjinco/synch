@@ -285,7 +285,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
-        let owner = self.ownership(remote.entry_id, &[path]).await?;
+        // Independent installs can share this lookup before issuing a GET.
+        // Keep the path lock and the full reservation while peers prepare.
+        let owner = {
+            let _prepared = self
+                .batches
+                .as_ref()
+                .and_then(|_| self.pipeline.as_ref()?.batch_slot());
+            self.ownership(remote.entry_id, &[path]).await?
+        };
         if owner.has_other_owner || owner.state != observed {
             return Ok(Installation::Deferred);
         }

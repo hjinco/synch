@@ -536,6 +536,11 @@ mod tests {
             let result = &initial["metrics"];
             assert_eq!(result["filesApplied"], 117);
             assert!(result["transferItemsP95"].as_u64().unwrap() > 1);
+            // The journals still cover every file. Independent writes
+            // should share transactions, even on a short final page.
+            let writes_per_file = if work == Workload::InitialPush { 4 } else { 2 };
+            assert!(result["storeTransactions"].as_u64().unwrap() < 117 * writes_per_file);
+            assert!(result["storeRowsWritten"].as_u64().unwrap() >= 117 * writes_per_file);
         }
     }
 

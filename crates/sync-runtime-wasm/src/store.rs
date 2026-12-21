@@ -5,7 +5,10 @@
 use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use sync_vault_store::connection::{self, Connection};
 use sync_vault_store::{self as store, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
@@ -306,6 +309,7 @@ impl Tables {
         &self,
         plan: Plan,
         record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
+        decided: impl FnOnce(bool) + 'static,
     ) -> Result<(Promise, Decision), JsValue> {
         let reads = encode(&plan.reads())?;
         // The host calls this once, synchronously, inside its transaction.
@@ -315,11 +319,13 @@ impl Tables {
                     .decide(decode(entries)?, decode(hashes)?)
                     .map_err(invalid)?
                 else {
+                    decided(false);
                     return Ok(JsValue::NULL);
                 };
                 let selected: Array = writes.resolve_blobs(&record)?;
                 let value = encode(&writes)?;
                 js_sys::Reflect::set(&value, &"blobs".into(), &selected)?;
+                decided(true);
                 Ok(value)
             },
         );
@@ -332,9 +338,18 @@ impl Tables {
         plan: Plan,
         record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
     ) -> Result<bool, Failure> {
-        let (promise, _decision) = self.begin_transaction(plan, record)?;
+        // A rejected batch may be retried as individual writes only if the
+        // synchronous decision actually rejected it. Never infer a mismatch
+        // from a missing or inconsistent response after a possible commit.
+        let expected = Rc::new(Cell::new(None));
+        let observed = expected.clone();
+        let (promise, _decision) =
+            self.begin_transaction(plan, record, move |write| observed.set(Some(write)))?;
         let written = JsFuture::from(promise).await.map_err(Failure)?;
-        Ok(written.as_bool().unwrap_or(false))
+        written
+            .as_bool()
+            .filter(|&write| expected.get() == Some(write))
+            .ok_or_else(|| Failure(js_sys::Error::new("Invalid sync transaction result").into()))
     }
 
     pub(crate) async fn local_at(
@@ -385,9 +400,11 @@ pub fn run_entry_op(
     )]
     blobs: Array,
 ) -> Result<Promise, JsValue> {
-    let (promise, decision) = tables.begin_transaction(Plan::new(decode(op)?), move |index| {
-        borrowed_blob_record(&blobs.get(index as u32))
-    })?;
+    let (promise, decision) = tables.begin_transaction(
+        Plan::new(decode(op)?),
+        move |index| borrowed_blob_record(&blobs.get(index as u32)),
+        |_| {},
+    )?;
     drop(decision.into_js_value());
     Ok(promise)
 }
