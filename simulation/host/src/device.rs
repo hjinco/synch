@@ -10,7 +10,7 @@ use std::{
 use sync_content::{
     Operation,
     crypto::Cipher,
-    v3::{FileDigest, Id, Page, plan::MemoryIndex},
+    v3::{FileDigest, Id, Page, Revision, plan::MemoryIndex},
 };
 use sync_platform::native_crypto::MappedCrypto;
 use sync_runtime::{
@@ -289,6 +289,18 @@ impl Host for Device {
             rename: true,
             remove: true,
         }
+    }
+    async fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool> {
+        self.budget.check()?;
+        self.vault
+            .move_verified(from, to, hash, revision, || self.budget.check())
+            .await
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
         self.vault.read(path).await
