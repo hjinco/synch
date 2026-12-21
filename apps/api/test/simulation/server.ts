@@ -49,8 +49,8 @@ async function connect() {
 }
 
 let vault: Awaited<ReturnType<typeof connect>> | undefined;
-async function close() {
-	await vault?.dispose();
+function close() {
+	vault?.dispose();
 	vault = undefined;
 	closeAllTestSqliteCoordinators();
 }
@@ -58,7 +58,7 @@ try {
 	for await (const line of createInterface({ input: process.stdin })) {
 		const message = JSON.parse(line);
 		if (message.op === "reset") {
-			await close();
+			close();
 			vault = await connect();
 			console.log("true");
 		} else {
@@ -67,5 +67,5 @@ try {
 		}
 	}
 } finally {
-	await close();
+	close();
 }
