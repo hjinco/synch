@@ -10,6 +10,85 @@ fn draft(client: &Client, bytes: &[u8]) {
 }
 
 #[test]
+fn a_new_direct_file_only_needs_the_two_live_digest_checks() {
+    use sync_content::v3::MIN_BLOCK;
+    for length in [0, 4096, MIN_BLOCK, MIN_BLOCK + 1] {
+        let server = Rc::default();
+        let client = Client::with_budget(&server, pricing::mobile(64 << 20));
+        client.0.upload_limit.set(u32::MAX.into());
+        client.budget().enable_metrics();
+        let bytes = vec![42; length];
+        draft(&client, &bytes);
+        let draft_root = client.state().local.unwrap().v3.unwrap().content_ref;
+        let report = crate::test_support::run_ready(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        let timing = client.budget().metrics().unwrap().stage_timings.unwrap();
+        let state = client.state();
+        let root = state.base.v3.unwrap().content_ref;
+        assert_ne!(root, draft_root);
+        assert_eq!(
+            state.base.hash,
+            Some(digest(&FileDigest::of(&bytes).sha256))
+        );
+        if length <= MIN_BLOCK {
+            assert!(matches!(root, Some(ContentRef::Block(_))));
+            assert_eq!(timing.read_and_hash.calls, 2);
+        } else {
+            assert_eq!(timing.read_and_hash.calls, 3);
+        }
+        assert_eq!(client.budget().usage().reserved, 0.);
+    }
+}
+
+#[test]
+fn a_same_length_replacement_cannot_be_sent_under_the_scanned_digest() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    draft(&client, b"note");
+    client.write(b"save");
+    assert!(block_on(client.queue().push(vec![], || false)).is_err());
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.received(), b"save");
+    let state = client.state();
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
+    assert_eq!(state.local.unwrap().local_mtime, None);
+    client.edit(b"save");
+    assert_eq!(
+        block_on(client.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(
+        client.state().base.hash,
+        Some(digest(&FileDigest::of(b"save").sha256))
+    );
+}
+
+#[test]
+fn a_direct_create_rechecks_the_queued_draft_before_opening_the_file() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    draft(&client, b"note");
+    let old = client.state();
+    client.edit(b"save");
+    let current = client.state();
+    let result = block_on(client.blocks().push_checked(
+        id(2),
+        PATH,
+        0,
+        FileDigest::of(b"note"),
+        Some(&old),
+        false,
+    ));
+    assert!(result.is_err());
+    assert_eq!(client.0.snapshot_reads.get(), 0);
+    assert_eq!(client.state(), current);
+    assert!(server.requests.borrow().is_empty());
+}
+
+#[test]
 fn interrupted_scans_and_completed_declarations_are_unsent_until_dispatch() {
     for point in [Point::UploadScan, Point::BeforeEntryCommit] {
         let server = Rc::default();

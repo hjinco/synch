@@ -56,7 +56,16 @@ fn journal_quota_defers_only_the_manifest() {
 }
 
 #[test]
-fn a_note_commits_between_manifest_blocks_in_the_same_push() {
+fn a_new_note_can_commit_before_the_first_manifest_block() {
+    assert_eq!(blocks_before_note(false), 0);
+}
+
+#[test]
+fn a_note_resuming_planning_commits_between_manifest_blocks_in_the_same_push() {
+    assert_eq!(blocks_before_note(true), 1);
+}
+
+fn blocks_before_note(resume: bool) -> usize {
     let server = Rc::default();
     let client = mobile(&server);
     client.0.cursor.set(32);
@@ -75,6 +84,18 @@ fn a_note_commits_between_manifest_blocks_in_the_same_push() {
         .unwrap();
         block_on(client.blocks().write_block(draft)).unwrap();
     }
+    if resume {
+        // An interrupted plan still needs the ordinary planning pass.
+        let note = client.0.tables.get(&id(3).to_string()).unwrap().state();
+        block_on(client.blocks().start_plan(
+            id(3),
+            NOTE,
+            FileDigest::of(b"note"),
+            Some(note),
+            true,
+        ))
+        .unwrap();
+    }
     server.http_ms.set(7);
     let queue = client.queue();
     let mut push = Box::pin(queue.push(vec![id(2).to_string(), id(3).to_string()], || false));
@@ -87,7 +108,6 @@ fn a_note_commits_between_manifest_blocks_in_the_same_push() {
     let result = run_ready(push).unwrap();
     assert_eq!(result.mutations_pushed, 2);
     assert_eq!(*server.commits.borrow(), [json!(id(3)), json!(id(2))]);
-    assert_eq!(server.blocks_at_note.get(), 1);
     assert_eq!(client.0.cursor.get(), 33);
     let timing = client.budget().metrics().unwrap().stage_timings.unwrap();
     assert!(timing.disk.wait_ms >= 11.);
@@ -96,6 +116,7 @@ fn a_note_commits_between_manifest_blocks_in_the_same_push() {
     assert!(timing.http.calls >= 6);
     assert_eq!(timing.http.service_ms, timing.http.calls as f64 * 7.);
     idle(&client);
+    server.blocks_at_note.get()
 }
 
 #[test]

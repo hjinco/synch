@@ -2,7 +2,7 @@ use super::*;
 use crate::realtime::V3Proof;
 use manifest::Source;
 use sync_content::v3::{
-    OVERHEAD, SealedRevision,
+    MIN_BLOCK, OVERHEAD, SealedRevision,
     plan::{Origin, Root, Scope},
 };
 use sync_vault_store::{Record, UploadPhase};
@@ -71,6 +71,23 @@ enum BlockUpload<B> {
     New(Charged<B>),
     Reuse,
     Resume(BlockStatus),
+}
+
+// At or below the minimum partition size a new file has exactly one
+// block, including an empty file. There is no prior content to reuse.
+fn direct_create(draft: &StateRow, length: u64) -> bool {
+    length <= MIN_BLOCK as u64
+        && draft.base.revision == 0
+        && draft.base.v3.is_none()
+        && draft.remote.is_none()
+        && draft.dirty.as_ref().is_some_and(|p| {
+            p.queued_block()
+                && p.upload_attempt().is_none()
+                && matches!(
+                    p.v3.as_ref().and_then(|v| v.content_ref),
+                    Some(ContentRef::Block(_))
+                )
+        })
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
@@ -146,7 +163,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.coordinator.recovery_pending(&entry.to_string()) {
             return Err(H::invalid("Finish local recovery before uploading"));
         }
-        let mut old = self.edit_snapshot(entry, path, verified).await?;
+        // The queue authenticated this draft. start_plan checks the exact
+        // entry and path ownership under lock before the first local write.
+        let create = verified.filter(|draft| direct_create(draft, expected.length));
+        let mut old = match create {
+            Some(draft) => Some(draft.clone()),
+            None => {
+                let current = self.edit_snapshot(entry, path, verified).await?;
+                if verified.is_some() && current.as_ref() != verified {
+                    return Err(H::invalid("Queued edit changed during authorization"));
+                }
+                current
+            }
+        };
         if old
             .as_ref()
             .is_some_and(|s| !s.keys_available(self.version))
@@ -155,9 +184,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         if old.as_ref().is_some_and(|s| !s.matches_upload(self.vault)) {
             return Err(H::invalid("Upload attempt changed"));
-        }
-        if verified.is_some() && old.as_ref() != verified {
-            return Err(H::invalid("Queued edit changed during authorization"));
         }
         if old.as_ref().map_or(0, |s| s.base.revision) != base
             || old.as_ref().is_some_and(|s| match &s.remote {
@@ -227,27 +253,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 self.host.upload_source(self.grant()?, path, expected),
             )
             .await?;
-        let plan = self
-            .plan_upload(path, scope, Some(&snapshot), &mut source)
-            .await?;
-        if plan.file() != expected {
-            return Err(H::invalid("Upload source changed"));
-        }
-        let target = target(plan.reference());
-        match plan {
-            Root::Manifest {
-                manifest, origins, ..
-            } => {
-                self.push_manifest(target, snapshot, manifest, origins, source)
-                    .await
+        let (target, origin) = if create.is_some() {
+            // seal_block checks the actual bytes against the authenticated
+            // digest before encryption. Always give the ciphertext a fresh ID.
+            (target(ContentRef::Block(self.host.uuid()?)), Origin::Fresh)
+        } else {
+            let plan = self
+                .plan_upload(path, scope, Some(&snapshot), &mut source)
+                .await?;
+            if plan.file() != expected {
+                return Err(H::invalid("Upload source changed"));
             }
-            Root::Block(assignment) => {
-                let (sealed, body) = self.prepare(&target, assignment.origin, &source).await?;
-                self.push_block(&target, sealed, body, source, &mut snapshot)
-                    .await?
-                    .ok_or_else(|| H::invalid("Unresolved fresh upload"))
+            let target = target(plan.reference());
+            match plan {
+                Root::Manifest {
+                    manifest, origins, ..
+                } => {
+                    return self
+                        .push_manifest(target, snapshot, manifest, origins, source)
+                        .await;
+                }
+                Root::Block(assignment) => (target, assignment.origin),
             }
-        }
+        };
+        let (sealed, body) = self.prepare(&target, origin, &source).await?;
+        self.push_block(&target, sealed, body, source, &mut snapshot)
+            .await?
+            .ok_or_else(|| H::invalid("Unresolved fresh upload"))
     }
 
     pub(super) async fn reopen_upload(
