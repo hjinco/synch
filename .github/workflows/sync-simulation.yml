@@ -16,6 +16,10 @@ on:
         type: string
         required: true
         default: "1"
+      race_edits:
+        description: Edit files during active transfers
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: &simulation-files
@@ -75,6 +79,7 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
           FIRST_SEED: ${{ inputs.first_seed }}
           SEED_COUNT: ${{ inputs.seed_count }}
+          RACE_EDITS: ${{ inputs.race_edits }}
           SYNCH_SIMULATION_OUTPUT: ${{ runner.temp }}/sync-simulation
         run: |
           set -o pipefail

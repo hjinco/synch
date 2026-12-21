@@ -3,6 +3,7 @@ set -euo pipefail
 
 max_seed=4294967295
 window=10000
+race_edits=false
 
 case "$GITHUB_EVENT_NAME" in
   schedule)
@@ -17,6 +18,11 @@ case "$GITHUB_EVENT_NAME" in
     fi
     count=$((window / shards))
     first=$((first + shard * count))
+    # Split the existing nightly budget between ordinary editing and
+    # saving or moving files while their transfer is still in flight.
+    if (( shard % 2 )); then
+      race_edits=true
+    fi
     ;;
   workflow_dispatch)
     first=${FIRST_SEED:-}
@@ -27,6 +33,11 @@ case "$GITHUB_EVENT_NAME" in
       echo "Choose 1..$window seeds within 1..$max_seed using positive decimal integers." >&2
       exit 2
     fi
+    case ${RACE_EDITS:-false} in
+      true) race_edits=true ;;
+      false) ;;
+      *) echo "Invalid race_edits input." >&2; exit 2 ;;
+    esac
     ;;
   push|pull_request)
     first=1
@@ -37,6 +48,9 @@ esac
 
 last=$((first + count - 1))
 command=(cargo run --locked --profile simulation -p sync-simulation-runner --)
+if [[ $race_edits == true ]]; then
+  command+=(--race-edits)
+fi
 {
   echo "### V3 sync simulation"
   echo
