@@ -5,7 +5,7 @@
 ## Changed
 
 - Moving or deleting many files syncs faster because Synch sends independent changes together.
-- Synch uploads and downloads small files in batches on supported servers to reduce requests during the first sync.
+- First sync is faster for vaults with many small notes. On supported servers, Synch prepares the next notes while a batch uploads or downloads.
 - Synch checks new files in batches and saves progress during large downloads, so an interrupted first sync can resume without rechecking the whole vault.
 - Large attachments with consecutive identical blocks now need fewer downloads.
 - Synch reuses file hashes from the local scan to prepare new small files for upload faster.

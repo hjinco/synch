@@ -354,3 +354,76 @@ fn pricing_the_copy_as_bulk_also_excludes_the_last_http_slot() {
     run_immediate(large_note).unwrap();
     drained(&memory, &queue);
 }
+
+#[test]
+fn prepared_notes_let_another_reader_start_without_releasing_their_bytes() {
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        desktop_caps(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let queue = memory.stages().unwrap();
+    let work = Work {
+        priority: Priority::Note,
+        ..edit(Stage::Disk, 1)
+    };
+    let targets = memory.scheduling_targets().unwrap();
+    let mut jobs = Vec::new();
+    for _ in 0..targets.file_window() {
+        let mut job = run_immediate(queue.start(0, work, 0)).unwrap();
+        run_immediate(finish(&mut job)).unwrap();
+        jobs.push(job);
+    }
+    let mut waiting = Box::pin(queue.start(0, work, 0));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert_eq!(memory.preparation_window(), Some(targets.file_window()));
+    let batch = jobs[0].batch_slot().unwrap();
+    assert!(jobs[0].batch_slot().is_none());
+    let mut extra = run_immediate(waiting).unwrap();
+    run_immediate(finish(&mut extra)).unwrap();
+    let expected = targets.file_window() + 1;
+    assert_eq!(memory.preparation_window(), Some(expected));
+    assert_eq!(queue.pipeline_usage().protected, expected);
+    assert_eq!(memory.usage().reserved, (expected * MIB) as f64);
+    drop(batch);
+    assert_eq!(memory.preparation_window(), Some(targets.file_window()));
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    // Continuations and a live save must still run after a batch returns.
+    run_immediate(extra.stage(Stage::Cpu, async |_, _| Ok(()))).unwrap();
+    let edit = run_immediate(queue.start(0, edit(Stage::Disk, 1), 0)).unwrap();
+    assert!(edit.batch_slot().is_none());
+    drop((extra, edit, jobs));
+    drained(&memory, &queue);
+}
+
+#[test]
+fn attachments_large_notes_and_single_slot_sessions_keep_the_original_window() {
+    let memory = mobile(2);
+    let queue = memory.stages().unwrap();
+    let initial = memory.preparation_window();
+    let note = Work {
+        priority: Priority::Note,
+        ..edit(Stage::Disk, 1)
+    };
+    for work in [
+        bulk(Stage::Disk, 1),
+        Work {
+            bytes: 2 * MIB,
+            ..note
+        },
+        note,
+    ] {
+        let mut job = run_immediate(queue.start(0, work, 0)).unwrap();
+        run_immediate(finish(&mut job)).unwrap();
+        let permit = job.batch_slot();
+        assert_eq!(
+            permit.is_some(),
+            work.bytes == MIB && work.priority == Priority::Note
+        );
+        assert_eq!(memory.preparation_window(), initial);
+    }
+    drained(&memory, &queue);
+}

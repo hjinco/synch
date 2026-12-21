@@ -3,7 +3,7 @@
 //! while the socket is busy and reacquire it before verifying the receipt.
 use super::*;
 use crate::realtime::V3Proof;
-use std::{cell::Cell, collections::HashSet};
+use std::collections::HashSet;
 use sync_content::v3::{OVERHEAD, SealedRevision};
 
 // Leave room for the request envelope. Each serialized item includes all
@@ -11,8 +11,8 @@ use sync_content::v3::{OVERHEAD, SealedRevision};
 const LIMIT: Limit = Limit {
     items: 100,
     bytes: 512 * 1024 - 1024,
-    coalesce_in_flight: false,
-    max_active: usize::MAX,
+    coalesce_at: 0,
+    max_active: 8,
 };
 
 type Decision = Result<u64, ServerRejection>;
@@ -42,22 +42,12 @@ impl Ready {
 
 pub(in crate::application::blocks) struct Commits<E> {
     collector: Collector<Ready, Decision, E>,
-    waiting: Cell<usize>,
-}
-
-struct Waiting<'a>(&'a Cell<usize>);
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
-    }
 }
 
 impl<E> Default for Commits<E> {
     fn default() -> Self {
         Self {
             collector: Default::default(),
-            waiting: Cell::new(0),
         }
     }
 }
@@ -93,39 +83,34 @@ impl<E: Clone> Commits<E> {
         {
             return Err(invalid());
         }
+        let source = if metadata {
+            Some(journal.base.path.clone().ok_or_else(invalid)?)
+        } else {
+            None
+        };
         let item = Ready {
             mutation: id,
             sealed,
             created_at: pending.created_at,
-            source: if metadata {
-                Some(journal.base.path.clone().ok_or_else(invalid)?)
-            } else {
-                None
-            },
             path: journal
                 .local
                 .as_ref()
-                .and_then(|l| l.path.clone())
-                .or_else(|| {
-                    if metadata {
-                        journal.base.path.clone()
-                    } else {
-                        None
-                    }
-                })
-                .ok_or_else(invalid)?,
+                .and_then(|l| l.path.as_ref())
+                .or(source.as_ref())
+                .ok_or_else(invalid)?
+                .clone(),
+            source,
         };
         let bytes = serde_json::to_vec(&item.request().map_err(H::invalid)?)
             .map_err(|_| H::invalid("Invalid commit item"))?
             .len()
             + 1;
-        self.waiting.set(self.waiting.get() + 1);
-        let _waiting = Waiting(&self.waiting);
-        // Metadata holds no pipeline slot. Cap concurrent socket requests
-        // independently, even when the host finishes each digest separately.
-        let limit = if metadata {
+        // Only compact notes replace preparation work. The independent
+        // metadata lane never holds back a short final dispatch.
+        let prepared = blocks.pipeline.as_ref().and_then(|p| p.batch_slot());
+        let limit = if prepared.is_some() && !metadata {
             Limit {
-                max_active: 8,
+                coalesce_at: READY_NOTES,
                 ..LIMIT
             }
         } else {
@@ -153,7 +138,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(in crate::application::blocks) fn waiting_metadata(&self) -> usize {
         self.batches
             .as_ref()
-            .map_or(0, |b| b.metadata.waiting.get())
+            .map_or(0, |b| b.metadata.collector.waiting())
     }
 
     pub(in crate::application::blocks) fn commit_queue(

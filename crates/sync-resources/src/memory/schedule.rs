@@ -209,8 +209,9 @@ impl Schedule {
             } else {
                 &mut keep_protected
             };
-            let slots = self.flow.remaining(waiter.policy, self.targets);
-            if waiter.kind == Kind::Payload && slots <= u64::from(*preserve) {
+            if waiter.kind == Kind::Payload
+                && self.flow.remaining(waiter, self.targets) <= u64::from(*preserve)
+            {
                 continue;
             }
             let cost = waiter.cost();

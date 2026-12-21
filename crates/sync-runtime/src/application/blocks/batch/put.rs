@@ -37,6 +37,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 retry,
                 buffers,
             };
+            let _prepared = self.pipeline.as_ref().and_then(|p| p.batch_slot());
             return lane
                 .uploads
                 .run(

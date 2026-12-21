@@ -4,7 +4,7 @@ use futures_util::{FutureExt, future::join_all};
 
 type Pool = Collector<usize, usize, String>;
 const LIMIT: Limit = Limit {
-    coalesce_in_flight: true,
+    coalesce_at: 8,
     max_active: usize::MAX,
     items: 3,
     bytes: 8,
@@ -105,7 +105,7 @@ fn a_short_group_never_waits_on_one_stalled_request() {
 fn a_checked_commit_does_not_wait_for_earlier_responses() {
     let pool = Pool::default();
     let limit = Limit {
-        coalesce_in_flight: false,
+        coalesce_at: 0,
         ..LIMIT
     };
     let stalled = |id| {

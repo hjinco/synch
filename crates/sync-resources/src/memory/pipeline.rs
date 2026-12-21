@@ -47,6 +47,7 @@ impl Listeners {
 #[derive(Default)]
 pub(super) struct Flow {
     pub usage: PipelineUsage,
+    batched: u64,
     space: Listeners,
     cancellation: Listeners,
 }
@@ -56,13 +57,26 @@ impl Flow {
         self.usage.waiting < targets.lookahead
     }
 
-    pub fn remaining(&self, policy: Policy, targets: SchedulingTargets) -> u64 {
-        if policy.bulk() {
+    pub(super) fn window(&self, targets: SchedulingTargets) -> u64 {
+        (targets.file_window() + self.batched).min(targets.batch_window())
+    }
+
+    pub fn remaining(&self, request: &Descriptor, targets: SchedulingTargets) -> u64 {
+        if request.policy.bulk() {
             targets.blocks.saturating_sub(self.usage.bulk)
         } else {
-            // Bound small payloads too, even for empty files. Keep them
-            // independent of a stalled attachment.
-            targets.file_window().saturating_sub(self.usage.protected)
+            // Prepared notes retain their byte grants. As a batch returns,
+            // let continuations and foreground edits drain the excess.
+            let mut window = self.window(targets);
+            if targets.batch_window() > targets.file_window()
+                && (self.batched != 0 || self.usage.protected > targets.file_window())
+                && request
+                    .work
+                    .is_some_and(|w| w.priority == super::Priority::Interactive)
+            {
+                window = targets.batch_window() + 1;
+            }
+            window.saturating_sub(self.usage.protected)
         }
     }
 
@@ -101,6 +115,7 @@ pub struct Pipeline<'a, B, E> {
     work: Work,
     first: Cell<Option<Hold>>,
     running: Cell<bool>,
+    batched: Cell<bool>,
     reservation: ContentReservation<B, E>,
     send: Hold,
 }
@@ -215,6 +230,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             work,
             first: Cell::new(Some(reservation.stage_permit(send.clone())?)),
             running: Cell::new(false),
+            batched: Cell::new(false),
             reservation,
             send,
         })
@@ -293,7 +309,43 @@ impl Drop for Running<'_> {
     }
 }
 
+struct Batched<'a, B: Bytes + Clone + 'static, E: Clone> {
+    queue: &'a StageQueue<B, E>,
+    active: &'a Cell<bool>,
+}
+
+impl<B: Bytes + Clone + 'static, E: Clone> Drop for Batched<'_, B, E> {
+    fn drop(&mut self) {
+        self.active.set(false);
+        self.queue.flow().batched -= 1;
+    }
+}
+
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+    /// Temporarily let a producer prepare another file while this small
+    /// note shares a request. Keep its payload, bytes and stage limits.
+    pub fn batch_slot(&self) -> Option<impl Drop + '_> {
+        if self.bulk()
+            || self.priority() != super::Priority::Note
+            || !matches!(self.work.purpose, Purpose::Note)
+            || self.work.bytes > (1 << 20)
+            || self.running.get()
+            || self.batched.replace(true)
+        {
+            return None;
+        }
+        let guard = Batched {
+            queue: self.queue,
+            active: &self.batched,
+        };
+        self.queue.flow().batched += 1;
+        let wake = self.queue.budget.inner.borrow_mut().drain();
+        for waker in wake {
+            waker.wake();
+        }
+        Some(guard)
+    }
+
     pub fn priority(&self) -> super::Priority {
         self.work.priority
     }

@@ -75,7 +75,7 @@ enum BlockUpload<B> {
 
 // At or below the minimum partition size a new file has exactly one
 // block, including an empty file. There is no prior content to reuse.
-fn direct_create(draft: &StateRow, length: u64) -> bool {
+pub(super) fn direct_create(draft: &StateRow, length: u64) -> bool {
     length <= MIN_BLOCK as u64
         && draft.base.revision == 0
         && draft.base.v3.is_none()
@@ -124,7 +124,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let Some(cost) = self.upload_cost(path, expected.length) else {
+        let direct = verified.is_some_and(|draft| direct_create(draft, expected.length));
+        let Some(cost) = self.attempt_cost(path, expected.length, direct) else {
             return Ok(None);
         };
         let attempt = self
@@ -139,7 +140,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             )
             .await?;
         attempt.admit(path, true).await?;
-        if attempt.upload_cost(path, expected.length) != Some(cost) {
+        if attempt.attempt_cost(path, expected.length, direct) != Some(cost) {
             return Ok(None);
         }
         attempt

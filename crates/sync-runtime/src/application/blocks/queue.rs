@@ -187,6 +187,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
     }
 
+    // A V3 unfiltered listing allows 500 rows. Leave smaller budgets on
+    // short pages, and keep targeted lookups at the 100-ID protocol limit.
+    fn listing_window(&self) -> usize {
+        self.blocks
+            .host
+            .budget()
+            .resource_limits()
+            .map_or(PAGE, |limits| {
+                PAGE * (limits.bytes / (96 << 20)).clamp(1, 5) as usize
+            })
+    }
+
     fn snapshot_width(&self) -> usize {
         let host = &self.blocks.host;
         let budget = host.budget();
@@ -221,26 +233,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let mut active = FuturesUnordered::new();
         let budget = self.blocks.host.budget();
         let limit = pending.len();
+        let mut foreground = false;
         let result = async {
             loop {
                 // The final acknowledgement can expose a new save. Give it
                 // one admission check before releasing this window's claims.
                 while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
                 {
-                    let targets = budget.scheduling_targets();
-                    // Only live file attempts occupy the file window. A durable
-                    // metadata dispatch waiting on the socket holds no payload.
-                    let width = targets
-                        .map_or(limit, |t| t.file_window().min(PAGE as u64) as usize)
-                        + self.blocks.waiting_metadata();
+                    let window = budget.preparation_window();
+                    let width =
+                        window.map_or(limit, |n| n as usize) + self.blocks.waiting_metadata();
                     // Attachments waiting for bulk grants can fill the window
                     // while protected capacity is idle. Allow one foreground
                     // offer to reach admission. Every resource limit still applies.
-                    let mut may_start = active.len() < width;
-                    if !may_start && (active.len() > width || saves.is_none() || targets.is_none())
-                    {
+                    let extra = active.len() >= width;
+                    if extra && (saves.is_none() || window.is_none() || foreground) {
                         break;
                     }
+                    let mut may_start = !extra;
                     self.check()?;
                     observe(Window::Admitting {
                         waiting: &mut pending,
@@ -254,7 +264,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         break;
                     };
                     if !stop.get() {
-                        active.push(start(job));
+                        foreground |= extra;
+                        let work = start(job);
+                        active.push(async move { (extra, work.await) });
                     }
                 }
                 if active.is_empty() {
@@ -265,20 +277,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     if !stop.get() && saves.is_some_and(|signal| signal.changed(cx.waker())) {
                         return Poll::Ready(None);
                     }
-                    let before = self.blocks.waiting_metadata();
+                    let waiting = || {
+                        self.blocks.waiting_metadata()
+                            + budget.preparation_window().unwrap_or(0) as usize
+                    };
+                    let before = waiting();
                     let next = active.poll_next_unpin(cx);
-                    if next.is_pending()
-                        && !stop.get()
-                        && !pending.is_empty()
-                        && self.blocks.waiting_metadata() > before
+                    if next.is_pending() && !stop.get() && !pending.is_empty() && waiting() > before
                     {
-                        // A file permit was returned without a job finishing.
+                        // A file joined a batch without a job finishing.
                         return Poll::Ready(None);
                     }
                     next
                 })
                 .await;
-                let Some(item) = item else { continue };
+                let Some((extra, item)) = item else { continue };
+                if extra {
+                    foreground = false;
+                }
                 observe(Window::Finished(item)).await?;
             }
         }

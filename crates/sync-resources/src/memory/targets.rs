@@ -40,6 +40,16 @@ impl SchedulingTargets {
         self.blocks.saturating_add(self.lookahead)
     }
 
+    /// Budget one group of prepared notes per HTTP slot, independently
+    /// of the descriptor queue. A single-slot pipeline keeps its old bound.
+    pub(super) fn batch_window(self) -> u64 {
+        if self.blocks == 1 {
+            return self.file_window();
+        }
+        self.file_window()
+            .max(self.http_requests.saturating_mul(self.lookahead).min(256))
+    }
+
     fn fits(self, limits: ResourceLimits) -> bool {
         (1..=limits.max_blocks).contains(&self.blocks)
             && (1..=limits.lookahead).contains(&self.lookahead)
@@ -65,6 +75,13 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     /// Cheap read for producers sizing the next scan or transfer batch.
     pub fn scheduling_targets(&self) -> Option<SchedulingTargets> {
         self.inner.borrow().schedule.as_ref().map(|s| s.targets)
+    }
+
+    /// Live file admission including payloads already sharing a request.
+    pub fn preparation_window(&self) -> Option<u64> {
+        let ledger = self.inner.borrow();
+        let schedule = ledger.schedule.as_ref()?;
+        Some(schedule.flow.window(schedule.targets))
     }
 
     /// Collect demand only when a policy samples it, even without metrics.

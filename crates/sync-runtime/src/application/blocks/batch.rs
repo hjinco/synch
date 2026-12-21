@@ -50,12 +50,16 @@ impl<H: Host> Default for Batches<H> {
     }
 }
 
+// With two requests already running, let more small notes share the
+// next round trip. A smaller server or device limit always wins.
+const READY_NOTES: usize = 24;
+
 impl From<Limits> for Limit {
     fn from(limits: Limits) -> Self {
         Self {
             items: limits.max_items(),
             bytes: limits.payload_limit(),
-            coalesce_in_flight: true,
+            coalesce_at: READY_NOTES,
             max_active: usize::MAX,
         }
     }
@@ -135,6 +139,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 grant: self.grant()?.clone(),
                 buffers,
             };
+            let _prepared = self.pipeline.as_ref().and_then(|p| p.batch_slot());
             let result = lane
                 .downloads
                 .run(

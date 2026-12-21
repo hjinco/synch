@@ -21,6 +21,7 @@ type Ticket<J, T, E> = Rc<Slot<J, T, E>>;
 pub(super) struct Collector<J, T, E> {
     ready: RefCell<VecDeque<Ticket<J, T, E>>>,
     active: Cell<usize>,
+    waiting: Cell<usize>,
 }
 
 impl<J, T, E> Default for Collector<J, T, E> {
@@ -28,6 +29,7 @@ impl<J, T, E> Default for Collector<J, T, E> {
         Self {
             ready: RefCell::default(),
             active: Cell::new(0),
+            waiting: Cell::new(0),
         }
     }
 }
@@ -37,9 +39,9 @@ pub(super) struct Limit {
     pub items: usize,
     pub max_active: usize,
     pub bytes: usize,
-    // Coalesce short ciphertext groups. Commit requests only wait if the
-    // socket has reached the explicit in-flight cap.
-    pub coalesce_in_flight: bool,
+    // Flush immediately below two in-flight requests. Zero disables
+    // coalescing regardless of the number of requests in flight.
+    pub coalesce_at: usize,
 }
 
 struct Waiting<'a, J, T, E> {
@@ -49,6 +51,7 @@ struct Waiting<'a, J, T, E> {
 
 impl<J, T, E> Drop for Waiting<'_, J, T, E> {
     fn drop(&mut self) {
+        self.pool.waiting.set(self.pool.waiting.get() - 1);
         // Remove a cancelled offer before another leader can take it.
         if self.slot.input.take().is_some() {
             self.pool
@@ -90,6 +93,12 @@ enum Turn<J, T, E> {
 }
 
 impl<J, T, E> Collector<J, T, E> {
+    // Include every caller until it consumes a reply or is cancelled,
+    // even after the leader has removed the group from the ready list.
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.get()
+    }
+
     fn notify(&self) {
         let waker = self.ready.borrow().front().and_then(|p| p.waiter.take());
         if let Some(waker) = waker {
@@ -112,6 +121,7 @@ impl<J, T, E> Collector<J, T, E> {
         if cost > limit.bytes || limit.items == 0 || limit.max_active == 0 {
             return Err(invalid("Invalid batch item"));
         }
+        self.waiting.set(self.waiting.get() + 1);
         let waiting = Waiting {
             pool: self,
             slot: Rc::new(Slot {
@@ -158,10 +168,9 @@ impl<J, T, E> Collector<J, T, E> {
                 left -= item.cost;
                 count += 1;
             }
-            if limit.coalesce_in_flight
-                && self.active.get() >= 2
+            if self.active.get() >= 2
                 && count == ready.len()
-                && count < limit.items.min(8)
+                && count < limit.items.min(limit.coalesce_at)
             {
                 slot.waiter.set(Some(cx.waker().clone()));
                 return Poll::Pending;

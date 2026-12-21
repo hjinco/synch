@@ -23,9 +23,19 @@ fn independent_path(state: &StateRow) -> Option<&str> {
     .then_some(path)
 }
 
-// Only gather extra local pages when they describe a run of bodyless
-// changes. Do not enlarge protocol pages, file admission or legacy lookups.
-const MAX_METADATA_PAGES: usize = 5;
+// Only gather extra local pages for independent V3 edits. The last
+// page alone may require legacy lookups, each capped at PAGE entries.
+fn batch_candidate(state: &StateRow) -> bool {
+    fresh_metadata(state)
+        || independent_path(state).is_some_and(|path| {
+            rules::is_markdown(path)
+                && state
+                    .dirty
+                    .as_ref()
+                    .and_then(|p| p.v3.as_ref()?.length)
+                    .is_some_and(|n| n <= (128 << 10) && upload::direct_create(state, n))
+        })
+}
 
 fn pending_page(skip: &HashSet<String>) -> Lookup {
     Lookup::Pending {
@@ -147,13 +157,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             let metadata = self.blocks.metadata_commits().is_some();
             if regular && metadata {
-                // The file grants exclude queued journal snapshots. Keep just
-                // one local page for small budgets and scale up with memory.
-                let bytes = self.blocks.host.budget().resource_limits().unwrap().bytes;
-                let pages = (bytes / (96 << 20)).clamp(1, MAX_METADATA_PAGES as u64);
-                for page in 1..pages as usize {
+                for page in 1..self.listing_window() / PAGE {
                     if edits.len() != page * PAGE
-                        || !edits[(page - 1) * PAGE..].iter().all(fresh_metadata)
+                        || !edits[(page - 1) * PAGE..].iter().all(batch_candidate)
                         || should_yield()
                         || self.schedule.is_some_and(|s| s.borrow().has_saves())
                     {
@@ -527,7 +533,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 let cost = if rename {
                     self.blocks.verification_cost(path, length)
                 } else {
-                    self.blocks.upload_cost(path, length)
+                    self.blocks
+                        .attempt_cost(path, length, upload::direct_create(&state, length))
                 };
                 if cost.is_none() {
                     continue;

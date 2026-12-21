@@ -52,6 +52,30 @@ fn cli_metadata_keeps_small_note_admission() {
 }
 
 #[test]
+fn fresh_notes_reserve_every_payload_copy_without_the_manifest_index() {
+    let client = Client::with_budget(&Rc::default(), mobile(64 << 20));
+    client.0.upload_limit.set(u32::MAX.into());
+    let blocks = client.blocks();
+    for n in [0, 4096, 128 << 10, MIN_BLOCK as u64] {
+        let fresh = blocks.attempt_cost(PATH, n, true).unwrap();
+        let prior = blocks.upload_cost(PATH, n).unwrap();
+        assert!(fresh.bytes < prior.bytes);
+        assert!(fresh.bytes >= 2 * n + 4 * (n + OVERHEAD as u64));
+        assert!(fresh.bytes >= 2 * fresh.verification_limit);
+        assert_eq!(fresh.verification_limit, prior.verification_limit);
+        assert_eq!(
+            blocks.attempt_cost("a.bin", n, true),
+            blocks.upload_cost("a.bin", n)
+        );
+    }
+    let legacy = Client::new(&Rc::default());
+    assert_eq!(
+        legacy.blocks().attempt_cost(PATH, 4096, true),
+        legacy.blocks().upload_cost(PATH, 4096),
+    );
+}
+
+#[test]
 fn mobile_notes_finish_while_bulk_is_full() {
     for length in [0, 4096] {
         let server = Rc::<Server>::default();

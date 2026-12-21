@@ -705,6 +705,65 @@ fn two_note_pages(server: &Rc<Server>) {
 }
 
 #[test]
+fn a_large_page_can_pause_for_saves_after_a_durable_prefix() {
+    use crate::{
+        memory::ResourceProfile,
+        scheduler::{Action, Work},
+    };
+    let server = Rc::default();
+    note_page(&server, 501);
+    {
+        let mut pages = server.pages.borrow_mut();
+        let page = &mut pages[0];
+        let mut tail = page["entries"].as_array_mut().unwrap().split_off(100);
+        // Sharing the sequence across the checkpoint must not skip a row.
+        tail[100]["updatedSeq"] = json!(201);
+        page["hasMore"] = json!(true);
+        page["nextAfter"] = json!({"updatedSeq":101,"entryId":id(101)});
+        pages.push_back(json!({"targetCursor":501,"hasMore":false,"entries":tail}));
+    }
+    server.batch_get.set(true);
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let reader = Client::with_budget(&server, budget);
+    let mut schedule = Schedule::default();
+    schedule.start().unwrap();
+    schedule.queue(Work::Pull);
+    assert_eq!(
+        schedule.begin_batch(schedule.status().generation),
+        Some(Action::Pull)
+    );
+    let schedule = RefCell::new(schedule);
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries == 125 {
+            schedule.borrow_mut().saved(PATH);
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    queue.report = &report;
+    queue.schedule = Some(&schedule);
+    run_ready(queue.pull(None)).unwrap();
+    assert_eq!(server.requests.borrow()[0]["limit"], 100);
+    assert_eq!(server.requests.borrow()[1]["limit"], 500);
+    assert!(schedule.borrow().pull_paused());
+    assert_eq!(reader.0.cursor.get(), 200);
+    let files = reader.writer().files.borrow();
+    assert!((200..500).contains(&files.len()));
+    for n in 2..=201 {
+        assert_eq!(files[&format!("notes/{n}.md")], b"ok");
+    }
+    idle(&reader);
+}
+
+#[test]
 fn interrupted_pull_restarts_before_the_split_sequence_and_reuses_installed_notes() {
     let server = Rc::default();
     two_note_pages(&server);
