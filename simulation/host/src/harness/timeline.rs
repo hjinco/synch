@@ -73,21 +73,20 @@ impl Work {
     // Only retry these specific stale reads when a concurrent or
     // unresolved watcher event could have invalidated the snapshot.
     fn invalidated(&self, error: &str) -> bool {
-        (matches!(self.operation, Operation::Scan) && error == "Stale listing")
-            || (self.edited
-                && matches!(
-                    error,
-                    "Missing file"
-                        | "Upload source changed"
-                        | "Upload edit changed"
-                        | "Upload edit changed before planning"
-                        | "Local metadata edit changed"
-                        | "Snapshot exceeds read limit"
-                        | "Block path ownership changed"
-                        | "Changed block destination"
-                        | "Remote edit snapshot changed"
-                        | "Queued edit changed during authorization"
-                ))
+        self.edited
+            && matches!(
+                error,
+                "Missing file"
+                    | "Upload source changed"
+                    | "Upload edit changed"
+                    | "Upload edit changed before planning"
+                    | "Local metadata edit changed"
+                    | "Snapshot exceeds read limit"
+                    | "Block path ownership changed"
+                    | "Changed block destination"
+                    | "Remote edit snapshot changed"
+                    | "Queued edit changed during authorization"
+            )
     }
 }
 

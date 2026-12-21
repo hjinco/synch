@@ -21,19 +21,12 @@ pub struct Session {
 impl Session {
     pub async fn scan<S: reconcile::Scan>(
         &self,
-        io: &S,
+        open: impl AsyncFn() -> Result<S, S::Error>,
+        changed: impl Fn(&S::Error) -> bool,
         rules: &impl reconcile::ScanRules<S::Error>,
         options: reconcile::Options,
     ) -> Result<reconcile::Summary, S::Error> {
-        reconcile::attempt(
-            io,
-            rules,
-            options,
-            self.coordinator.watch(),
-            || Ok(()),
-            || {},
-        )
-        .await
+        reconcile::run(&self.coordinator, rules, options, open, || Ok(()), changed).await
     }
 
     pub fn saved(&self, path: &str) {

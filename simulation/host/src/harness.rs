@@ -328,6 +328,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn scan_reopens_the_listing_if_a_watcher_wins_the_race() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        let device = &world.devices[0];
+        device.vault.put("a.md", b"first".to_vec());
+        let summary = world.clock.run(async {
+            let mut scan = std::pin::pin!(device.scan());
+            assert!(futures_util::poll!(&mut scan).is_pending());
+            device.vault.put("a.md", b"after save".to_vec());
+            device.observe("a.md", Change::Create).await?;
+            device.vault.put("b.md", b"new".to_vec());
+            scan.await
+        })?;
+        assert_eq!(summary.files_scanned, 2);
+        assert_eq!(device.stats().borrow().list_pages, 2);
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        assert_eq!(
+            world.devices[1].vault.file("a.md")?.bytes.as_slice(),
+            b"after save"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
         let mut world = World::new(2, |ids| ids[0])?;
         world.write(0, "first.md", b"first".to_vec())?;

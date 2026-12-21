@@ -157,23 +157,10 @@ impl Operations {
         prepare: impl FnOnce() -> Result<(reconcile::Options, R, F), I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
-        // Only rebuild snapshots before the first write. A failed commit may
-        // already have persisted part of the batch.
         let version = self.file_version();
         let check = || version.check(self, &store_changed, &rules_changed);
         let (options, rules, open) = prepare()?;
-        let writing = Cell::new(false);
-        let mut summary = crate::coordinator::retry(
-            async || {
-                check()?;
-                let watch = state.watch();
-                let io = open().await?;
-                check()?;
-                reconcile::attempt(&io, &rules, options, watch, check, || writing.set(true)).await
-            },
-            |error| !writing.get() && changed(error),
-        )
-        .await?;
+        let mut summary = reconcile::run(state, &rules, options, open, check, changed).await?;
         check()?;
         self.finish_scan(version.rules, std::mem::take(&mut summary.canceled_deletes));
         Ok(summary)

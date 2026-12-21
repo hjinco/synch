@@ -115,13 +115,15 @@ impl Observer for Local<'_> {
     }
 }
 
+const STALE_LISTING: &str = "Stale listing";
+
 struct Listing<'a> {
     local: Local<'a>,
     files: Vec<(String, Stat)>,
 }
 
 impl Device {
-    pub async fn scan(&self) -> Result<Summary> {
+    fn listing(&self) -> Listing<'_> {
         let files = self
             .vault
             .files
@@ -129,16 +131,20 @@ impl Device {
             .iter()
             .map(|(path, file)| (path.clone(), file.stat()))
             .collect();
-        let listing = Listing {
+        Listing {
             local: Local {
                 device: self,
                 path: "",
             },
             files,
-        };
+        }
+    }
+
+    pub async fn scan(&self) -> Result<Summary> {
         self.session
             .scan(
-                &listing,
+                async || Ok(self.listing()),
+                |error| error == STALE_LISTING,
                 self,
                 Options::new(true, false, false, Some(self.config.readers as f64)),
             )
@@ -192,7 +198,7 @@ impl<'a> Scan for Listing<'a> {
     }
     fn budget(&self) {}
     fn stale(&self) -> String {
-        "Stale listing".into()
+        STALE_LISTING.into()
     }
     fn file_count(&self, source: FileSource) -> Result<usize> {
         Ok(if source == FileSource::Config {
