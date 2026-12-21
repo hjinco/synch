@@ -1,6 +1,9 @@
 //! Resolve the local side of a move, removal or conflict. Replays use the
 //! journal to verify an existing destination before trusting the vacancy.
-use super::{Action, Apply, Host, Id, Plan, Rescan, ResourceStage, Writer, manifest, resolved};
+use super::{
+    Action, Apply, FileDigest, Host, Id, Plan, Rescan, ResourceStage, Writer, installed, manifest,
+    resolved,
+};
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
@@ -45,10 +48,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             }
             return blocks.finish_moved(state, row, &paths.source, None).await;
         }
-        if matches!(change.plan, Plan::CarryEdit) && paths.source == paths.target {
-            return blocks
-                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
-                .await;
+        if matches!(change.plan, Plan::CarryEdit) {
+            if paths.source == paths.install() {
+                if !exists {
+                    return Ok(Action::Defer);
+                }
+                return self.carry_edit(state, row, &hash).await;
+            }
+            if paths.base == paths.target && exists {
+                // The local name was recreated after planning a legacy replay.
+                return Ok(Action::Defer);
+            }
         }
 
         let copy = self.conflict_copy(exists).await?;
@@ -105,11 +115,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         }
         (self.check)()?;
         if matches!(change.plan, Plan::CarryEdit) {
-            return blocks
-                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
-                .await;
+            return self.carry_edit(state, row, &hash).await;
         }
         self.finish_move(state, row, draft).await
+    }
+
+    async fn carry_edit(
+        &self,
+        state: StateRow,
+        row: RemoteRow,
+        hash: &str,
+    ) -> Result<Action, H::Error> {
+        // A metadata-only round trip can leave the authenticated base
+        // at its old name while the verified edit lives at a new one.
+        let path = self.change.paths.install();
+        let mut next = installed(row);
+        let file = FileDigest {
+            length: self.limit,
+            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
+        };
+        self.blocks
+            .draft_edit(&mut next, self.change.revision.entry_id, path, file)
+            .await?;
+        self.blocks.admit(path, true).await?;
+        self.blocks
+            .write_block(PushWrite::observed(Some(state), next, false).queue_block())
+            .await?;
+        Ok(Action::Done)
     }
 
     async fn conflict_copy(&self, exists: bool) -> Result<Option<(Id, &str)>, H::Error> {

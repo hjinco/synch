@@ -289,6 +289,77 @@ fn a_priority_create_waits_for_the_rename_that_releases_its_name() {
     }
 }
 
+fn round_trip(reuse: bool) -> (Client, Client) {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"local")));
+    if reuse {
+        b.recreate_source();
+    }
+    for name in ["temp.md", PATH] {
+        a.change(Some((name, b"initial")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+    }
+    (a, b)
+}
+
+#[test]
+fn a_round_trip_journal_from_an_older_client_checks_the_completed_move() {
+    for bytes in [b"local".as_slice(), b"other"] {
+        let (a, b) = round_trip(false);
+        // Older clients moved the edit back to the authenticated remote
+        // name before recording the rebased upload.
+        let previous = b.state();
+        let mut journal = previous.clone();
+        journal.remote = a.state().remote;
+        journal.remote.as_mut().unwrap().updated_at = a.0.server.remote().updated_at;
+        block_on(b.blocks().persist(Some(previous), journal.clone().into())).unwrap();
+        b.writer().files.borrow_mut().remove(MOVED);
+        b.write(bytes);
+        let b = super::stale::restart(&b);
+        a.0.server.page(35, true);
+        block_on(b.queue().pull(None)).unwrap();
+        assert_eq!(b.received(), bytes);
+        if bytes == b"local" {
+            assert_eq!(b.state().base.revision, 3);
+            assert_eq!(b.state().local.unwrap().path.as_deref(), Some(PATH));
+            assert!(b.state().dirty.unwrap().queued_block());
+        } else {
+            assert_eq!(b.state(), journal);
+            assert!(b.0.cursor.get() < 35);
+        }
+    }
+}
+
+#[test]
+fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() {
+    for reuse in [true, false] {
+        let (a, b) = round_trip(reuse);
+        let server = &a.0.server;
+        server.page(35, true);
+        block_on(b.queue().pull(None)).unwrap();
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert_eq!(b.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(b.state().local.unwrap().path.as_deref(), Some(MOVED));
+        assert_eq!(b.writer().files.borrow()[MOVED], b"local");
+        assert_eq!(b.writer().files.borrow().contains_key(PATH), reuse);
+        assert_eq!(server.gets.get(), 1);
+        block_on(b.queue().push(vec![id(2).to_string()], || false)).unwrap();
+        assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(b.state().base.revision, 4);
+        assert_eq!(
+            b.state().base.hash,
+            Some(digest(&FileDigest::of(b"local").sha256))
+        );
+        if reuse {
+            server.page(36, false);
+            block_on(b.queue().push(vec![], || false)).unwrap();
+            assert_eq!(b.received(), b"new");
+            assert_eq!(server.commit.borrow()["entryId"], id(3).to_string());
+        }
+    }
+}
+
 #[test]
 fn a_rename_cannot_publish_a_changed_destination_or_recreated_source() {
     for path in [PATH, MOVED] {

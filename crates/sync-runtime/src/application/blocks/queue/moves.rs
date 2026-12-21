@@ -53,30 +53,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 ))
     }
 
-    pub(super) async fn carry_edit(
-        &self,
-        state: StateRow,
-        row: RemoteRow,
-        entry: Id,
-        length: u64,
-        hash: &str,
-    ) -> Result<Action, H::Error> {
-        let path = row
-            .path
-            .clone()
-            .ok_or_else(|| H::invalid("Missing move path"))?;
-        let mut next = installed(row);
-        let file = FileDigest {
-            length,
-            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
-        };
-        self.draft_edit(&mut next, entry, &path, file).await?;
-        self.admit(&path, true).await?;
-        self.write_block(PushWrite::observed(Some(state), next, false).queue_block())
-            .await?;
-        Ok(Action::Done)
-    }
-
     pub(super) async fn finish_moved(
         &self,
         state: StateRow,

@@ -425,6 +425,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(result);
         }
         paths.keep_name |= blocks.conflict_keeps_move(&state, &row, &plan).await?;
+        // An older client could stop after moving the edit back to the
+        // remote name. Select that replay only for a journaled vacancy.
+        // The locked apply step rechecks the vacancy and verifies the move.
+        if paths.keep_name && matches!(plan, Plan::CarryEdit) && state.remote.as_ref() == Some(&row)
+        {
+            blocks.admit(&paths.source, false).await?;
+            paths.keep_name = host.writer().exists(&paths.source).await?;
+        }
         let conflict = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::AdvanceDeletion => {

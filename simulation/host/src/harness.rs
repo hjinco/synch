@@ -742,6 +742,44 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_rename_round_trip_does_not_undo_a_local_move_with_edits() -> Result<()> {
+        for reuse in [true, false] {
+            let world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let initial = world.verify_store(0)?;
+            world.rename(0, "note.md", "moved.md")?;
+            world.write(0, "moved.md", b"local".to_vec())?;
+            if reuse {
+                world.write(0, "note.md", b"unrelated".to_vec())?;
+                world.scan(0)?;
+            }
+            world.rename(1, "note.md", "temporary.md")?;
+            world.push(1)?;
+            world.rename(1, "temporary.md", "note.md")?;
+            world.push(1)?;
+            world.pull(0)?;
+            world.push(0)?;
+            world.pull_all()?;
+            let files = world.files(0);
+            assert_eq!(
+                files.get("moved.md").map(Vec::as_slice),
+                Some(b"local".as_slice())
+            );
+            assert_eq!(
+                files.get("note.md").map(Vec::as_slice),
+                reuse.then_some(b"unrelated".as_slice())
+            );
+            let ids = world.verify_store(0)?;
+            assert_eq!(ids["moved.md"], initial["note.md"]);
+            assert_eq!(ids, world.verify_store(1)?);
+            assert_eq!(files, world.files(1));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_later_remote_edit_follows_a_move_even_if_its_old_name_was_reused() -> Result<()> {
         for fault in [None, Some(Fault::AfterCommit), Some(Fault::AfterWrite)] {
             let mut world = World::new(2, |ids| ids[0])?;
