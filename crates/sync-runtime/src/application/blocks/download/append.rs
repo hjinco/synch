@@ -64,6 +64,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         else {
             return Ok(None);
         };
+        let Some(size) = self.append_size(path, installed.length).await? else {
+            return Ok(None);
+        };
+        Ok(Some(Append {
+            journal,
+            row,
+            path,
+            installed,
+            size,
+        }))
+    }
+
+    pub(in crate::application::blocks) async fn append_size(
+        &self,
+        path: &str,
+        length: u64,
+    ) -> Result<Option<u64>, H::Error> {
         if !rules::is_markdown(path) || self.host.config_path(path)? != rules::ConfigPath::Ordinary
         {
             return Ok(None);
@@ -72,16 +89,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(size) = self.host.verification_size(path).await? else {
             return Ok(None);
         };
-        if size <= installed.length || size > sync_content::v3::MAX_BLOCK as u64 {
+        if size <= length || size > sync_content::v3::MAX_BLOCK as u64 {
             return Ok(None);
         }
-        Ok(Some(Append {
-            journal,
-            row,
-            path,
-            installed,
-            size,
-        }))
+        Ok(Some(size))
     }
 
     pub(super) async fn recover_append(
@@ -110,12 +121,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         entry: Id,
         reserved: u64,
     ) -> Result<bool, H::Error> {
-        if self
-            .move_cost(note.size)
-            .is_none_or(|bytes| bytes > reserved)
-        {
-            return Ok(false);
-        }
         let Append {
             journal,
             row,
@@ -123,21 +128,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             installed,
             size,
         } = note;
-        self.admit(path, true).await?;
-        let file = self
-            .stage(ResourceStage::ReadAndHash, async {
-                let hold = self.grant()?.hold(size)?;
-                let bytes = match self.host.snapshot(path, size, hold).await {
-                    Ok(bytes) => bytes,
-                    Err(e) if self.host.deferred_snapshot(&e) => return Ok(None),
-                    Err(e) => return Err(e),
-                };
-                if bytes.len() as u64 != size {
-                    return Ok(None);
-                }
-                Ok(verified_append(&bytes.to_vec(), installed))
-            })
-            .await?;
+        let file = self.read_append(path, size, installed, reserved).await?;
         let Some(file) = file else {
             return Ok(false);
         };
@@ -152,5 +143,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         )
         .await?;
         Ok(true)
+    }
+
+    pub(in crate::application::blocks) async fn read_append(
+        &self,
+        path: &str,
+        size: u64,
+        installed: FileDigest,
+        reserved: u64,
+    ) -> Result<Option<FileDigest>, H::Error> {
+        if self.move_cost(size).is_none_or(|bytes| bytes > reserved) {
+            return Ok(None);
+        }
+        self.admit(path, true).await?;
+        self.stage(ResourceStage::ReadAndHash, async {
+            let hold = self.grant()?.hold(size)?;
+            let bytes = match self.host.snapshot(path, size, hold).await {
+                Ok(bytes) => bytes,
+                Err(e) if self.host.deferred_snapshot(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            if bytes.len() as u64 != size {
+                return Ok(None);
+            }
+            Ok(verified_append(&bytes.to_vec(), installed))
+        })
+        .await
     }
 }

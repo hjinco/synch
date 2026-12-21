@@ -308,6 +308,135 @@ fn newer_edit_follows_a_rename_without_repeating_the_move() {
 }
 
 #[test]
+fn a_save_before_the_conflict_move_preserves_the_entire_appended_draft() {
+    for newer in [false, true] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, true);
+        let save = "mine\n나중에 추가한 글\n".as_bytes();
+        b.write(save);
+        if newer {
+            a.push(2, b"latest").unwrap();
+        }
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.received(), if newer { b"latest" } else { b"theirs" });
+        assert_eq!(b.state().base.revision, if newer { 3 } else { 2 });
+        let copy = {
+            let files = b.writer().files.borrow();
+            assert_eq!(files.len(), 2);
+            files
+                .iter()
+                .find(|(_, bytes)| bytes.as_slice() == save)
+                .unwrap()
+                .0
+                .clone()
+        };
+        assert!(copy.contains(" (conflict "));
+        let b = restart(&b);
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        assert_eq!(b.writer().files.borrow()[&copy], save);
+    }
+}
+
+#[test]
+fn an_ambiguous_conflict_source_keeps_both_the_journal_and_the_live_bytes() {
+    for (save, occupied, excluded) in [
+        (b"other text".as_slice(), false, false),
+        (b"mine\xff", false, false),
+        (b"mine plus", true, false),
+        (b"mine plus", false, true),
+    ] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, true);
+        let before = b.state();
+        let copy = before
+            .conflict_path_for(before.remote.as_ref().unwrap())
+            .unwrap();
+        b.write(save);
+        if occupied {
+            b.write_at(&copy, b"someone else");
+        }
+        if excluded {
+            b.0.excluded.borrow_mut().push(copy.clone());
+        }
+        omitted(&b, 35);
+        assert_eq!(b.state(), before);
+        assert_eq!(b.received(), save);
+        if occupied {
+            assert_eq!(b.writer().files.borrow()[&copy], b"someone else");
+        }
+        if excluded {
+            a.push(2, b"latest").unwrap();
+            a.0.server.page(36, true);
+            block_on(b.queue().pull(None)).unwrap();
+            assert_eq!(b.state(), before);
+            assert_eq!(b.received(), save);
+            assert!(!b.writer().files.borrow().contains_key(&copy));
+        }
+    }
+}
+
+#[test]
+fn restarting_after_refresh_protects_the_destination_of_a_remote_rename() {
+    for renamed in [false, true] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, true);
+        b.write(b"mine plus");
+        if renamed {
+            a.change(Some((MOVED, b"theirs")));
+            block_on(a.queue().push(vec![], || false)).unwrap();
+        }
+        b.0.tables.faults.fail(Point::EntryStored, 1);
+        a.0.server.page(35, true);
+        assert!(block_on(b.queue().pull(None)).is_err());
+        let b = restart(&b);
+        let path = if renamed { MOVED } else { PATH };
+        assert_eq!(b.0.markers.borrow()[0].path, path);
+        assert_eq!(
+            b.0.markers.borrow()[0].revision,
+            if renamed { 3 } else { 2 }
+        );
+        assert!(b.state().dirty.unwrap().queued_block());
+        assert_eq!(b.received(), b"mine plus");
+        if renamed {
+            b.edit_at(id(3), MOVED, b"new file");
+        }
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        if !renamed {
+            a.0.server.page(35, true);
+            block_on(b.queue().pull(None)).unwrap();
+            assert!(b.0.markers.borrow().is_empty());
+            assert_eq!(b.received(), b"theirs");
+            let files = b.writer().files.borrow();
+            assert_eq!(files.len(), 2);
+            assert!(files.values().any(|body| body == b"mine plus"));
+        }
+    }
+}
+
+#[test]
 fn superseded_copy_is_adopted_once_even_when_the_head_moves_or_deletes() {
     for target in [Some(PATH), Some(MOVED), None] {
         let (a, b) = pair();
