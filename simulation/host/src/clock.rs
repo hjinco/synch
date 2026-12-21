@@ -53,6 +53,8 @@ struct Timeline {
     jobs: BTreeMap<u64, Job>,
     cleanup: Vec<Pin<Box<dyn Future<Output = ()>>>>,
     environment: Environment,
+    #[cfg(feature = "correctness")]
+    controller: Option<crate::harness::Controller>,
 }
 
 impl Timeline {
@@ -61,6 +63,18 @@ impl Timeline {
             !self.jobs.is_empty(),
             "simulation deadlock: no runnable work or pending I/O"
         );
+        // Correctness runs can delay any in-flight I/O independently. The
+        // benchmark keeps its bandwidth model and completes ties together.
+        #[cfg(feature = "correctness")]
+        if let Some(controller) = &self.controller {
+            let id = if self.jobs.len() == 1 {
+                *self.jobs.first_key_value().unwrap().0
+            } else {
+                controller.choose(&self.jobs.keys().copied().collect::<Vec<_>>())
+            };
+            self.time += 1.;
+            return vec![self.jobs.remove(&id).unwrap().waiter];
+        }
         let index = self
             .environment
             .links
@@ -112,7 +126,10 @@ impl Timeline {
 }
 
 #[derive(Clone)]
-pub struct Clock(Rc<RefCell<Timeline>>);
+pub struct Clock(
+    Rc<RefCell<Timeline>>,
+    #[cfg(feature = "correctness")] pub(crate) Rc<crate::harness::Faults>,
+);
 
 struct Ready(AtomicBool);
 impl Wake for Ready {
@@ -154,14 +171,35 @@ impl Clock {
             .into_iter()
             .all(|x| x.is_finite() && x >= 0.)
         );
-        Self(Rc::new(RefCell::new(Timeline {
-            time: 0.,
-            epoch: 0.,
-            next: 0,
-            jobs: BTreeMap::new(),
-            cleanup: Vec::new(),
-            environment: environment.clone(),
-        })))
+        Self(
+            Rc::new(RefCell::new(Timeline {
+                time: 0.,
+                epoch: 0.,
+                next: 0,
+                jobs: BTreeMap::new(),
+                cleanup: Vec::new(),
+                environment: environment.clone(),
+                #[cfg(feature = "correctness")]
+                controller: None,
+            })),
+            #[cfg(feature = "correctness")]
+            Default::default(),
+        )
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn peer(&self) -> Self {
+        Self(self.0.clone(), Default::default())
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn control(&self, controller: crate::harness::Controller) {
+        self.0.borrow_mut().controller = Some(controller);
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) async fn boundary(&self, point: crate::harness::Fault) -> crate::Result<()> {
+        self.1.hit(point).await
     }
 
     pub fn start(&self) {
@@ -202,7 +240,13 @@ impl Clock {
         let ready = Arc::new(Ready(AtomicBool::new(true)));
         let waker = Waker::from(ready.clone());
         let mut task = Box::pin(future);
+        #[cfg(feature = "correctness")]
+        let controller = self.0.borrow().controller.clone();
         loop {
+            #[cfg(feature = "correctness")]
+            if let Some(control) = &controller {
+                control.poll();
+            }
             if ready.0.swap(false, Ordering::Relaxed) {
                 if let Poll::Ready(value) = task.as_mut().poll(&mut Context::from_waker(&waker)) {
                     return value;

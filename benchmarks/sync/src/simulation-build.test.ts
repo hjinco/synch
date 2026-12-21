@@ -19,15 +19,19 @@ it("pins the same simulation adapter on a checkout from before the benchmark cra
     const frozen = await buildInputs(root);
     await stageSimulation(checkout, root);
     expect(await buildInputs(checkout)).toEqual(frozen);
-    expect(await readFile(lock, "utf8")).toBe(original + "\n" + frozen.worker + "\n");
+    expect(await readFile(lock, "utf8")).toBe(original + "\n" + frozen.worker + "\n\n" + frozen.host + "\n");
     const first = await readFile(manifest, "utf8");
     expect(first).toContain("benchmarks/sync/simulation");
+    expect(first).toContain("simulation/host");
+    expect(first).not.toContain("simulation/runner");
+    const host = "simulation/host/src/lib.rs";
+    expect(await readFile(join(checkout, host), "utf8")).toBe(await readFile(join(root, host), "utf8"));
     expect(first).toContain("[profile.release]\nlto = true");
     await stageSimulation(checkout, root);
     expect(await readFile(path, "utf8")).toBe('mod batch;\n#[cfg(feature = "test-support")]\npub mod benchmark;\nmod dispatch;\n');
     expect((await readFile(manifest, "utf8")).trim()).toEqual(first.trim());
     expect(await buildInputs(checkout)).toEqual(frozen);
-    expect(await readFile(lock, "utf8")).toBe(original + "\n" + frozen.worker + "\n");
+    expect(await readFile(lock, "utf8")).toBe(original + "\n" + frozen.worker + "\n\n" + frozen.host + "\n");
   } finally {
     await rm(checkout, { recursive: true, force: true });
   }

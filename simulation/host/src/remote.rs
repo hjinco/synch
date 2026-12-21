@@ -19,6 +19,10 @@ use sync_runtime::{
 #[derive(Default)]
 pub struct Remote {
     pub cursor: u64,
+    #[cfg(feature = "correctness")]
+    pub(crate) engine: Option<crate::server::Server>,
+    #[cfg(feature = "correctness")]
+    pub stale_rejections: usize,
     by_entry: HashMap<String, u64>,
     heads: BTreeMap<u64, Value>,
     objects: HashMap<String, Vec<u8>>,
@@ -31,6 +35,19 @@ fn json_size(value: &impl serde::Serialize) -> usize {
 }
 
 impl Remote {
+    #[cfg(feature = "correctness")]
+    pub(crate) fn simulation(clock: crate::clock::Clock) -> Result<Self> {
+        Ok(Self {
+            engine: Some(crate::server::Server::open(clock)?),
+            ..Self::default()
+        })
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn heads(&self) -> Result<Vec<Value>> {
+        self.engine.as_ref().ok_or("missing server")?.heads()
+    }
+
     pub fn insert_seed(&mut self, entry: Id, root: Id, encrypted: String, bytes: Vec<u8>) -> u64 {
         self.cursor += 1;
         let seq = self.cursor;
@@ -77,40 +94,61 @@ impl Remote {
         Ok(json!({"entries":rows, "targetCursor":target, "hasMore":more, "nextAfter":next}))
     }
 
+    fn revision(&self, id: &str) -> u64 {
+        self.by_entry
+            .get(id)
+            .map_or(0, |n| self.heads[n]["revision"].as_u64().unwrap())
+    }
+
     fn commit(&mut self, mutation: &Value) -> Result<Value> {
         let id = mutation["entryId"].as_str().ok_or("Invalid entry ID")?;
         let old = self.by_entry.get(id).copied();
-        let base = old.map_or(0, |n| self.heads[&n]["revision"].as_u64().unwrap());
+        let base = self.revision(id);
         if mutation["baseRevision"] != base {
-            return Err("Stale commit".into());
+            return Ok(
+                json!({"status":"rejected","code":"stale_revision","entryId":id,
+                "mutationId":mutation["mutationId"],"expectedBaseRevision":base,
+                "receivedBaseRevision":mutation["baseRevision"]}),
+            );
         }
         let reference = &mutation["contentRef"];
-        let root = reference["rootId"]
-            .as_str()
-            .ok_or("Missing content reference")?;
-        if let Some(transfer) = mutation["transferId"].as_str() {
-            let status = self.transfers.remove(transfer).ok_or("Missing transfer")?;
-            if status["phase"] != "sealed" || status["root"]["blobId"] != root {
-                return Err("Invalid transfer reference".into());
+        let deleted = mutation["op"] == "delete";
+        let bytes = if deleted {
+            if old.is_none_or(|n| self.heads[&n]["deleted"] == true)
+                || !reference.is_null()
+                || mutation.get("transferId").is_some()
+            {
+                return Err("Invalid deletion".into());
             }
-        } else if old.is_none_or(|n| &self.heads[&n]["contentRef"] != reference) {
-            return Err("Metadata-only commit changed content".into());
-        }
-        let bytes = self.object(root)?.len();
+            None
+        } else {
+            let root = reference["rootId"]
+                .as_str()
+                .ok_or("Missing content reference")?;
+            if let Some(transfer) = mutation["transferId"].as_str() {
+                let status = self.transfers.remove(transfer).ok_or("Missing transfer")?;
+                if status["phase"] != "sealed" || status["root"]["blobId"] != root {
+                    return Err("Invalid transfer reference".into());
+                }
+            } else if old.is_none_or(|n| &self.heads[&n]["contentRef"] != reference) {
+                return Err("Metadata-only commit changed content".into());
+            }
+            Some(self.object(root)?.len())
+        };
         self.cursor += 1;
+        let next = json!({
+            "entryId": id, "revision": base + 1, "updatedSeq":self.cursor, "updatedAt": self.cursor,
+            "contentRef":reference, "rootCipherBytes":bytes, "deleted":deleted,
+            "encryptedMetadata":mutation["encryptedMetadata"],
+        });
         if let Some(seq) = old {
-            self.heads.remove(&seq);
+            self.heads.remove(&seq).unwrap();
         }
         self.by_entry.insert(id.into(), self.cursor);
-        self.heads.insert(self.cursor, json!({
-            "entryId": id, "revision": base + 1, "updatedSeq":self.cursor, "updatedAt": self.cursor,
-            "contentRef":reference, "rootCipherBytes":bytes, "deleted":false,
-            "encryptedMetadata":mutation["encryptedMetadata"],
-        }));
-        Ok(
-            json!({"status":"accepted", "entryId":id, "mutationId":mutation["mutationId"],
-            "revision":base + 1, "cursor":self.cursor}),
-        )
+        self.heads.insert(self.cursor, next);
+        let reply = json!({"status":"accepted", "entryId":id, "mutationId":mutation["mutationId"],
+            "revision":base + 1, "cursor":self.cursor});
+        Ok(reply)
     }
 
     fn object(&self, id: &str) -> Result<&[u8]> {
@@ -144,11 +182,11 @@ impl Remote {
             if transfer != id(16)? || FileDigest::of(bytes).sha256 != header[76..] {
                 return Err("Invalid batch item".into());
             }
+            offset += size;
             self.objects.insert(root.clone(), bytes.to_vec());
             self.transfers
                 .insert(transfer.clone(), sealed(&transfer, &root, size));
             results.push(json!({"transferId":transfer,"mutationId":transfer,"status":"sealed","expiresAt":900000}));
-            offset += size;
         }
         if offset != frame.len() {
             return Err("Trailing ciphertext".into());
@@ -285,6 +323,10 @@ impl Remote {
                 status["phase"] = json!("sealed");
                 status.clone()
             }
+            ("DELETE", ["transfers", transfer]) => {
+                self.transfers.remove(*transfer);
+                return Ok(Reply::Empty);
+            }
             ("GET", ["transfers", transfer]) => self
                 .transfers
                 .get(*transfer)
@@ -315,9 +357,73 @@ fn sealed(transfer: &str, root: &str, size: usize) -> Value {
 }
 
 impl Device {
+    fn page_reply(&self, request: &pull::Request) -> Result<Value> {
+        let remote = self.remote.borrow();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            return server.call(self.peer, json!({"op":"list","data":request}));
+        }
+        remote.page(request)
+    }
+
+    fn commit_reply(&self, messages: &Value) -> Result<Value> {
+        let mut remote = self.remote.borrow_mut();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            let reply = server.call(
+                self.peer,
+                json!({"op":"commit","data":{"mutations":messages}}),
+            )?;
+            // A receipt replay acknowledges its original cursor even if a
+            // different device has committed a newer head in the meantime.
+            let acknowledged = reply["cursor"].as_u64().ok_or("missing server cursor")?;
+            remote.cursor = remote.cursor.max(acknowledged);
+            remote.stale_rejections += stale(&reply);
+            return Ok(reply);
+        }
+        let results = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| remote.commit(m))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"results":results}))
+    }
+
+    fn transfer_reply(
+        &self,
+        request: &http::Request,
+        body: Option<&Vec<u8>>,
+    ) -> Result<(u16, Reply<Vec<u8>>)> {
+        let mut remote = self.remote.borrow_mut();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            let reply = server.http(self.peer, request, body);
+            remote.stale_rejections += match &reply {
+                Ok((_, Reply::Json(value))) => stale(value),
+                Err(e) if e == "stale_revision" => 1,
+                _ => 0,
+            };
+            return reply;
+        }
+        let reply = remote.route(request, body)?;
+        Ok((
+            if matches!(reply, Reply::Empty) {
+                204
+            } else {
+                200
+            },
+            reply,
+        ))
+    }
+
     pub async fn list_page(&self, request: &pull::Request) -> Result<Page> {
         self.stats().borrow_mut().page_requests += 1;
-        let page = self.remote.borrow().page(request)?;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let page = self.page_reply(request)?;
         self.clock
             .request(json_size(request), json_size(&page))
             .await;
@@ -327,13 +433,20 @@ impl Device {
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
         let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
         self.clock.request(json_size(&messages), 0).await;
-        let mut note = false;
-        let mut results = Vec::new();
-        for item in messages.as_array().unwrap() {
-            note |= self.store.note(item["entryId"].as_str().unwrap());
-            results.push(self.remote.borrow_mut().commit(item)?);
-        }
-        let result = json!({"results":results});
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let note = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| self.store.note(item["entryId"].as_str().unwrap()));
+        let result = self.commit_reply(&messages)?;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::AfterCommit)
+            .await?;
         self.clock
             .wait(Lane::Download, json_size(&result) as f64)
             .await;
@@ -377,7 +490,11 @@ impl http::Host for Device {
         }
         let upload = body.map_or_else(|| request.json_body().map_or(0, str::len), Vec::len);
         self.clock.request(upload, 0).await;
-        let reply = self.remote.borrow_mut().route(request, body)?;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let (status, reply) = self.transfer_reply(request, body)?;
         let size = match &reply {
             Reply::Empty => 0,
             Reply::Ciphertext(bytes) => bytes.len(),
@@ -405,13 +522,16 @@ impl http::Host for Device {
                     1
                 });
         }
-        Ok((
-            if matches!(reply, Reply::Empty) {
-                204
-            } else {
-                200
-            },
-            reply,
-        ))
+        Ok((status, reply))
     }
+}
+
+#[cfg(feature = "correctness")]
+fn stale(reply: &Value) -> usize {
+    reply["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["code"] == "stale_revision")
+        .count()
 }

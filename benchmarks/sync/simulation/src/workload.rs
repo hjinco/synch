@@ -1,4 +1,3 @@
-use crate::{Config, Device, Result, Workload, admission, digest, remote::Remote};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -6,7 +5,31 @@ use std::{
 };
 use sync_platform::{Crypto, native_crypto::MappedCrypto};
 use sync_runtime::{local::events::Change, memory::AdmissionMetrics};
+use sync_simulation_host::{Config as HostConfig, Device, Remote, Result, admission, digest};
 use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Workload {
+    Reopen,
+    InitialScan,
+    InitialPull,
+    InitialPush,
+    SinglePush,
+    SinglePull,
+    Priority,
+    Offline,
+    Move,
+    Resume,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    workload: Workload,
+    #[serde(flatten)]
+    host: HostConfig,
+}
 
 #[derive(Deserialize)]
 pub struct Input {
@@ -103,7 +126,7 @@ fn verify(device: &Device, expected: &BTreeMap<String, String>, scan_only: bool)
 fn prepare(input: &Input, key: &[u8]) -> Result<(Device, Option<Device>)> {
     let Input { config, entries } = input;
     let remote = Rc::new(RefCell::new(Remote::default()));
-    let device = Device::new(config, remote.clone(), key, 100)?;
+    let device = Device::new(&config.host, remote.clone(), key, 100)?;
     let mut verifier = None;
     match config.workload {
         Workload::InitialScan => populate(&device, entries),
@@ -132,7 +155,7 @@ fn prepare(input: &Input, key: &[u8]) -> Result<(Device, Option<Device>)> {
                     Ok::<_, String>(())
                 })?;
             } else {
-                let writer = Device::new(config, remote, key, 1 << 36)?;
+                let writer = Device::new(&config.host, remote, key, 1 << 36)?;
                 seed(&writer, entries)?;
                 if install {
                     device.clock.run(device.drain(false))?;
@@ -206,8 +229,13 @@ async fn priority(device: &Device, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-async fn measure(device: &Device, entries: &[Entry], changed: usize) -> Result<()> {
-    match device.config.workload {
+async fn measure(
+    device: &Device,
+    workload: Workload,
+    entries: &[Entry],
+    changed: usize,
+) -> Result<()> {
+    match workload {
         Workload::Reopen | Workload::InitialScan => {
             let scan = device.scan().await?;
             device.stats().borrow_mut().files_scanned = Some(scan.files_scanned);
@@ -272,11 +300,15 @@ async fn measure(device: &Device, entries: &[Entry], changed: usize) -> Result<(
     }
 }
 
-fn report(device: &Device, total: f64, admission: AdmissionMetrics) -> Result<Value> {
+fn report(
+    device: &Device,
+    work: Workload,
+    total: f64,
+    admission: AdmissionMetrics,
+) -> Result<Value> {
     let counters = device.stats().borrow();
     let mut metrics = serde_json::to_value(&*counters).unwrap();
     let limit = device.budget.resource_limits().unwrap().bytes;
-    let work = device.config.workload;
     if work == Workload::Reopen
         && (counters.read_calls != 0
             || counters.http_requests != 0
@@ -333,10 +365,10 @@ pub fn run(input: Input) -> Result<Value> {
         || changed > entries.len()
         || (workload == Workload::Priority && entries.len() < 100)
         || (workload == Workload::Resume && entries.len() < 100)
-        || !(1..=32).contains(&config.concurrency)
-        || !(1..=32).contains(&config.batch_size)
-        || !(1..=64).contains(&config.readers)
-        || !(32..=512).contains(&config.memory_mib)
+        || !(1..=32).contains(&config.host.concurrency)
+        || !(1..=32).contains(&config.host.batch_size)
+        || !(1..=64).contains(&config.host.readers)
+        || !(32..=512).contains(&config.host.memory_mib)
     {
         return Err("Invalid simulation parameters".into());
     }
@@ -348,7 +380,9 @@ pub fn run(input: Input) -> Result<Value> {
     device.budget.enable_metrics();
     let preparation = ms(start);
     let started = Instant::now();
-    device.clock.run(measure(&device, entries, changed))?;
+    device
+        .clock
+        .run(measure(&device, workload, entries, changed))?;
     let mut admission = admission::checked(&device)?;
     if workload == Workload::Resume {
         device = device.restart(&key)?;
@@ -359,7 +393,7 @@ pub fn run(input: Input) -> Result<Value> {
     }
     let total = ms(started);
     let verification = Instant::now();
-    let metrics = report(&device, total, admission)?;
+    let metrics = report(&device, workload, total, admission)?;
     if !matches!(workload, Workload::InitialScan | Workload::Reopen)
         && metrics["filesApplied"] != changed
     {
@@ -389,7 +423,7 @@ pub fn run(input: Input) -> Result<Value> {
     if workload.uploads() {
         let reader = match verifier {
             Some(reader) => reader,
-            None => Device::new(config, device.remote.clone(), &key, 1 << 38)?,
+            None => Device::new(&config.host, device.remote.clone(), &key, 1 << 38)?,
         };
         reader.clock.run(reader.drain(false))?;
         verify(&reader, &expected, false)?;
@@ -403,27 +437,45 @@ pub fn run(input: Input) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::{Environment, Link};
+    use sync_simulation_host::{Environment, Link};
+
+    #[test]
+    fn worker_config_keeps_the_original_flat_schema() {
+        let mut config = json!({
+            "workload": "reopen", "concurrency": 4, "readers": 2, "batchSize": 4, "memoryMiB": 128,
+            "environment": {
+                "rttMs": 1, "statMs": 1, "readMs": 1, "writeMs": 1,
+                "diskBytesPerSecond": 1000, "links": [{"afterMs": 0, "upload": 1000, "download": 1000}]
+            }
+        });
+        let parsed: Config = serde_json::from_value(config.clone()).unwrap();
+        assert_eq!(parsed.workload, Workload::Reopen);
+        assert_eq!(parsed.host.memory_mib, 128);
+        config["extra"] = json!(true);
+        assert!(serde_json::from_value::<Config>(config).is_err());
+    }
 
     fn input(workload: Workload, n: usize) -> Input {
         Input {
             config: Config {
                 workload,
-                concurrency: 8,
-                readers: 4,
-                batch_size: 32,
-                memory_mib: 128,
-                environment: Environment {
-                    rtt_ms: 100.,
-                    read_ms: 0.1,
-                    write_ms: 0.5,
-                    stat_ms: 0.05,
-                    disk_bytes_per_second: 100_000_000,
-                    links: vec![Link {
-                        after_ms: 0,
-                        upload: 1_000_000,
-                        download: 1_000_000,
-                    }],
+                host: HostConfig {
+                    concurrency: 8,
+                    readers: 4,
+                    batch_size: 32,
+                    memory_mib: 128,
+                    environment: Environment {
+                        rtt_ms: 100.,
+                        read_ms: 0.1,
+                        write_ms: 0.5,
+                        stat_ms: 0.05,
+                        disk_bytes_per_second: 100_000_000,
+                        links: vec![Link {
+                            after_ms: 0,
+                            upload: 1_000_000,
+                            download: 1_000_000,
+                        }],
+                    },
                 },
             },
             entries: (0..n)
@@ -443,9 +495,9 @@ mod tests {
         MappedCrypto::default().random(&mut key).unwrap();
         let (direct, _) = prepare(&input, &key).unwrap();
         let server = Rc::new(RefCell::new(Remote::default()));
-        let writer = Device::new(&input.config, server.clone(), &key, 1 << 36).unwrap();
+        let writer = Device::new(&input.config.host, server.clone(), &key, 1 << 36).unwrap();
         seed(&writer, &input.entries).unwrap();
-        let standard = Device::new(&input.config, server, &key, 100).unwrap();
+        let standard = Device::new(&input.config.host, server, &key, 100).unwrap();
         let expected = input
             .entries
             .iter()
@@ -492,10 +544,10 @@ mod tests {
     fn one_slot_and_disabled_batching_still_converge() {
         for work in [Workload::InitialPull, Workload::InitialPush] {
             let mut sample = input(work, 47);
-            sample.config.concurrency = 1;
-            sample.config.batch_size = 1;
-            sample.config.memory_mib = 32;
-            sample.config.readers = 1;
+            sample.config.host.concurrency = 1;
+            sample.config.host.batch_size = 1;
+            sample.config.host.memory_mib = 32;
+            sample.config.host.readers = 1;
             let sample = run(sample).unwrap();
             assert_eq!(sample["metrics"]["transferItemsP95"], 1);
             assert_eq!(sample["metrics"]["scheduling"]["peakHttpRequests"], 1);
@@ -506,10 +558,10 @@ mod tests {
     fn small_attachments_share_requests_and_probe_past_the_initial_http_limit() {
         let count = 1_500;
         let mut sample = input(Workload::InitialPush, count);
-        sample.config.concurrency = 32;
-        sample.config.readers = 8;
-        sample.config.memory_mib = 512;
-        let link = &mut sample.config.environment;
+        sample.config.host.concurrency = 32;
+        sample.config.host.readers = 8;
+        sample.config.host.memory_mib = 512;
+        let link = &mut sample.config.host.environment;
         link.rtt_ms = 160.;
         link.read_ms = 0.2;
         link.disk_bytes_per_second = 500 << 20;
@@ -535,11 +587,11 @@ mod tests {
     fn a_page_refill_keeps_unbatched_downloads_parallel_on_a_stable_link() {
         let count = 1_500;
         let mut sample = input(Workload::InitialPull, count);
-        sample.config.batch_size = 1;
-        sample.config.concurrency = 32;
-        sample.config.readers = 8;
-        sample.config.memory_mib = 512;
-        let link = &mut sample.config.environment;
+        sample.config.host.batch_size = 1;
+        sample.config.host.concurrency = 32;
+        sample.config.host.readers = 8;
+        sample.config.host.memory_mib = 512;
+        let link = &mut sample.config.host.environment;
         link.rtt_ms = 120.;
         link.read_ms = 0.2;
         link.disk_bytes_per_second = 500 << 20;
@@ -562,7 +614,7 @@ mod tests {
         assert!(run(input(Workload::Offline, 16)).is_err());
         assert!(run(input(Workload::Reopen, 0)).is_err());
         let mut invalid = input(Workload::InitialPull, 1);
-        invalid.config.batch_size = 0;
+        invalid.config.host.batch_size = 0;
         assert!(run(invalid).is_err());
     }
 

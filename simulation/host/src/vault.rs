@@ -75,7 +75,15 @@ impl Vault {
         {
             return Ok(false);
         }
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::WriteError)
+            .await?;
         self.put(path, bytes.to_vec());
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::AfterWrite)
+            .await?;
         let mut stats = self.stats.borrow_mut();
         // A replayed completion may refer to a file published before the stop.
         if expected.is_none()

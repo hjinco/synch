@@ -1,0 +1,430 @@
+//! An external action races the running peer queues. Each timer competes
+//! with real I/O tickets, so an action can land inside an upload or install.
+use super::{Fault, INJECTED, World};
+use crate::{Device, Result, clock::Lane};
+use std::{
+    future::poll_fn,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use sync_runtime::local::events::Change;
+use sync_vault_io::Writer;
+
+pub struct Step {
+    pub peer: usize,
+    pub delay: u8,
+    pub event: Event,
+}
+
+pub enum Event {
+    Create(String, Vec<u8>),
+    Save(String, Vec<u8>),
+    Append(String, Vec<u8>),
+    Delete(String),
+    Rename(String, String),
+    Push,
+    Pull,
+    Offline(bool),
+    Restart,
+    Arm(Fault, u8),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Activity {
+    pub events: usize,
+    pub deferred_edits: usize,
+    pub edits_during_sync: usize,
+    pub offline_edits: usize,
+    pub cancelled: usize,
+    pub retries: usize,
+    pub faults: Vec<(usize, usize, Fault)>,
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Push,
+    Pull,
+    Scan,
+}
+
+struct Work {
+    operation: Operation,
+    task: Pin<Box<dyn Future<Output = Result<()>>>>,
+    edited: bool,
+}
+
+impl Work {
+    fn new(device: Device, operation: Operation) -> Self {
+        let task = Box::pin(async move {
+            match operation {
+                Operation::Scan => device.scan().await.map(drop),
+                Operation::Push => device.sync(true).await,
+                Operation::Pull => device.sync(false).await,
+            }
+        });
+        Self {
+            operation,
+            task,
+            edited: false,
+        }
+    }
+
+    // Only retry these specific stale reads when a concurrent or
+    // unresolved watcher event could have invalidated the snapshot.
+    fn invalidated(&self, error: &str) -> bool {
+        (matches!(self.operation, Operation::Scan) && error == "Stale listing")
+            || (self.edited
+                && matches!(
+                    error,
+                    "Missing file"
+                        | "Upload source changed"
+                        | "Upload edit changed"
+                        | "Upload edit changed before planning"
+                        | "Local metadata edit changed"
+                        | "Snapshot exceeds read limit"
+                        | "Block path ownership changed"
+                        | "Changed block destination"
+                        | "Remote edit snapshot changed"
+                        | "Queued edit changed during authorization"
+                ))
+    }
+}
+
+#[derive(Default)]
+struct Actor {
+    job: Option<Work>,
+    offline: bool,
+    push: bool,
+    pull: bool,
+    rescan: bool,
+    scan_before_retry: bool,
+    unresolved_edit: bool,
+    restart: bool,
+    recovering: bool,
+    queued: Vec<Event>,
+    retries: usize,
+}
+
+impl Actor {
+    fn busy(&self) -> bool {
+        self.job.is_some() || self.push || self.pull || self.rescan || self.restart
+    }
+
+    fn stop(&mut self, activity: &mut Activity) {
+        // Dropping a scan must not acknowledge a watcher event that the
+        // previous session did not finish recording.
+        if let Some(job) = self.job.take() {
+            self.rescan |= matches!(job.operation, Operation::Scan);
+            self.recovering = true;
+            activity.cancelled += 1;
+        }
+        self.pull = true;
+        self.push = true;
+    }
+
+    fn poll(&mut self, d: &Device, cx: &mut Context<'_>, observing: bool) -> Poll<Result<()>> {
+        if self.offline || self.restart {
+            return Poll::Pending;
+        }
+        if self.job.is_none() {
+            let operation = if !self.scan_before_retry && std::mem::take(&mut self.pull) {
+                Operation::Pull
+            } else if std::mem::take(&mut self.rescan) {
+                self.push = true;
+                Operation::Scan
+            } else if std::mem::take(&mut self.push) {
+                Operation::Push
+            } else {
+                return Poll::Pending;
+            };
+            self.job = Some(Work::new(d.clone(), operation));
+        }
+        // The queue can start another job while the watcher is still recording
+        // a save. A deferred watcher can also leave a stale upload across restart.
+        let job = self.job.as_mut().unwrap();
+        job.edited |= observing || self.unresolved_edit;
+        job.task.as_mut().poll(cx)
+    }
+}
+
+struct Schedule<'a> {
+    world: &'a mut World,
+    actors: Vec<Actor>,
+    activity: &'a mut Activity,
+    step: usize,
+    race_edits: bool,
+}
+
+impl Schedule<'_> {
+    // Poll all queues with the same waker. A cancelled operation drops its
+    // outstanding tickets before a replacement session can use the store.
+    async fn progress(
+        &mut self,
+        owner: Option<usize>,
+        foreground: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let mut foreground = Some(Box::pin(foreground));
+        poll_fn(|cx| {
+            for (i, actor) in self.actors.iter_mut().enumerate() {
+                if actor.restart {
+                    self.world.reopen(i)?;
+                    actor.restart = false;
+                }
+                let d = &self.world.devices[i];
+                let poll = actor.poll(d, cx, owner == Some(i) && foreground.is_some());
+                let hit = d.clock.1.triggered.take();
+                if let Some(fault) = hit {
+                    self.activity.faults.push((self.step, i, fault));
+                    if matches!(fault, Fault::AfterCommit | Fault::AfterWrite) {
+                        actor.stop(self.activity);
+                        actor.restart = true;
+                        if owner == Some(i) {
+                            foreground.take();
+                            actor.rescan = true;
+                        }
+                        cx.waker().wake_by_ref();
+                        continue;
+                    }
+                }
+                if let Poll::Ready(result) = poll {
+                    let job = actor.job.take().unwrap();
+                    match result {
+                        Err(e) if e == INJECTED || job.invalidated(&e) => {
+                            // A pull drain can also dispatch pending uploads.
+                            // Refresh stale paths before either drain retries.
+                            if e != INJECTED {
+                                actor.unresolved_edit = false;
+                                actor.scan_before_retry = true;
+                            }
+                            actor.rescan |= actor.scan_before_retry;
+                            self.activity.retries += 1;
+                            actor.recovering = true;
+                            actor.retries += 1;
+                            if actor.retries > 32 {
+                                return Poll::Ready(Err(e));
+                            }
+                            actor.pull = true;
+                            actor.push = true;
+                        }
+                        Ok(()) if matches!(job.operation, Operation::Scan) => {
+                            actor.scan_before_retry = false;
+                        }
+                        Ok(()) if matches!(job.operation, Operation::Push) => {
+                            actor.unresolved_edit = false;
+                        }
+                        other => other?,
+                    }
+                    cx.waker().wake_by_ref();
+                }
+            }
+            foreground
+                .as_mut()
+                .map_or(Poll::Ready(Ok(())), |f| f.as_mut().poll(cx))
+        })
+        .await
+    }
+
+    async fn settle(&mut self, i: usize) -> Result<()> {
+        while self.actors[i].busy() {
+            let clock = self.world.clock.clone();
+            self.progress(None, async {
+                clock.wait(Lane::Timer, 1.).await;
+                Ok(())
+            })
+            .await?;
+        }
+        self.actors[i].recovering = false;
+        Ok(())
+    }
+
+    async fn event(&mut self, step: Step) -> Result<()> {
+        let i = step.peer;
+        let clock = self.world.clock.clone();
+        self.progress(None, async {
+            for _ in 0..step.delay {
+                clock.wait(Lane::Timer, 1.).await;
+            }
+            Ok(())
+        })
+        .await?;
+        let actor = &mut self.actors[i];
+        match step.event {
+            Event::Push => {
+                actor.push = true;
+                Ok(())
+            }
+            Event::Pull => {
+                actor.pull = true;
+                Ok(())
+            }
+            Event::Arm(fault, skip) => {
+                self.world.devices[i].clock.1.armed.set(Some((fault, skip)));
+                Ok(())
+            }
+            Event::Offline(offline) => {
+                if offline {
+                    actor.stop(self.activity);
+                }
+                actor.offline = offline;
+                if !offline {
+                    self.resume(i).await?;
+                }
+                Ok(())
+            }
+            Event::Restart => {
+                actor.stop(self.activity);
+                self.world.reopen(i)
+            }
+            action => {
+                if !self.race_edits
+                    && actor.offline
+                    && actor.recovering
+                    && !matches!(action, Event::Create(..))
+                {
+                    self.activity.deferred_edits += 1;
+                    actor.queued.push(action);
+                    return Ok(());
+                }
+                self.edit(i, action).await
+            }
+        }
+    }
+
+    async fn resume(&mut self, i: usize) -> Result<()> {
+        self.actors[i].offline = false;
+        for event in std::mem::take(&mut self.actors[i].queued) {
+            self.edit(i, event).await?;
+        }
+        Ok(())
+    }
+
+    async fn edit(&mut self, i: usize, event: Event) -> Result<()> {
+        // The ordinary editor waits for its own pending revision to settle
+        // before reopening a file. Independent inbox creates can race any
+        // I/O, and other devices continue to make progress throughout.
+        if !self.race_edits && !self.actors[i].offline && !matches!(event, Event::Create(..)) {
+            self.settle(i).await?;
+        }
+        // Publishing a conflict copy can briefly move the original out of
+        // the way. An append must open the original before it can edit it.
+        if let Event::Append(path, _) = &event
+            && !self.world.devices[i]
+                .vault
+                .files
+                .borrow()
+                .contains_key(path)
+        {
+            if self.actors[i].offline {
+                self.activity.deferred_edits += 1;
+                self.actors[i].queued.push(event);
+                return Ok(());
+            }
+            self.settle(i).await?;
+        }
+        let actor = &mut self.actors[i];
+        let d = self.world.devices[i].clone();
+        let (path, change) = match event {
+            Event::Create(path, bytes) | Event::Save(path, bytes) => {
+                let exists = d.vault.files.borrow().contains_key(&path);
+                d.vault.put(&path, bytes);
+                (
+                    path,
+                    if exists {
+                        Change::Modify
+                    } else {
+                        Change::Create
+                    },
+                )
+            }
+            Event::Append(path, bytes) => {
+                let mut content = d.vault.file(&path)?.bytes.as_ref().clone();
+                content.extend(bytes);
+                d.vault.put(&path, content);
+                (path, Change::Modify)
+            }
+            Event::Rename(old_path, path) => {
+                d.vault.rename(&old_path, &path).await?;
+                (
+                    path,
+                    Change::Rename {
+                        old_path,
+                        from_included: true,
+                        has_file: true,
+                    },
+                )
+            }
+            Event::Delete(path) => {
+                d.vault.remove(&path).await?;
+                (path, Change::Delete)
+            }
+            _ => unreachable!(),
+        };
+        if actor.job.is_some() {
+            self.activity.edits_during_sync += 1;
+        }
+        self.activity.offline_edits += usize::from(actor.offline);
+
+        match self.progress(Some(i), d.observe(&path, change)).await {
+            Err(e)
+                if matches!(
+                    e.as_str(),
+                    "Unresolved v3 revision" | "Unresolved v3 deletion" | "Local edit was ignored"
+                ) =>
+            {
+                self.actors[i].unresolved_edit = true;
+                self.actors[i].rescan = true;
+                self.actors[i].pull = true;
+            }
+            other => other?,
+        }
+        self.actors[i].push = true;
+        Ok(())
+    }
+}
+
+impl World {
+    pub fn play(
+        &mut self,
+        steps: Vec<Step>,
+        activity: &mut Activity,
+        race_edits: bool,
+    ) -> Result<()> {
+        let clock = self.clock.clone();
+        let mut schedule = Schedule {
+            actors: (0..self.devices.len()).map(|_| Actor::default()).collect(),
+            world: self,
+            step: 0,
+            race_edits,
+            activity,
+        };
+        clock.run(async move {
+            for (index, step) in steps.into_iter().enumerate() {
+                schedule.step = index;
+                schedule.activity.events += 1;
+                if step.peer >= schedule.actors.len() {
+                    return Err("unknown peer".into());
+                }
+                schedule.event(step).await?;
+            }
+            // Heal partitions, disarm unused faults and let live work finish.
+            for (actor, d) in schedule.actors.iter_mut().zip(&schedule.world.devices) {
+                d.clock.1.armed.take();
+                actor.offline = false;
+            }
+            for i in 0..schedule.actors.len() {
+                schedule.resume(i).await?;
+            }
+            while schedule.actors.iter().any(Actor::busy) {
+                let tick = schedule.world.clock.clone();
+                schedule
+                    .progress(None, async {
+                        tick.wait(Lane::Timer, 1.).await;
+                        Ok(())
+                    })
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+}

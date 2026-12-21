@@ -35,6 +35,8 @@ fn identifier(n: u64) -> Id {
 pub struct Device(Rc<Peer>);
 
 pub struct Peer {
+    #[cfg(feature = "correctness")]
+    pub(crate) peer: u64,
     pub session: Session,
     pub store: Store,
     pub vault: Rc<Vault>,
@@ -63,6 +65,16 @@ impl Device {
         first: u64,
     ) -> Result<Self> {
         let clock = Clock::new(&config.environment);
+        Self::on_clock(config, remote, key, first, clock)
+    }
+
+    pub(crate) fn on_clock(
+        config: &Config,
+        remote: Rc<RefCell<Remote>>,
+        key: &[u8],
+        first: u64,
+        clock: Clock,
+    ) -> Result<Self> {
         let store = Store::default();
         let vault = Rc::new(Vault::new(clock.clone(), store.metrics().clone()));
         Self::open(
@@ -106,6 +118,8 @@ impl Device {
         let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, str::to_owned)?;
         let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
         Ok(Self(Rc::new(Peer {
+            #[cfg(feature = "correctness")]
+            peer: next.get() >> 32,
             stages: budget.stages(),
             budget,
             cache,
@@ -150,10 +164,14 @@ impl Host for Device {
         error == "upload_not_found"
     }
     fn transfer_closed(error: &String) -> bool {
-        error == "upload_closed"
+        error == "upload_closed" || error == "upload_expired"
     }
     fn rejected(&self, error: ServerRejection) -> String {
-        error.code
+        if error.code == "invalid_reference" {
+            "commit rejected: invalid_reference".into()
+        } else {
+            error.code
+        }
     }
     fn batch_error(code: String) -> String {
         code
@@ -200,6 +218,21 @@ impl Host for Device {
     }
     async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
         self.list_page(request).await
+    }
+    #[cfg(feature = "correctness")]
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        self.remote
+            .borrow()
+            .engine
+            .as_ref()
+            .ok_or("missing simulation server")?
+            .versions(self.peer, request)
     }
     async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
         self.commit_items(items).await

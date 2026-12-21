@@ -2089,6 +2089,21 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sync-platform",
+ "sync-runtime",
+ "sync-simulation-host",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-simulation-host"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "rustix",
+ "serde",
+ "serde_json",
  "sha2",
  "sync-content",
  "sync-platform",
@@ -2096,6 +2111,15 @@ dependencies = [
  "sync-vault-io",
  "sync-vault-store",
  "zeroize",
+]
+
+[[package]]
+name = "sync-simulation-runner"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sync-simulation-host",
 ]
 
 [[package]]

@@ -1,0 +1,366 @@
+//! V3 test driver. A single timeline owns the order of all peer I/O.
+//! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
+mod timeline;
+use crate::{
+    Config, Device, Result,
+    clock::{Clock, Environment, Link},
+    remote::Remote,
+};
+use futures_util::future::try_join_all;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    future::{pending, poll_fn},
+    rc::Rc,
+    task::Poll,
+};
+use sync_platform::{Crypto, native_crypto::MappedCrypto};
+use sync_runtime::local::events::Change;
+use sync_vault_io::Writer;
+pub use timeline::{Activity, Event, Step};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Fault {
+    AfterWrite,
+    AfterCommit,
+    NetworkError,
+    WriteError,
+}
+
+const INJECTED: &str = "simulated I/O failure";
+
+type Selector = Box<dyn FnMut(&[u64]) -> u64>;
+
+struct Control {
+    choose: RefCell<Selector>,
+    remaining: Cell<usize>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Controller(Rc<Control>);
+
+impl Controller {
+    pub fn choose(&self, jobs: &[u64]) -> u64 {
+        (self.0.choose.borrow_mut())(jobs)
+    }
+
+    pub fn poll(&self) {
+        self.0.remaining.update(|steps| {
+            steps
+                .checked_sub(1)
+                .expect("simulation poll limit exceeded")
+        });
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Faults {
+    armed: Cell<Option<(Fault, u8)>>,
+    triggered: Cell<Option<Fault>>,
+}
+
+impl Faults {
+    pub async fn hit(&self, point: Fault) -> Result<()> {
+        let Some((fault, skip)) = self.armed.get() else {
+            return Ok(());
+        };
+        if point != fault {
+            return Ok(());
+        }
+        if skip > 0 {
+            self.armed.set(Some((point, skip - 1)));
+            return Ok(());
+        }
+        self.armed.take();
+        self.triggered.set(Some(point));
+        match point {
+            Fault::AfterCommit | Fault::AfterWrite => pending().await,
+            Fault::NetworkError | Fault::WriteError => Err(INJECTED.into()),
+        }
+    }
+}
+
+pub struct World {
+    clock: Clock,
+    config: Config,
+    devices: Vec<Device>,
+    key: Zeroizing<Vec<u8>>,
+    remote: Rc<RefCell<Remote>>,
+}
+
+impl World {
+    pub fn new(peers: usize, choose: impl FnMut(&[u64]) -> u64 + 'static) -> Result<Self> {
+        let mut key = Zeroizing::new(vec![0; 32]);
+        MappedCrypto::default().random(&mut key)?;
+
+        let config = Config {
+            environment: Environment {
+                rtt_ms: 1.,
+                stat_ms: 1.,
+                read_ms: 1.,
+                write_ms: 1.,
+                disk_bytes_per_second: 1_000_000,
+                links: vec![Link {
+                    after_ms: 0,
+                    upload: 1_000_000,
+                    download: 1_000_000,
+                }],
+            },
+            concurrency: 4,
+            readers: 2,
+            batch_size: 4,
+            memory_mib: 128,
+        };
+        let clock = Clock::new(&config.environment);
+        let control = Controller(Rc::new(Control {
+            choose: RefCell::new(Box::new(choose)),
+            remaining: Cell::new(100_000),
+        }));
+        clock.control(control);
+        let remote = Rc::new(RefCell::new(Remote::simulation(clock.clone())?));
+        let mut world = Self {
+            clock,
+            config,
+            devices: Vec::with_capacity(peers),
+            key,
+            remote,
+        };
+        for _ in 0..peers {
+            world.join()?;
+        }
+        Ok(world)
+    }
+
+    pub fn join(&mut self) -> Result<usize> {
+        let index = self.devices.len();
+        let device = Device::on_clock(
+            &self.config,
+            self.remote.clone(),
+            &self.key,
+            (index as u64 + 1) << 32,
+            self.clock.peer(),
+        )?;
+        device.budget.enable_metrics();
+        self.devices.push(device);
+        Ok(index)
+    }
+
+    pub fn write(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<()> {
+        let d = &self.devices[peer];
+        let change = if d.vault.files.borrow().contains_key(path) {
+            Change::Modify
+        } else {
+            Change::Create
+        };
+        d.vault.put(path, bytes);
+        self.clock.run(d.observe(path, change))
+    }
+
+    pub fn rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {
+        let d = &self.devices[peer];
+        self.clock.run(async {
+            d.vault.rename(from, to).await?;
+            d.observe(
+                to,
+                Change::Rename {
+                    old_path: from.into(),
+                    from_included: true,
+                    has_file: true,
+                },
+            )
+            .await
+        })
+    }
+
+    pub fn delete(&self, peer: usize, path: &str) -> Result<()> {
+        let d = &self.devices[peer];
+        self.clock.run(async {
+            d.vault.remove(path).await?;
+            d.observe(path, Change::Delete).await
+        })
+    }
+
+    pub fn reopen(&mut self, peer: usize) -> Result<()> {
+        crate::admission::checked(&self.devices[peer])?;
+        self.devices[peer] = self.devices[peer].restart(&self.key)?;
+        self.devices[peer].budget.enable_metrics();
+        Ok(())
+    }
+
+    pub fn scan(&self, peer: usize) -> Result<()> {
+        self.clock.run(self.devices[peer].scan()).map(drop)
+    }
+
+    pub fn push(&self, peer: usize) -> Result<()> {
+        self.clock.run(self.devices[peer].sync(true))
+    }
+
+    pub fn pull(&self, peer: usize) -> Result<()> {
+        self.clock.run(self.devices[peer].sync(false))
+    }
+
+    pub fn push_all(&self) -> Result<()> {
+        self.drain_all(true)
+    }
+
+    pub fn pull_all(&self) -> Result<()> {
+        self.drain_all(false)
+    }
+
+    fn drain_all(&self, upload: bool) -> Result<()> {
+        self.clock
+            .run(try_join_all(self.devices.iter().map(|d| d.sync(upload))))
+            .map(drop)
+    }
+
+    pub fn interrupt(&mut self, peer: usize, fault: Fault) -> Result<()> {
+        let control = &self.devices[peer].clock.1;
+        control.triggered.take();
+        control.armed.set(Some((fault, 0)));
+        let result = self.clock.run(async {
+            let mut work = std::pin::pin!(self.devices[peer].drain(fault == Fault::AfterCommit));
+            poll_fn(|cx| {
+                let poll = work.as_mut().poll(cx);
+                if control.triggered.get().is_some()
+                    && poll.is_pending()
+                    && matches!(fault, Fault::AfterWrite | Fault::AfterCommit)
+                {
+                    // Drop the whole session operation at the durable boundary.
+                    Poll::Ready(Ok(()))
+                } else {
+                    poll
+                }
+            })
+            .await
+        });
+        control.armed.take();
+        if control.triggered.take().is_none() {
+            result?;
+            return Err(format!("missed fault {fault:?}"));
+        }
+        match fault {
+            Fault::AfterWrite | Fault::AfterCommit => {
+                result?;
+                self.reopen(peer)
+            }
+            _ if result.as_ref().err().map(String::as_str) == Some(INJECTED) => Ok(()),
+            _ => Err(format!("unexpected fault result {result:?}")),
+        }
+    }
+
+    pub fn files(&self, peer: usize) -> BTreeMap<String, Vec<u8>> {
+        self.devices[peer]
+            .vault
+            .files
+            .borrow()
+            .iter()
+            .map(|(name, file)| (name.clone(), file.bytes.as_ref().clone()))
+            .collect()
+    }
+
+    pub fn cursor(&self) -> u64 {
+        self.remote.borrow().cursor
+    }
+
+    pub fn stale_rejections(&self) -> usize {
+        self.remote.borrow().stale_rejections
+    }
+
+    pub fn writes(&self) -> (u64, usize, usize) {
+        let mut uploads = 0;
+        let mut commits = 0;
+        for d in &self.devices {
+            let stats = d.stats().borrow();
+            uploads += stats.upload_requests;
+            commits += stats.commits.len();
+        }
+        (self.cursor(), uploads, commits)
+    }
+
+    pub fn verify_store(&self, peer: usize) -> Result<BTreeMap<String, String>> {
+        let files = self
+            .files(peer)
+            .into_iter()
+            .map(|(p, b)| (p, crate::digest(&b)))
+            .collect();
+        let store = &self.devices[peer].store;
+        store.verify(&files, self.cursor())?;
+        store.verify_heads(&self.remote.borrow().heads()?)?;
+        crate::admission::checked(&self.devices[peer])?;
+        Ok(store.identities())
+    }
+}
+
+impl Device {
+    // A newer commit can retire a root between listing and GET. Re-list from
+    // the durable cursor, including when resuming a cancelled installation.
+    async fn sync(&self, upload: bool) -> Result<()> {
+        let mut pull_first = false;
+        for _ in 0..4 {
+            let result = self.drain(upload && !pull_first).await;
+            match result {
+                Err(e)
+                    if e == "invalid_reference"
+                        && self.store.cursor_value() < self.remote.borrow().cursor =>
+                {
+                    pull_first = true;
+                }
+                Ok(()) if pull_first && upload => {
+                    pull_first = false;
+                }
+                other => return other,
+            }
+        }
+        Err("superseded download did not recover".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
+        let mut world = World::new(2, |ids| ids[0])?;
+        world.write(0, "first.md", b"first".to_vec())?;
+        world.interrupt(0, Fault::AfterCommit)?;
+        world.write(1, "second.md", b"second".to_vec())?;
+        world.push(1)?;
+        assert_eq!(world.cursor(), 2);
+        world.push(0)?;
+        assert_eq!(world.cursor(), 2);
+        world.pull_all()?;
+        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        Ok(())
+    }
+
+    #[test]
+    fn api_rejects_missing_upload_without_creating_a_head() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        let remote = world.remote.borrow();
+        let engine = remote.engine.as_ref().unwrap();
+        let peer = &world.devices[0];
+        let mutation = peer.next_id();
+        let request = json!({
+            "mutationId": mutation,
+            "entryId": peer.next_id(),
+            "baseRevision": 0,
+            "op": "upsert",
+            "transferId": mutation,
+            "contentRef": {"rootKind": "block", "rootId": peer.next_id()},
+            "encryptedMetadata": json!({
+                "version": 2, "nonce": "AAECAwQFBgcICQoL", "ciphertext": "dGVzdA=="
+            }).to_string()
+        });
+        let result = engine.call(
+            peer.peer,
+            json!({"op":"commit","data":{"mutations":[request]}}),
+        )?;
+        assert_eq!(result["results"][0]["code"], "invalid_upload");
+        assert_eq!(result["cursor"], 0);
+        assert!(engine.heads()?.is_empty());
+        Ok(())
+    }
+}

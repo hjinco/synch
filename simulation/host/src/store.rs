@@ -12,6 +12,8 @@ use sync_vault_store::{Lookup, Plan, Record, ScanFields, Status, Tables, Writes}
 #[derive(Clone, Default)]
 struct Index {
     entries: BTreeMap<String, Record>,
+    // A rejected stale base must wait for a pull, including after reopening.
+    markers: BTreeMap<String, Marker>,
     local: HashMap<String, String>,
     remote: HashMap<String, String>,
     mutations: HashMap<String, String>,
@@ -194,19 +196,63 @@ impl Store {
         }
         Ok(())
     }
+    #[cfg(feature = "correctness")]
+    pub(crate) fn identities(&self) -> BTreeMap<String, String> {
+        self.0
+            .db
+            .borrow()
+            .entries
+            .values()
+            .filter(|r| !r.remote_deleted)
+            .map(|r| (r.local_path.clone().unwrap(), r.entry_id.clone()))
+            .collect()
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn verify_heads(&self, heads: &[serde_json::Value]) -> Result<()> {
+        let db = self.0.db.borrow();
+        let mut live = 0;
+        for head in heads {
+            live += usize::from(head["deleted"] == false);
+            let id = head["entryId"].as_str().ok_or("Invalid entry ID")?;
+            // An offline peer can first learn of a private file after it is
+            // already deleted. Unknown tombstones intentionally have no row.
+            let Some(row) = db.entries.get(id) else {
+                if head["deleted"] == true {
+                    continue;
+                }
+                return Err("Missing live server entry".into());
+            };
+            if !row.remote_known
+                || row.remote_revision != row.base_revision
+                || head["revision"] != row.remote_revision
+                || head["deleted"] != row.remote_deleted
+                || row.base_deleted != row.remote_deleted
+            {
+                return Err("Server revision mismatch".into());
+            }
+        }
+        if live != db.entries.values().filter(|r| !r.remote_deleted).count() {
+            return Err("Unexpected local entry without a server head".into());
+        }
+        Ok(())
+    }
+
     pub fn verify(&self, files: &BTreeMap<String, String>, cursor: u64) -> Result<()> {
         let db = self.0.db.borrow();
         if self.cursor_value() != cursor
             || !db.pending.is_empty()
+            || !db.markers.is_empty()
             || !db.installing.is_empty()
             || !db.mutations.is_empty()
             || !db.parts.is_empty()
-            || db.entries.len() != files.len()
+            || db.entries.values().filter(|r| !r.remote_deleted).count() != files.len()
         {
             return Err(format!(
-                "Incomplete store (cursor {}/{cursor}, pending {}, installing {}, parts {}, rows {}/{})",
+                "Incomplete store (cursor {}/{cursor}, pending {}, markers {}, installing {}, parts {}, rows {}/{})",
                 self.cursor_value(),
                 db.pending.len(),
+                db.markers.len(),
                 db.installing.len(),
                 db.parts.len(),
                 db.entries.len(),
@@ -214,6 +260,14 @@ impl Store {
             ));
         }
         for row in db.entries.values() {
+            if row.remote_deleted
+                && row.base_deleted
+                && !row.dirty
+                && !row.has_pending()
+                && row.local_path_key.is_none()
+            {
+                continue;
+            }
             if row.dirty
                 || row.has_pending()
                 || row.local_path != row.remote_path
@@ -306,7 +360,7 @@ impl SessionStore for Store {
         self
     }
     fn deferred(&self) -> bool {
-        false
+        !self.0.db.borrow().markers.is_empty()
     }
     async fn has_write_journals(&self) -> Result<bool> {
         Ok(!self.0.db.borrow().installing.is_empty())
@@ -322,24 +376,31 @@ impl SessionStore for Store {
         Ok(())
     }
     async fn marked(&self, ids: &[String]) -> Result<Vec<bool>> {
-        Ok(vec![false; ids.len()])
+        let db = self.0.db.borrow();
+        Ok(ids.iter().map(|id| db.markers.contains_key(id)).collect())
     }
 }
 
 impl PullStore for Store {
     async fn markers(&self) -> Result<Vec<Marker>> {
-        Ok(vec![])
+        Ok(self.0.db.borrow().markers.values().cloned().collect())
     }
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
-        Ok(vec![None; ids.len()])
+        let db = self.0.db.borrow();
+        Ok(ids.iter().map(|id| db.markers.get(id).cloned()).collect())
     }
     async fn save(&self, files: &[Marker]) -> Result<()> {
-        if !files.is_empty() {
-            return Err("Unexpected excluded file".into());
+        let mut db = self.0.db.borrow_mut();
+        for file in files {
+            db.markers.insert(file.entry_id.clone(), file.clone());
         }
         Ok(())
     }
-    async fn remove(&self, _: &[String]) -> Result<()> {
+    async fn remove(&self, ids: &[String]) -> Result<()> {
+        let mut db = self.0.db.borrow_mut();
+        for id in ids {
+            db.markers.remove(id);
+        }
         Ok(())
     }
 }

@@ -159,6 +159,10 @@ impl Device {
             },
         )
         .await?;
+        // Deleting a never-published file cancels its local draft.
+        if matches!(outcome, Outcome::Skipped("untracked-delete")) {
+            return Ok(());
+        }
         if !matches!(outcome, Outcome::Queued { .. }) {
             return Err("Local edit was ignored".into());
         }

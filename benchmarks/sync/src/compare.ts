@@ -8,7 +8,7 @@ import { createReport, generatedDirectories, nativeBuildArgs, options, root, sav
 import { assertComparable, renderReport, successful, type Report, type Comparison } from "./report";
 import { checkoutReportPath, runComparisonSample } from "./comparison-sample";
 import { simulate } from "./simulation";
-import { simulationAdapter, simulationBuildArgs, stageSimulation } from "./simulation-build";
+import { simulationHost, simulationAdapter, simulationBuildArgs, stageSimulation } from "./simulation-build";
 import { workerTimeoutMs } from "./profiles";
 
 const abort = new AbortController();
@@ -96,7 +96,7 @@ async function main() {
   let comparison: Comparison;
   try {
     const frozen = join(temporary, "definition");
-    for (const folder of ["benchmarks/sync", "packages/sync-testkit"]) await cp(join(root, folder), join(frozen, folder), {
+    for (const folder of ["benchmarks/sync", "packages/sync-testkit", ...(simulation ? [simulationHost] : [])]) await cp(join(root, folder), join(frozen, folder), {
       recursive: true, filter: source => !generatedDirectories.has(basename(source)),
     });
     if (simulation) for (const file of [simulationAdapter, "Cargo.toml", "Cargo.lock"]) {
@@ -134,13 +134,18 @@ async function main() {
             !existsSync(join(checkout, "packages/sync-runtime/src/wasm/bindings.js"))) {
           await command("pnpm", ["build:wasm"], checkout);
         }
+        // Pin the native worker before replacing the benchmark tree. Cargo
+        // also loads the simulation manifest, which may predate the host.
+        if (config.groups.some(g => g.client === "rust-native")) {
+          const worker = "benchmarks/sync/native-worker.rs";
+          await cp(join(frozen, worker), join(checkout, worker));
+          await command("cargo", nativeBuildArgs(checkout), checkout);
+        }
       }
       await stageDefinition(checkout, frozen, simulation);
       if (simulation) {
         await stageSimulation(checkout, frozen);
         await command("cargo", simulationBuildArgs(checkout), checkout);
-      } else if (config.groups.some(g => g.client === "rust-native")) {
-        await command("cargo", nativeBuildArgs(checkout), checkout);
       }
       timings.push({ buildMs: performance.now() - buildStart, wallMs: performance.now() - checkoutStart });
     }

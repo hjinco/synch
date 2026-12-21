@@ -1,0 +1,189 @@
+//! Synchronous IPC makes each server operation atomic relative to the virtual
+//! clock. Reuse the interpreter across seeds, never the vault or its clock.
+use crate::{Result, clock::Clock};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+use sync_runtime::transport::v3::{self as http, Reply};
+
+struct Worker {
+    child: Child,
+    requests: Option<Sender<Value>>,
+    replies: Receiver<Result<Value>>,
+}
+thread_local! {
+    static IDLE: RefCell<Option<Worker>> = const { RefCell::new(None) };
+}
+
+impl Worker {
+    fn start() -> Result<Self> {
+        let mut command = Command::new("pnpm");
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/api"))
+            .args(["exec", "bun", "--no-env-file", "test/simulation/server.ts"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("start Bun API via pnpm: {e}"))?;
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut input = child.stdin.take().unwrap();
+        let (requests, queue) = mpsc::channel();
+        let (responses, replies) = mpsc::channel();
+        // Put both pipe operations behind a real deadline. Virtual time
+        // cannot advance while the scheduler is waiting for the server.
+        thread::spawn(move || {
+            for request in queue {
+                let mut exchange = || -> Result<Value> {
+                    writeln!(input, "{request}").map_err(|e| format!("write to Bun: {e}"))?;
+                    let mut line = String::new();
+                    if output.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                        return Err("server exited before replying".into());
+                    }
+                    serde_json::from_str(&line).map_err(|e| format!("invalid Bun reply: {e}"))
+                };
+                if responses.send(exchange()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            requests: Some(requests),
+            replies,
+        })
+    }
+
+    fn call(&self, request: Value) -> Result<Value> {
+        self.requests
+            .as_ref()
+            .unwrap()
+            .send(request)
+            .map_err(|_| "Bun IPC: closed")?;
+        self.replies
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|e| format!("Bun IPC: {e}"))?
+            .map_err(|e| format!("Bun IPC: {e}"))
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // EOF allows Bun to dispose the engine and delete its temp DB.
+        self.requests.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        #[cfg(unix)]
+        {
+            use rustix::process::{Pid, Signal, kill_process_group};
+            let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub(crate) struct Server {
+    worker: RefCell<Option<Worker>>,
+    clock: Clock,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            IDLE.with(|slot| slot.replace(Some(worker)));
+        }
+    }
+}
+
+impl Server {
+    pub fn open(clock: Clock) -> Result<Self> {
+        let worker = IDLE
+            .with(|slot| slot.take())
+            .map_or_else(Worker::start, Ok)?;
+        if worker.call(json!({"op":"reset"}))? != true {
+            return Err("failed to initialize isolated vault".into());
+        }
+        Ok(Self {
+            worker: RefCell::new(Some(worker)),
+            clock,
+        })
+    }
+
+    pub fn call(&self, peer: u64, mut request: Value) -> Result<Value> {
+        request["now"] = json!(self.clock.now() as u64 + 1);
+        request["peer"] = json!(format!("peer-{peer}"));
+        let mut worker = self.worker.borrow_mut();
+        let result = worker.as_mut().ok_or("server unavailable")?.call(request);
+        if result.is_err() {
+            worker.take();
+        }
+        result
+    }
+
+    pub fn versions(
+        &self,
+        peer: u64,
+        request: &Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        let reply = self.call(peer, json!({"op":"versions","data":request}))?;
+        serde_json::from_value(reply)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn heads(&self) -> Result<Vec<Value>> {
+        let mut reply = self.call(
+            1,
+            json!({"op":"list","data":{
+                "sinceCursor":0,"after":null,"targetCursor":null,"limit":500
+            }}),
+        )?;
+        if reply["hasMore"] != false {
+            return Err("server snapshot exceeds simulation bound".into());
+        }
+        serde_json::from_value(reply["entries"].take()).map_err(|e| e.to_string())
+    }
+
+    pub fn http(
+        &self,
+        peer: u64,
+        req: &http::Request,
+        body: Option<&Vec<u8>>,
+    ) -> Result<(u16, Reply<Vec<u8>>)> {
+        let path = req
+            .path()
+            .strip_prefix("/v1/sync")
+            .ok_or("unexpected API path")?;
+        let mut result = self.call(peer,json!({"op":"http","path":path,"method":req.method(),
+            "headers":req.headers(),"body":body.map(|data|STANDARD.encode(data)), "json":req.json_body()}))?;
+        let status = result["status"].as_u64().ok_or("missing HTTP status")? as u16;
+        if !(200..300).contains(&status) {
+            return Err(result["json"]["error"]
+                .as_str()
+                .unwrap_or("unexpected HTTP error")
+                .into());
+        }
+        let reply = if status == 204 {
+            Reply::Empty
+        } else if let Some(bytes) = result["body"].as_str() {
+            Reply::Ciphertext(STANDARD.decode(bytes).map_err(|e| e.to_string())?)
+        } else {
+            Reply::Json(result["json"].take())
+        };
+        Ok((status, reply))
+    }
+}

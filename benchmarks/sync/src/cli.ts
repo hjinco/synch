@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { initialSync, selectScenarios, smokeIds, type Client, type Runtime } from "./profiles";
 import { plans, type PlanArgs } from "./plans";
-import { buildInputs, simulationBuildArgs } from "./simulation-build";
+import { buildInputs, simulationBuildArgs, simulationHost } from "./simulation-build";
 import { runSample } from "./runner";
 import { renderReport, successful, type Report } from "./report";
 
@@ -101,7 +101,10 @@ async function definitionFingerprint(checkout: string, simulation: boolean) {
     }
   }
   await walk("benchmarks/sync"); await walk("packages/sync-testkit");
-  if (simulation) hash.update(JSON.stringify(await buildInputs(checkout)));
+  if (simulation) {
+    await walk(simulationHost);
+    hash.update(JSON.stringify(await buildInputs(checkout)));
+  }
   return hash.digest("hex");
 }
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
