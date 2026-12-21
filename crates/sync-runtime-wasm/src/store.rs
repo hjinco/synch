@@ -5,10 +5,7 @@
 use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 use sync_vault_store::connection::{self, Connection};
 use sync_vault_store::{self as store, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
@@ -87,77 +84,8 @@ thread_local! {
     pub(crate) static JOURNAL_FULL: JsValue = js_sys::Error::new("Insufficient space for upload journal").into();
 }
 
-/// An opt-in wire format for identical live sides. Restore the same
-/// projection before validating v3 and handing records to the runtime.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PairedPage {
-    paired: Vec<Paired>,
-}
-
-// Sequence order matches pair() in entry-store.ts.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Paired {
-    entry_id: String,
-    path: String,
-    revision: u64,
-    hash: String,
-    blob_id: Option<String>,
-    mtime: f64,
-    size: f64,
-    local_updated: f64,
-    remote_updated: f64,
-    // Only an explicit null encodes a legacy pair.
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    v3: Option<Box<store::RevisionInfo>>,
-}
-
-impl From<Paired> for Record {
-    fn from(row: Paired) -> Self {
-        Self {
-            entry_id: row.entry_id,
-            local_known: true,
-            local_deleted: false,
-            local_path: Some(row.path.clone()),
-            local_hash: Some(row.hash.clone()),
-            local_blob_id: row.blob_id.clone(),
-            local_v3: row.v3.clone(),
-            local_mtime: Some(row.mtime),
-            local_size: Some(row.size),
-            local_updated_at: row.local_updated,
-            remote_known: true,
-            remote_deleted: false,
-            remote_path: Some(row.path),
-            remote_hash: Some(row.hash.clone()),
-            remote_blob_id: row.blob_id.clone(),
-            remote_v3: row.v3.clone(),
-            remote_revision: row.revision,
-            remote_updated_at: row.remote_updated,
-            base_deleted: false,
-            base_revision: row.revision,
-            base_hash: Some(row.hash),
-            base_blob_id: row.blob_id,
-            base_v3: row.v3,
-            ..Self::default()
-        }
-    }
-}
-
-fn scan_page(json: &str, fields: store::ScanFields) -> Result<Vec<Record>, serde_json::Error> {
-    if matches!(fields, store::ScanFields::Reconcile) && json.starts_with('{') {
-        let page: PairedPage = serde_json::from_str(json)?;
-        Ok(page.paired.into_iter().map(Record::from).collect())
-    } else {
-        serde_json::from_str(json)
-    }
-}
-
-struct ScanOutput<T> {
-    total: usize,
-    seen: usize,
-    rows: Vec<T>,
-}
+mod scan;
+pub(crate) use scan::{IndexCache, ScanCache};
 
 impl store::Tables for Tables {
     type Error = Failure;
@@ -220,49 +148,7 @@ impl store::Tables for Tables {
         fields: store::ScanFields,
         project: fn(&Record) -> Option<T>,
     ) -> Result<Vec<T>, Failure> {
-        // The host drives one IndexedDB transaction. Decode synchronously and
-        // keep only the projected rows across pages, never the wire buffers.
-        let incomplete = || JsValue::from(js_sys::Error::new("Incomplete sync entry snapshot."));
-        let result = Rc::new(RefCell::new(None));
-        let output = result.clone();
-        let visit = Closure::<dyn FnMut(String, usize) -> Result<(), JsValue>>::new(
-            move |json: String, total: usize| {
-                let page = scan_page(&json, fields)
-                    .map_err(|_| js_sys::Error::new("Invalid sync entry batch"))?;
-                for record in &page {
-                    record.validate_v3().map_err(invalid)?;
-                }
-                let mut output = output.borrow_mut();
-                let scan = output.get_or_insert_with(|| ScanOutput {
-                    total,
-                    seen: 0,
-                    rows: Vec::new(),
-                });
-                // Count input records before projection can discard any of them.
-                if total != scan.total || page.len() > total - scan.seen {
-                    return Err(incomplete());
-                }
-                if scan.seen == 0 && matches!(fields, store::ScanFields::Reconcile) {
-                    scan.rows
-                        .try_reserve_exact(total)
-                        .map_err(|_| js_sys::Error::new("Cannot allocate sync index"))?;
-                }
-                scan.seen += page.len();
-                scan.rows.extend(page.iter().filter_map(project));
-                Ok(())
-            },
-        );
-        self.scan_entries(
-            encode(&fields)?,
-            visit.as_ref().unchecked_ref(),
-            matches!(fields, store::ScanFields::Reconcile),
-        )
-        .await?;
-        let scan = result
-            .take()
-            .filter(|scan| scan.seen == scan.total)
-            .ok_or_else(incomplete)?;
-        Ok(scan.rows)
+        self.project_pages(fields, project).await.map_err(Failure)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
         self.transact_with(plan, |_| {
@@ -497,6 +383,7 @@ impl SyncRuntime {
                     return Err(error);
                 }
             };
+            run.scans.reset();
             engine
                 .attach_vault(store, coordinator, remote, &run.app, reconciled, || {
                     signal.as_ref().is_some_and(AbortSignal::aborted)

@@ -4,6 +4,7 @@
 
 ## Changed
 
+- Synch rechecks unchanged notes faster and reads the vault connection once when preparing a batch of new notes.
 - Synch transfers small attachments in parallel batches and adjusts the number of requests as network conditions change.
 - When syncing many notes, Synch checks paths and saves progress in fewer local database transactions.
 - Moving or deleting many files syncs faster because Synch sends independent changes together.

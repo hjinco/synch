@@ -10,6 +10,8 @@ use crate::{
 };
 use js_sys::{Error, JSON, Promise};
 use serde::{Serialize, de::DeserializeOwned};
+use std::cell::Cell;
+use sync_content::v3::Id;
 use sync_runtime::{
     application::blocks::{snapshot_fits, upload_purpose},
     local::{
@@ -95,6 +97,7 @@ pub(crate) struct Io<P = ()> {
     host: Host,
     tables: Store,
     cipher: crate::crypto::OperationCipher,
+    draft_vault: Cell<Option<Id>>,
 }
 
 impl Io {
@@ -109,6 +112,7 @@ impl Io {
             host,
             tables,
             cipher: Default::default(),
+            draft_vault: Cell::new(None),
         }
     }
     pub(crate) fn with_cipher(
@@ -138,6 +142,7 @@ impl Io {
             host: self.host,
             tables: self.tables,
             cipher: self.cipher,
+            draft_vault: self.draft_vault,
             source,
         };
         io.set_protocol(protocol);
@@ -195,6 +200,22 @@ impl<P> Io<P> {
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
+
+    // A store is bound to one remote vault. Resolve it lazily for the
+    // first v3 draft and keep only its ID for this operation's lifetime.
+    async fn draft_vault(&self) -> Result<Id, JsValue> {
+        if let Some(id) = self.draft_vault.get() {
+            return Ok(id);
+        }
+        let id = sync_vault_store::connection::Store::read(&self.tables)
+            .await?
+            .ok_or_else(|| Self::invalid("Missing vault attachment"))?
+            .remote_vault_id
+            .parse()
+            .map_err(Self::invalid)?;
+        self.draft_vault.set(Some(id));
+        Ok(id)
+    }
 }
 
 impl<P> Writer for Io<P> {
@@ -216,13 +237,7 @@ impl<P> Writer for Io<P> {
         revision: sync_content::v3::Revision,
         metadata: &sync_content::v3::Metadata,
     ) -> Result<String, JsValue> {
-        // Drafts are local work. The attached store already binds the vault.
-        let vault = sync_vault_store::connection::Store::read(&self.tables)
-            .await?
-            .ok_or_else(|| Self::invalid("Missing vault attachment"))?
-            .remote_vault_id
-            .parse()
-            .map_err(Self::invalid)?;
+        let vault = self.draft_vault().await?;
         self.stages
             .metadata(async {
                 self.cipher()?
@@ -289,7 +304,12 @@ impl<P> Events for Io<P> {
     }
 }
 
-type Scanner = Io<Listing>;
+pub(crate) struct ScanSource {
+    pub(crate) listing: Listing,
+    pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
+}
+
+type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
@@ -312,19 +332,16 @@ impl Scan for Scanner {
         Ok(())
     }
     async fn yield_if_needed(&self) -> Result<(), JsValue> {
-        self.source.yield_if_needed().await
+        self.source.listing.yield_if_needed().await
     }
-    async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>, JsValue> {
-        use sync_vault_store::{ScanFields, Tables};
-        Ok(self
-            .tables
-            .scan(ScanFields::Reconcile, |row| {
-                Some(row.reconcile_state().into())
-            })
-            .await?)
+    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries, JsValue> {
+        self.source.index.load(&self.tables, &self.budget).await
     }
     fn file_count(&self, source: FileSource) -> Result<usize, JsValue> {
-        let count = self.source.file_count(source == FileSource::Config)?;
+        let count = self
+            .source
+            .listing
+            .file_count(source == FileSource::Config)?;
         usize::try_from(byte_count(count)?).map_err(|_| Self::invalid("Invalid listing length"))
     }
     fn local(&self) -> &Self {
@@ -338,6 +355,7 @@ impl Scan for Scanner {
     ) -> Result<Vec<Listed>, JsValue> {
         decode(
             self.source
+                .listing
                 .files(source == FileSource::Config, offset as f64, count as f64)
                 .await?,
         )
@@ -349,7 +367,7 @@ impl Scan for Scanner {
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, JsValue> {
         self.stages
-            .disk(async |hold| decode(wait_held(self.source.lookup(path), hold).await?))
+            .disk(async |hold| decode(wait_held(self.source.listing.lookup(path), hold).await?))
             .await
     }
     type Budget = ByteBudget;
@@ -357,7 +375,7 @@ impl Scan for Scanner {
         self.budget.clone()
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (self.snapshot.is_none() || self.source.can_snapshot())
+        (self.snapshot.is_none() || self.source.listing.can_snapshot())
             && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
@@ -376,7 +394,7 @@ impl Scan for Scanner {
                             times.set_index(1, f64::NAN);
                             (js_sys::Date::now(), times)
                         });
-                        let task = self.source.hash_listed(
+                        let task = self.source.listing.hash_listed(
                             file.handle,
                             Some(size),
                             timing.as_ref().map(|(_, times)| times),
@@ -405,9 +423,10 @@ impl Scan for Scanner {
             },
             async |grant| {
                 let hold = grant.hold(byte_count(size)?)?;
-                let task = self
-                    .source
-                    .hash_listed(file.handle, self.snapshot.map(|_| size), None);
+                let task =
+                    self.source
+                        .listing
+                        .hash_listed(file.handle, self.snapshot.map(|_| size), None);
                 local_hash(wait_held(task, hold).await?)
             },
         )

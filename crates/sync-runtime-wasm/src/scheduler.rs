@@ -48,6 +48,7 @@ pub(crate) struct Run {
     pub(crate) live: Rc<Live>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) rules: Rc<crate::rules::RuleCache>,
+    pub(crate) scans: Rc<crate::store::ScanCache>,
     pub(crate) app: crate::app::App,
     pub(crate) vault: crate::platform::Vault,
     pub(crate) io: Io,
