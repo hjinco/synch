@@ -665,6 +665,38 @@ mod tests {
     }
 
     #[test]
+    fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result<()> {
+        for deleted in [false, true] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"first".to_vec())?;
+            if deleted {
+                world.push(0)?;
+                world.delete(0, "note.md")?;
+            }
+            world.interrupt(0, Fault::AfterCommit)?;
+            if !deleted {
+                assert_eq!(
+                    world.rename(0, "note.md", "temp.md").err().as_deref(),
+                    Some("Unresolved v3 revision")
+                );
+            }
+            world.write(0, "temp.md", b"edited".to_vec())?;
+            let before = world.cursor();
+            world.rename(0, "temp.md", "note.md")?;
+            assert_eq!(world.cursor(), before);
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(world.cursor(), before + 1);
+            for peer in 0..2 {
+                assert_eq!(world.files(peer).len(), 1);
+                assert_eq!(world.files(peer)["note.md"], b"edited");
+            }
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
         let mut world = World::new(2, |ids| ids[0])?;
         world.write(0, "first.md", b"first".to_vec())?;

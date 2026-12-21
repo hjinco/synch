@@ -31,6 +31,7 @@ async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Err
 
 enum Recording {
     Ignore,
+    Rescan,
     Pending,
     Local(Op),
     Queue(Op),
@@ -103,6 +104,7 @@ pub(super) async fn record<E: Events>(
     io: &E,
     path: &str,
     event: Event,
+    coordinator: &crate::coordinator::Coordinator,
     check: &dyn Fn() -> Result<(), E::Error>,
 ) -> Result<bool, E::Error> {
     let protected = io.protect_legacy();
@@ -116,6 +118,10 @@ pub(super) async fn record<E: Events>(
     }
     let (op, queued) = match recording {
         Recording::Ignore => return Ok(false),
+        Recording::Rescan => {
+            coordinator.request_rescan();
+            return Ok(true);
+        }
         Recording::Pending => return Ok(true),
         Recording::Local(op) => (op, false),
         Recording::Queue(op) => (op, true),
@@ -210,6 +216,22 @@ async fn plan<E: Events>(
         } => (hash, *stat, old_path, *during_pull),
     };
     let (existing, source) = owner(io, path, old.as_deref(), pull).await?;
+    // A save following a deferred move can create a second draft. Moving
+    // it back cannot replace the original journal or publish a second ID.
+    // Keep both rows intact until a scan can reconcile the two live paths.
+    if matches!(source, Source::Rename)
+        && let Some(row) = &existing
+        && row.v3.is_some()
+        && row.path.as_deref() != Some(path)
+        && io
+            .query(read::ClaimedByOther {
+                path,
+                entry_id: &row.entry_id,
+            })
+            .await?
+    {
+        return Ok(Recording::Rescan);
+    }
     let owner_id = match &existing {
         Some(r) => Some(r.entry_id.clone()),
         None => visible(io, path).await?,

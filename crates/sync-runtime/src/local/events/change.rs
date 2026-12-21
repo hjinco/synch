@@ -239,7 +239,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             return Ok(p.skipped());
         }
         check()?;
-        if !record(&io, &p.path, event, check).await? {
+        if !record(&io, &p.path, event, &state, check).await? {
             return Ok(p.skipped());
         }
         Ok(Outcome::Queued {
@@ -281,7 +281,7 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
             None => Event::Delete { local_only: true },
         };
         check()?;
-        record(&io, &path, event, &check).await
+        record(&io, &path, event, &state, &check).await
     }
 }
 

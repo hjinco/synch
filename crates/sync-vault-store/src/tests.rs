@@ -718,6 +718,14 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
     for path in ["old.md", "new.md"] {
         check(&store, read::EntryAt(path.into()), json!({"entryAt":path}));
     }
+    for path in ["old.md", "new.md", "free.md"] {
+        for entry_id in ["a", "b"] {
+            assert_eq!(
+                block_on(query(&store, read::ClaimedByOther { path, entry_id })).unwrap(),
+                entry_id != "a" && path != "free.md"
+            );
+        }
+    }
     check(&store, read::pending(), json!({"pending":{"exclude":[]}}));
     let mut blocked = mutation("b");
     blocked["status"] = json!("blocked");

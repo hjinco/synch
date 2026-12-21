@@ -9,6 +9,7 @@ mod private {
     impl<T> Sealed for super::ById<T> {}
     impl Sealed for super::States<'_> {}
     impl Sealed for super::EntryAt {}
+    impl Sealed for super::ClaimedByOther<'_> {}
     impl Sealed for super::Pending {}
     impl Sealed for super::Remotes {}
     impl Sealed for super::ReconcileStates {}
@@ -97,6 +98,24 @@ impl Read for EntryAt {
     async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
         let rows = read_checked(store, &super::query::entry_lookups(&self.0)).await?;
         Ok(super::query::entry_at(&self.0, &mut rows.into_iter()))
+    }
+}
+
+/// A local rename must respect both indexes, including a remote name
+/// hidden from EntryAt by an outstanding local move or deletion.
+pub struct ClaimedByOther<'a> {
+    pub path: &'a str,
+    pub entry_id: &'a str,
+}
+
+impl Read for ClaimedByOther<'_> {
+    type Output = bool;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let rows = read_checked(store, &super::query::entry_lookups(self.path)).await?;
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .any(|r| r.entry_id != self.entry_id))
     }
 }
 
