@@ -2,8 +2,8 @@
 //! A successful journal write is followed by another ownership check before
 //! moving bytes. Watcher suppression lasts through the final entry write.
 use super::{
-    Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, installed, manifest,
-    replacement, resolved,
+    Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, manifest, replacement,
+    resolved,
 };
 use crate::local::events::EventGate;
 use replacement::Replacement;
@@ -86,15 +86,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             return Ok(Action::Defer);
         }
         let recorded = matches!(change.incoming, Incoming::Recorded);
+        // The separate draft at the old name may have been moved or
+        // deleted since the remote bytes were published. Probe the local
+        // destination under the journal even if planning now chose the base.
+        let published = if change.conflict.is_some() && paths.base == paths.target {
+            paths.source.as_str()
+        } else {
+            install
+        };
         if paths.moved()
             && change.replacing
             && !recorded
             && self.replay
-            && (change.conflict.is_none() || paths.source == install)
-            && writer.exists(install).await?
-            && self.blocks.matches_incoming(&row, install).await?
+            && (change.conflict.is_none() || paths.source == published)
+            && writer.exists(published).await?
+            && self.blocks.matches_incoming(&row, published).await?
         {
-            return self.finish_published(state, row).await;
+            return self.finish_published(state, row, published).await;
         }
         if recorded && exists {
             return Ok(Action::Defer);
@@ -105,7 +113,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         self.move_local(state, row, exists).await
     }
 
-    async fn finish_published(&self, state: StateRow, row: RemoteRow) -> Result<Action, H::Error> {
+    async fn finish_published(
+        &self,
+        state: StateRow,
+        row: RemoteRow,
+        path: &str,
+    ) -> Result<Action, H::Error> {
         if let Some((id, name)) = self.change.conflict {
             // A published replacement can be visible at the old local
             // name while its conflict copy still lacks an entry.
@@ -121,15 +134,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 else {
                     return Ok(Action::Defer);
                 };
-                self.blocks
-                    .commit_move(state, installed(row), Some(copy))
-                    .await?;
-                return Ok(Action::Done);
+                return self.blocks.finish_moved(state, row, path, Some(copy)).await;
             }
         }
-        self.blocks
-            .finish_moved(state, row, self.change.paths.install())
-            .await
+        self.blocks.finish_moved(state, row, path, None).await
     }
 
     async fn accept(
@@ -173,7 +181,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             {
                 return Ok(Action::Defer);
             }
-            return blocks.finish_moved(state, row, path).await;
+            return blocks.finish_moved(state, row, path, None).await;
         }
         let next = resolved(&state, &row, same);
         blocks.persist(Some(state), next).await?;

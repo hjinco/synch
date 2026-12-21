@@ -163,3 +163,22 @@ it("restores a captured local rename only to its vacant name", async () => {
   expect(await storage.read(from)).toBe("base");
   expect(await storage.read(files[0])).toBe("base");
 });
+
+it("resumes an interrupted conflict rollback without replacing the forward capture", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const [original] = (await storage.list(dir)).files;
+  // The forward capture is retained for open handles. It must never be
+  // mistaken for a fresh capture of the conflict copy.
+  expect(await moveVerified(storage, target, from, hash, 4, operation)).toBe(false);
+  const undo = () => moveVerified(storage, target, from, hash, 4, operation + "-c");
+  vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+  await expect(undo()).rejects.toThrow("Interrupted");
+  expect(await storage.exists(from)).toBe(false);
+  expect(await storage.exists(target)).toBe(false);
+  expect(await undo()).toBe(true);
+  expect(await storage.read(from)).toBe("base");
+  expect(await storage.read(original)).toBe("base");
+  expect(await storage.exists(target)).toBe(false);
+});

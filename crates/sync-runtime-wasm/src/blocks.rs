@@ -72,6 +72,10 @@ impl blocks::Session for Run {
     }
 }
 
+fn undo_operation(revision: sync_content::v3::Revision) -> String {
+    format!("{}-{}-c", revision.entry_id, revision.revision)
+}
+
 impl Direct {
     async fn read_snapshot(
         &self,
@@ -91,6 +95,44 @@ impl Direct {
         Ok(bytes)
     }
 
+    async fn move_verified(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        operation: &str,
+    ) -> Result<bool> {
+        use blocks::Host as _;
+        if let Some(path) = to {
+            sync_vault_io::parents(self.writer(), path).await?;
+            self.policy.check_block(path, false)?;
+        }
+        self.policy.check_block(from, false)?;
+        self.budget().check()?;
+        if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
+        {
+            return Ok(false);
+        }
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let hold = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing move grant"))?
+            .hold(self.verification_limit)?;
+        crate::platform::boolean(
+            crate::platform::wait_held(
+                files.move_verified(
+                    from,
+                    to.map_or(JsValue::NULL, JsValue::from_str),
+                    hash,
+                    self.verification_limit as u32,
+                    operation,
+                ),
+                hold,
+            )
+            .await?,
+        )
+    }
     fn supports(&self, operation: &str) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         files
@@ -383,36 +425,35 @@ impl blocks::Host for Direct {
         hash: &str,
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
-        if let Some(path) = to {
-            sync_vault_io::parents(self.writer(), path).await?;
-            self.policy.check_block(path, false)?;
-        }
-        self.policy.check_block(from, false)?;
-        self.budget().check()?;
-        if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
-        {
-            return Ok(false);
-        }
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
         let operation = format!("{}-{}", revision.entry_id, revision.revision);
-        let hold = self
-            .grant
-            .as_ref()
-            .ok_or_else(|| invalid("Missing move grant"))?
-            .hold(self.verification_limit)?;
-        crate::platform::boolean(
-            crate::platform::wait_held(
-                files.move_verified(
-                    from,
-                    to.map_or(JsValue::NULL, JsValue::from_str),
-                    hash,
-                    self.verification_limit as u32,
-                    &operation,
-                ),
-                hold,
-            )
-            .await?,
-        )
+        self.move_verified(from, to, hash, &operation).await
+    }
+    async fn undo_conflict_move(
+        &self,
+        copy: &str,
+        destination: &str,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        // Protected storage retains the forward capture for open handles.
+        self.move_verified(copy, Some(destination), hash, &undo_operation(revision))
+            .await
+    }
+    async fn restore_capture(
+        &self,
+        path: &str,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        // A rollback can itself be interrupted after capturing the copy.
+        // Only restore the verified bytes to the still-vacant source.
+        if self
+            .move_verified(path, Some(path), hash, &undo_operation(revision))
+            .await?
+        {
+            return Ok(true);
+        }
+        self.move_checked(path, Some(path), hash, revision).await
     }
     async fn begin_download(
         &self,

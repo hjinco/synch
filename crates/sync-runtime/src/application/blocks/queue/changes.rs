@@ -35,6 +35,32 @@ enum Incoming<'a> {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // A local rename can be followed by a separate create at the old
+    // name. If the edits conflict, publish the remote bytes at the moved
+    // name instead. Apply rechecks both claims under the path locks.
+    async fn conflict_keeps_move(
+        &self,
+        state: &StateRow,
+        row: &RemoteRow,
+        plan: &Plan,
+    ) -> Result<bool, H::Error> {
+        if !matches!(plan, Plan::Conflict(_)) || row.deleted || row.path != state.base.path {
+            return Ok(false);
+        }
+        let (Some(base), Some(source)) = (
+            state.base.path.as_deref(),
+            state.local.as_ref().and_then(|l| l.live_path()),
+        ) else {
+            return Ok(false);
+        };
+        if source == base {
+            return Ok(false);
+        }
+        let entry = state.entry_id.parse().map_err(H::invalid)?;
+        let owner = self.ownership(entry, &[base, source]).await?;
+        Ok(owner.state.as_ref() == Some(state) && owner.recreated_source())
+    }
+
     pub(super) async fn authenticate_tombstone(
         &self,
         revision: Revision,
@@ -384,7 +410,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
         let plan = plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
-        let paths = Paths::new(&state, path, row.deleted, &plan);
+        let mut paths = Paths::new(&state, path, row.deleted, &plan);
         if paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
                 || host.config_path(&paths.base)? != rules::ConfigPath::Ordinary
@@ -398,6 +424,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(result);
         }
+        paths.keep_name |= blocks.conflict_keeps_move(&state, &row, &plan).await?;
         let conflict = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::AdvanceDeletion => {

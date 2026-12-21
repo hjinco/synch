@@ -1,8 +1,6 @@
 //! Resolve the local side of a move, removal or conflict. Replays use the
 //! journal to verify an existing destination before trusting the vacancy.
-use super::{
-    Action, Apply, Host, Id, Plan, Rescan, ResourceStage, Writer, installed, manifest, resolved,
-};
+use super::{Action, Apply, Host, Id, Plan, Rescan, ResourceStage, Writer, manifest, resolved};
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
@@ -45,7 +43,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             if !exists {
                 return Ok(Action::Defer);
             }
-            return blocks.finish_moved(state, row, &paths.source).await;
+            return blocks.finish_moved(state, row, &paths.source, None).await;
         }
         if matches!(change.plan, Plan::CarryEdit) && paths.source == paths.target {
             return blocks
@@ -227,18 +225,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             {
                 return Ok(Action::Defer);
             }
-            if let Some(copy) = draft {
-                blocks
-                    .commit_move(state, installed(row), Some(copy))
-                    .await?;
-                return Ok(Action::Done);
-            }
-            return blocks.finish_moved(state, row, install).await;
+            return blocks.finish_moved(state, row, install, draft).await;
         }
         // Moving the edit to a copy or trash only vacates the source.
         // The remote file is installed after this transaction commits.
         let next = resolved(&state, &row, !self.change.replacing);
-        blocks.commit_move(state, next, draft).await?;
+        blocks
+            .commit_move(PushWrite::observed(Some(state), next, false), draft)
+            .await?;
         self.publish(row).await
     }
 }

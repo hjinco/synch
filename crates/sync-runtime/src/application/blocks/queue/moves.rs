@@ -82,10 +82,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         state: StateRow,
         row: RemoteRow,
         path: &str,
+        copy: Option<PushWrite>,
     ) -> Result<Action, H::Error> {
         self.admit(path, false).await?;
         if row.path.as_deref() == Some(path) {
-            self.persist(Some(state), installed(row)).await?;
+            self.commit_move(
+                PushWrite::observed(Some(state), installed(row), false),
+                copy,
+            )
+            .await?;
             return Ok(Action::Done);
         }
         let invalid = || H::invalid("Invalid rename base");
@@ -116,21 +121,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut next = installed(row);
         self.set_edit(&mut next, &target, self.host.uuid()?, &sealed);
         self.admit(path, true).await?;
-        self.write_block(PushWrite::observed(Some(state), next, false).queue_block())
-            .await?;
+        self.commit_move(
+            PushWrite::observed(Some(state), next, false).queue_block(),
+            copy,
+        )
+        .await?;
         Ok(Action::Done)
     }
 
     pub(super) async fn commit_move(
         &self,
-        state: StateRow,
-        next: StateInput,
+        write: PushWrite,
         copy: Option<PushWrite>,
     ) -> Result<(), H::Error> {
-        let mut writes = vec![PushWrite::observed(Some(state), next, false)];
-        if let Some(copy) = copy {
-            writes.push(copy);
-        }
+        let Some(copy) = copy else {
+            return self.write_block(write).await;
+        };
+        // The captured edit and the rename must become eligible for
+        // upload together, even when recovery finishes the publication.
+        let writes = vec![write, copy];
         self.check_generation()?;
         if !store::run(self.tables, Op::CommitPush(writes))
             .await

@@ -840,6 +840,50 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicting_edit_cannot_overwrite_a_new_file_at_the_original_name() -> Result<()> {
+        for (interrupt, newer) in [(false, false), (true, false), (true, true)] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial\n".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let initial = world.verify_store(0)?;
+            world.rename(0, "note.md", "temp.md")?;
+            world.write(0, "temp.md", b"local\n".to_vec())?;
+            world.write(0, "note.md", b"unrelated\n".to_vec())?;
+            world.scan(0)?;
+            world.write(1, "note.md", b"remote\n".to_vec())?;
+            world.push(1)?;
+            if interrupt {
+                world.interrupt(0, Fault::AfterWrite)?;
+            }
+            if newer {
+                world.write(1, "note.md", b"latest\n".to_vec())?;
+                world.push(1)?;
+            }
+            world.pull(0)?;
+            world.push(0)?;
+            world.pull_all()?;
+            let files = world.files(0);
+            assert_eq!(files["note.md"], b"unrelated\n");
+            assert_eq!(
+                files["temp.md"],
+                if newer { b"latest\n" } else { b"remote\n" }
+            );
+            assert_eq!(files.len(), 3);
+            assert!(
+                files
+                    .iter()
+                    .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"local\n")
+            );
+            let ids = world.verify_store(0)?;
+            assert_eq!(ids["temp.md"], initial["note.md"]);
+            assert_eq!(ids, world.verify_store(1)?);
+            assert_eq!(files, world.files(1));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
         for bytes in [b"initial".as_slice(), b"changed"] {
             let mut world = World::new(2, |ids| ids[0])?;

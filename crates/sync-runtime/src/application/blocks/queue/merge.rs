@@ -314,7 +314,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         attempt.admit(path, true).await?;
         if !dirty && path != target.path {
-            return Ok(Some(attempt.finish_moved(journal, row, path).await?));
+            return Ok(Some(attempt.finish_moved(journal, row, path, None).await?));
         }
         let write = PushWrite::observed(Some(journal), next, false);
         attempt

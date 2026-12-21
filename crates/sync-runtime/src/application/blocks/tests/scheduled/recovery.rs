@@ -1084,3 +1084,128 @@ fn superseding_a_detached_move_leaves_the_old_name_with_its_new_owner() {
         }
     }
 }
+
+#[test]
+fn a_conflict_at_a_reused_name_recovers_the_moved_identity_and_its_copy() {
+    for (before, newer, prefer_remote) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"local")));
+        b.recreate_source();
+        b.0.prefer_remote.set(prefer_remote);
+        a.push(1, b"remote").unwrap();
+        let b = interrupt(&b, before);
+        b.0.prefer_remote.set(prefer_remote);
+        if newer {
+            a.push(2, b"latest").unwrap();
+        }
+        omitted(&b, if newer { 35 } else { 34 });
+        let state = b.state();
+        assert_eq!(state.base.revision, if newer { 3 } else { 2 });
+        assert_eq!(state.base.path.as_deref(), Some(PATH));
+        assert_eq!(state.local.unwrap().path.as_deref(), Some(MOVED));
+        assert!(state.dirty.unwrap().queued_block());
+        let files = b.writer().files.borrow();
+        assert_eq!(files[PATH], b"new");
+        assert_eq!(files[MOVED], if newer { b"latest" } else { b"remote" });
+        let copies = files
+            .iter()
+            .filter(|(name, bytes)| name.contains("(conflict ") && bytes.as_slice() == b"local")
+            .count();
+        assert_eq!(copies, usize::from(!prefer_remote));
+        let recreated = b.0.tables.get(&id(3).to_string()).unwrap();
+        assert_eq!(recreated.local_path.as_deref(), Some(PATH));
+        assert!(recreated.has_pending());
+    }
+}
+
+#[test]
+fn a_superseding_head_after_a_conflict_move_preserves_the_unrelated_draft() {
+    for changed in [false, true] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"local")));
+        b.recreate_source();
+        a.push(1, b"remote").unwrap();
+        let b = interrupt(&b, true);
+        let copy = b.state().conflict_path().unwrap();
+        b.writer().files.borrow_mut().remove(MOVED).unwrap();
+        b.write_at(&copy, if changed { b"other" } else { b"local" });
+        a.push(2, b"latest").unwrap();
+        omitted(&b, 35);
+        let files = b.writer().files.borrow();
+        assert_eq!(files[PATH], b"new");
+        assert_eq!(files.len(), if changed { 2 } else { 3 });
+        if changed {
+            assert_eq!(files[&copy], b"other");
+            assert_eq!(b.state().base.revision, 1);
+            assert!(!files.contains_key(MOVED));
+        } else {
+            assert_eq!(b.state().base.revision, 3);
+            assert_eq!(files[MOVED], b"latest");
+            assert!(
+                files
+                    .iter()
+                    .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"local")
+            );
+        }
+    }
+}
+
+#[test]
+fn deleting_the_recreated_file_after_publication_does_not_redirect_recovery() {
+    for newer in [false, true] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"local")));
+        b.recreate_source();
+        a.push(1, b"remote").unwrap();
+        let b = interrupt(&b, false);
+        let copy = b.state().conflict_path().unwrap();
+        b.writer().files.borrow_mut().remove(PATH).unwrap();
+        scan::scan(&b);
+        assert!(b.0.tables.get(&id(3).to_string()).is_none());
+        if newer {
+            a.push(2, b"latest").unwrap();
+        }
+        omitted(&b, if newer { 35 } else { 34 });
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[&copy], b"local");
+        assert_eq!(files[MOVED], if newer { b"latest" } else { b"remote" });
+        let state = b.state();
+        assert_eq!(state.base.revision, if newer { 3 } else { 2 });
+        assert_eq!(state.local.unwrap().path.as_deref(), Some(MOVED));
+        assert!(state.dirty.unwrap().queued_block());
+    }
+}
+
+#[test]
+fn a_missing_draft_does_not_strand_a_captured_conflict_rollback() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"local")));
+    b.recreate_source();
+    a.push(1, b"remote").unwrap();
+    let b = interrupt(&b, true);
+    // The reverse move already captured the conflict copy. Both visible
+    // paths are empty and the separate draft disappeared before restart.
+    b.writer().files.borrow_mut().remove(MOVED).unwrap();
+    b.writer().files.borrow_mut().remove(PATH).unwrap();
+    scan::scan(&b);
+    assert!(b.0.tables.get(&id(3).to_string()).is_none());
+    let capture = format!(".trash/synch-{}-2", id(2));
+    b.write_at(&capture, b"local");
+    a.push(2, b"latest").unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 3);
+    let files = b.writer().files.borrow();
+    assert_eq!(files[PATH], b"latest");
+    assert!(
+        files
+            .iter()
+            .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"local")
+    );
+}

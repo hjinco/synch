@@ -243,6 +243,19 @@ pub trait Host: Clone + 'static {
         }
         Ok(!writer.exists(from).await?)
     }
+    /// Roll back a conflict move into a vacant name. Hosts that retain a
+    /// capture even after a successful move need a separate, replayable
+    /// operation for the reverse direction.
+    async fn undo_conflict_move(
+        &self,
+        copy: &str,
+        destination: &str,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        self.move_checked(copy, Some(destination), hash, revision)
+            .await
+    }
     /// An interrupted replacement may have captured a local rename before
     /// installing any bytes. Equal paths request recovery into a vacant
     /// source. Hosts without a verified capture must decline the operation.

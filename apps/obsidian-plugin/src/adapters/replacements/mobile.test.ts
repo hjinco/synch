@@ -142,3 +142,19 @@ it("restores an edit that races a mobile rename and preserves an occupied destin
   expect(await vault.readBytes(path)).toEqual(next);
   expect(await vault.exists("new.png")).toBe(false);
 });
+
+it("recovers a mobile conflict rollback after the copy entered trash", async () => {
+  const { vault, storage } = setup();
+  const hash = await hashBytes(base);
+  const copy = "copy.png";
+  const undo = id + "-c";
+  const dir = ".trash/synch-" + undo;
+  await vault.writeBinary(path, base);
+  expect(await vault.moveVerifiedFile(path, copy, hash, base.length, id)).toBe(true);
+  await storage.mkdir(dir);
+  await storage.rename(copy, dir + "/" + crypto.randomUUID());
+  expect(await vault.moveVerifiedFile(path, path, hash, base.length, undo)).toBe(true);
+  expect(await vault.readBytes(path)).toEqual(base);
+  expect(await vault.exists(copy)).toBe(false);
+  expect((await storage.list(dir)).files).toEqual([]);
+});
