@@ -3,6 +3,46 @@
 use super::*;
 use crate::pull::PathFilter;
 
+enum SavedMerge {
+    Original,
+    ExtendedEdit(FileDigest),
+    Merged(FileDigest),
+}
+
+// A full local prefix and a full merged prefix may both be present
+// after a remote truncation. Never infer which side was extended then.
+fn saved_merge(
+    body: &[u8],
+    previous: FileDigest,
+    output: FileDigest,
+    different_prefix: bool,
+) -> Option<SavedMerge> {
+    let size = body.len() as u64;
+    if size == previous.length || size == output.length {
+        let current = FileDigest::of(body);
+        if current == output {
+            return Some(SavedMerge::Merged(current));
+        }
+        if current == previous {
+            return Some(SavedMerge::Original);
+        }
+    }
+    if size < output.length && !different_prefix || output.length == 0 {
+        return None;
+    }
+    let merged = download::verified_append(body, output);
+    let edit = if previous.length == 0 || previous == output {
+        None
+    } else {
+        download::verified_append(body, previous)
+    };
+    match (merged, edit) {
+        (Some(file), None) => Some(SavedMerge::Merged(file)),
+        (None, Some(file)) => Some(SavedMerge::ExtendedEdit(file)),
+        _ => None,
+    }
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Under the original, current and incoming path locks, journal a
     // new destination only when it cannot displace the unrelated file.
@@ -167,7 +207,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         &self,
         state: &StateRow,
         head: &RemoteRow,
-        (hash, length): (&str, u64),
+        (hash, length, different_prefix): (&str, u64, bool),
     ) -> Result<Option<StateRow>, H::Error> {
         let blocks = &self.blocks;
         let (Some(old), Some(local), Some(base)) =
@@ -185,7 +225,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if old.revision > head.revision || old.revision == head.revision && old != head {
             return Ok(None);
         }
-        let limit = length.max(previous);
+        let append = blocks.append_size(path, length.min(previous)).await?;
+        let limit = length.max(previous).max(append.unwrap_or_default());
         let Some(bytes) = blocks.move_cost(limit) else {
             return Ok(None);
         };
@@ -209,33 +250,73 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             attempt.admit(name, false).await?;
         }
         let host = &attempt.host;
-        if !attempt
-            .still_owns_files(state, &paths, &[source, path])
-            .await?
+        let entry = state.entry_id.parse().map_err(H::invalid)?;
+        let owner = attempt.ownership(entry, &paths).await?;
+        attempt.check_generation()?;
+        if owner.state.as_ref() != Some(state)
+            || !owner.permits(&[source, path])
             || source != path && host.writer().exists(source).await?
             || !host.writer().exists(path).await?
             || !host.fits_verification(path).await?
         {
             return Ok(None);
         }
-        let (actual, size) = attempt
-            .stage(ResourceStage::ReadAndHash, host.local_digest(path))
-            .await?;
-        if actual != hash || size != length {
-            // The move succeeded but the conditional write may not have
-            // started. Only the exact preimage can retry the merge.
-            return Ok(
-                (size == previous && Some(&actual) == local.hash.as_ref()).then(|| state.clone())
-            );
-        }
-        let mut next = installed(old.clone());
-        let dirty = old.hash.as_ref() != Some(&actual);
-        if dirty {
-            let entry = state.entry_id.parse().map_err(H::invalid)?;
-            let file = FileDigest {
-                length,
+        let output = FileDigest {
+            length,
+            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
+        };
+        let saved = if let Some(size) = append {
+            let Some(hash) = local.hash.as_deref() else {
+                return Ok(None);
+            };
+            let edit = FileDigest {
+                length: previous,
                 sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
             };
+            attempt
+                .inspect_note(path, size, bytes, |body| {
+                    saved_merge(body, edit, output, different_prefix)
+                })
+                .await?
+        } else {
+            let (actual, size) = attempt
+                .stage(ResourceStage::ReadAndHash, host.local_digest(path))
+                .await?;
+            if size == length && actual == hash {
+                Some(SavedMerge::Merged(output))
+            } else if size == previous && Some(&actual) == local.hash.as_ref() {
+                Some(SavedMerge::Original)
+            } else {
+                None
+            }
+        };
+        let file = match saved {
+            None => return Ok(None),
+            Some(SavedMerge::Original) if owner.published_source() || source != path => {
+                return Ok(Some(state.clone()));
+            }
+            Some(SavedMerge::Original | SavedMerge::ExtendedEdit(_)) => {
+                let mut next: StateInput = state.clone().into();
+                if !owner.published_source() {
+                    if !self.store.deferred() {
+                        return Ok(None);
+                    }
+                    next.remote = Some(revision::from_base(&state.base));
+                }
+                if let Some(SavedMerge::ExtendedEdit(file)) = saved {
+                    attempt.draft_edit(&mut next, entry, path, file).await?;
+                }
+                attempt.admit(path, true).await?;
+                self.check()?;
+                let (write, queued) = PushWrite::queued_edit(state.clone(), next);
+                attempt.write_block(write).await?;
+                return Ok(Some(queued));
+            }
+            Some(SavedMerge::Merged(file)) => file,
+        };
+        let mut next = installed(old.clone());
+        let dirty = old.hash.as_ref() != Some(&digest(&file.sha256));
+        if dirty {
             attempt.draft_edit(&mut next, entry, path, file).await?;
         }
         attempt.admit(path, true).await?;

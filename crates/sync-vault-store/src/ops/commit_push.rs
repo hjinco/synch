@@ -78,8 +78,13 @@ impl PushWrite {
 
     /// Preserve the original edit and the new remote path across the
     /// conditional write. The next CAS also compares the output marker.
-    pub fn prepare_merge(expected: StateRow, hash: &str, length: u64) -> Option<(Self, StateRow)> {
-        let marker = expected.merge_binding(hash, length)?;
+    pub fn prepare_merge(
+        expected: StateRow,
+        hash: &str,
+        length: u64,
+        different_prefix: bool,
+    ) -> Option<(Self, StateRow)> {
+        let marker = expected.merge_binding(hash, length, different_prefix)?;
         let mut write =
             Self::observed(Some(expected.clone()), expected.clone().into(), false).queue_block();
         write.merge_output = Some(marker.clone());

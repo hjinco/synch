@@ -1,6 +1,8 @@
 //! Another entry reached the server at the old name during an interrupted move.
 use super::*;
 
+mod saves;
+
 fn publish_recreated_name(client: &Client) -> store::Record {
     // The fixture serves a single block. Keep the moved entry's payload
     // available for its queued page after publishing the independent entry.
@@ -111,14 +113,23 @@ fn a_delete_can_replay_after_the_new_file_at_its_old_name_was_published() {
 }
 
 fn late_merge(planning: bool, destination: &str) -> (Client, Client, Vec<u8>, store::Record) {
+    late_merge_with(planning, destination, b"mine\nb\nc\n", b"a\nb\ntheirs\n")
+}
+
+fn late_merge_with(
+    planning: bool,
+    destination: &str,
+    local: &[u8],
+    remote: &[u8],
+) -> (Client, Client, Vec<u8>, store::Record) {
     let (a, b, body) = changes::markdown_base(b"a\nb\nc\n");
-    b.change(Some((MOVED, b"mine\nb\nc\n")));
+    b.change(Some((MOVED, local)));
     if planning {
         assert!(
             block_on(b.blocks().start_plan(
                 id(2),
                 MOVED,
-                FileDigest::of(b"mine\nb\nc\n"),
+                FileDigest::of(local),
                 Some(b.state()),
                 true
             ))
@@ -131,7 +142,7 @@ fn late_merge(planning: bool, destination: &str) -> (Client, Client, Vec<u8>, st
     block_on(a.queue().push(vec![], || false)).unwrap();
     let b = interrupt(&b, true);
     let published = publish_recreated_name(&b);
-    a.change(Some((destination, b"a\nb\ntheirs\n")));
+    a.change(Some((destination, remote)));
     block_on(a.queue().push(vec![], || false)).unwrap();
     (a, b, body, published)
 }
@@ -215,7 +226,12 @@ fn a_superseding_edit_can_resume_either_side_of_the_conditional_merge() {
         (Point::EntryStored, 2),
         (Point::BeforeEntryCommit, 2),
     ] {
-        for path in ["remote.md", "again.md"] {
+        for (path, append) in [
+            ("remote.md", false),
+            ("again.md", false),
+            ("remote.md", true),
+            ("again.md", true),
+        ] {
             let (a, b, body, published) = late_merge(false, "remote.md");
             let server = &a.0.server;
             let latest = server.remote();
@@ -223,6 +239,11 @@ fn a_superseding_edit_can_resume_either_side_of_the_conditional_merge() {
             b.0.tables.faults.fail(point, n);
             assert!(resume_merge(&b, 36, body.clone()).is_err());
             let b = restart(&b);
+            if append {
+                let mut edited = b.writer().files.borrow()["remote.md"].clone();
+                edited.extend_from_slice(b"extra\n");
+                b.write_at("remote.md", &edited);
+            }
             a.change(Some((path, b"a\nb\nfinal\n")));
             block_on(a.queue().push(vec![], || false)).unwrap();
             let base = if n == 3 {
@@ -238,11 +259,22 @@ fn a_superseding_edit_can_resume_either_side_of_the_conditional_merge() {
                 body
             };
             resume_merge(&b, 37, base).unwrap();
-            assert_eq!(b.state().base.revision, 4, "{point:?} {n} {path}");
+            assert_eq!(
+                b.state().base.revision,
+                4,
+                "{point:?} {n} {path} append={append}"
+            );
             assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), published);
             let files = b.writer().files.borrow();
             assert_eq!(files[PATH], b"new");
-            assert_eq!(files[path], b"mine\nb\nfinal\n");
+            assert_eq!(
+                files[path],
+                if append {
+                    b"mine\nb\nfinal\nextra\n".as_slice()
+                } else {
+                    b"mine\nb\nfinal\n"
+                }
+            );
             assert_eq!(files.len(), 2);
         }
     }

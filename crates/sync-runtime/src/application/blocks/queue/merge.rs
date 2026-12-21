@@ -211,6 +211,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(comparison) = host.comparison(path, &current)? else {
             return Ok(Some(Action::Defer));
         };
+        // A short save that includes the entire local edit cannot be
+        // a partial merge if their prefixes already differ.
+        let different_prefix = owner.published_source()
+            && file.length > local_file.length
+            && FileDigest::of(&merged[..local_file.length as usize]) != local_file;
         let text = H::decode_replacement(&H::Bytes::from_vec(merged))?;
         // A crash between the conditional write and the entry commit
         // must leave an editable draft. Only a proven stale dispatch can
@@ -262,9 +267,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // file there. Keep both the head and the original edit until
             // the conditional write has been verified, even on restart.
             let output = digest(&file.sha256);
-            if journal.merge_output() != Some((output.as_str(), file.length)) {
+            if journal.merge_output() != Some((output.as_str(), file.length, different_prefix)) {
                 let Some((write, prepared)) =
-                    PushWrite::prepare_merge(journal, &output, file.length)
+                    PushWrite::prepare_merge(journal, &output, file.length, different_prefix)
                 else {
                     return Ok(Some(Action::Defer));
                 };

@@ -1,6 +1,6 @@
 use super::*;
 mod append;
-pub(super) use append::interrupted_note;
+pub(super) use append::{interrupted_note, verified_append};
 use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 
 pub(super) enum Payload {

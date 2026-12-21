@@ -4,6 +4,12 @@ use super::*;
 use crate::pull::PathFilter;
 mod published;
 
+enum SaveBase {
+    Journal,
+    Original,
+    Defer,
+}
+
 enum Publication {
     Download(FileDigest),
     Conflict {
@@ -36,7 +42,6 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
         || old.revision <= state.base.revision
         || old.revision > head.revision
         || old.revision == head.revision && old != head
-        || state.merge_output().is_some()
         || old.hash == local.hash
     {
         return None;
@@ -101,6 +106,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         download: Option<(&Remote, &Target)>,
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
+        // Committing the recorded merge can clear the install index.
+        // Keep a newer omitted head discoverable across that write.
+        if state.merge_output().is_some() {
+            if let Some(old) = &state.remote {
+                let Some(path) = old.path.as_deref() else {
+                    return Ok(false);
+                };
+                if self.store.deferred() {
+                    let entry = state.entry_id.parse().map_err(H::invalid)?;
+                    self.protect_dispatch(replay, entry, path, head).await?;
+                } else if old.revision < head.revision {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         let Some(Source {
             old,
             target,
@@ -118,7 +139,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let entry = state.entry_id.parse().map_err(H::invalid)?;
         let mut paths = vec![path];
-        let incoming = match &publication {
+        let mut incoming = match &publication {
             Publication::Conflict { copy, replacement } => {
                 self.protect_dispatch(replay, entry, path, head).await?;
                 if self.excluded(copy).await? {
@@ -184,6 +205,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !can_extend_source {
             return Ok(true);
         }
+        // A clean merge first moves its verified input, then records
+        // the expected output. A save can land in the gap between them.
+        let source = path;
+        let moved = if target != source
+            && old.path != state.base.path
+            && matches!(publication, Publication::Conflict { .. })
+        {
+            blocks.admit(source, false).await?;
+            !blocks.host.writer().exists(source).await?
+        } else {
+            false
+        };
+        let path = if moved {
+            let Some(info) = old.v3.as_ref() else {
+                return Ok(true);
+            };
+            let (Some(length), Some(hash)) = (info.length, old.hash.as_deref()) else {
+                return Ok(true);
+            };
+            if !rules::is_markdown(source)
+                || !state.base.path.as_deref().is_some_and(rules::is_markdown)
+            {
+                return Ok(true);
+            }
+            incoming = Some(FileDigest {
+                length,
+                sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
+            });
+            target
+        } else {
+            source
+        };
         let Some(size) = blocks.append_size(path, digest.length).await? else {
             return Ok(true);
         };
@@ -215,6 +268,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             attempt.check_generation()?;
             let writer = attempt.host.writer();
             if !owner.permits(&paths[..touched])
+                || !owner.permits(&[path])
+                || moved && writer.exists(source).await?
                 || owner.state.as_ref() != Some(state)
                 || !writer.exists(path).await?
             {
@@ -236,13 +291,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             else {
                 return Ok(None);
             };
-            Ok(Some((file, attempt, guard)))
+            // Align an ordinary move on the original base so the merge
+            // still precedes conflict policy. Do not restore its remote
+            // index over a published file or an unresolved name reuse.
+            let base = if !moved || owner.published_source() {
+                SaveBase::Journal
+            } else if !self.store.deferred() || owner.recreated_source() && old != head {
+                SaveBase::Defer
+            } else {
+                SaveBase::Original
+            };
+            Ok(Some((file, attempt, guard, base)))
         };
 
         let exclude = if let Some(interrupted) = incoming.filter(|file| size < file.length) {
             // Never request history for unrelated local bytes. Release
             // both the path lock and the grant before fetching anything.
-            let Some((before, _, _)) = snapshot(None).await? else {
+            let Some((before, _, _, _)) = snapshot(None).await? else {
                 return Ok(true);
             };
             let Some(prefix) = self
@@ -258,13 +323,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             incoming
         };
-        let Some((file, attempt, _guard)) = snapshot(exclude).await? else {
+        let Some((file, attempt, _guard, base)) = snapshot(exclude).await? else {
             return Ok(true);
         };
         let mut next: StateInput = state.clone().into();
         // A queued conflict already has a chosen outcome. A clean source
         // must be reconciled against the revision the user actually edited.
-        if matches!(publication, Publication::Download(_)) {
+        if matches!(base, SaveBase::Defer) {
+            return Ok(false);
+        }
+        if matches!(base, SaveBase::Original) || matches!(publication, Publication::Download(_)) {
             self.protect_dispatch(replay, entry, path, head).await?;
             next.remote = Some(revision::from_base(&state.base));
         }

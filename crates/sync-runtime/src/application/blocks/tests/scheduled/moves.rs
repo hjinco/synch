@@ -466,3 +466,32 @@ fn a_newer_head_can_supersede_an_interrupted_clean_merge_after_the_move() {
         assert!(next.state().dirty.is_none());
     }
 }
+
+#[test]
+fn a_save_after_the_merge_move_retries_the_merge_before_preferring_remote() {
+    let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
+    a.change(Some((TO, b"a\nb\ntheirs\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body.clone()));
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(pull(&b).is_err());
+    let next = restart(&b);
+    next.writer().compare_bytes.set(true);
+    next.write_at(TO, b"mine\nb\nc\nextra\n");
+    next.0.prefer_remote.set(true);
+    let journal = next.state();
+    next.0.deferred.set(false);
+    pull(&next).unwrap();
+    assert_eq!(next.state(), journal);
+    assert_eq!(next.writer().files.borrow().len(), 1);
+    assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nc\nextra\n");
+    next.0.deferred.set(true);
+    a.0.server.retained.replace(Some(body));
+    pull(&next).unwrap();
+    assert_eq!(next.state().base.revision, 2);
+    assert_eq!(
+        next.writer().files.borrow()[TO],
+        b"mine\nb\ntheirs\nextra\n"
+    );
+    assert_eq!(push(&next), 1);
+}

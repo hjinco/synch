@@ -46,7 +46,10 @@ pub(in crate::application::blocks) fn interrupted_note(
     })
 }
 
-fn verified_append(body: &[u8], installed: FileDigest) -> Option<FileDigest> {
+pub(in crate::application::blocks) fn verified_append(
+    body: &[u8],
+    installed: FileDigest,
+) -> Option<FileDigest> {
     let split = installed.length as usize;
     if body.len() <= split
         || !std::str::from_utf8(body).ok()?.is_char_boundary(split)
@@ -158,6 +161,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         reserved: u64,
         incoming: Option<FileDigest>,
     ) -> Result<Option<FileDigest>, H::Error> {
+        self.inspect_note(path, size, reserved, |body| {
+            // The remote edit may itself extend the old note. A full
+            // incoming prefix belongs to normal install acknowledgement.
+            if let Some(other) = incoming
+                && (size < other.length || FileDigest::of(&body[..other.length as usize]) == other)
+            {
+                return None;
+            }
+            verified_append(body, installed)
+        })
+        .await
+    }
+
+    pub(in crate::application::blocks) async fn inspect_note<R>(
+        &self,
+        path: &str,
+        size: u64,
+        reserved: u64,
+        inspect: impl FnOnce(&[u8]) -> Option<R>,
+    ) -> Result<Option<R>, H::Error> {
         if self.move_cost(size).is_none_or(|bytes| bytes > reserved) {
             return Ok(None);
         }
@@ -172,15 +195,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if bytes.len() as u64 != size {
                 return Ok(None);
             }
-            let body = bytes.to_vec();
-            // The remote edit may itself extend the old note. A full
-            // incoming prefix belongs to normal install acknowledgement.
-            if let Some(other) = incoming
-                && (size < other.length || FileDigest::of(&body[..other.length as usize]) == other)
-            {
-                return Ok(None);
-            }
-            Ok(verified_append(&body, installed))
+            Ok(inspect(&bytes.to_vec()))
         })
         .await
     }

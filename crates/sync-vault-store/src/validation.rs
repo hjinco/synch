@@ -44,7 +44,12 @@ impl StateRow {
 
     // The preimage remains the queued edit until the conditional write is
     // verified. Only the exact remote head and edit can use this output.
-    pub(super) fn merge_binding(&self, hash: &str, length: u64) -> Option<serde_json::Value> {
+    pub(super) fn merge_binding(
+        &self,
+        hash: &str,
+        length: u64,
+        different_prefix: bool,
+    ) -> Option<serde_json::Value> {
         let p = self.dirty.as_ref()?;
         let local = self.local.as_ref()?;
         let remote = self.remote.as_ref()?;
@@ -64,7 +69,7 @@ impl StateRow {
         {
             return None;
         }
-        let snapshot = serde_json::to_vec(&(
+        let binding = (
             &self.entry_id,
             &self.base,
             remote,
@@ -72,19 +77,35 @@ impl StateRow {
             p,
             hash,
             length,
-        ))
+        );
+        // Older receipts only bind the whole output. They cannot prove
+        // that a short save differs from a partially written merge.
+        let snapshot = if different_prefix {
+            serde_json::to_vec(&(binding, "differentPrefix"))
+        } else {
+            serde_json::to_vec(&binding)
+        }
         .ok()?;
-        Some(serde_json::json!({
+        let mut marker = serde_json::json!({
             "hash": hash, "length": length,
             "snapshot": STANDARD.encode(sync_content::v3::FileDigest::of(&snapshot).sha256),
-        }))
+        });
+        if different_prefix {
+            marker["differentPrefix"] = true.into();
+        }
+        Some(marker)
     }
 
-    pub fn merge_output(&self) -> Option<(&str, u64)> {
+    pub fn merge_output(&self) -> Option<(&str, u64, bool)> {
         let marker = self.dirty.as_ref()?.merge_output.as_ref()?;
         let hash = marker["hash"].as_str()?;
         let length = marker["length"].as_u64()?;
-        (self.merge_binding(hash, length)? == *marker).then_some((hash, length))
+        let different_prefix = marker.get("differentPrefix").is_some();
+        (self.merge_binding(hash, length, different_prefix)? == *marker).then_some((
+            hash,
+            length,
+            different_prefix,
+        ))
     }
 
     pub fn matches_upload(&self, vault: Id) -> bool {
