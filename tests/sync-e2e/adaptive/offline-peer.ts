@@ -2,13 +2,13 @@ import { SyncContentRuntime, createBytesInFlightBudget } from "@synch/sync-runti
 import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished, vi } from "bun:test";
 import { offlineVault } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
-import { VaultDevice } from "../harness/device";
+import { CONFIG_DIR, VaultDevice } from "../harness/device";
 
 export async function offlinePeer(
   baseUrl: string, cookie: string, mobile: boolean, remote: TestVault, grace = false,
   beforeOpen?: (vault: ReturnType<typeof offlineVault>) => Promise<void>,
 ) {
-  const vault = offlineVault(mobile);
+  const vault = offlineVault(mobile, CONFIG_DIR);
   const { adapter } = vault;
   let closeCurrent: (() => Promise<void>) | undefined;
   onTestFinished(async () => {

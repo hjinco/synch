@@ -5,10 +5,10 @@ import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
 import { createTestPlugin } from "./test-plugin";
 
 // The index and storage can change independently of a read already in flight.
-export function snapshotVault(mobile: boolean) {
+export function snapshotVault(mobile: boolean, configDir: string) {
   const original = { ...Platform };
   Object.assign(Platform, { isMobile: mobile, isDesktop: !mobile, isMobileApp: mobile, isDesktopApp: !mobile });
-  const plugin = createTestPlugin({ configDir: ".obsidian" });
+  const plugin = createTestPlugin({ configDir });
   const vault = plugin.app.vault;
   const storage = vault.adapter;
   let config: ObsidianVaultConfigSource | undefined;

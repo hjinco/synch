@@ -4,7 +4,7 @@ import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, startUpgradeServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
 import { snapshotVault } from "../../../apps/obsidian-plugin/src/test-support/snapshot-vault";
-import { VaultDevice } from "./device";
+import { CONFIG_DIR, VaultDevice } from "./device";
 import { sample } from "./sample";
 
 const MiB = 1024 ** 2;
@@ -35,7 +35,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       },
     ) {
       const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
-      const vault = existing?.vault ?? snapshotVault(mobile);
+      const vault = existing?.vault ?? snapshotVault(mobile, CONFIG_DIR);
       const protectedBytes = (mobile ? 8 : 24) * MiB;
       const limit = typeof bulk === "number" ? protectedBytes + bulk : undefined;
       const budget = bulk === "legacy"

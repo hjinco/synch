@@ -3,7 +3,10 @@ import { webcrypto } from "node:crypto";
 import "fake-indexeddb/auto";
 import { installObsidianDom } from "../src/test-support/obsidian-dom";
 
-if (typeof document !== "undefined") installObsidianDom();
+if (typeof document !== "undefined") {
+  Object.assign(window, { activeDocument: document });
+  installObsidianDom();
+}
 
 if (!globalThis.crypto) {
   Object.defineProperty(globalThis, "crypto", {

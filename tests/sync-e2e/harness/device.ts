@@ -10,6 +10,8 @@ import type { TestVault } from "@synch/sync-testkit/account";
 import { confirmDeployment, readDeployment } from "../../../apps/obsidian-plugin/src/test-support/deployment-store";
 import { DeviceNetwork } from "./network";
 
+export const CONFIG_DIR = ".obsidian";
+
 export class VaultDevice<V extends SyncVaultAdapter> {
   private configRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES };
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
@@ -50,7 +52,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
         if (!this.key) throw new Error("Vault session is not loaded.");
         return this.key;
       },
-      getConfigDir: () => ".obsidian",
+      getConfigDir: () => CONFIG_DIR,
       getConflictPolicy: () => this.conflictPolicy,
       getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
       shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => this.key !== null, isOffline: () => this.offline,
