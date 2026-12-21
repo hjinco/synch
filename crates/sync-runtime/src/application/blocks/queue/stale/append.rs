@@ -79,20 +79,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(false);
         }
         let entry = state.entry_id.parse().map_err(H::invalid)?;
-        // A later rename reserves its destination against new creates,
-        // including across a restart before the refreshed draft is applied.
-        let claimed = if head.deleted {
-            path
-        } else {
-            head.path
-                .as_deref()
-                .ok_or_else(|| H::invalid("Missing pending path"))?
-        };
         let mut paths = vec![path];
         let incoming = match &publication {
             Publication::Conflict(copy) => {
-                self.protect_dispatch(replay, entry, claimed, head.revision)
-                    .await?;
+                self.protect_dispatch(replay, entry, path, head).await?;
                 if self.excluded(copy).await? {
                     // PreferRemote can finish this exact replay without
                     // touching a copy if the source is still in place.
@@ -187,8 +177,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // A queued conflict already has a chosen outcome. A clean source
         // must be reconciled against the revision the user actually edited.
         if incoming.is_some() {
-            self.protect_dispatch(replay, entry, claimed, head.revision)
-                .await?;
+            self.protect_dispatch(replay, entry, path, head).await?;
             next.remote = Some(revision::from_base(&state.base));
         }
         attempt.draft_edit(&mut next, entry, path, file).await?;

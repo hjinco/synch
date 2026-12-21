@@ -324,6 +324,47 @@ fn rejected_rename_applies_the_new_remote_bytes_before_retrying_metadata() {
 }
 
 #[test]
+fn a_winning_rename_reserves_its_destination_across_an_interrupted_refresh() {
+    use crate::test_support::faults::Point;
+    for rejected in [false, true] {
+        let (a, b) = pair();
+        let server = &b.0.server;
+        b.edit(b"local");
+        if rejected {
+            server.reject_once.set(Some("stale_revision"));
+            assert!(push(&b).unwrap().should_pull_after_push);
+            assert_eq!(b.0.markers.borrow()[0].path, PATH);
+        } else {
+            b.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+            assert!(push(&b).is_err());
+            assert!(b.state().sending());
+        }
+        b.write(b"later save");
+        let destination = "new.md";
+        a.change(Some((destination, b"remote edit")));
+        push(&a).unwrap();
+        b.write_at(destination, b"distinct");
+        b.0.tables.faults.fail(Point::EntryStored, 1);
+        server.page(34, true);
+        assert_eq!(
+            block_on(b.queue().pull(None)).err().as_deref(),
+            Some("injected failure at EntryStored")
+        );
+        assert_eq!(b.0.markers.borrow()[0].path, destination);
+        let next = restart(&b);
+        super::scan::scan(&next);
+        let local = block_on(store::local_at(&next.0.tables, destination))
+            .unwrap()
+            .unwrap();
+        assert_ne!(local.entry_id, id(2).to_string());
+        assert!(next.0.tables.get(&local.entry_id).unwrap().has_pending());
+        assert_eq!(push(&next).unwrap().mutations_pushed, 0);
+        assert_eq!(next.writer().files.borrow()[destination], b"distinct");
+        assert_eq!(next.received(), b"later save");
+    }
+}
+
+#[test]
 fn pulling_past_a_precommit_transfer_protects_the_head_across_reopen() {
     use crate::test_support::faults::Point;
     for interruption in [Point::BeforeEntryCommit, Point::EntryStored] {
