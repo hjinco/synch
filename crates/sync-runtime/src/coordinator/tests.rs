@@ -213,6 +213,38 @@ fn a_cancelled_or_superseded_scan_cannot_clear_another_receipt() {
 }
 
 #[test]
+fn a_deferred_move_wakes_once_after_its_owner_is_released() {
+    for timing in ["before", "during", "after"] {
+        let state = Coordinator::default();
+        let scan = || {
+            state
+                .rescan_if_needed(async || Ok::<_, ()>(()))
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+        };
+        let watch = state.watch();
+        let owner = keys(&["original"], &["file.md"]);
+        if timing == "before" {
+            watch.defer_move("original");
+        }
+        drop(lock(&state, &keys(&["unrelated"], &["other.md"])));
+        let guard = lock(&state, &owner);
+        if timing == "during" {
+            watch.defer_move("original");
+        }
+        assert!(!scan());
+        drop(guard);
+        if timing == "after" {
+            watch.defer_move("original");
+        }
+        assert!(scan());
+        drop(lock(&state, &owner));
+        assert!(!scan());
+    }
+}
+
+#[test]
 fn retry_is_bounded_and_preserves_non_state_errors() {
     for (error, expected) in [("stale", 3), ("storage", 1)] {
         let mut attempts = 0;

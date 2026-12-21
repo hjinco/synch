@@ -203,6 +203,10 @@ impl ScanRules<String> for Device {
 }
 
 impl<'a> Scan for Listing<'a> {
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
+        Ok(Some(vault_id()))
+    }
+
     type Error = String;
     type Local = Local<'a>;
     type Budget = ();

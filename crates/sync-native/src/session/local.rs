@@ -154,6 +154,10 @@ pub struct Listing {
     files: Vec<(String, sync_vault_store::Stat)>,
 }
 impl Scan for Listing {
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
+        self.io.access.vault.parse().map(Some).map_err(invalid)
+    }
+
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.io.stages.scan_width(requested)
     }

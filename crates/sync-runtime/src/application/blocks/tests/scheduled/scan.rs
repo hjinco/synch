@@ -42,11 +42,15 @@ impl ScanRules<String> for Local<'_> {
     fn device(&self, _: &str) -> Result<bool, String> {
         Ok(false)
     }
-    async fn excluded_alias(&self, _: &str) -> Result<Exclusion, String> {
-        Ok(Exclusion::Rule(false))
+    async fn excluded_alias(&self, path: &str) -> Result<Exclusion, String> {
+        self.0.exclusion(path).await
     }
 }
 impl Scan for Local<'_> {
+    async fn upload_vault(&self) -> Result<Option<Id>, String> {
+        Ok(Some(self.0.blocks().vault))
+    }
+
     type Error = String;
     type Local = Self;
     fn local(&self) -> &Self {

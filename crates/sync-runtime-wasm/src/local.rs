@@ -311,6 +311,10 @@ pub(crate) struct ScanSource {
 
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
+    async fn upload_vault(&self) -> Result<Option<Id>, JsValue> {
+        self.draft_vault().await.map(Some)
+    }
+
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
     }

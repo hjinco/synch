@@ -88,6 +88,11 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Bind a missing upload to the attached vault before deferring a
+    /// possible move. A host without a binding cannot vouch for an upload.
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>, Self::Error> {
+        Ok(None)
+    }
     /// Current bound on outstanding hash futures, including pending reads.
     fn hash_concurrency(&self, requested: usize) -> usize {
         requested
@@ -266,7 +271,9 @@ async fn protect_transfers<S: Scan>(
     files: &mut owners::Files,
     rules: &impl ScanRules<S::Error>,
     changes: &mut Changes,
-) -> Result<Entries, S::Error> {
+) -> Result<(Entries, owners::DispatchedMoves), S::Error> {
+    let mut missing = owners::DispatchedMoves::default();
+    let mut vault = None;
     let mut kept = 0;
     let mut checks = TransferChecks::default();
     for i in 0..entries.len() {
@@ -396,6 +403,27 @@ async fn protect_transfers<S: Scan>(
                     {
                         files.remove(&path);
                     }
+                    if let Some(state) = pending
+                        && let Some(edit) = &state.dirty
+                        && !edit.queued_block()
+                        && let Some(path) = state.local.as_ref().and_then(Row::live_path)
+                        && !files.contains(path)
+                        && mutation::receipt_valid(edit.created_at, io.local().now())
+                    {
+                        let resolve = vault.is_none() && edit.upload_attempt().is_some();
+                        if resolve {
+                            vault = Some(io.upload_vault().await?);
+                        }
+                        if edit.upload_attempt().is_none()
+                            || vault.flatten().is_some_and(|id| state.matches_upload(id))
+                        {
+                            missing.track(state, path);
+                        }
+                        if resolve {
+                            // Do not reuse read-ahead across a host lookup.
+                            checks = TransferChecks::default();
+                        }
+                    }
                     for path in e
                         .local
                         .iter()
@@ -411,7 +439,7 @@ async fn protect_transfers<S: Scan>(
         keep(&mut entries, i, &mut kept);
     }
     trim(&mut entries, kept);
-    Ok(entries)
+    Ok((entries, missing))
 }
 
 pub(crate) async fn attempt<S: Scan>(
@@ -456,7 +484,8 @@ pub(crate) async fn attempt<S: Scan>(
     let mut changes = Changes::default();
     let initial = entries.is_empty();
     let protected = io.local().protect_legacy();
-    let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
+    let (entries, mut dispatched) =
+        protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
         io,
@@ -515,6 +544,7 @@ pub(crate) async fn attempt<S: Scan>(
             candidates.entry(hash).or_default().push_back(i);
         }
     }
+    dispatched.exclude_duplicates(&owners, &entries, &requested, &hashes);
     let mut reused = HashSet::new();
     // Existing owners, rename candidates and deletions stay strictly sequential.
     let width = if initial {
@@ -553,6 +583,14 @@ pub(crate) async fn attempt<S: Scan>(
             None
         };
         if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
+            continue;
+        }
+        if existing.is_none()
+            && current.is_none()
+            && renamed.is_none()
+            && let Some(owner) = dispatched.owner(&hash, rules, &mut exclusions).await?
+        {
+            watch.defer_move(owner);
             continue;
         }
         let previous = existing.or_else(|| renamed?.local.as_ref());

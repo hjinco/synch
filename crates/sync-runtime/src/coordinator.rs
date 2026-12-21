@@ -57,6 +57,8 @@ struct State {
     // A scan may have skipped the old and new names of an unconfirmed edit.
     // Keep the obligation across socket changes and cancelled scans.
     rescan: Option<Rc<()>>,
+    // A possible move is not editable until the dispatched entry is released.
+    deferred_moves: HashSet<Key>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
 }
@@ -139,6 +141,17 @@ impl Watch {
         self.coordinator.recovery_pending(id)
     }
 
+    pub(crate) fn defer_move(&self, entry: &str) {
+        let key = Key::Entry(entry.to_owned());
+        let mut state = self.coordinator.0.borrow_mut();
+        if self.changed.borrow().contains(&key) && !state.active.contains(&key) {
+            // The receipt could have arrived while the scan was hashing.
+            state.rescan = Some(Rc::new(()));
+        } else {
+            state.deferred_moves.insert(key);
+        }
+    }
+
     pub(crate) fn request(&self, resources: Resources) -> Request {
         self.coordinator.request(resources, Some(self))
     }
@@ -184,6 +197,12 @@ impl Drop for Guard {
             for key in &self.keys {
                 if self.active {
                     state.active.remove(key);
+                    if state.deferred_moves.remove(key) {
+                        // Recheck even when the old name reappeared and the
+                        // receipt verified its bytes. A scan that still sees
+                        // the journal will wait for the next release.
+                        state.rescan = Some(Rc::new(()));
+                    }
                 }
                 let queue = state.queues.get_mut(key).unwrap();
                 if Rc::ptr_eq(&queue[0], &self.ticket) {

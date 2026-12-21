@@ -54,38 +54,184 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
 }
 
 #[test]
-fn an_upload_echo_reconciles_a_removal_skipped_while_the_commit_was_pending() {
-    for moved in [false, true] {
-        let (_, b) = pair();
-        let server = &b.0.server;
-        b.edit(b"submitted");
-        server.lose_ack.set(true);
-        assert!(push(&b).is_err());
-        let next = restart(&b);
-        next.writer().files.borrow_mut().remove(PATH);
-        let to = "notes/moved.md";
-        if moved {
-            next.write_at(to, b"submitted");
+fn a_commit_echo_reconciles_a_removal_or_second_move_under_the_original_id() {
+    let intermediate = "intermediate.md";
+    let to = "notes/moved.md";
+    for (from, bytes) in [(PATH, b"submitted".as_slice()), (intermediate, b"initial")] {
+        for moved in [false, true] {
+            let (_, b) = pair();
+            let server = &b.0.server;
+            b.change(Some((from, bytes)));
+            server.lose_ack.set(true);
+            assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
+            let next = restart(&b);
+            next.writer().files.borrow_mut().remove(from);
+            if moved {
+                next.write_at(to, bytes);
+            }
+            let dispatched = next.state();
+            assert!(!dispatched.dirty.as_ref().unwrap().queued_block());
+            super::scan::scan(&next);
+            assert_eq!(next.state(), dispatched);
+            assert!(
+                block_on(store::local_at(&next.0.tables, to))
+                    .unwrap()
+                    .is_none()
+            );
+            server.page(34, true);
+            block_on(next.queue().pull(None)).unwrap();
+            let state = next.state();
+            assert_eq!(state.base.revision, 2);
+            let pending = state.dirty.expect("missed change after commit echo");
+            assert_eq!(pending.base_revision, 2);
+            assert!(pending.queued_block());
+            assert!(!next.writer().files.borrow().contains_key(from));
+            if moved {
+                assert_eq!(pending.op, Operation::Upsert);
+                assert_eq!(next.writer().files.borrow()[to], bytes);
+                let local = block_on(store::local_at(&next.0.tables, to))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(local.entry_id, dispatched.entry_id);
+            } else {
+                assert_eq!(pending.op, Operation::Delete);
+            }
+            assert_eq!(server.commits.borrow().len(), 2);
+            let puts = server.puts.get();
+            assert_eq!(push(&next).unwrap().mutations_pushed, 1);
+            assert_eq!(server.puts.get(), puts);
+            assert_eq!(next.state().base.revision, 3);
+            assert_eq!(next.state().base.deleted, !moved);
+            if moved {
+                assert_eq!(next.state().base.path.as_deref(), Some(to));
+            }
         }
+    }
+}
+
+#[test]
+fn an_unacknowledged_create_keeps_its_first_server_revision_after_a_move() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    server.lose_ack.set(true);
+    assert_eq!(
+        first.push(0, b"submitted").err().as_deref(),
+        Some("lost acknowledgement")
+    );
+    let next = restart(&first);
+    next.writer().files.borrow_mut().remove(PATH);
+    next.write_at("final.md", b"submitted");
+    super::scan::scan(&next);
+    assert!(
+        block_on(store::local_at(&next.0.tables, "final.md"))
+            .unwrap()
+            .is_none()
+    );
+    server.page(33, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(next.state().base.revision, 1);
+    assert_eq!(
+        next.state().local.unwrap().path.as_deref(),
+        Some("final.md")
+    );
+    assert_eq!(push(&next).unwrap().mutations_pushed, 1);
+    assert_eq!(next.state().base.path.as_deref(), Some("final.md"));
+    assert_eq!(server.puts.get(), 1);
+}
+
+#[test]
+fn a_reappearing_upload_source_releases_the_deferred_copy_after_ack() {
+    let (_, first) = pair();
+    let server = &first.0.server;
+    first.edit(b"submitted");
+    server.lose_ack.set(true);
+    assert!(push(&first).is_err());
+    let next = restart(&first);
+    next.writer().files.borrow_mut().remove(PATH);
+    next.write_at("copy.md", b"submitted");
+    super::scan::scan(&next);
+    assert!(
+        block_on(store::local_at(&next.0.tables, "copy.md"))
+            .unwrap()
+            .is_none()
+    );
+    next.write(b"submitted");
+    server.page(34, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(next.state().base.revision, 2);
+    assert!(next.state().dirty.is_none());
+    let copy = block_on(store::local_at(&next.0.tables, "copy.md"))
+        .unwrap()
+        .unwrap();
+    assert_ne!(copy.entry_id, next.state().entry_id);
+    assert!(next.0.tables.get(&copy.entry_id).unwrap().has_pending());
+}
+
+#[test]
+fn a_missing_dispatch_does_not_block_unrelated_new_notes() {
+    for case in ["unrelated", "duplicate", "expired", "present", "excluded"] {
+        let (_, first) = pair();
+        first.edit(b"submitted");
+        first.0.server.lose_ack.set(true);
+        assert!(push(&first).is_err());
+        let next = restart(&first);
+        if case == "excluded" {
+            next.0.excluded.borrow_mut().push(PATH.into());
+        } else if case != "present" {
+            next.writer().files.borrow_mut().remove(PATH);
+        }
+        if case == "expired" {
+            next.0
+                .now
+                .set(next.state().dirty.unwrap().created_at as u64 + 86_400_000);
+        }
+        next.write_at(
+            "copy.md",
+            if case == "unrelated" {
+                b"other"
+            } else {
+                b"submitted"
+            },
+        );
+        if case == "duplicate" {
+            next.write_at("other.md", b"submitted");
+        }
+        let dispatched = next.state();
         super::scan::scan(&next);
-        assert!(!next.state().dirty.unwrap().queued_block());
-        server.page(34, true);
-        block_on(next.queue().pull(None)).unwrap();
-        let state = next.state();
-        assert_eq!(state.base.revision, 2);
-        let pending = state.dirty.expect("missed removal after upload echo");
-        assert_eq!(pending.op, Operation::Delete);
-        assert_eq!(pending.base_revision, 2);
-        assert!(pending.queued_block());
-        assert!(!next.writer().files.borrow().contains_key(PATH));
-        if moved {
-            assert_eq!(next.writer().files.borrow()[to], b"submitted");
-            let local = block_on(store::local_at(&next.0.tables, to))
+        assert_eq!(next.state(), dispatched);
+        let copy = block_on(store::local_at(&next.0.tables, "copy.md"))
+            .unwrap()
+            .unwrap();
+        assert_ne!(copy.entry_id, dispatched.entry_id);
+        if case == "duplicate" {
+            let other = block_on(store::local_at(&next.0.tables, "other.md"))
                 .unwrap()
                 .unwrap();
-            assert!(next.0.tables.get(&local.entry_id).unwrap().has_pending());
+            assert_ne!(copy.entry_id, other.entry_id);
         }
-        assert_eq!(server.commits.borrow().len(), 2);
+    }
+}
+
+#[test]
+fn an_incompatible_upload_cannot_delay_a_new_file_with_matching_bytes() {
+    for field in ["phase", "partition", "snapshot"] {
+        let (_, first) = pair();
+        first.edit(b"submitted");
+        first.0.server.lose_ack.set(true);
+        assert!(push(&first).is_err());
+        let next = restart(&first);
+        let mut row = next.0.tables.get(&id(2).to_string()).unwrap();
+        row.extra["v3UploadAttempt"][field] = json!(42);
+        let op = Op::Restore(vec![(row.entry_id.clone(), Some(row.clone()))]);
+        assert!(block_on(store::run(&next.0.tables, op)).unwrap());
+        next.writer().files.borrow_mut().remove(PATH);
+        next.write_at("copy.md", b"submitted");
+        super::scan::scan(&next);
+        assert_eq!(next.state(), row.state());
+        let copy = block_on(store::local_at(&next.0.tables, "copy.md"))
+            .unwrap()
+            .unwrap();
+        assert_ne!(copy.entry_id, row.entry_id);
     }
 }
 

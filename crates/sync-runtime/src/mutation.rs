@@ -3,6 +3,10 @@ use crate::Operation;
 pub use sync_content::{Context, Metadata};
 use sync_vault_store::{Dirty, EditPolicy, Op, Pending, RevisionInfo, Row, Stat, Update};
 
+pub(crate) fn receipt_valid(created_at: f64, now: f64) -> bool {
+    (0.0..86_400_000.).contains(&(now - created_at))
+}
+
 pub(crate) fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
     const INVALID: &str = "Invalid SHA-256 digest";
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {

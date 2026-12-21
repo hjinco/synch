@@ -22,7 +22,7 @@ impl<S: PullStore> Rejections<S::Error> for S {
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn receipt_valid(&self, created_at: f64) -> bool {
-        dispatch::receipt_valid(created_at, self.host.now())
+        crate::mutation::receipt_valid(created_at, self.host.now())
     }
 
     pub(super) async fn reject_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {

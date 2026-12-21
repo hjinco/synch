@@ -84,6 +84,85 @@ impl Owners {
     }
 }
 
+// A lost receipt can hide the only owner of a file moved again while
+// offline. Leave a matching new name unclaimed until the receipt rescan.
+struct Dispatch {
+    entry: String,
+    local: String,
+    base: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct DispatchedMoves(HashMap<String, Option<Dispatch>>);
+
+impl DispatchedMoves {
+    pub fn track(&mut self, state: &sync_vault_store::StateRow, local: &str) {
+        let Some(hash) = state.dirty.as_ref().and_then(|p| p.hash.as_ref()) else {
+            return;
+        };
+        if state.base.revision == 0 && !state.committing() {
+            return;
+        }
+        // Use the same validity checks as receipt recovery without
+        // touching the real journal, including first uploads with no base.
+        let mut draft = state.clone();
+        draft.dirty.as_mut().unwrap().reopen();
+        if !draft.editable_v3(crate::VAULT_KEY_VERSION) {
+            return;
+        }
+        self.0
+            .entry(hash.clone())
+            .and_modify(|v| *v = None)
+            .or_insert_with(|| {
+                Some(Dispatch {
+                    entry: state.entry_id.clone(),
+                    local: local.to_owned(),
+                    base: state.base.path.clone().filter(|p| p != local),
+                })
+            });
+    }
+
+    // Several new files with the same bytes (e.g. empty notes) do not
+    // identify a move. Only wait for one unambiguous, unclaimed path.
+    pub fn exclude_duplicates(
+        &mut self,
+        owners: &Owners,
+        entries: &[Entry],
+        files: &[Listed],
+        hashes: &[String],
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for (file, hash) in files.iter().zip(hashes) {
+            if self.0.contains_key(hash)
+                && owners.rows(entries, &file.path) == (None, None)
+                && !seen.insert(hash)
+            {
+                self.0.remove(hash);
+            }
+        }
+    }
+
+    pub async fn owner<E>(
+        &self,
+        hash: &str,
+        rules: &impl ScanRules<E>,
+        exclusions: &mut selection::Exclusions,
+    ) -> Result<Option<&str>, E> {
+        let Some(Some(dispatch)) = self.0.get(hash) else {
+            return Ok(None);
+        };
+        for path in std::iter::once(&dispatch.local).chain(&dispatch.base) {
+            if !rules.included(path)? || exclusions.excluded(rules, path).await? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(&dispatch.entry))
+    }
+}
+
 enum Resolution {
     Excluded,
     Missing,
