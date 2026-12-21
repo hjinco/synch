@@ -291,6 +291,45 @@ fn undoing_an_interrupted_rename_cancels_the_transfer_before_rescanning() {
 }
 
 #[test]
+fn a_move_during_an_old_precommit_upload_keeps_the_published_id() {
+    let (_, first) = changes::pair();
+    let server = &first.0.server;
+    first.change(Some(("middle.md", b"edited")));
+    first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    let dispatched = first.state();
+    assert!(dispatched.sending());
+
+    let next = stale::restart(&first);
+    next.0
+        .now
+        .set(dispatched.dirty.as_ref().unwrap().created_at as u64 + 86_400_000);
+    next.writer().files.borrow_mut().remove("middle.md");
+    next.write_at("final.md", b"edited");
+    scan::scan(&next);
+    assert_eq!(next.state(), dispatched);
+    assert!(
+        block_on(store::local_at(&next.0.tables, "final.md"))
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(
+        block_on(next.queue().push(vec![], || false))
+            .err()
+            .as_deref(),
+        Some("Upload source changed")
+    );
+    assert!(server.cancelled.get());
+    let result = block_on(next.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(next.state().base.path.as_deref(), Some("final.md"));
+    assert_eq!(next.state().base.revision, 2);
+    assert_eq!(server.commit.borrow()["entryId"], dispatched.entry_id);
+    assert_eq!(next.writer().files.borrow()["final.md"], b"edited");
+}
+
+#[test]
 fn an_undone_rename_in_the_commit_gap_needs_a_definitive_receipt() {
     for accepted in [false, true] {
         let (_, first) = changes::pair();

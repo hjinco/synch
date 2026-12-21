@@ -408,7 +408,9 @@ async fn protect_transfers<S: Scan>(
                         && !edit.queued_block()
                         && let Some(path) = state.local.as_ref().and_then(Row::live_path)
                         && !files.contains(path)
-                        && mutation::receipt_valid(edit.created_at, io.local().now())
+                        // Sending precedes any commit request. Even a day
+                        // later it can still be cancelled and reopened.
+                        && (state.sending() || mutation::receipt_valid(edit.created_at, io.local().now()))
                     {
                         let resolve = vault.is_none() && edit.upload_attempt().is_some();
                         if resolve {
