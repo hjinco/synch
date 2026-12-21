@@ -32,4 +32,4 @@ crate-type = ["cdylib"]
 base64 = "0.22"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)'] }

@@ -119,13 +119,20 @@ it("applies the upload limit to listed files and defers events without a current
   const contentRuntime = createTestContentRuntime();
   const scanner = { ...vault, listFiles: async () => [{ ...stat, path, readBytes: vault.readBytes }] };
   const scan = await listing({ scanner, contentRuntime }).list();
-  await expect(scan.hashListed(0, 2)).rejects.toThrow(/limit/);
+  const times = new Float64Array([-1, -1]);
+  await expect(scan.hashListed(0, 2, times)).rejects.toThrow(/limit/);
+  expect([...times]).toEqual([-1, -1]);
   const event = openEvent({ contentRuntime, vaultAdapter: vault }, { readBytes: vault.readBytes, stat });
   await expect(event.hashCurrent(3, true)).resolves.toBeNull();
   const growing = openEvent({ contentRuntime, vaultAdapter: vault }, { readBytes: vault.readBytes, stat, currentStat: vault.statFile });
   await expect(growing.hashCurrent(2, true)).resolves.toEqual({ required: 3 });
   expect(vault.readBytes).not.toHaveBeenCalled();
-  await expect(scan.hashListed(0, 3)).resolves.toMatch(/^[a-f0-9]{64}$/);
+  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, ctime: 7 });
+  await expect(scan.hashListed(0, 3, times)).rejects.toBeInstanceOf(LocalFilesChangedError);
+  expect([...times]).toEqual([-1, -1]);
+  await expect(scan.hashListed(0, 3, times)).resolves.toMatch(/^[a-f0-9]{64}$/);
+  expect(times[0]).toBeGreaterThanOrEqual(0);
+  expect(times[1]).toBeGreaterThanOrEqual(0);
   await expect(event.hashCurrent(3)).resolves.toHaveProperty("hash");
 });
 
@@ -199,7 +206,7 @@ it("rechecks the v2 upload stat before a snapshot and discards replacement bytes
   }
 });
 
-it("refuses unbudgeted fallback for fixed v2 and keeps compatibility reads for other hosts", async () => {
+it("refuses unbudgeted fallback for scheduled v2 and keeps compatibility reads for other hosts", async () => {
   const { readBytes } = fixture();
   const files = fileReads({ readBytes }, createTestContentRuntime());
   await expect(files.readUpload(path, 3, 1, true)).rejects.toThrow(/snapshot/);

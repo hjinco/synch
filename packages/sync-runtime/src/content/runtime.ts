@@ -29,14 +29,14 @@ export interface ResourceLimits {
 // A borrower cannot resize an existing queue or safely ignore a stricter cap.
 export function checkBorrowedBudget(budget: SharedBudget, maximum?: number): void {
   if (maximum === undefined) return;
-  const limits = budget.fixedLimits;
+  const limits = budget.resourceLimits;
   if (limits && (!Number.isSafeInteger(maximum) || maximum < limits.bytes)) {
-    throw new TypeError("The shared fixed budget requires a compatible byte limit.");
+    throw new TypeError("The shared scheduled budget requires a compatible byte limit.");
   }
 }
 
 export interface LocalReader {
-  hashListed(handle: number, limit?: number): Promise<string>;
+  hashListed(handle: number, limit?: number, times?: Float64Array): Promise<string>;
 }
 
 export interface SyncContentRuntimeDeps {
@@ -48,6 +48,7 @@ export interface SyncContentRuntimeOptions {
   hasher?: SyncContentHasher;
   byteBudget?: SharedBudget;
   maxBytesInFlight?: number;
+  adaptiveProfile?: "desktop" | "mobile";
 }
 
 /**
@@ -62,9 +63,9 @@ export class SyncContentRuntime {
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
-  constructor({ byteBudget, maxBytesInFlight, hasher }: SyncContentRuntimeOptions = {}, Budget = SharedBudget) {
+  constructor({ byteBudget, maxBytesInFlight, hasher, adaptiveProfile }: SyncContentRuntimeOptions = {}, Budget = SharedBudget) {
     if (byteBudget) checkBorrowedBudget(byteBudget, maxBytesInFlight);
-    this[runtimeBudget] = byteBudget ?? new Budget(maxBytesInFlight);
+    this[runtimeBudget] = byteBudget ?? new Budget(maxBytesInFlight, adaptiveProfile === undefined ? undefined : adaptiveProfile === "mobile");
     this.ownsHasher = !hasher;
     this.ownsByteBudget = !byteBudget;
     this.hasher = hasher ?? createDefaultSha256ContentHasher();

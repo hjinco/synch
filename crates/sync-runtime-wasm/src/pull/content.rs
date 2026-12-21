@@ -49,7 +49,7 @@ impl Host for JsHost {
     }
     fn bulk_window(&self) -> Option<u64> {
         let budget = &self.context.budget;
-        budget.fixed_limits().map(|_| budget.bulk_capacity())
+        budget.resource_limits().map(|_| budget.bulk_capacity())
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.budget.request(bytes).await

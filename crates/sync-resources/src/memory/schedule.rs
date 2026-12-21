@@ -1,7 +1,7 @@
 //! Shared budgets select descriptors on the byte ledger itself. No work
 //! holds one resource while waiting for the rest of its stage.
 use super::{
-    FixedProfile, Policy, ResourceLimits, SchedulingTargets, admission::Slot, pipeline::Flow,
+    Policy, ResourceLimits, ResourceProfile, SchedulingTargets, admission::Slot, pipeline::Flow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,9 +125,14 @@ const WEIGHTS: [u8; 5] = [5, 4, 3, 2, 1];
 const ROUND: u64 = 15;
 
 pub(super) struct Schedule {
-    pub profile: FixedProfile,
+    pub profile: ResourceProfile,
     pub limits: ResourceLimits,
     pub targets: SchedulingTargets,
+    pub local: Option<Box<super::tuning::Controller>>,
+    pub planning: Option<std::sync::Arc<std::sync::Mutex<super::PlanningMetrics>>>,
+    pub http: super::adaptive::Controller,
+    pub baseline: SchedulingTargets,
+    pub manual_blocks: bool,
     pub used: ResourceUsage,
     pub flow: Flow,
     pub grants: u64,
@@ -135,11 +140,17 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub fn new(profile: FixedProfile, limits: ResourceLimits) -> Self {
+    pub fn new(profile: ResourceProfile, limits: ResourceLimits) -> Self {
+        let baseline = limits.initial_targets(profile);
         Self {
             profile,
             limits,
-            targets: limits.fixed_targets(),
+            targets: baseline,
+            baseline,
+            manual_blocks: false,
+            local: None,
+            planning: None,
+            http: Default::default(),
             used: ResourceUsage::default(),
             flow: Flow::default(),
             grants: 0,

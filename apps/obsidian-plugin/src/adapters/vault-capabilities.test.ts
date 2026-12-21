@@ -1,4 +1,4 @@
-import { SyncContentRuntime, createFixedBudget } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createAdaptiveBudget } from "@synch/sync-runtime/testing";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { fileReads, listing, vaultFiles } from "@synch/sync-runtime/testing/integration";
 import { Platform, TFile } from "obsidian";
@@ -22,7 +22,7 @@ it.each([false, true])("uses readBinary for scans, uploads and live verification
   const forbidden = vi.fn(() => { throw new Error("Unexpected filesystem access"); });
   if (!mobile) Object.assign(vault.adapter, { getBasePath: forbidden, getFullPath: forbidden, readRange: forbidden });
   Object.assign(adapter, { readBlock: forbidden });
-  const byteBudget = createFixedBudget(mobile, undefined, {}, {});
+  const byteBudget = createAdaptiveBudget(mobile, undefined, {}, {});
   const contentRuntime = new SyncContentRuntime({ byteBudget });
   try {
     await adapter.writeText(path, "abc");

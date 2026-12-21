@@ -86,6 +86,9 @@ impl blocks::Host for Direct {
                 .await?,
         )?))
     }
+    fn http_congested(error: &Error) -> bool {
+        error.congested()
+    }
     fn server_code(error: &Error) -> Option<String> {
         match error {
             Error::Remote { code, .. } => Some(code.clone()),
@@ -284,6 +287,7 @@ impl blocks::Host for Direct {
             expected,
             self.policy.host.tasks.clone(),
             grant.hold(0)?,
+            self.budget().planning_reads(),
         )
         .await
     }

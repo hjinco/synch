@@ -214,14 +214,17 @@ fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
     use crate::test_support::run_ready;
     use futures_util::future::join;
     use sync_resources::memory::{
-        ByteBudget, FixedProfile, PipelineUsage, Priority, Purpose, Stage, Work,
+        ByteBudget, PipelineUsage, Priority, Purpose, ResourceProfile, Stage, Work,
     };
 
     for already_locked in [false, true] {
-        let memory = ByteBudget::<Vec<u8>, String>::fixed(
-            FixedProfile::ObsidianMobile,
+        let memory = ByteBudget::<Vec<u8>, String>::adaptive(
+            ResourceProfile::ObsidianMobile,
             None,
-            Default::default(),
+            sync_resources::memory::ResourceLimits {
+                max_blocks: 1,
+                ..Default::default()
+            },
             Default::default(),
             str::to_owned,
         )

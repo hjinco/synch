@@ -1,7 +1,7 @@
 {
   "name": "@synch/obsidian-plugin",
   "private": true,
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "End-to-end encrypted sync for Obsidian vaults.",
   "main": "main.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "dev": "node ../../scripts/build-sync-wasm.mjs --production && node esbuild.config.mjs",
     "build": "node ../../scripts/build-sync-wasm.mjs --production && pnpm run build:bundle",
     "build:bundle": "pnpm run typecheck:src && node esbuild.config.mjs production",
-    "lint": "cd ../.. && eslint apps/obsidian-plugin/src packages/sync-client/src packages/sync-runtime/src packages/sync-transport/src packages/vault-crypto/src --max-warnings=0",
+    "lint": "cd ../.. && eslint manifest.json package.json LICENSE apps/obsidian-plugin/src packages/sync-client/src packages/sync-runtime/src packages/sync-transport/src packages/vault-crypto/src --max-warnings=0",
     "lint:fix": "pnpm run lint --fix",
     "bump:version": "node scripts/bump-release-version.mjs",
     "release-notes:prepare": "node scripts/prepare-release-notes.mjs",

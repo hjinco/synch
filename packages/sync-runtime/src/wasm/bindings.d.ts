@@ -4,8 +4,8 @@ export class SharedBudget {
     free(): void;
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
-    constructor(limit?: number | null);
-    readonly fixedLimits: import('../content/runtime').ResourceLimits | undefined;
+    constructor(limit?: number | null, adaptive_mobile?: boolean | null);
+    readonly resourceLimits: import('../content/runtime').ResourceLimits | undefined;
 }
 
 export class SyncRuntime {
@@ -156,8 +156,8 @@ export interface InitOutput {
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly serverUpgradeDeadline: () => [number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
-    readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
-    readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
+    readonly sharedbudget_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly sharedbudget_resourceLimits: (a: number) => [number, number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];

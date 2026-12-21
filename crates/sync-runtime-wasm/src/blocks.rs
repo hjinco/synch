@@ -185,6 +185,9 @@ impl blocks::Host for Direct {
             .await?;
         crate::local::decode(response).map(Some)
     }
+    fn http_congested(error: &JsValue) -> bool {
+        sync_resources::transfer::Host::congested(&crate::transfer::Browser, error)
+    }
     fn server_code(error: &JsValue) -> Option<String> {
         js_sys::Reflect::get(error, &"code".into())
             .ok()?

@@ -150,7 +150,7 @@ impl<P> Io<P> {
         let protocol = edits.protocol;
         // Before first contact, the host must still account for both copies
         // of an Obsidian snapshot. The draft remains v2 compatible.
-        self.snapshot = if self.budget.fixed_limits().is_some()
+        self.snapshot = if self.budget.resource_limits().is_some()
             || self
                 .host
                 .unchecked_ref::<crate::platform::VaultFiles>()
@@ -362,15 +362,37 @@ impl Scan for Scanner {
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
-        if budget.fixed_limits().is_some() {
+        if budget.resource_limits().is_some() {
             return self
                 .stages
                 .hash(
                     upload_purpose(&file.path),
                     2 * byte_count(size)?,
                     async |hold| {
-                        let task = self.source.hash_listed(file.handle, Some(size));
-                        local_hash(wait_held(task, hold).await?)
+                        let timing = budget.measure_scan().then(|| {
+                            let times = js_sys::Float64Array::new_with_length(2);
+                            // A host without timing support leaves the sample invalid.
+                            times.set_index(0, f64::NAN);
+                            times.set_index(1, f64::NAN);
+                            (js_sys::Date::now(), times)
+                        });
+                        let task = self.source.hash_listed(
+                            file.handle,
+                            Some(size),
+                            timing.as_ref().map(|(_, times)| times),
+                        );
+                        let hash = local_hash(wait_held(task, hold).await?)?;
+                        self.stages.check()?;
+                        if let Some((started, times)) = timing {
+                            budget.scan_completed(
+                                started,
+                                js_sys::Date::now(),
+                                size as u64,
+                                times.get_index(0),
+                                times.get_index(1),
+                            );
+                        }
+                        Ok(hash)
                     },
                 )
                 .await;
@@ -385,7 +407,7 @@ impl Scan for Scanner {
                 let hold = grant.hold(byte_count(size)?)?;
                 let task = self
                     .source
-                    .hash_listed(file.handle, self.snapshot.map(|_| size));
+                    .hash_listed(file.handle, self.snapshot.map(|_| size), None);
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -401,7 +423,12 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    fn hash_listed(this: &Listing, handle: usize, limit: Option<f64>) -> Result<Promise, JsValue>;
+    fn hash_listed(
+        this: &Listing,
+        handle: usize,
+        limit: Option<f64>,
+        times: Option<&js_sys::Float64Array>,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
     fn hash_current(this: &EventFile, reserved: f64, snapshot: bool) -> Result<Promise, JsValue>;
 }
@@ -431,7 +458,7 @@ pub async fn hash_local_file(
     let bytes = byte_count(size)?;
     let grant = budget.request_hash(bytes).await?;
     let hold = grant.hold(bytes)?;
-    local_hash(wait_held(io.hash_listed(0, Some(size)), hold).await?)
+    local_hash(wait_held(io.hash_listed(0, Some(size), None), hold).await?)
 }
 
 pub(super) struct EventSource {

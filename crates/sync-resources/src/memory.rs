@@ -1,8 +1,10 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
 use std::collections::{HashMap, VecDeque};
 
-mod fixed;
-pub use fixed::{FixedProfile, ResourceLimits};
+mod adaptive;
+pub use adaptive::HttpSample;
+mod profile;
+pub use profile::{ResourceLimits, ResourceProfile};
 mod schedule;
 use schedule::{Kind, Schedule, Waiter};
 pub use schedule::{Priority, Purpose, ResourceUsage, Stage, Work};
@@ -10,6 +12,8 @@ mod targets;
 pub use targets::{SchedulingSnapshot, SchedulingTargets};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
+mod tuning;
+pub use tuning::{LocalMetrics, LocalTuning, PlanningMetrics, PlanningReads};
 mod local;
 pub use local::LocalStages;
 mod stages;
@@ -37,7 +41,7 @@ pub trait Reservation {
 }
 
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
-    let ceiling = if mobile { 128.0 } else { 512.0 } * 1024.0 * 1024.0;
+    let ceiling = if mobile { 256.0 } else { 512.0 } * 1024.0 * 1024.0;
     match total.filter(|n| n.is_finite() && *n > 0.0) {
         Some(total) => (total * if mobile { 0.1 } else { 0.2 })
             .floor()
@@ -176,6 +180,10 @@ pub struct AdmissionMetrics {
     /// Omitted until stage activity or a target change is observed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<SchedulingMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<PlanningMetrics>,
 }
 
 /// K identifies the scope in which V can be reused.
@@ -185,7 +193,7 @@ struct Budget<K, V> {
     default_policy: Policy,
     mode: Mode,
     bulk_reserved: f64,
-    fixed: Option<Box<Schedule>>,
+    schedule: Option<Box<Schedule>>,
     reserved: f64,
     retained: f64,
     active: usize,
@@ -208,7 +216,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             default_policy: policy,
             mode: Mode::Bounded,
             bulk_reserved: 0.,
-            fixed: None,
+            schedule: None,
             reserved: 0.0,
             retained: 0.0,
             active: 0,
@@ -220,8 +228,8 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn bulk_limit(&self) -> f64 {
-        self.fixed.as_ref().map_or(self.limit, |fixed| {
-            (fixed.limits.bytes - fixed.limits.protected_bytes) as f64
+        self.schedule.as_ref().map_or(self.limit, |schedule| {
+            (schedule.limits.bytes - schedule.limits.protected_bytes) as f64
         })
     }
 
@@ -269,7 +277,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn record_schedule(&mut self) {
-        if let (Some(metrics), Some(schedule)) = (&mut self.metrics, &self.fixed)
+        if let (Some(metrics), Some(schedule)) = (&mut self.metrics, &self.schedule)
             && (schedule.used != ResourceUsage::default()
                 || schedule.flow.usage != PipelineUsage::default())
         {
@@ -291,7 +299,7 @@ mod budget_tests;
 mod bounded_tests;
 
 #[cfg(test)]
-mod fixed_tests;
+mod profile_tests;
 
 #[cfg(test)]
 mod metrics_tests;

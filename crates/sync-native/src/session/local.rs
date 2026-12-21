@@ -234,20 +234,28 @@ impl Scan for Listing {
         let vault = self.io.vault.clone();
         let path = f.path.clone();
         let stat = f.stat;
+        let budget = &self.io.live.budget;
         self.io
             .stages
             .hash(
                 upload_purpose(&f.path),
                 Vault::DIGEST_WINDOW as u64,
                 async move |hold| {
-                    blocking_read_held(&self.io.tasks, hold, move |check| {
-                        vault.digest(&path, Some(stat), check)
-                    })
-                    .await
+                    let started = budget.measure_scan().then(now);
+                    let measure = started.is_some();
+                    let (hash, bytes, read, cpu) =
+                        blocking_read_held(&self.io.tasks, hold, move |check| {
+                            vault.scan_digest(&path, Some(stat), check, measure)
+                        })
+                        .await?;
+                    self.io.stages.check()?;
+                    if let Some(started) = started {
+                        budget.scan_completed(started, now(), bytes, read, cpu);
+                    }
+                    Ok(hash)
                 },
             )
             .await
-            .map(|(hash, _)| hash)
     }
 }
 impl<S> LocalIo<S> {
@@ -316,7 +324,8 @@ impl operations::ScanHost for Run {
         impl AsyncFn() -> Result<Listing>,
     )> {
         let stages = LocalStages::new(self.live.stages.as_ref(), now);
-        let options = sync_runtime::reconcile::Options::new(true, true, true, None);
+        let width = self.live.budget.resource_limits().is_some().then_some(16.);
+        let options = sync_runtime::reconcile::Options::new(true, true, true, width);
         Ok((options, async move || {
             let vault = self.vault.clone();
             Ok(Listing {

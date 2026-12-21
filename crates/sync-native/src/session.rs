@@ -1,8 +1,8 @@
 //! A single native vault session drives the same application runtime as Wasm.
+#[cfg(synch_adaptive_e2e)]
+pub(crate) mod adaptive_e2e;
 mod blocks;
 mod content;
-#[cfg(synch_fixed_e2e)]
-pub(crate) mod fixed_e2e;
 mod lifecycle;
 mod local;
 mod manifest;
@@ -166,9 +166,9 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
-        #[cfg(synch_fixed_e2e)]
-        return fixed_e2e::open(store, access, key, tasks).await;
-        #[cfg(not(synch_fixed_e2e))]
+        #[cfg(synch_adaptive_e2e)]
+        return adaptive_e2e::open(store, access, key, tasks).await;
+        #[cfg(not(synch_adaptive_e2e))]
         Self::open_with_options(store, access, key, tasks, Default::default(), None).await
     }
 
@@ -187,7 +187,11 @@ impl Run {
             tasks,
             file_rules,
             observer,
-            ByteBudget::new(None, invalid)?,
+            ByteBudget::for_sync(
+                sync_resources::memory::ResourceProfile::Cli,
+                Default::default(),
+                invalid,
+            )?,
         )
         .await
     }

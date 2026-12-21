@@ -1,4 +1,4 @@
-//! Opt-in limits for a shared budget. Selecting a profile does not select a
+//! Profile limits for a shared budget. Selecting a profile does not select a
 //! file reader or grant any host capability.
 use super::budget;
 use sync_platform::MAX_SAFE_INTEGER;
@@ -6,14 +6,14 @@ use sync_platform::MAX_SAFE_INTEGER;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FixedProfile {
+pub enum ResourceProfile {
     ObsidianDesktop,
     ObsidianMobile,
     Cli,
 }
 
 /// Immutable profile ceilings after applying host and caller caps.
-/// initial_blocks seeds the fixed policy, max_blocks bounds later targets.
+/// initial_blocks seeds the block window, max_blocks bounds later targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceLimits {
@@ -42,7 +42,11 @@ impl Default for ResourceLimits {
     }
 }
 
-impl FixedProfile {
+impl ResourceProfile {
+    pub(super) fn initial_http(self) -> u64 {
+        if self == Self::ObsidianMobile { 8 } else { 12 }
+    }
+
     pub(super) fn resolve(
         self,
         total_memory_bytes: Option<f64>,
@@ -50,16 +54,19 @@ impl FixedProfile {
         overrides: ResourceLimits,
     ) -> Result<ResourceLimits, &'static str> {
         let mobile = self == Self::ObsidianMobile;
-        let memory = budget(total_memory_bytes, mobile) as u64;
         let mut limits = ResourceLimits {
-            bytes: memory.min(if mobile { 64 * MIB } else { 160 * MIB }),
+            bytes: budget(total_memory_bytes, mobile) as u64,
             protected_bytes: if mobile { 8 * MIB } else { 24 * MIB },
-            initial_blocks: if mobile { 1 } else { 2 },
-            max_blocks: if mobile { 1 } else { 3 },
-            lookahead: if mobile { 2 } else { 8 },
-            cpu_jobs: if mobile { 1 } else { 2 },
-            disk_reads: if mobile { 1 } else { 2 },
-            http_requests: if mobile { 2 } else { 4 },
+            initial_blocks: if mobile { 2 } else { 4 },
+            max_blocks: if mobile { 2 } else { 8 },
+            lookahead: if mobile { 6 } else { 24 },
+            cpu_jobs: match self {
+                Self::Cli => std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
+                Self::ObsidianDesktop => 8,
+                Self::ObsidianMobile => 4,
+            },
+            disk_reads: if mobile { 4 } else { 8 },
+            http_requests: MAX_SAFE_INTEGER,
         };
         for cap in [host, overrides] {
             limits.restrict(cap)?;
@@ -68,6 +75,8 @@ impl FixedProfile {
         // to accommodate a default reservation or a concurrency target.
         limits.protected_bytes = limits.protected_bytes.min(limits.bytes);
         limits.initial_blocks = limits.initial_blocks.min(limits.max_blocks);
+        let window = limits.max_blocks + limits.lookahead;
+        limits.http_requests = limits.http_requests.min(window);
         Ok(limits)
     }
 }

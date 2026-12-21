@@ -188,7 +188,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
         if !reader.verifies(length) {
             return None;
         }
-        let verification_limit = reader.verification_limit(length, budget.fixed_limits().is_some());
+        let verification_limit =
+            reader.verification_limit(length, budget.resource_limits().is_some());
         if !matches!(reader, manifest::Reader::Snapshot { .. }) {
             return self.upload_cost(path, length);
         }
@@ -204,8 +205,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
     pub(super) fn upload_cost(&self, path: &str, length: u64) -> Option<UploadCost> {
         let budget = self.host.budget();
         let reader = self.host.reader()?;
-        let fixed = budget.fixed_limits().is_some();
-        let bytes = reader.reservation(length, fixed)?;
+        let scheduled = budget.resource_limits().is_some();
+        let bytes = reader.reservation(length, scheduled)?;
         let purpose = upload_purpose(path);
         let fits = match reader {
             manifest::Reader::Snapshot { .. } => budget.fits_whole_file(bytes, purpose),
@@ -213,7 +214,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
         };
         fits.then(|| UploadCost {
             bytes,
-            verification_limit: reader.verification_limit(length, fixed),
+            verification_limit: reader.verification_limit(length, scheduled),
         })
     }
 }
@@ -221,15 +222,15 @@ impl<H: Host, T> Blocks<'_, H, T> {
 impl manifest::Reader {
     // Keep small saves within this grant and the adapter's read limit.
     // Larger changes are left for the next scan without waiting under a lock.
-    fn verification_limit(self, length: u64, fixed: bool) -> u64 {
-        let requested = length.max(if fixed { 4096 } else { MAX_BLOCK as u64 });
+    fn verification_limit(self, length: u64, scheduled: bool) -> u64 {
+        let requested = length.max(if scheduled { 4096 } else { MAX_BLOCK as u64 });
         match self {
             Self::Snapshot { limit } => requested.min(limit),
             Self::Sequential | Self::Ranges => requested,
         }
     }
 
-    pub(super) fn reservation(self, length: u64, fixed: bool) -> Option<u64> {
+    pub(super) fn reservation(self, length: u64, scheduled: bool) -> Option<u64> {
         let snapshot = match self {
             Self::Snapshot { limit } => {
                 if length > limit {
@@ -241,7 +242,7 @@ impl manifest::Reader {
             }
             Self::Sequential | Self::Ranges => 0,
         };
-        if !fixed {
+        if !scheduled {
             return Some(SLOT + snapshot);
         }
 
@@ -252,7 +253,7 @@ impl manifest::Reader {
         let transfer = 4 * (block + OVERHEAD as u64);
         let partition = plan::partition_window(length) as u64;
         let (planning, verification) = match self {
-            Self::Snapshot { .. } => (partition, 2 * self.verification_limit(length, fixed)),
+            Self::Snapshot { .. } => (partition, 2 * self.verification_limit(length, scheduled)),
             Self::Sequential | Self::Ranges => {
                 (partition + plan::read_window(length) as u64, block)
             }
@@ -270,6 +271,6 @@ pub fn snapshot_fits<B: Bytes + Clone, E>(
     manifest::Reader::Snapshot {
         limit: u32::MAX as u64,
     }
-    .reservation(length, budget.fixed_limits().is_some())
+    .reservation(length, budget.resource_limits().is_some())
     .is_some_and(|bytes| budget.fits_whole_file(bytes, purpose))
 }

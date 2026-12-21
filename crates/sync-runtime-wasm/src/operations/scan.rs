@@ -47,7 +47,9 @@ impl sync_runtime::operations::ScanHost for Run {
     > {
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
-        let width = scan.workers();
+        let width = scan
+            .workers()
+            .or_else(|| self.live.budget.resource_limits().is_some().then_some(16.));
         #[cfg(feature = "test-support")]
         let width = store.scan_hash_concurrency().or(width);
         let options = sync_runtime::reconcile::Options::new(

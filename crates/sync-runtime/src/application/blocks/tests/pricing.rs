@@ -1,15 +1,21 @@
 use super::*;
-use crate::memory::{FixedProfile, ResourceLimits};
+use crate::memory::{ResourceLimits, ResourceProfile};
 use futures_util::FutureExt;
 use manifest::Reader;
 use sync_content::v3::{MAX_BLOCK, MAX_FILE, MIN_BLOCK, OVERHEAD};
 
 pub(super) fn mobile(cap: u64) -> ByteBudget<Vec<u8>, String> {
-    ByteBudget::fixed(
-        FixedProfile::ObsidianMobile,
+    ByteBudget::adaptive(
+        ResourceProfile::ObsidianMobile,
         None,
         ResourceLimits {
             bytes: cap,
+            // Force contention even with a single attachment and one note.
+            max_blocks: 1,
+            lookahead: 2,
+            disk_reads: 1,
+            cpu_jobs: 1,
+            http_requests: 2,
             ..Default::default()
         },
         Default::default(),
@@ -28,8 +34,8 @@ fn only_markdown_notes_get_note_upload_priority() {
 
 #[test]
 fn cli_metadata_keeps_small_note_admission() {
-    let budget = ByteBudget::fixed(
-        FixedProfile::Cli,
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
         None,
         ResourceLimits {
             bytes: 32 << 20,

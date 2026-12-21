@@ -1,4 +1,4 @@
-//! Queue before the first poll. Only fixed profiles select work out of order.
+//! Queue before the first poll. Only scheduled budgets select work out of order.
 use super::{
     Budget, Hold, Kind, Mode, Policy, Stage, Waiter, Work,
     schedule::{Descriptor, ResourceUsage},
@@ -31,7 +31,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn select(&self, candidate: Option<&Descriptor>) -> Option<usize> {
-        self.fixed.as_ref().unwrap().select(
+        self.schedule.as_ref().unwrap().select(
             self.waiting.iter().map(|w| &w.request).chain(candidate),
             self.reserved,
             self.bulk_reserved,
@@ -43,7 +43,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     // A full lookahead still allows an immediate grant. Use the same
     // eligibility and priority rules for a parked producer and an offer.
     pub(super) fn can_enqueue(&self, candidate: &Descriptor) -> bool {
-        let schedule = self.fixed.as_ref().unwrap();
+        let schedule = self.schedule.as_ref().unwrap();
         schedule.flow.room(schedule.targets)
             || self.select(Some(candidate)) == Some(self.waiting.len())
     }
@@ -59,7 +59,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         let bytes = ledger.validate_request(bytes, policy)?;
         let payload = kind == Kind::Payload;
         let slot = Rc::new(RefCell::new(State::Waiting(None)));
-        let wake = if ledger.fixed.is_none()
+        let wake = if ledger.schedule.is_none()
             && ledger.waiting.is_empty()
             && policy != Policy::Exclusive
             && ledger.allocate(bytes, policy, kind)
@@ -71,7 +71,10 @@ impl<K: PartialEq, V> Budget<K, V> {
             });
             Vec::new()
         } else {
-            let arrival = ledger.fixed.as_ref().map_or(0, |schedule| schedule.grants);
+            let arrival = ledger
+                .schedule
+                .as_ref()
+                .map_or(0, |schedule| schedule.grants);
             let candidate = Descriptor {
                 bytes,
                 policy,
@@ -83,13 +86,13 @@ impl<K: PartialEq, V> Budget<K, V> {
                 if !ledger.can_enqueue(&candidate) {
                     return Ok(None);
                 }
-                ledger.fixed.as_mut().unwrap().flow.usage.waiting += 1;
+                ledger.schedule.as_mut().unwrap().flow.usage.waiting += 1;
             }
             ledger.waiting.push_back(Waiter {
                 request: candidate,
                 slot: slot.clone(),
             });
-            if ledger.fixed.is_some() || policy == Policy::Exclusive {
+            if ledger.schedule.is_some() || policy == Policy::Exclusive {
                 ledger.grant_waiters()
             } else {
                 Vec::new()
@@ -167,7 +170,7 @@ impl<K: PartialEq, V> Budget<K, V> {
 
     pub(super) fn drain(&mut self) -> Vec<Waker> {
         let mut wake = self.grant_waiters();
-        if let Some(schedule) = &mut self.fixed {
+        if let Some(schedule) = &mut self.schedule {
             schedule.flow.notify_space(&mut wake);
         }
         wake
@@ -179,7 +182,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             if head.request.policy == Policy::Exclusive {
                 self.evict_all();
             }
-            let index = if self.fixed.is_some() {
+            let index = if self.schedule.is_some() {
                 let Some(index) = self.select(None) else {
                     break;
                 };
@@ -192,7 +195,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                 break;
             }
             let Waiter { request, slot } = self.waiting.remove(index).unwrap();
-            if let Some(schedule) = &mut self.fixed {
+            if let Some(schedule) = &mut self.schedule {
                 schedule.admit(&request);
                 self.record_schedule();
             }
@@ -221,7 +224,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                     _ => unreachable!("only waiting slots are queued"),
                 })
                 .collect::<Vec<_>>();
-            if let Some(schedule) = &mut budget.fixed {
+            if let Some(schedule) = &mut budget.schedule {
                 schedule.flow.usage.waiting = 0;
                 schedule.flow.notify_all(&mut wake);
             }
@@ -350,7 +353,7 @@ impl<K: PartialEq, V> Lease<K, V> {
     fn return_permits(&self, budget: &mut Budget<K, V>) {
         if let Some(stage) = self.stage.take() {
             let cost = ResourceUsage::for_stage(Some(stage), self.policy);
-            budget.fixed.as_mut().unwrap().used.release(cost);
+            budget.schedule.as_mut().unwrap().used.release(cost);
         }
     }
 
@@ -380,7 +383,7 @@ impl<K: PartialEq, V> Lease<K, V> {
             State::Active { size, retained } => {
                 self.return_permits(budget);
                 if self.payload {
-                    budget.fixed.as_mut().unwrap().flow.release(self.policy);
+                    budget.schedule.as_mut().unwrap().flow.release(self.policy);
                 }
                 budget.active -= 1;
                 budget.reserved -= size;
@@ -398,7 +401,7 @@ impl<K: PartialEq, V> Lease<K, V> {
             }
             State::Waiting(waker) => {
                 if self.payload {
-                    budget.fixed.as_mut().unwrap().flow.usage.waiting -= 1;
+                    budget.schedule.as_mut().unwrap().flow.usage.waiting -= 1;
                 }
                 budget.waiting.retain(|w| !Rc::ptr_eq(&w.slot, &self.slot));
                 budget.record_cancellations(1);

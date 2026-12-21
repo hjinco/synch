@@ -110,7 +110,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         self.budget
             .inner
             .borrow()
-            .fixed
+            .schedule
             .as_ref()
             .unwrap()
             .flow
@@ -119,7 +119,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
 
     fn flow(&self) -> RefMut<'_, Flow> {
         RefMut::map(self.budget.inner.borrow_mut(), |ledger| {
-            &mut ledger.fixed.as_mut().unwrap().flow
+            &mut ledger.schedule.as_mut().unwrap().flow
         })
     }
 
@@ -164,7 +164,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         poll_fn(|cx| {
             self.check(generation)?;
             let ledger = self.budget.inner.borrow();
-            candidate.arrival = ledger.fixed.as_ref().unwrap().grants;
+            candidate.arrival = ledger.schedule.as_ref().unwrap().grants;
             if ledger.can_enqueue(&candidate) {
                 Poll::Ready(Ok(()))
             } else {

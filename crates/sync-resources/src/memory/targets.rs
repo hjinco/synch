@@ -15,14 +15,20 @@ pub struct SchedulingTargets {
 }
 
 impl ResourceLimits {
-    /// The initial policy and fallback when adaptive signals disappear.
-    pub fn fixed_targets(self) -> SchedulingTargets {
+    pub(super) fn initial_targets(self, profile: super::ResourceProfile) -> SchedulingTargets {
+        // Leave room for a waiting request when more block slots can be opened.
+        let window = self.initial_blocks + self.lookahead;
+        let seed = if self.initial_blocks < self.max_blocks {
+            window - 1
+        } else {
+            window
+        };
         SchedulingTargets {
             blocks: self.initial_blocks,
             lookahead: self.lookahead,
             cpu_jobs: self.cpu_jobs,
             disk_reads: self.disk_reads,
-            http_requests: self.http_requests,
+            http_requests: self.http_requests.min(profile.initial_http()).min(seed),
         }
     }
 }
@@ -42,6 +48,7 @@ impl SchedulingTargets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchedulingSnapshot {
     pub limits: ResourceLimits,
+    pub baseline: SchedulingTargets,
     pub targets: SchedulingTargets,
     pub active: ResourceUsage,
     pub queued: ResourceUsage,
@@ -51,19 +58,20 @@ pub struct SchedulingSnapshot {
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     /// Cheap read for producers sizing the next scan or transfer batch.
     pub fn scheduling_targets(&self) -> Option<SchedulingTargets> {
-        self.inner.borrow().fixed.as_ref().map(|s| s.targets)
+        self.inner.borrow().schedule.as_ref().map(|s| s.targets)
     }
 
     /// Collect demand only when a policy samples it, even without metrics.
     pub fn scheduling_snapshot(&self) -> Option<SchedulingSnapshot> {
         let ledger = self.inner.borrow();
-        let schedule = ledger.fixed.as_ref()?;
+        let schedule = ledger.schedule.as_ref()?;
         let mut queued = ResourceUsage::default();
         for waiter in &ledger.waiting {
             queued.acquire(waiter.request.cost());
         }
         Some(SchedulingSnapshot {
             limits: schedule.limits,
+            baseline: schedule.baseline,
             targets: schedule.targets,
             active: schedule.used,
             queued,
@@ -76,24 +84,53 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     /// Apply one policy decision to every session on this budget. A lower
     /// target never revokes a grant. Recheck both waiters and producers
     /// before waking executors, which may re-enter the budget.
+    /// Changing the block width pins it until the baseline is restored.
     pub fn set_scheduling_targets(&self, targets: SchedulingTargets) -> Result<(), E> {
         self.check()?;
         let limits = self
-            .fixed_limits()
+            .resource_limits()
             .ok_or_else(|| (self.invalid)("Budget has no scheduler."))?;
         if !targets.fits(limits) {
             return Err((self.invalid)(
                 "Scheduling targets must be positive and within profile limits.",
             ));
         }
+        self.apply_targets(targets, true);
+        Ok(())
+    }
+
+    pub(super) fn apply_targets(&self, targets: SchedulingTargets, manual: bool) {
         let wake = {
             let mut ledger = self.inner.borrow_mut();
-            let schedule = ledger.fixed.as_mut().unwrap();
+            let schedule = ledger.schedule.as_mut().unwrap();
+            if manual {
+                if targets == schedule.baseline {
+                    schedule.manual_blocks = false;
+                } else if targets.blocks != schedule.targets.blocks {
+                    schedule.manual_blocks = true;
+                }
+            }
             if schedule.targets == targets {
-                return Ok(());
+                return;
+            }
+            if manual && schedule.targets.http_requests != targets.http_requests {
+                schedule.http.reset();
+            }
+            let cpu_changed = schedule.targets.cpu_jobs != targets.cpu_jobs;
+            let disk_changed = schedule.targets.disk_reads != targets.disk_reads;
+            if manual
+                && (cpu_changed || disk_changed)
+                && let Some(local) = &mut schedule.local
+            {
+                local.reset(cpu_changed, disk_changed);
             }
             schedule.targets = targets;
             if let Some(metrics) = &mut ledger.metrics {
+                if cpu_changed || disk_changed {
+                    let local = metrics.local.get_or_insert_default();
+                    local.cpu_changes += u64::from(cpu_changed);
+                    local.disk_changes += u64::from(disk_changed);
+                }
                 let stats = metrics.scheduling.get_or_insert_default();
                 stats.target_changes = stats.target_changes.saturating_add(1);
             }
@@ -102,6 +139,5 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         for waker in wake {
             waker.wake();
         }
-        Ok(())
     }
 }

@@ -157,6 +157,7 @@ impl Client {
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
         Blocks {
             grant: None,
+            note_queued: None,
             generation: self.stages().and_then(StageQueue::generation),
             pipeline: None,
             host: self.clone(),
@@ -219,6 +220,9 @@ impl Host for Client {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|e| e.to_string())
+    }
+    fn http_congested(error: &String) -> bool {
+        error == "throttled"
     }
     fn server_code(error: &String) -> Option<String> {
         Some(error.clone())
@@ -971,7 +975,7 @@ fn buffered_admission_counts_both_live_copies_against_one_budget() {
 
 #[test]
 fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
-    use crate::memory::{FixedProfile, ResourceLimits};
+    use crate::memory::{ResourceLimits, ResourceProfile};
     use futures_util::FutureExt;
 
     for (read_limit, reader) in [
@@ -986,8 +990,8 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
                 protected_bytes: 1,
                 ..Default::default()
             };
-            let budget = ByteBudget::fixed(
-                FixedProfile::Cli,
+            let budget = ByteBudget::adaptive(
+                ResourceProfile::Cli,
                 None,
                 caps,
                 Default::default(),

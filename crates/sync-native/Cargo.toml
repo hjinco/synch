@@ -42,4 +42,4 @@ name = "sync-benchmark-worker"
 path = "../../benchmarks/sync/native-worker.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)', 'cfg(synch_legacy_store)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)', 'cfg(synch_legacy_store)', 'cfg(synch_local_tuning)', 'cfg(synch_legacy_profile)'] }

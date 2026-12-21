@@ -4,9 +4,10 @@ export class SharedBudget {
     free(): void;
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
-    constructor(limit?: number | null);
-    readonly fixedLimits: import('../../src/content/runtime').ResourceLimits | undefined;
+    constructor(limit?: number | null, adaptive_mobile?: boolean | null);
+    tuneLocal(cpu: boolean, disk: boolean): void;
     readonly limit: number | undefined;
+    readonly resourceLimits: import('../../src/content/runtime').ResourceLimits | undefined;
 }
 
 export class SyncRuntime {
@@ -78,12 +79,12 @@ export function blobPath(vault: string, blob: string): string;
 
 export function countEntryProgress(rows: import('../../src/store/entry-record').EntryRecord[]): import('../../src/store/records').SyncProgressCounts;
 
-export function createEmptyEntryRecord(entry_id: string): import('../../src/store/entry-record').EntryRecord;
-
 /**
  * Only the test host opts into these ceilings. Both plugin hosts use snapshots.
  */
-export function createFixedBudget(mobile: boolean, total: number | null | undefined, host: Partial<import('../../src/content/runtime').ResourceLimits>, overrides: Partial<import('../../src/content/runtime').ResourceLimits>): SharedBudget;
+export function createAdaptiveBudget(mobile: boolean, total: number | null | undefined, host: Partial<import('../../src/content/runtime').ResourceLimits>, overrides: Partial<import('../../src/content/runtime').ResourceLimits>): SharedBudget;
+
+export function createEmptyEntryRecord(entry_id: string): import('../../src/store/entry-record').EntryRecord;
 
 /**
  * One byte per indexed vault path, in listing order.
@@ -161,8 +162,8 @@ export interface InitOutput {
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
+    readonly createAdaptiveBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
-    readonly createFixedBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
@@ -187,9 +188,10 @@ export interface InitOutput {
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly serverUpgradeDeadline: () => [number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
-    readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
     readonly sharedbudget_limit: (a: number) => [number, number];
-    readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
+    readonly sharedbudget_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly sharedbudget_resourceLimits: (a: number) => [number, number, number];
+    readonly sharedbudget_tuneLocal: (a: number, b: number, c: number) => [number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];

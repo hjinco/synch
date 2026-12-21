@@ -1,20 +1,20 @@
-import { createBytesInFlightBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { createAdaptiveBudget, createBytesInFlightBudget, createSyncEngine, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
 
 const MiB = 1024 ** 2;
 
-it("selects fixed profiles only on request and uses available memory when known", () => {
+it("selects a scheduled profile on request and uses available memory when known", () => {
   const standard = createBytesInFlightBudget();
-  const desktop = createFixedBudget(false, undefined, {}, {});
-  const mobile = createFixedBudget(true, NaN, {}, {});
-  const tiny = createFixedBudget(true, 19, {}, {});
+  const desktop = createAdaptiveBudget(false, undefined, {}, {});
+  const mobile = createAdaptiveBudget(true, NaN, {}, {});
+  const tiny = createAdaptiveBudget(true, 19, {}, {});
   try {
-    expect(standard.fixedLimits).toBeUndefined();
-    expect(desktop.fixedLimits?.bytes).toBe(160 * MiB);
-    expect(mobile.fixedLimits?.bytes).toBe(64 * MiB);
-    expect(tiny.fixedLimits).toMatchObject({ bytes: 1, protectedBytes: 1 });
+    expect(standard.resourceLimits).toBeUndefined();
+    expect(desktop.resourceLimits?.bytes).toBe(512 * MiB);
+    expect(mobile.resourceLimits?.bytes).toBe(256 * MiB);
+    expect(tiny.resourceLimits).toMatchObject({ bytes: 1, protectedBytes: 1 });
   } finally {
     for (const budget of [standard, desktop, mobile, tiny]) budget.dispose();
   }
@@ -22,11 +22,11 @@ it("selects fixed profiles only on request and uses available memory when known"
 
 it("rejects invalid caps before clamping, including non-finite values across the Wasm bridge", () => {
   for (const value of [-1, 0, 1.5, NaN, Infinity, -Infinity, 2 ** 53]) {
-    expect(() => createFixedBudget(false, 100, { bytes: 1 }, { bytes: value })).toThrow(TypeError);
-    expect(() => createFixedBudget(true, undefined, { cpuJobs: value }, {})).toThrow(TypeError);
+    expect(() => createAdaptiveBudget(false, 100, { bytes: 1 }, { bytes: value })).toThrow(TypeError);
+    expect(() => createAdaptiveBudget(true, undefined, { cpuJobs: value }, {})).toThrow(TypeError);
   }
   const misspelled = { bytes: 100, cpuJob: 1 };
-  expect(() => createFixedBudget(false, undefined, misspelled, {})).toThrow(TypeError);
+  expect(() => createAdaptiveBudget(false, undefined, misspelled, {})).toThrow(TypeError);
 });
 
 it("reads host and caller limits from accessors once when creating the budget", () => {
@@ -37,9 +37,9 @@ it("reads host and caller limits from accessors once when creating the budget", 
   class Caller {
     get cpuJobs() { reads++; return 1; }
   }
-  const budget = createFixedBudget(false, undefined, new Host(), new Caller());
+  const budget = createAdaptiveBudget(false, undefined, new Host(), new Caller());
   try {
-    expect(budget.fixedLimits).toMatchObject({ bytes: 16, cpuJobs: 1 });
+    expect(budget.resourceLimits).toMatchObject({ bytes: 16, cpuJobs: 1 });
     expect(budget.limit).toBe(16);
     expect(reads).toBe(2);
   } finally {
@@ -48,7 +48,7 @@ it("reads host and caller limits from accessors once when creating the budget", 
 });
 
 it("rejects an incompatible borrower without changing the existing budget", async () => {
-  const byteBudget = createFixedBudget(true, undefined, {}, { bytes: 8 });
+  const byteBudget = createAdaptiveBudget(true, undefined, {}, { bytes: 8 });
   const contentRuntime = createTestContentRuntime({ byteBudget, maxBytesInFlight: 16 });
   try {
     for (const maxBytesInFlight of [7, 8.1, Infinity, NaN]) {
@@ -62,10 +62,10 @@ it("rejects an incompatible borrower without changing the existing budget", asyn
   }
 });
 
-it("shares one fixed queue across engines, including a consumer created at full capacity", async () => {
+it("shares one scheduled queue across engines, including a consumer created at full capacity", async () => {
   const host = { bytes: 12, maxBlocks: 1, diskReads: 1 };
   const overrides = { bytes: 10, httpRequests: 3, protectedBytes: 2 };
-  const budget = createFixedBudget(false, undefined, host, overrides);
+  const budget = createAdaptiveBudget(false, undefined, host, overrides);
   const first = createTestContentRuntime({ byteBudget: budget });
   const engine = createSyncEngine(testPlatform({ contentRuntime: first }));
   engine.enableAdmissionMetrics();
@@ -77,9 +77,9 @@ it("shares one fixed queue across engines, including a consumer created at full 
   const read = vi.fn(async () => new Uint8Array(1));
   try {
     expect(budget.limit).toBe(10);
-    expect(budget.fixedLimits).toEqual({
+    expect(budget.resourceLimits).toEqual({
       bytes: 10, protectedBytes: 2, initialBlocks: 1, maxBlocks: 1,
-      lookahead: 8, cpuJobs: 2, diskReads: 1, httpRequests: 3,
+      lookahead: 24, cpuJobs: 8, diskReads: 1, httpRequests: 3,
     });
     await expect(second.hashFile(11, read)).rejects.toThrow("exceeds");
     const pending = second.hashFile(1, read);
@@ -104,5 +104,35 @@ it("shares one fixed queue across engines, including a consumer created at full 
     await release();
     await Promise.all([engine.dispose(), peer.dispose()]);
     budget.dispose();
+  }
+});
+
+it("allows adaptive HTTP probes within the dispatch window and explicit caps", () => {
+  const desktop = createAdaptiveBudget(false, undefined, {}, {});
+  const mobile = createAdaptiveBudget(true, undefined, {}, {});
+  const capped = createAdaptiveBudget(false, undefined, { httpRequests: 6 }, { httpRequests: 5 });
+  try {
+    desktop.tuneLocal(true, true);
+    mobile.tuneLocal(true, false);
+    expect(mobile.resourceLimits).toMatchObject({ bytes: 256 * MiB, cpuJobs: 4, diskReads: 4, httpRequests: 8, initialBlocks: 2, maxBlocks: 2, lookahead: 6 });
+    expect(desktop.resourceLimits).toMatchObject({ bytes: 512 * MiB, cpuJobs: 8, diskReads: 8, httpRequests: 32, initialBlocks: 4, maxBlocks: 8, lookahead: 24 });
+    expect(capped.resourceLimits?.httpRequests).toBe(5);
+    expect(() => createAdaptiveBudget(false, undefined, { httpRequests: 0 }, {})).toThrow(TypeError);
+  } finally {
+    for (const budget of [desktop, mobile, capped]) budget.dispose();
+  }
+});
+
+it.each(["desktop", "mobile"] as const)("creates an adaptive %s budget for engine-owned content", async adaptiveProfile => {
+  const store = createTestSyncStore(undefined, null);
+  const engine = createSyncEngine(testPlatform({ adaptiveProfile, maxBytesInFlight: 32 * MiB }));
+  try {
+    await engine.attachVault(store, "vault-1");
+    engine.enableAdmissionMetrics();
+    await engine.reconcileOnce();
+    expect(engine.admissionMetrics()?.scheduling?.peakDiskReads).toBeGreaterThan(0);
+  } finally {
+    await engine.dispose();
+    await store.close();
   }
 });
