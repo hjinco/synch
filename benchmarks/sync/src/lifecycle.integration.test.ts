@@ -147,6 +147,7 @@ for (const [workload, dataset, expected] of [
     expect(sample.error).toBeNull();
     expect(sample.status).toBe("passed");
     expect(sample.metrics).toMatchObject(expected);
+    if (workload === "resume") expect(sample.metrics!.resumeToFirstFileMs).toBeGreaterThan(0);
     if (group.scenario.operation !== "reconcile") {
       expect(sample.metrics!.storeTransactions).toBeGreaterThan(0);
       expect(sample.metrics!.statCalls).toBeDefined();

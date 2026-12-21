@@ -60,12 +60,12 @@ export function renderWork(reports: Report[]) {
   if (!reports[0].scenarios.some(g => g.scenario.plan)) return "";
   const simulation = reports[0].runtime === "simulation";
   let text = `\n### Work and latency medians (${simulation ? "virtual" : "real"} ms)\n\n`;
-  text += "| Scenario | Run | First note | Note p95 | Save p95 | First attachment | Notes before it | Files/s | MiB/s | Peak charged KiB |\n";
-  text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  text += "| Scenario | Run | First note | Note p95 | Save p95 | First new file after resume | First attachment | Notes before it | Files/s | MiB/s | Peak charged KiB |\n";
+  text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   let traffic = "\n| Scenario | Run | HTTP | Pages | Uploads | Downloads | Body items p95 | Commits | Uploaded bytes | Downloaded bytes |\n";
   traffic += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
-  let io = "\n| Scenario | Run | Scanned | Stats | Reads | Read bytes | Writes | Written bytes | Transactions | Rows read | Rows written |\n";
-  io += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  let io = "\n| Scenario | Run | Scanned | Stats | Reads | Read bytes | Writes | Written bytes | Transactions | ID-only reads | Rows read | Rows written |\n";
+  io += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   for (const [i, report] of reports.entries()) {
     const label = reports.length === 1 ? "Run" : i ? "Candidate" : "Base";
     for (const { scenario, samples } of report.scenarios) {
@@ -74,14 +74,14 @@ export function renderWork(reports: Report[]) {
       const row = (...cells: string[]) => "| " + [scenario.id, label, ...cells].join(" | ") + " |\n";
       const first = scenario.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs";
       text += row(f(s => s.metrics![first]), f(s => s.metrics!.noteAppliedP95Ms), f(s => s.metrics!.priorityEditP95Ms),
-        f(s => s.metrics!.firstAttachmentAppliedMs), f(s => s.metrics!.notesBeforeFirstAttachment),
+        f(s => s.metrics!.resumeToFirstFileMs), f(s => s.metrics!.firstAttachmentAppliedMs), f(s => s.metrics!.notesBeforeFirstAttachment),
         f(s => s.metrics!.filesPerSec), f(s => s.metrics!.effectiveMiBPerSec), f(s => s.metrics!.peakChargedBytes, 1024));
       traffic += row(f(s => s.metrics!.httpRequests), f(s => s.metrics!.pageRequests), f(s => s.metrics!.uploadRequests),
         f(s => s.metrics!.downloadRequests), f(s => s.metrics!.transferItemsP95), f(s => s.metrics!.commitRequests),
         f(s => s.metrics!.uploadedBytes), f(s => s.metrics!.downloadedBytes));
       io += row(f(s => s.metrics!.filesScanned), f(s => s.metrics!.statCalls), f(s => s.metrics!.readCalls),
         f(s => s.metrics!.readBytes), f(s => s.metrics!.writeCalls), f(s => s.metrics!.writtenBytes),
-        f(s => s.metrics!.storeTransactions), f(s => s.metrics!.storeRowsRead), f(s => s.metrics!.storeRowsWritten));
+        f(s => s.metrics!.storeTransactions), f(s => s.metrics!.idReadCalls), f(s => s.metrics!.storeRowsRead), f(s => s.metrics!.storeRowsWritten));
     }
   }
   return text + traffic + io + "\nFirst note measures push acknowledgement or local application. Percentiles describe files or saves within a sample. Transfer bytes count encrypted bodies. Dashes indicate missing or inapplicable measurements.\n";

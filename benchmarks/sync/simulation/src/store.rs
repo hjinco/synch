@@ -236,6 +236,9 @@ impl Tables for Store {
         let rows: Vec<_> = lookups.iter().map(|q| db.find(q)).collect();
         let mut stats = self.metrics().borrow_mut();
         stats.store_reads += 1;
+        if !lookups.is_empty() && lookups.iter().all(|q| matches!(q, Lookup::Id(_))) {
+            stats.id_read_calls += 1;
+        }
         stats.store_rows_read += rows.iter().map(Vec::len).sum::<usize>();
         Ok(rows)
     }

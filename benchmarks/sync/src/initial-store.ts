@@ -6,7 +6,7 @@ import type { EntryLookup, EntryRecord } from "@synch/sync-runtime/store";
 // The same adapter runs on both sides of a comparison. The base store still
 // owns all transactions, upload journals, blob reads and full-table scans.
 export class InitialStore extends InMemorySyncStore {
-  readonly io = { storeTransactions: 0, storeRowsWritten: 0, storeReads: 0, storeRowsRead: 0 };
+  readonly io = { storeTransactions: 0, storeRowsWritten: 0, storeReads: 0, storeRowsRead: 0, idReadCalls: 0 };
   private count(rows: EntryRecord[][]) {
     this.io.storeReads++;
     for (const group of rows) this.io.storeRowsRead += group.length;
@@ -67,6 +67,7 @@ export class InitialStore extends InMemorySyncStore {
 
   override async readEntries(queries: EntryLookup[]) {
     const rows = this.indexed(queries) ?? await super.readEntries(queries);
+    if (queries.length && queries.every(query => query !== "all" && "id" in query)) this.io.idReadCalls++;
     this.count(rows);
     return rows;
   }

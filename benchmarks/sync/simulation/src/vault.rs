@@ -77,6 +77,12 @@ impl Vault {
         }
         self.put(path, bytes.to_vec());
         let mut stats = self.stats.borrow_mut();
+        // A replayed completion may refer to a file published before the stop.
+        if expected.is_none()
+            && let Some(start) = stats.resumed_at.take()
+        {
+            stats.resume_to_first_file_ms = Some(self.clock.elapsed() - start);
+        }
         stats.write_calls += 1;
         stats.written_bytes += bytes.len();
         Ok(true)

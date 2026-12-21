@@ -35,7 +35,7 @@ pub struct Page {
     entries: Vec<Listed>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Listed {
     #[serde(deserialize_with = "crate::safe_integer")]

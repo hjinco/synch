@@ -74,6 +74,7 @@ export class Device {
   private httpRequests = 0;
   private interruptAt?: number;
   private interruptedAt?: number;
+  private resumeToFirstFileMs?: number;
   readonly metrics = new SyncMetrics();
   readonly runtime: SyncRuntime;
   readonly errors: string[] = [];
@@ -298,7 +299,13 @@ export class Device {
     // An interrupted session can commit an atomic install before emitting its
     // diagnostic. Observe successful creates directly for this empty vault.
     this.interruptAt = Math.floor(files / 3);
-    this.vault.onCreated = path => { this.metrics.fileCompleted(path); };
+    let resumedAt: number | undefined;
+    this.vault.onCreated = path => {
+      if (this.metrics.fileCompleted(path) && resumedAt !== undefined) {
+        this.resumeToFirstFileMs = performance.now() - resumedAt;
+        resumedAt = undefined;
+      }
+    };
     this.deferred = false;
     try {
       const finished = await this.runtime.syncNow();
@@ -306,6 +313,7 @@ export class Device {
       await drain(this.runtime);
     } finally { this.deferred = true; }
     await this.connect();
+    resumedAt = performance.now();
   }
 
   async measure(profile: Scenario, paths?: string[], files?: number) {
@@ -338,7 +346,7 @@ export class Device {
     for (const key of Object.keys(io) as (keyof typeof io)[]) after[key] = after[key]! - io[key]!;
     const scan = this.scan.snapshot();
     return { ...this.metrics.snapshot(), ...after, httpRequests: this.httpRequests, interruptedAt: this.interruptedAt,
-      ...(this.interruptedAt ? { completionEvents: this.completed } : {}),
+      ...(this.interruptedAt ? { completionEvents: this.completed, resumeToFirstFileMs: this.resumeToFirstFileMs } : {}),
       ...(this.pressure ? { maxEventLoopDelayMs: this.maxEventLoopDelayMs } : {}),
       scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
       scanRssIncreaseBytes: scan.sampledRssIncreaseBytes, scanMs: scan.totalMs,

@@ -62,6 +62,7 @@ struct Counters {
     store_transactions: usize,
     store_rows_written: usize,
     store_reads: usize,
+    id_read_calls: usize,
     store_rows_read: usize,
     http_requests: usize,
     page_requests: usize,
@@ -72,6 +73,10 @@ struct Counters {
     first_note_commit_ack_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interrupted_at: Option<usize>,
+    #[serde(skip)]
+    resumed_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_to_first_file_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files_scanned: Option<usize>,
     #[serde(skip)]

@@ -692,6 +692,108 @@ fn note_page(server: &Rc<Server>, last: u32) {
     server.pages.borrow_mut()[0]["entries"] = json!(entries);
 }
 
+fn two_note_pages(server: &Rc<Server>) {
+    note_page(server, 103);
+    let mut pages = server.pages.borrow_mut();
+    let first = &mut pages[0];
+    let mut tail = first["entries"].as_array_mut().unwrap().split_off(100);
+    // The last sequence of the first page also owns a row on the next.
+    tail[0]["updatedSeq"] = json!(101);
+    first["hasMore"] = json!(true);
+    first["nextAfter"] = json!({"updatedSeq": 101, "entryId": id(101)});
+    pages.push_back(json!({"targetCursor":103,"hasMore":false,"entries":tail}));
+}
+
+#[test]
+fn interrupted_pull_restarts_before_the_split_sequence_and_reuses_installed_notes() {
+    let server = Rc::default();
+    two_note_pages(&server);
+    let mut resume = server.pages.borrow()[1].clone();
+    let boundary = server.pages.borrow()[0]["entries"][99].clone();
+    resume["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, boundary);
+    server.pages.borrow_mut()[1]["targetCursor"] = json!(104);
+    let reader = mobile(&server);
+    assert_eq!(
+        run_ready(reader.queue().pull(None)),
+        Err("Invalid v3 entry snapshot".into())
+    );
+    assert_eq!(reader.0.cursor.get(), 100);
+    assert_eq!(server.gets.get(), 100);
+    assert_eq!(reader.writer().files.borrow().len(), 100);
+    assert_eq!(server.requests.borrow()[1]["sinceCursor"], 0);
+    assert_eq!(server.requests.borrow()[1]["targetCursor"], 103);
+
+    server.pages.borrow_mut().push_back(resume);
+    run_ready(reader.queue().pull(None)).unwrap();
+    assert_eq!(server.requests.borrow()[2]["sinceCursor"], 100);
+    assert_eq!(reader.0.cursor.get(), 103);
+    assert_eq!(server.gets.get(), 102);
+    let files = reader.writer().files.borrow();
+    assert_eq!(files.len(), 102);
+    for n in 2..=103 {
+        assert_eq!(files[&format!("notes/{n}.md")], b"ok");
+    }
+    idle(&reader);
+}
+
+#[test]
+fn a_save_after_page_planning_invalidates_an_absent_row() {
+    let server = Rc::default();
+    note_page(&server, 101);
+    let reader = mobile(&server);
+    let saved = Cell::new(false);
+    let path = "notes/101.md";
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries == 1 && !saved.replace(true) {
+            let resources = Resources {
+                entries: vec![id(101).to_string()],
+                paths: vec![path.to_owned()],
+            };
+            let _guard = block_on(reader.0.coordinator.acquire(&resources, &[])).unwrap();
+            reader.edit_at(id(101), path, b"local save");
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.report = &report;
+    queue.read_only = true;
+    assert_eq!(
+        run_ready(queue.pull(None)),
+        Err(crate::application::runtime::PENDING_CHANGES.to_owned())
+    );
+    assert!(saved.get());
+    assert_eq!(reader.writer().files.borrow()[path], b"local save");
+    assert!(reader.0.tables.get(&id(101).to_string()).unwrap().dirty);
+    assert_eq!(reader.0.cursor.get(), 0);
+    idle(&reader);
+}
+
+#[test]
+fn prefetch_only_lists_one_page_and_cannot_checkpoint_an_unfinished_install() {
+    let server = Rc::default();
+    two_note_pages(&server);
+    server.batch_get.set(true);
+    server.get_fault.set(Some("stall"));
+    let reader = mobile(&server);
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    let mut pull = Box::pin(queue.pull(None));
+    for _ in 0..2 {
+        assert!(pull.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(server.requests.borrow().len(), 2);
+    assert!(!server.get_batches.borrow().is_empty());
+    assert!(!reader.writer().files.borrow().contains_key("notes/102.md"));
+    reader.stages().unwrap().invalidate();
+    assert!(run_ready(pull).is_err());
+    assert_eq!(reader.0.cursor.get(), 0);
+    drop(server.late_body.take());
+    idle(&reader);
+}
+
 #[test]
 fn first_download_groups_verified_notes_with_one_http_per_request() {
     for enabled in [false, true] {

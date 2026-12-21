@@ -141,6 +141,14 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         return row ? [row] : [];
       });
     }
+    if (lookups.length > 1 && lookups.every(lookup =>
+      lookup !== "all" && ("id" in lookup || "localPath" in lookup || "remotePath" in lookup)
+    )) {
+      // Check the entry and both owners in the same snapshot. Queue all
+      // point reads before waiting for IndexedDB to deliver any one result.
+      return this.db.transaction("r", this.db.entries,
+        () => Promise.all(lookups.map(lookup => this.lookup(lookup))));
+    }
     const found: EntryRecord[][] = [];
     for (const lookup of lookups) found.push(await this.lookup(lookup));
     return found;

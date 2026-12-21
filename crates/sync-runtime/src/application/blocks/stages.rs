@@ -23,14 +23,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    pub(super) async fn guarded<R>(
+    // Box before constructing the guard future. Otherwise every caller's
+    // state machine carries the full transfer until its first poll.
+    pub(super) fn guarded<R>(
         &self,
         work: impl Future<Output = Result<R, H::Error>>,
-    ) -> Result<R, H::Error> {
+    ) -> impl Future<Output = Result<R, H::Error>> {
         let work = Box::pin(work);
-        match self.host.stages() {
-            Some(queue) => queue.guard(self.generation()?, work).await,
-            None => work.await,
+        async move {
+            match self.host.stages() {
+                Some(queue) => queue.guard(self.generation()?, work).await,
+                None => work.await,
+            }
         }
     }
 

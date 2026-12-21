@@ -7,6 +7,11 @@ pub(super) enum Payload {
     Whole(http::Whole),
 }
 
+pub(super) enum InstallBase {
+    Lookup,
+    Absent,
+}
+
 pub(super) struct Target {
     pub revision: Revision,
     pub path: String,
@@ -179,7 +184,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Finish local recovery before installing"));
         }
         let target = self.authenticate(remote).await?;
-        match self.install_authenticated(remote, target, false).await? {
+        match self
+            .install_authenticated(remote, target, false, InstallBase::Lookup)
+            .await?
+        {
             Installation::Applied => return Ok(()),
             Installation::Deferred => {}
             Installation::Recheck(scan) => {
@@ -194,6 +202,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         remote: &Remote,
         target: Target,
         read_only: bool,
+        base: InstallBase,
     ) -> Result<Installation, H::Error> {
         let path = &target.path;
         if let Payload::Whole(object) = target.payload
@@ -207,10 +216,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         self.admit(path, false).await?;
-        let observed = store::by_id(self.tables, remote.entry_id.to_string())
-            .await
-            .map_err(Into::into)?
-            .map(|record| record.state());
+        let observed = match base {
+            InstallBase::Lookup => store::by_id(self.tables, remote.entry_id.to_string())
+                .await
+                .map_err(Into::into)?
+                .map(|record| record.state()),
+            InstallBase::Absent => None,
+        };
         // The plan can predate a save. Only a scheduled pull may consume
         // a pending mutation as an authenticated echo of a previous upload.
         if read_only && observed.as_ref().is_some_and(|state| state.dirty.is_some()) {

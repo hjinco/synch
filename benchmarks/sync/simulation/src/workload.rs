@@ -353,6 +353,7 @@ pub fn run(input: Input) -> Result<Value> {
     if workload == Workload::Resume {
         device = device.restart(&key)?;
         device.budget.enable_metrics();
+        device.stats().borrow_mut().resumed_at = Some(device.clock.elapsed());
         device.clock.run(device.drain(false))?;
         admission::merge(&mut admission, admission::checked(&device)?);
     }
@@ -548,6 +549,7 @@ mod tests {
     fn interrupted_pull_recovers_the_original_snapshot() {
         let sample = run(input(Workload::Resume, 173)).unwrap();
         assert_eq!(sample["metrics"]["filesApplied"], 173);
+        assert!(sample["metrics"]["resumeToFirstFileMs"].as_f64().unwrap() > 0.);
     }
 
     #[test]

@@ -29,7 +29,7 @@ The driver prepares detached worktrees, pins the benchmark code and alternates b
 - **Paired change** is the median of each pair's `(candidate / base − 1) × 100`. Negative values are faster. Check the faster/tied/slower counts and the A/A median absolute gap. A change inside normal variation is inconclusive.
 - **Real time** measures the worker's timed section. **Virtual time** models elapsed disk and network I/O in simulation. Host CPU and real encryption costs appear in real time. Keep the two clocks separate.
 - **Loop cost** includes building, setup, measurement, verification and cleanup. Rehearsals count toward loop cost and phase sums. Only passing measured samples enter medians. Incomplete pairs and zero baselines have no speedup percentage.
-- **Work** includes file reads and writes, store transactions, body requests, transferred bytes, commits and peak charged memory. First note measures local installation or push acknowledgement. Note and foreground-save p95 are calculated within each sample. On mixed datasets also check how many notes finish before the first attachment. Simulation counts HTTP requests at dispatch and bytes for complete ciphertext bodies. A dash means unavailable or inapplicable.
+- **Work** includes file reads and writes, store transactions, body requests, transferred bytes, commits and peak charged memory. `idReadCalls` counts standalone store reads by entry ID, once per call regardless of batch size. It excludes mixed path ownership checks and transactional reads. First note measures local installation or push acknowledgement. Note and foreground-save p95 are calculated within each sample. On mixed datasets also check how many notes finish before the first attachment. Simulation counts HTTP requests at dispatch and bytes for complete ciphertext bodies. A dash means unavailable or inapplicable.
 
 ## Choose a workload
 
@@ -44,7 +44,7 @@ Use `--workload NAME` with optional `--dataset`, `--network`, `--disk` and `--ba
 | `priority` | Save 20 notes at fixed points during a background push | All 20 saves acknowledged, save p95 |
 | `offline` | Rescan and push after 100 offline edits | 100 completions |
 | `move` | Process 1,000 renames from a folder move and sync | No body re-upload |
-| `resume` | Interrupt a pull about one third through, reconnect and finish | All installations and final cursor |
+| `resume` | Interrupt a pull about one third through, reconnect and finish | All installations and final cursor. `resumeToFirstFileMs` measures from the start of the resumed pull to the first new file created, excluding reconnection. |
 
 For initial pushes the initial scan is part of setup. Single pushes include the local event, and offline batches include the rescan. Integration verifies paths and hashes on disk. Push verification uses another client. Resume counts successful filesystem creates because cancellation can interrupt delivery of completion events.
 

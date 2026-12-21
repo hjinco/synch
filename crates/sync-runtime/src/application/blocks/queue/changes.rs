@@ -2,7 +2,7 @@
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
-use download::RevisionMetadata;
+use download::{InstallBase, RevisionMetadata};
 mod apply;
 mod movement;
 mod paths;
@@ -144,24 +144,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         remote: Remote,
         target: Target,
+        absent: Option<crate::coordinator::Watch>,
     ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         let revision = target.revision;
         let path = target.path.clone();
-        let applied = match self
-            .resolve(
-                target.revision,
-                target.row.clone(),
-                &remote.encrypted_metadata,
-                Incoming::File(&remote, &target),
-            )
-            .await?
-        {
+        // For a new entry there is nothing to merge or move. Recheck the
+        // observation at admission and still require an absent row under
+        // the entry and path locks before touching the filesystem.
+        let (action, base) = if absent.is_some_and(|watch| watch.current(&target.resources())) {
+            (Action::Install, InstallBase::Absent)
+        } else {
+            let action = self
+                .resolve(
+                    target.revision,
+                    target.row.clone(),
+                    &remote.encrypted_metadata,
+                    Incoming::File(&remote, &target),
+                )
+                .await?;
+            (action, InstallBase::Lookup)
+        };
+        let applied = match action {
             Action::Done => true,
             Action::Defer | Action::Rescan(_) => false,
             Action::Install => {
                 let result = blocks
-                    .install_authenticated(&remote, target, self.read_only)
+                    .install_authenticated(&remote, target, self.read_only, base)
                     .await?;
                 self.finish_install(result, revision, self.read_only)
                     .await?

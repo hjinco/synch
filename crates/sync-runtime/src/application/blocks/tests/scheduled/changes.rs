@@ -1108,7 +1108,13 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     let blocks = reader.blocks();
     let target = block_on(blocks.authenticate(&remote)).unwrap();
     assert_eq!(
-        block_on(blocks.install_authenticated(&remote, target, true)).unwrap_err(),
+        block_on(blocks.install_authenticated(
+            &remote,
+            target,
+            true,
+            download::InstallBase::Lookup
+        ))
+        .unwrap_err(),
         crate::application::runtime::PENDING_CHANGES
     );
     assert_eq!(reader.state(), before);
