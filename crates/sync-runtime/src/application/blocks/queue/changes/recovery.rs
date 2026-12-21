@@ -36,7 +36,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             _ => None,
         };
         let mut paths: Vec<_> = [
-            base,
             source,
             (!old.deleted).then_some(path),
             candidate,
@@ -45,6 +44,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         .into_iter()
         .flatten()
         .collect();
+        // A durable vacancy released the source. Keep its exact lookup
+        // if either destination could still refer to it on this device.
+        if let Some(base) = base
+            && (state.local.is_some() || state.dirty.is_some() || {
+                let key = rules::path_alias_key(base);
+                paths.iter().any(|p| rules::path_alias_key(p) == key)
+            })
+        {
+            paths.push(base);
+        }
         paths.sort_unstable();
         paths.dedup();
         let entry = state.entry_id.parse().map_err(H::invalid)?;

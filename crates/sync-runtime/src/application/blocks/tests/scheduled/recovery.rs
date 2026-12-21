@@ -1023,3 +1023,64 @@ fn replay_pages_the_index_and_only_requests_ids_missing_from_the_listing() {
         );
     }
 }
+
+#[test]
+fn superseding_a_detached_move_leaves_the_old_name_with_its_new_owner() {
+    let alias = "notes/Private.md";
+    let end = "final.md";
+    for (intermediate, last, occupied) in [
+        (MOVED, end, None),
+        (MOVED, end, Some(MOVED)),
+        (MOVED, end, Some(end)),
+        (alias, end, Some(alias)),
+        (MOVED, alias, None),
+    ] {
+        let (a, b) = pair();
+        a.change(Some((intermediate, b"new")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+
+        // The first move has released its source but not installed the
+        // destination yet. A separate file can already own that old name.
+        let installed = b.state();
+        b.writer().files.borrow_mut().remove(PATH).unwrap();
+        let mut vacancy: StateInput = installed.clone().into();
+        vacancy.local = None;
+        vacancy.remote = a.state().remote;
+        block_on(b.blocks().persist(Some(installed), vacancy)).unwrap();
+        b.recreate_source();
+        let draft = b.0.tables.get(&id(3).to_string()).unwrap();
+        if let Some(name) = occupied {
+            // On a case-insensitive vault both spellings return the same bytes.
+            b.write_at(name, if name == alias { b"new" } else { b"unrelated" });
+        }
+        a.change(Some((last, b"latest")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        a.0.server.page(35, true);
+        block_on(b.queue().pull(None)).unwrap();
+        assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), draft);
+        let files = b.writer().files.borrow();
+        assert_eq!(files[PATH], b"new");
+        if occupied.is_some() || last == alias {
+            assert_eq!(b.state().base.revision, 1);
+            assert_eq!(b.0.cursor.get(), 34);
+            assert_eq!(
+                b.state().remote.unwrap().path.as_deref(),
+                Some(intermediate)
+            );
+            assert_eq!(files.len(), 1 + usize::from(occupied.is_some()));
+            if let Some(name) = occupied {
+                let expected = if name == alias {
+                    b"new".as_slice()
+                } else {
+                    b"unrelated"
+                };
+                assert_eq!(files[name], expected);
+            }
+        } else {
+            assert_eq!(b.state().base.revision, 3);
+            assert_eq!(b.0.cursor.get(), 35);
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[last], b"latest");
+        }
+    }
+}
