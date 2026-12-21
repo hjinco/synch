@@ -75,6 +75,70 @@ fn only_scheduled_budgets_accept_positive_targets_within_resolved_caps() {
 }
 
 #[test]
+fn interleaved_cancellations_keep_exact_stage_demand_across_generations() {
+    let memory = mobile(2);
+    let a = memory.stages().unwrap();
+    let b = memory.stages().unwrap();
+    let active = [
+        run_immediate(b.request(0, edit(Stage::ReadAndHash, 1))).unwrap(),
+        run_immediate(b.request(0, bulk(Stage::Http, 1))).unwrap(),
+        run_immediate(b.request(0, edit(Stage::Http, 1))).unwrap(),
+    ];
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for _ in 0..32 {
+        first.push(a.request(0, bulk(Stage::ReadAndHash, 0)));
+        second.push(b.request(0, edit(Stage::Cpu, 0)));
+        first.push(a.request(0, bulk(Stage::Http, 0)));
+        second.push(b.request(0, edit(Stage::Disk, 0)));
+        second.push(b.request(0, edit(Stage::Http, 0)));
+    }
+    let queued = || memory.scheduling_snapshot().unwrap().queued;
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 64,
+            disk: 64,
+            http: 64,
+            bulk_http: 32
+        }
+    );
+    a.invalidate();
+    let pending = a.request(1, edit(Stage::ReadAndHash, 0));
+    // Dropping old futures must leave the new ticket in place.
+    for job in first {
+        assert!(run_immediate(job).is_err());
+    }
+    assert_eq!(memory.metrics().unwrap().cancellations, 64);
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 33,
+            disk: 33,
+            http: 32,
+            bulk_http: 0
+        }
+    );
+    drop(second.remove(1));
+    assert_eq!(queued().disk, 32);
+    b.close();
+    drop(second);
+    assert_eq!(memory.metrics().unwrap().cancellations, 160);
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 1,
+            disk: 1,
+            ..Default::default()
+        }
+    );
+    drop(active);
+    drop(run_immediate(pending).unwrap());
+    assert_eq!(queued(), ResourceUsage::default());
+    idle(&memory);
+}
+
+#[test]
 fn lowering_http_drains_only_http_and_keeps_the_protected_slot() {
     let memory = desktop();
     let queue = memory.stages().unwrap();

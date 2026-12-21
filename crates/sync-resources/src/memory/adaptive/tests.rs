@@ -70,6 +70,69 @@ fn spike_bandwidth_drop_and_growing_queue_back_off_even_at_cap() {
 }
 
 #[test]
+fn percentile_uses_only_current_notes_across_full_and_partial_windows() {
+    let mut window = Window::default();
+    for notes in [256, 0, 1, 20, 21, 233] {
+        let mut sample = None;
+        let mut expected = Vec::new();
+        for i in 0..256 {
+            let note_ms = (i < notes).then(|| ((i * 97) % 137) as f64);
+            expected.extend(note_ms);
+            sample = window.push(
+                HttpSample {
+                    started: i as f64,
+                    finished: i as f64 + 1.,
+                    bytes: 32,
+                    note_ms,
+                },
+                1,
+                true,
+            );
+        }
+        expected.sort_unstable_by(f64::total_cmp);
+        let rank = (notes * 95usize).div_ceil(100);
+        assert_eq!(
+            sample.unwrap().note_p95,
+            rank.checked_sub(1).map(|i| expected[i])
+        );
+        assert!(window.notes.is_empty());
+    }
+}
+
+#[test]
+fn refilling_a_page_does_not_signal_persistent_queue_growth() {
+    for (before, after) in [
+        ([8, 6, 4, 2, 0, 0, 0, 0], [16; 8]),
+        ([8, 7, 6, 5, 4, 3, 2, 1], [20, 18, 16, 14, 12, 10, 8, 6]),
+        ([3; 8], [30, 3, 3, 3, 3, 3, 3, 3]),
+    ] {
+        let mut policy = Controller::default();
+        let mut target = 12;
+        for (index, queued) in before.into_iter().chain(after).enumerate() {
+            target = policy.observe(request(index), queued, queued > 0, target, 12);
+        }
+        assert_eq!(target, 12);
+        assert_eq!(policy.backoff(1200., target), 6);
+    }
+}
+
+#[test]
+fn a_throughput_collapse_still_backs_off_after_a_page_refill() {
+    let mut policy = Controller::default();
+    let mut target = 12;
+    for i in 0..16 {
+        let mut sample = request(i);
+        if i >= 8 {
+            sample.bytes /= 2;
+            sample.finished = sample.started + 100.;
+        }
+        let queued = if i < 8 { 7 - i } else { 16 };
+        target = policy.observe(sample, queued, queued > 0, target, 12);
+    }
+    assert_eq!(target, 6);
+}
+
+#[test]
 fn throttling_coalesces_then_recovers_after_cooldown() {
     let mut policy = Controller::default();
     assert_eq!(policy.backoff(0., 4), 2);

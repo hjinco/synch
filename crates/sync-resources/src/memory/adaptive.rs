@@ -24,7 +24,8 @@ struct Window {
     notes: Vec<f64>,
     count: usize,
     busy: usize,
-    queued: usize,
+    min_queued: usize,
+    max_queued: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -32,7 +33,8 @@ struct Sample {
     rate: f64,
     service: f64,
     note_p95: Option<f64>,
-    queue: f64,
+    min_queued: usize,
+    max_queued: usize,
     busy: bool,
 }
 
@@ -43,7 +45,12 @@ impl Window {
         self.service += request.finished - request.started;
         self.count += 1;
         self.busy += usize::from(saturated);
-        self.queued += queued;
+        self.min_queued = if self.count == 1 {
+            queued
+        } else {
+            self.min_queued.min(queued)
+        };
+        self.max_queued = self.max_queued.max(queued);
         if let Some(ms) = request.note_ms {
             self.notes.push(ms);
         }
@@ -54,14 +61,20 @@ impl Window {
         // Batches drain in waves. Require several observations of a full
         // window with demand behind it before trying another slot.
         let busy = window.busy >= 2 && window.busy * 5 >= window.count;
-        window.notes.sort_unstable_by(f64::total_cmp);
         let rank = (window.notes.len() * 95).div_ceil(100);
+        let note_p95 = rank
+            .checked_sub(1)
+            .map(|index| *window.notes.select_nth_unstable_by(index, f64::total_cmp).1);
+        // Keep the bounded sample buffer for the next observation window.
+        window.notes.clear();
+        self.notes = window.notes;
         Some(Sample {
             busy,
             rate: window.bytes / elapsed,
             service: window.service / window.count as f64,
-            note_p95: rank.checked_sub(1).map(|i| window.notes[i]),
-            queue: window.queued as f64 / window.count as f64,
+            note_p95,
+            min_queued: window.min_queued,
+            max_queued: window.max_queued,
         })
     }
 }
@@ -146,7 +159,11 @@ impl Controller {
             return target;
         }
         if let Some(base) = self.previous {
-            let growing = sample.queue > base.queue * 1.25 + 0.5;
+            // Draining a page and refilling the next one can double the
+            // mean queue at unchanged service time. Only a sustained rise
+            // in queued work signals pressure on its own.
+            let growing = base.min_queued != 0
+                && sample.min_queued as f64 > base.max_queued as f64 * 1.25 + 0.5;
             let slower = sample.service > base.service * 1.5;
             if growing || slower && sample.rate < base.rate * 0.8 {
                 return self.backoff(now, target);
@@ -239,15 +256,9 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                     let used = schedule.used;
                     // Only queued HTTP stages represent wire demand. Several
                     // prepared payloads can share the next request.
-                    let mut queued = 0;
-                    let mut bulk = false;
-                    for w in waiting {
-                        let cost = w.request.cost();
-                        bulk |= cost.bulk_http > 0;
-                        if cost.http > 0 {
-                            queued += 1;
-                        }
-                    }
+                    let demand = waiting.demand();
+                    let queued = demand.http as usize;
+                    let bulk = demand.bulk_http > 0;
                     let saturated =
                         used.http >= target || bulk && used.bulk_http >= (target - 1).max(1);
                     controller.observe(
@@ -259,7 +270,10 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                     )
                 }
             };
-            if !schedule.manual_blocks && targets.http_requests != target {
+            if targets.http_requests == target {
+                return;
+            }
+            if !schedule.manual_blocks {
                 // Keep one request waiting while probing the live dispatch window.
                 let limits = schedule.limits;
                 targets.blocks = (targets.http_requests.saturating_sub(targets.lookahead) + 1)

@@ -269,18 +269,17 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         };
         let mut targets = schedule.targets;
         let active = schedule.used;
+        let queued = waiting.demand();
         let cap = schedule.limits;
         if let Some(ms) = cpu.filter(|_| local.options.cpu) {
-            let busy =
-                active.cpu >= targets.cpu_jobs && waiting.iter().any(|w| w.request.cost().cpu > 0);
+            let busy = active.cpu >= targets.cpu_jobs && queued.cpu > 0;
             targets.cpu_jobs =
                 local
                     .cpu
                     .observe(started, now, ms, busy, targets.cpu_jobs, cap.cpu_jobs);
         }
         if let Some(ms) = disk.filter(|_| local.options.disk) {
-            let busy = active.disk >= targets.disk_reads
-                && waiting.iter().any(|w| w.request.cost().disk > 0);
+            let busy = active.disk >= targets.disk_reads && queued.disk > 0;
             targets.disk_reads =
                 local
                     .disk

@@ -13,3 +13,5 @@
 - During a large sync, Synch gives recently saved notes priority as soon as it can safely upload them.
 
 ## Fixed
+
+- Large syncs on high-latency connections no longer slow down just because a new page of files enters the transfer queue.

@@ -84,20 +84,16 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         Some(schedule.flow.window(schedule.targets))
     }
 
-    /// Collect demand only when a policy samples it, even without metrics.
+    /// Live active and queued stages, independent of metrics collection.
     pub fn scheduling_snapshot(&self) -> Option<SchedulingSnapshot> {
         let ledger = self.inner.borrow();
         let schedule = ledger.schedule.as_ref()?;
-        let mut queued = ResourceUsage::default();
-        for waiter in &ledger.waiting {
-            queued.acquire(waiter.request.cost());
-        }
         Some(SchedulingSnapshot {
             limits: schedule.limits,
             baseline: schedule.baseline,
             targets: schedule.targets,
             active: schedule.used,
-            queued,
+            queued: ledger.waiting.demand(),
             pipeline: schedule.flow.usage,
         })
     }

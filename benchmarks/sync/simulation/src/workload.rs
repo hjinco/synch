@@ -503,6 +503,30 @@ mod tests {
     }
 
     #[test]
+    fn a_page_refill_keeps_unbatched_downloads_parallel_on_a_stable_link() {
+        let count = 1_500;
+        let mut sample = input(Workload::InitialPull, count);
+        sample.config.batch_size = 1;
+        sample.config.concurrency = 32;
+        sample.config.readers = 8;
+        sample.config.memory_mib = 512;
+        let link = &mut sample.config.environment;
+        link.rtt_ms = 120.;
+        link.read_ms = 0.2;
+        link.disk_bytes_per_second = 500 << 20;
+        link.links[0].upload = 2 << 20;
+        link.links[0].download = 10 << 20;
+        // Allow page boundaries and disk work to use a third of the initial
+        // twelve slots. A false congestion signal halves that width repeatedly.
+        let limit = count as f64 * link.rtt_ms / 8.;
+        let result = run(sample).unwrap();
+        let metrics = &result["metrics"];
+        assert_eq!(metrics["downloadRequests"], count);
+        assert_eq!(metrics["filesApplied"], count);
+        assert!(metrics["virtualMs"].as_f64().unwrap() < limit, "{metrics}");
+    }
+
+    #[test]
     fn invalid_plans_fail_before_setup() {
         assert!(run(input(Workload::Priority, 1)).is_err());
         assert!(run(input(Workload::Move, 999)).is_err());
