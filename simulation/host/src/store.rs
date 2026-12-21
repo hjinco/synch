@@ -238,30 +238,44 @@ impl Store {
     }
 
     #[cfg(feature = "correctness")]
-    pub(crate) fn sending_upload(&self, path: &str) -> Option<(String, String)> {
-        let db = self.0.db.borrow();
-        let id = db.local.get(path)?;
-        let state = db.entries.get(id)?.state();
-        state
-            .sending()
-            .then_some((id.clone(), state.dirty?.mutation_id))
+    fn tracked_upload(record: &Record) -> Option<sync_vault_store::PendingRow> {
+        let state = record.state();
+        if !state.matches_upload(crate::device::vault_id()) {
+            return None;
+        }
+        state.dirty.filter(|edit| {
+            edit.op == sync_content::Operation::Upsert
+                && edit.v3.is_some()
+                && edit.blocked.is_none()
+        })
     }
 
-    // Remember only the exact sending mutations that a move interrupted.
-    // A receipt, a different save or a missing entry cannot authorize a retry.
+    #[cfg(feature = "correctness")]
+    pub(crate) fn unconfirmed_upload(&self, path: &str) -> Option<(String, String)> {
+        use sync_vault_store::UploadPhase::{Committing, Sending};
+        let db = self.0.db.borrow();
+        let id = db.local.get(path)?;
+        let edit = Self::tracked_upload(db.entries.get(id)?)?;
+        matches!(edit.upload_phase(), Some(Sending | Committing))
+            .then_some((id.clone(), edit.mutation_id))
+    }
+
+    // A move can interrupt sending or a commit awaiting its receipt.
+    // Only the runtime reopening that exact mutation authorizes one retry.
     #[cfg(feature = "correctness")]
     pub(crate) fn take_reopened(&self, moved: &mut BTreeMap<String, String>) -> bool {
+        use sync_vault_store::UploadPhase::{Committing, Sending};
         let db = self.0.db.borrow();
         let mut reopened = false;
         moved.retain(|id, mutation| {
-            let Some(edit) = db.entries.get(id).and_then(Record::pending) else {
+            let Some(edit) = db.entries.get(id).and_then(Self::tracked_upload) else {
                 return false;
             };
             if edit.mutation_id != *mutation {
                 return false;
             }
             reopened |= edit.queued_block() && edit.upload_attempt().is_none();
-            edit.upload_phase() == Some(sync_vault_store::UploadPhase::Sending)
+            matches!(edit.upload_phase(), Some(Sending | Committing))
         });
         reopened
     }

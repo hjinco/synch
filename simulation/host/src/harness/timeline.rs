@@ -461,7 +461,7 @@ impl Schedule<'_> {
             }
             Event::Rename(old_path, path) => {
                 d.vault.rename(&old_path, &path).await?;
-                if let Some((id, mutation)) = d.store.sending_upload(&old_path) {
+                if let Some((id, mutation)) = d.store.unconfirmed_upload(&old_path) {
                     actor.moved_uploads.insert(id, mutation);
                 }
                 (

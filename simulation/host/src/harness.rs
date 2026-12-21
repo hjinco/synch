@@ -909,24 +909,46 @@ mod tests {
 
     #[test]
     fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
-        let world = World::new(2, |ids| ids[0])?;
+        use sync_vault_store::UploadPhase::{Committing, Sending};
+        for phase in [Sending, Committing] {
+            let world = World::new(2, |ids| ids[0])?;
+            world.write(0, "b.md", b"original".to_vec())?;
+            stop_upload_at(&world, phase)?;
+            let d = &world.devices[0];
+            let (id, mutation) = d.store.unconfirmed_upload("b.md").unwrap();
+            let mut moved = BTreeMap::from([(id.clone(), mutation)]);
+            assert!(!d.store.take_reopened(&mut moved));
+            assert_eq!(moved.len(), 1);
+            world.clock.run(d.vault.rename("b.md", "c.md"))?;
+            assert_eq!(
+                world.push(0).err().as_deref(),
+                Some("Upload source changed")
+            );
+            let mut unrelated = BTreeMap::from([(id, "unrelated".into())]);
+            assert!(!d.store.take_reopened(&mut unrelated));
+            assert!(unrelated.is_empty());
+            assert!(d.store.take_reopened(&mut moved));
+            assert!(!d.store.take_reopened(&mut moved));
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(world.files(1)["c.md"], b"original");
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_accepted_upload_cannot_authorize_a_retry_after_a_move() -> Result<()> {
+        let mut world = World::new(2, |ids| ids[0])?;
         world.write(0, "b.md", b"original".to_vec())?;
-        stop_upload_at(&world, sync_vault_store::UploadPhase::Sending)?;
+        world.interrupt(0, Fault::AfterCommit)?;
         let d = &world.devices[0];
-        let (id, mutation) = d.store.sending_upload("b.md").unwrap();
-        let mut moved = BTreeMap::from([(id.clone(), mutation)]);
-        assert!(!d.store.take_reopened(&mut moved));
-        assert_eq!(moved.len(), 1);
+        let (id, mutation) = d.store.unconfirmed_upload("b.md").unwrap();
+        let mut moved = BTreeMap::from([(id, mutation)]);
         world.clock.run(d.vault.rename("b.md", "c.md"))?;
-        assert_eq!(
-            world.push(0).err().as_deref(),
-            Some("Upload source changed")
-        );
-        let mut unrelated = BTreeMap::from([(id, "unrelated".into())]);
-        assert!(!d.store.take_reopened(&mut unrelated));
-        assert!(unrelated.is_empty());
-        assert!(d.store.take_reopened(&mut moved));
+        world.pull(0)?;
         assert!(!d.store.take_reopened(&mut moved));
+        assert!(moved.is_empty());
         world.push(0)?;
         world.pull_all()?;
         assert_eq!(world.files(1)["c.md"], b"original");
@@ -961,6 +983,10 @@ mod tests {
                 );
             }
             let before = d.store.local_state("b.md").unwrap();
+            assert_eq!(
+                d.store.unconfirmed_upload("b.md").is_some(),
+                phase == Committing
+            );
             world.clock.run(d.vault.remove("b.md"))?;
             world.rename(0, "a.md", "b.md")?;
             assert_eq!(d.store.local_state("b.md"), Some(before));
