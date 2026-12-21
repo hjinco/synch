@@ -105,8 +105,6 @@ export const ja = {
     "deleted.restoredCount": ({ count }: { count: number }) => `${count}件を復元`,
     "deleted.failedCount": ({ count }: { count: number }) => `${count}件失敗`,
     done: "完了",
-    "checks.title": "プラグイン診断",
-    "checks.run": "診断を実行",
     "diagnostics.header": "同期診断ログ",
     "diagnostics.open": "ログを表示してコピー",
     "diagnostics.title": "同期診断ログ",

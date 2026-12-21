@@ -105,8 +105,6 @@ export const zhCn = {
     "deleted.restoredCount": ({ count }: { count: number }) => `已恢复 ${count} 个`,
     "deleted.failedCount": ({ count }: { count: number }) => `${count} 个失败`,
     done: "完成",
-    "checks.title": "插件诊断",
-    "checks.run": "运行诊断",
     "diagnostics.header": "同步诊断日志",
     "diagnostics.open": "查看并复制日志",
     "diagnostics.title": "同步诊断日志",

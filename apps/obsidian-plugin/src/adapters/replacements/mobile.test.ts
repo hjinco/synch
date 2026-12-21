@@ -4,7 +4,6 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "../vault-adapter";
-import { replacementDiagnostics } from "./diagnostics";
 import { PROBES } from "./files";
 import { ROOT, supportsProtectedCopy, writeMode } from "./host-files";
 
@@ -33,7 +32,7 @@ it("uses direct writes only for a mobile adapter that overwrites an occupied fil
   const desktop = setup(false);
   expect(await desktop.vault.writeBytesIfAbsent(path, base, id)).toBe(false);
   expect(await desktop.vault.exists(path)).toBe(false);
-  const { plugin, storage, vault, copy } = setup();
+  const { storage, vault, copy } = setup();
   expect(await supportsProtectedCopy(storage)).toBe(false);
   expect(await writeMode(storage)).toBe("direct");
   const writes = vi.spyOn(storage, "writeBinary");
@@ -44,7 +43,6 @@ it("uses direct writes only for a mobile adapter that overwrites an occupied fil
   expect(await vault.exists(ROOT)).toBe(false);
   expect(await vault.interruptedWriteSize()).toBeNull();
   expect(copy).toHaveBeenCalledTimes(2);
-  expect((await replacementDiagnostics.run(plugin.app))[0].detail).toContain("without a backup");
 });
 
 it("keeps protected mobile copies enabled and retries transient probe errors", async () => {

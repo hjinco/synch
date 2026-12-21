@@ -18,7 +18,7 @@ export function isReplacementPath(path: string): boolean {
 // Concurrent downloads on one vault share a single probe. Retry I/O failures.
 const checked = new WeakMap<DataAdapter, Promise<CopyObservation>>();
 
-export function useDirectWrites(observation: CopyObservation): boolean {
+function useDirectWrites(observation: CopyObservation): boolean {
   return Platform.isMobileApp && observation === "overwritten";
 }
 

@@ -1,6 +1,6 @@
 import { Notice, Setting } from "obsidian";
 
-export function addReportArea(container: HTMLElement, text: string, rows = 20): HTMLTextAreaElement {
+export function addReportArea(container: HTMLElement, text: string): HTMLTextAreaElement {
   const setting = new Setting(container);
   setting.settingEl.addClass("synch-diagnostics-log-setting");
   let area!: HTMLTextAreaElement;
@@ -8,7 +8,7 @@ export function addReportArea(container: HTMLElement, text: string, rows = 20): 
     component.setValue(text);
     area = component.inputEl;
     area.readOnly = true;
-    area.rows = rows;
+    area.rows = 20;
     area.classList.add("synch-diagnostics-textarea");
   });
   return area;

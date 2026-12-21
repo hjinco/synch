@@ -16,7 +16,6 @@ import type {
 } from "./sections";
 
 export class SynchSettingTab extends PluginSettingTab {
-  private readonly manifest: Plugin["manifest"];
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
@@ -28,7 +27,6 @@ export class SynchSettingTab extends PluginSettingTab {
     private readonly controller: SynchSettingsController,
   ) {
     super(app, plugin);
-    this.manifest = plugin.manifest;
   }
 
   getSettingDefinitions(): SettingDefinitionItem<SynchSettingControlKey>[] {
@@ -93,7 +91,6 @@ export class SynchSettingTab extends PluginSettingTab {
   private createDefinitionsHost(): SynchSettingDefinitionsHost {
     return {
       app: this.app,
-      manifest: this.manifest,
       serverVersion: this.serverVersion,
       controller: this.controller,
       showSelfHostedServerUrl: this.showSelfHostedServerUrl,

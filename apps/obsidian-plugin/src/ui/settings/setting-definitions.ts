@@ -1,7 +1,6 @@
 import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type {
   App,
-  PluginManifest,
   SettingDefinition,
   SettingDefinitionItem,
 } from "obsidian";
@@ -12,7 +11,6 @@ import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
-  populateDiagnosticChecksSetting,
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
   populateExcludedFolderRow,
@@ -52,7 +50,6 @@ export type SynchSettingControlKey =
 
 export interface SynchSettingDefinitionsHost {
   app: App;
-  manifest: PluginManifest;
   serverVersion: ServerVersionRow;
   controller: SynchSettingsController;
   showSelfHostedServerUrl: boolean | null;
@@ -315,11 +312,6 @@ export function buildSynchSettingDefinitions(
   definitions.push({
     name: t("diagnostics.header"),
     render: setting => populateSyncDiagnosticsSetting(setting, host.app, controller),
-  });
-
-  definitions.push({
-    name: t("checks.title"),
-    render: setting => populateDiagnosticChecksSetting(setting, host.app, host.manifest),
   });
 
   return definitions;

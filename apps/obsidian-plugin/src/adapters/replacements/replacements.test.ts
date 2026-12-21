@@ -3,8 +3,7 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "@synch/sync-runtime/rules";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "../vault-adapter";
-import { checkReplacements } from "./diagnostics";
-import { digest, PROBES } from "./files";
+import { checkCopy, digest, PROBES } from "./files";
 import { ROOT } from "./host-files";
 import { isInternalDelete, recentlyReplaced, recoverReplacements, replaceAttachment } from "./index";
 
@@ -498,17 +497,13 @@ describe("attachment replacement", () => {
     })).toBe(false);
   });
 
-  it("runs diagnostics independently without opening a real pending operation", async () => {
+  it("checks copy support without touching a pending replacement", async () => {
     const t = await setup();
     await t.interrupt("prepared");
     const before = t.app.loadLocalStorage(key);
     const read = vi.spyOn(t.storage, "readBinary");
-    const rename = vi.spyOn(t.storage, "rename");
-    const results = await checkReplacements(t.storage);
-    expect(results.map(r => r.check)).toEqual(["collision", "install", "recovery", "edit"]);
-    for (const result of results) expect(result.actual).toBe(result.expected);
+    expect(await checkCopy(t.storage)).toBe("protected");
     expect(read.mock.calls.every(([p]) => p.startsWith(PROBES + "/"))).toBe(true);
-    expect(rename.mock.calls.flat().every(p => p.startsWith(PROBES + "/"))).toBe(true);
     expect((await t.storage.list(PROBES)).files).toEqual([]);
     expect(t.app.loadLocalStorage(key)).toEqual(before);
     expect(await t.host.readBytes(t.source)).toEqual(original);

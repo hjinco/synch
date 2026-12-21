@@ -107,8 +107,6 @@ export const en = {
     "deleted.restoredCount": ({ count }: { count: number }) => `${count} restored`,
     "deleted.failedCount": ({ count }: { count: number }) => `${count} failed`,
     done: "Done",
-    "checks.title": "Plugin diagnostics",
-    "checks.run": "Run diagnostics",
     "diagnostics.header": "Sync diagnostics",
     "diagnostics.open": "View and copy logs",
     "diagnostics.title": "Sync diagnostics",

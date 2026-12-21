@@ -56,7 +56,7 @@ export async function digest(adapter: DataAdapter, path: string, limit = Infinit
 // Keep both ends under .synch, but cross a directory boundary as a real move would.
 const LIVE = PROBES + "/live";
 
-export class ProbeCleanupError extends Error {
+class ProbeCleanupError extends Error {
   constructor(readonly failure: unknown) {
     super("Could not clean up a diagnostic file");
   }
@@ -112,7 +112,7 @@ class ProbeFiles {
   }
 }
 
-export async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
+async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
   const files = new ProbeFiles(adapter);
   await files.prepare();
   try {
