@@ -5,6 +5,57 @@ use super::{changes::Action, *};
 use crate::conflict::merge_for_text_writer;
 use sync_merge::{MergeFailure, MergeStrategy};
 
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn recover_merge_move(
+        &self,
+        state: &StateRow,
+        entry: Id,
+        path: &str,
+        length: u64,
+        paths: &[&str],
+    ) -> Result<bool, H::Error> {
+        let (Some(local), Some(base)) = (state.local.as_ref(), state.base.path.as_deref()) else {
+            return Ok(false);
+        };
+        let (Some(from), Some(hash), Some(strategy)) = (
+            local.live_path(),
+            local.hash.as_ref(),
+            merge_for_text_writer(path),
+        ) else {
+            return Ok(false);
+        };
+        // A merge aimed at the base keeps the local name. Neither the
+        // original name nor an alias of the source can prove a move.
+        let target = rules::path_alias_key(path);
+        if [from, base].into_iter().any(|p| {
+            rules::path_alias_key(p) == target || rules::merge_strategy(p) != Some(strategy)
+        }) || !state.dirty.as_ref().is_some_and(|p| p.queued_block())
+            || !self.host.fits_verification(path).await?
+            || self
+                .stage(ResourceStage::ReadAndHash, self.host.local_digest(path))
+                .await?
+                != (hash.clone(), length)
+        {
+            return Ok(false);
+        }
+        let file = FileDigest {
+            length,
+            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
+        };
+        let mut aligned = installed(revision::from_base(&state.base));
+        self.draft_edit(&mut aligned, entry, path, file).await?;
+        self.admit(path, true).await?;
+        if !self.still_owns_files(state, paths, &[from, path]).await?
+            || self.host.writer().exists(from).await?
+        {
+            return Ok(false);
+        }
+        self.write_block(PushWrite::observed(Some(state.clone()), aligned, false).queue_block())
+            .await?;
+        Ok(true)
+    }
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {

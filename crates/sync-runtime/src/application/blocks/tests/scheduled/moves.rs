@@ -413,3 +413,56 @@ fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
         assert_eq!(b.state().base.v3, a.state().base.v3);
     }
 }
+
+fn interrupted_merge_move(reuse: bool) -> Client {
+    let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
+    if reuse {
+        b.change(Some(("local.md", b"mine\nb\nc\n")));
+        b.recreate_source();
+    }
+    a.change(Some((TO, b"a\nb\ntheirs\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body.clone()));
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(pull(&b).is_err());
+    let next = restart(&b);
+    next.writer().compare_bytes.set(true);
+    assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nc\n");
+    assert_eq!(next.state().base.revision, 1);
+    assert_eq!(next.state().remote.unwrap().revision, 2);
+    a.change(Some((TO, b"a\nb\nlatest\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body));
+    a.0.server.page(35, true);
+    next
+}
+
+#[test]
+fn a_later_save_at_the_merge_destination_is_never_adopted_as_the_original_edit() {
+    for changed in [b"oops\nb\nc\n".as_slice(), b"mine\nb", b"mine\nb\nc\nplus"] {
+        let next = interrupted_merge_move(true);
+        let journal = next.state();
+        next.write_at(TO, changed);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.state(), journal);
+        assert_eq!(next.writer().files.borrow()[TO], changed);
+        assert_eq!(next.received(), b"new");
+    }
+}
+
+#[test]
+fn a_newer_head_can_supersede_an_interrupted_clean_merge_after_the_move() {
+    for reuse in [false, true] {
+        let next = interrupted_merge_move(reuse);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.state().base.revision, 3);
+        assert_eq!(next.0.cursor.get(), 35);
+        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nlatest\n");
+        assert_eq!(next.writer().files.borrow().len(), 1 + usize::from(reuse));
+        if reuse {
+            assert_eq!(next.received(), b"new");
+        }
+        assert_eq!(push(&next), 1 + usize::from(reuse));
+        assert!(next.state().dirty.is_none());
+    }
+}

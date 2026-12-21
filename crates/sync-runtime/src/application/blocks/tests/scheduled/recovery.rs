@@ -1264,3 +1264,20 @@ fn a_superseded_delete_only_moves_the_local_edit_to_its_conflict_copy() {
         );
     }
 }
+
+#[test]
+fn identical_bytes_at_the_original_name_do_not_prove_a_merge_move() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"mine")));
+    a.push(1, b"theirs").unwrap();
+    let b = interrupt(&b, true);
+    b.writer().files.borrow_mut().remove(MOVED).unwrap();
+    b.write(b"mine");
+    let before = b.state();
+    a.change(None);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.state(), before);
+    assert_eq!(b.received(), b"mine");
+    assert_eq!(b.writer().files.borrow().len(), 1);
+}

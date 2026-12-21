@@ -206,6 +206,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             if exists && matches!(plan, Plan::ReplaceMoved | Plan::Conflict(_)) {
                 if !attempt.matches_incoming(old, destination).await? {
+                    // A clean merge moves the verified local edit first.
+                    // Until the conditional write, the destination may hold
+                    // precisely those bytes instead of the remote revision.
+                    if let (Some(from), Some(copy)) = (source, candidate)
+                        && from != destination
+                        && !writer.exists(copy).await?
+                    {
+                        return attempt
+                            .recover_merge_move(state, entry, destination, previous, &paths)
+                            .await;
+                    }
                     return Ok(false);
                 }
                 // Finish under the grant that covered the larger of the two
