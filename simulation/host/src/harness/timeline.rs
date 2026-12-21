@@ -87,6 +87,7 @@ impl Work {
                     | "Upload edit changed"
                     | "Upload edit changed before planning"
                     | "Local metadata edit changed"
+                    | "Rename source reappeared"
                     | crate::device::SNAPSHOT_CHANGED
                     | "Block path ownership changed"
                     | "Changed block destination"
@@ -443,6 +444,21 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_reversal_only_invalidates_a_transfer_with_a_pending_edit() {
+        let mut job = Work {
+            operation: Operation::Push,
+            task: Box::pin(async { Ok(()) }),
+            edited: false,
+        };
+        let error = "Rename source reappeared";
+        assert!(!job.invalidated(error, false));
+        assert!(job.invalidated(error, true));
+        job.edited = true;
+        assert!(job.invalidated(error, false));
+        assert!(!job.invalidated("Duplicate store key", true));
+    }
 
     #[test]
     fn an_old_unresolved_edit_cannot_renew_an_exhausted_scan() {
