@@ -264,8 +264,16 @@ async fn plan<E: Events>(
                 visible(io, path).await?
             };
             let Some(id) = id else {
+                // No local row exists at a deferred destination yet. Its
+                // deletion still ends the observed move before a recreate.
+                if coordinator.forget_destination(path) {
+                    return Ok(Recording::Rescan);
+                }
                 return Ok(Recording::Ignore);
             };
+            if coordinator.is_move_source(&id, path) {
+                return Ok(Recording::Rescan);
+            }
             let base = match edit_base(io, &id, Intent::Delete(path), protected).await? {
                 Base::Pending(result) => return Ok(result),
                 Base::Editable(base) => base,
@@ -292,6 +300,19 @@ async fn plan<E: Events>(
         } => (hash, *stat, old_path, *source),
     };
     let (existing, source) = owner(io, path, old.as_deref(), source, hash).await?;
+    // A save or another move *from* a vacated name belongs to the
+    // replacement. Preserve the original snapshot until the scan can
+    // assign both identities, even if the upload has just been reopened.
+    if let Some(row) = &existing
+        && let Some(from) = row.live_path()
+        && old.as_deref().unwrap_or(path) == from
+        && row
+            .hash
+            .as_deref()
+            .is_some_and(|h| coordinator.moved_from(&row.entry_id, from, h))
+    {
+        return Ok(Recording::Rescan);
+    }
     if matches!(source, Source::Rename)
         && let Some(row) = &existing
         && row.v3.is_some()
@@ -311,11 +332,14 @@ async fn plan<E: Events>(
         Some(r) => Some(r.entry_id.clone()),
         None => {
             let owners = io.query(read::OwnersAt(path)).await?;
-            if let Some(from) = old.as_deref()
-                && owners.visible.is_none()
-                && io.local_protocol() == Some(SyncProtocol::V3)
-            {
-                coordinator.follow_move(from, path, hash);
+            if owners.visible.is_none() && io.local_protocol() == Some(SyncProtocol::V3) {
+                if let Some(from) = old.as_deref() {
+                    coordinator.follow_move(from, path, hash);
+                } else if matches!(source, Source::Edit | Source::PossibleMove)
+                    && coordinator.save_moved(path, hash)
+                {
+                    return Ok(Recording::Rescan);
+                }
             }
             // Saving at the old name can follow an ignored reverse rename.
             // A new draft here would block resolution of the first receipt.
@@ -334,6 +358,7 @@ async fn plan<E: Events>(
                     .is_some_and(|r| r.v3.is_some() && r.live_path() == Some(path))
                 && coordinator.awaiting_scan(from, hash)
             {
+                coordinator.undo_move(&id, from, path, hash);
                 Intent::Return
             } else {
                 Intent::Save

@@ -431,7 +431,7 @@ async fn protect_transfers<S: Scan>(
                         && let Some(edit) = &state.dirty
                         && (!edit.queued_block() || displacing.is_some())
                         && let Some(path) = state.local.as_ref().and_then(Row::live_path)
-                        && !files.contains(path)
+                        && (!files.contains(path) || watch.has_moves())
                         // Sending precedes any commit request. Even a day
                         // later it can still be cancelled and reopened.
                         && (displacing.is_some() || state.sending() || mutation::receipt_valid(edit.created_at, io.local().now()))
@@ -535,6 +535,7 @@ pub(crate) async fn attempt<S: Scan>(
     .await?;
     let mut owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
     check()?;
+    owners.track_moves(&entries, &watch);
     let mut summary = Summary::default();
     let mut requested = vec![];
     for file in files.ordered() {
@@ -544,7 +545,8 @@ pub(crate) async fn attempt<S: Scan>(
         }
         summary.files_scanned += 1;
         let (existing, current) = owners.rows(&entries, &file.path);
-        if !owners.pending_delete(&entries, &file.path)
+        if !owners.move_source(&file.path)
+            && !owners.pending_delete(&entries, &file.path)
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
                 .is_some()
@@ -564,13 +566,17 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
-    owners.recover_moves(&entries, &requested, &hashes, &watch);
+    let reserved = owners.recover_moves(&entries, &requested, &hashes);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;
     let now = io.local().now();
     // Match missing files in scan order. An exact owner always wins.
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
+    let mut reused: HashSet<_> = reserved.values().copied().collect();
     for &i in &owners.missing {
+        if reused.contains(&i) {
+            continue;
+        }
         if let Some(hash) = entries[i]
             .local
             .as_ref()
@@ -581,7 +587,6 @@ pub(crate) async fn attempt<S: Scan>(
         }
     }
     dispatched.exclude_duplicates(&owners, &entries, &requested, &hashes);
-    let mut reused = HashSet::new();
     // Existing owners, rename candidates and deletions stay strictly sequential.
     let width = if initial {
         io.metadata_concurrency().clamp(1, 32)
@@ -610,7 +615,9 @@ pub(crate) async fn attempt<S: Scan>(
         if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
             continue;
         }
-        let renamed = if existing.is_none() && current.is_none() {
+        let renamed = if let Some(&i) = reserved.get(path) {
+            Some(&entries[i])
+        } else if existing.is_none() && current.is_none() {
             // An explicit watcher beats a missing copy with identical
             // contents. An inferred dispatch must still yield to that copy.
             let matching = candidates.get_mut(hash.as_str());

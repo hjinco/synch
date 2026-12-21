@@ -51,6 +51,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .path
             .as_deref()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
+        // A watcher saw these exact bytes leave the upload source. The
+        // file there now may be a replacement. Let one scan reconcile
+        // both names against the confirmed revision.
+        if row
+            .hash
+            .as_deref()
+            .is_some_and(|hash| self.coordinator.moved_from(&journal.entry_id, path, hash))
+        {
+            return unverified(journal, row).await;
+        }
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
         let Some(cost) = self.verification_cost(path, length) else {
             return unverified(journal, row).await;

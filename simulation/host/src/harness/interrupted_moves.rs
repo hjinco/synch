@@ -147,3 +147,208 @@ fn a_second_rename_before_the_receipt_can_also_be_missed() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn saving_the_moved_note_before_receipt_does_not_publish_a_second_history() -> Result<()> {
+    for phase in [Sending, Committing] {
+        for undo in [false, true] {
+            let (world, original) = interrupted(phase, false)?;
+            move_pending(&world, "c.md");
+            world.write(0, "c.md", b"newer".to_vec())?;
+            world.write(0, "c.md", b"latest".to_vec())?;
+            assert!(
+                world.devices[0]
+                    .store
+                    .local_state("c.md")
+                    .is_none_or(|row| row.entry_id == original)
+            );
+            if undo {
+                world.rename(0, "c.md", "b.md")?;
+            }
+            settle(&world)?;
+            let target = if undo { "b.md" } else { "c.md" };
+            assert_eq!(world.files(1)[target], b"latest");
+            assert_eq!(world.verify_store(0)?[target], original);
+            assert_eq!(world.files(1).len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_save_after_a_lost_receipt_follows_the_confirmed_move() -> Result<()> {
+    for edited in [false, true] {
+        let mut world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"before".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?["a.md"].clone();
+        world.rename(0, "a.md", "b.md")?;
+        if edited {
+            world.write(0, "b.md", b"edited".to_vec())?;
+        }
+        world.interrupt(0, Fault::AfterCommit)?;
+        world.scan(0)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"latest".to_vec())?;
+        settle(&world)?;
+        assert_eq!(world.verify_store(0)?["c.md"], original);
+        assert_eq!(world.files(1)["c.md"], b"latest");
+        assert_eq!(world.files(1).len(), 1);
+        world.rename(0, "c.md", "b.md")?;
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.verify_store(1)?["b.md"], original);
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_a_deferred_destination_ends_the_observed_move() -> Result<()> {
+    for missed_create in [false, true] {
+        let (world, original) = interrupted(Sending, false)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"newer".to_vec())?;
+        world.delete(0, "c.md")?;
+        if missed_create {
+            world.devices[0].vault.put("c.md", b"unrelated".to_vec());
+            world.write(0, "c.md", b"latest".to_vec())?;
+        } else {
+            world.write(0, "c.md", b"newer".to_vec())?;
+        }
+        settle(&world)?;
+        assert_ne!(world.verify_store(1)?["c.md"], original);
+        assert_eq!(
+            world.files(1)["c.md"],
+            if missed_create {
+                b"latest".as_slice()
+            } else {
+                b"newer"
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn saving_the_destination_then_reusing_the_upload_source_keeps_both_files() -> Result<()> {
+    for phase in [Sending, Committing] {
+        let (world, original) = interrupted(phase, false)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"latest".to_vec())?;
+        world.devices[0].vault.put("b.md", b"independent".to_vec());
+        settle(&world)?;
+        let ids = world.verify_store(1)?;
+        assert_eq!(ids["c.md"], original);
+        assert_ne!(ids["b.md"], original);
+        assert_eq!(world.files(1)["c.md"], b"latest");
+        assert_eq!(world.files(1)["b.md"], b"independent");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_undo_ends_the_move_even_when_the_former_target_is_reused() -> Result<()> {
+    for phase in [Sending, Committing] {
+        let (world, original) = interrupted(phase, false)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"latest".to_vec())?;
+        world.rename(0, "c.md", "b.md")?;
+        world.write(0, "c.md", b"latest".to_vec())?;
+        settle(&world)?;
+        let ids = world.verify_store(1)?;
+        assert_eq!(ids["b.md"], original);
+        assert_ne!(ids["c.md"], original);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recreated_source_cannot_hide_a_saved_move_after_a_lost_receipt() -> Result<()> {
+    for replacement in [b"other".as_slice(), b"latest", b"edited"] {
+        let mut world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"before".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?["a.md"].clone();
+        world.rename(0, "a.md", "b.md")?;
+        world.write(0, "b.md", b"edited".to_vec())?;
+        world.interrupt(0, Fault::AfterCommit)?;
+        world.scan(0)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"latest".to_vec())?;
+        world.devices[0].vault.put("b.md", replacement.to_vec());
+        settle(&world)?;
+        let ids = world.verify_store(1)?;
+        assert_eq!(ids["c.md"], original);
+        assert_ne!(ids["b.md"], original);
+        assert_eq!(world.files(1)["b.md"], replacement);
+        assert_eq!(world.files(1)["c.md"], b"latest");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_move_and_its_recreated_source_cannot_straddle_scan_batches() -> Result<()> {
+    let (world, original) = interrupted(Sending, false)?;
+    move_pending(&world, "c.md");
+    world.write(0, "c.md", b"latest".to_vec())?;
+    let d = &world.devices[0];
+    d.vault.put("b.md", b"independent".to_vec());
+    world.scan(0)?;
+    assert_eq!(
+        world.push(0).err().as_deref(),
+        Some("Upload source changed")
+    );
+    for i in 0..500 {
+        d.vault.put(&format!("bb{i}.md"), b"unrelated".to_vec());
+    }
+    world.scan(0)?;
+    assert_eq!(d.store.local_state("c.md").unwrap().entry_id, original);
+    assert_ne!(d.store.local_state("b.md").unwrap().entry_id, original);
+    Ok(())
+}
+
+#[test]
+fn moving_an_identical_replacement_does_not_redirect_the_first_move() -> Result<()> {
+    let (world, original) = interrupted(Sending, false)?;
+    move_pending(&world, "c.md");
+    world.write(0, "c.md", b"latest".to_vec())?;
+    world.write(0, "b.md", b"edited".to_vec())?;
+    world.rename(0, "b.md", "d.md")?;
+    settle(&world)?;
+    let ids = world.verify_store(1)?;
+    assert_eq!(ids["c.md"], original);
+    assert_ne!(ids["d.md"], original);
+    assert_eq!(world.files(1)["c.md"], b"latest");
+    assert_eq!(world.files(1)["d.md"], b"edited");
+    Ok(())
+}
+
+#[test]
+fn a_new_create_at_the_source_cannot_rewrite_an_edit_reopened_for_rescan() -> Result<()> {
+    for rename in [false, true] {
+        let (world, original) = interrupted(Sending, false)?;
+        move_pending(&world, "c.md");
+        world.write(0, "c.md", b"latest".to_vec())?;
+        world.scan(0)?;
+        assert_eq!(
+            world.push(0).err().as_deref(),
+            Some("Upload source changed")
+        );
+        world.write(0, "b.md", b"replacement".to_vec())?;
+        let replacement = if rename {
+            world.rename(0, "b.md", "d.md")?;
+            "d.md"
+        } else {
+            "b.md"
+        };
+        settle(&world)?;
+        let ids = world.verify_store(1)?;
+        assert_eq!(ids["c.md"], original);
+        assert_ne!(ids[replacement], original);
+        assert_eq!(world.files(1)["c.md"], b"latest");
+        assert_eq!(world.files(1)[replacement], b"replacement");
+    }
+    Ok(())
+}

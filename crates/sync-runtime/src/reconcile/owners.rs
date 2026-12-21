@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    coordinator::Watch,
+    coordinator::{MoveTarget, Watch},
     local::{Paths, Spellings},
 };
+use std::collections::BTreeMap;
 use sync_vault_store::Row;
 
 // Preserve listing order when stale spellings are removed and reinserted.
@@ -62,22 +63,45 @@ pub(super) struct Owners {
     local: HashMap<String, usize>,
     visible: HashMap<String, usize>,
     deletes: HashMap<String, usize>,
-    returned: Vec<usize>,
+    targets: BTreeMap<usize, MoveTarget>,
     pub missing: Vec<usize>,
 }
 impl Owners {
-    // The published name is only a fallback for an undone rename. A
-    // second move seen during dispatch takes priority if its destination
-    // still has the queued bytes. A scan alone needs a unique match.
+    pub fn track_moves(&mut self, entries: &[Entry], watch: &Watch) {
+        if !watch.has_moves() {
+            return;
+        }
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(local) = &entry.local
+                && (entry.base_is_v3 || local.v3.is_some())
+                && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                && self.local.get(path) == Some(&i)
+                && let Some(target) = watch.move_target(&entry.entry_id, path, hash)
+            {
+                self.targets.insert(i, target);
+            }
+        }
+    }
+
+    pub fn move_source(&self, path: &str) -> bool {
+        !self.targets.is_empty()
+            && self
+                .local
+                .get(path)
+                .is_some_and(|i| self.targets.contains_key(i))
+    }
+
+    // A destination observed during dispatch can be saved again before
+    // its receipt. Reserve that exact path before hash-only matches.
     pub fn recover_moves(
         &mut self,
         entries: &[Entry],
         files: &[Listed],
         hashes: &[String],
-        watch: &Watch,
-    ) {
-        if self.returned.is_empty() {
-            return;
+    ) -> HashMap<String, usize> {
+        let mut reserved = HashMap::new();
+        if self.targets.is_empty() {
+            return reserved;
         }
         let mut by_path = HashMap::new();
         let mut unclaimed = HashMap::new();
@@ -91,28 +115,41 @@ impl Owners {
                     .or_insert(Some(path));
             }
         }
-        for &i in &self.returned {
-            let e = &entries[i];
-            let Some(original) = live(e.remote.as_ref()) else {
-                continue;
-            };
-            let Some(local) = &e.local else { continue };
-            let (Some(from), Some(hash)) = (local.live_path(), local.hash.as_deref()) else {
-                continue;
-            };
-            let Some((path, observed)) = watch.move_target(&e.entry_id, from, hash) else {
-                continue;
-            };
-            if by_path.get(path.as_str()) == Some(&hash)
-                && self.rows(entries, &path) == (None, None)
-                && (observed
-                    || (by_path.get(original).is_some_and(|&h| h != hash)
-                        && unclaimed.get(hash) == Some(&Some(path.as_str()))))
-            {
-                self.visible.remove(original);
-                self.visible.insert(path, i);
+        let mut destinations = HashSet::new();
+        for target in self.targets.values() {
+            if !destinations.insert(&target.path) {
+                by_path.remove(target.path.as_str());
             }
         }
+        for (i, target) in std::mem::take(&mut self.targets) {
+            let path = target.path.as_str();
+            let hash = target.hash.as_str();
+            if by_path.get(path) != Some(&hash) || self.rows(entries, path) != (None, None) {
+                continue;
+            }
+            let original =
+                live(entries[i].remote.as_ref()).filter(|&p| self.visible.get(p) == Some(&i));
+            // Without a watcher only displace the fallback owner if the
+            // published name has different content and the match is unique.
+            if !target.observed
+                && !(original
+                    .and_then(|p| by_path.get(p))
+                    .is_some_and(|&h| h != hash)
+                    && unclaimed.get(hash) == Some(&Some(path)))
+            {
+                continue;
+            }
+            // A different file may also have appeared at the upload
+            // source. Give it its own draft in the same transaction.
+            if let Some(from) = live(entries[i].local.as_ref()) {
+                self.local.remove(from);
+            }
+            if let Some(original) = original {
+                self.visible.remove(original);
+            }
+            reserved.insert(target.path, i);
+        }
+        reserved
     }
 
     pub fn pending_delete(&self, entries: &[Entry], path: &str) -> bool {
@@ -181,11 +218,12 @@ impl DispatchedMoves {
             local: local.to_owned(),
             base: state.base.path.clone().filter(|p| p != local),
         };
-        if let Some((path, true)) = watch.move_target(&state.entry_id, local, hash)
-            && (files.contains(&path) || dispatch.base.as_ref() == Some(&path))
+        if let Some(target) = watch.move_target(&state.entry_id, local, hash)
+            && target.observed
+            && (files.contains(&target.path) || dispatch.base.as_ref() == Some(&target.path))
         {
-            self.observed.insert(path, (hash.clone(), dispatch));
-        } else {
+            self.observed.insert(target.path, (target.hash, dispatch));
+        } else if !files.contains(local) {
             self.inferred
                 .entry(hash.clone())
                 .and_modify(|v| *v = None)
@@ -426,7 +464,6 @@ pub(super) async fn index<S: Scan>(
             && !scan.owners.visible.contains_key(original)
         {
             scan.owners.visible.insert(original.to_owned(), i);
-            scan.owners.returned.push(i);
             return false;
         }
         true
