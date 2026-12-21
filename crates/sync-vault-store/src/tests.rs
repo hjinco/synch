@@ -294,6 +294,36 @@ fn later_changes_see_earlier_ones_and_unchanged_records_are_not_written() {
 }
 
 #[test]
+fn repeated_scan_ids_keep_first_read_order_and_respect_intermediate_deletions() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("z", "old.md", 3)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "keep.md")})).unwrap();
+    let plan = Plan::new(
+        serde_json::from_value(json!({"reconcile": [
+            {"entryId": "z", "deleteEntry": true},
+            {"entryId": "a", "local": local("a", "keep.md")},
+            {"entryId": "z", "local": local("z", "new.md")},
+            {"entryId": "b", "local": local("b", "other.md")},
+            {"entryId": "b", "deleteEntry": true},
+        ]}))
+        .unwrap(),
+    );
+    assert_eq!(
+        plan.reads().entries,
+        ["z", "a", "b"].map(|id| Lookup::Id(id.to_owned()))
+    );
+    let rows = block_on(store.read(&plan.reads().entries)).unwrap();
+    let writes = plan.decide(rows, vec![]).unwrap().unwrap();
+    assert_eq!(writes.put.len(), 1);
+    let recreated = &writes.put[0];
+    assert_eq!(recreated.entry_id, "z");
+    assert_eq!(recreated.local_path.as_deref(), Some("new.md"));
+    assert!(!recreated.remote_known);
+    assert_eq!(recreated.base_revision, 0);
+    assert!(writes.remove.is_empty());
+}
+
+#[test]
 fn clears_one_side_and_deletes_records_without_the_other() {
     let store = Memory::default();
     apply(&store, json!({"applyRemote": remote("a", "a.md", 2)})).unwrap();

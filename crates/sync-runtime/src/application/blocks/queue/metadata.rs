@@ -64,14 +64,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(cost) = blocks.verification_cost(path, length) else {
             return Ok(None);
         };
-        let blocks = &blocks
-            .reserved(
+        let reserve = || {
+            blocks.reserved(
                 path,
                 cost.bytes,
                 purpose,
                 stages::OperationKind::Metadata { upload: true },
             )
-            .await?;
+        };
+        let attempt = reserve().await?;
+        let blocks = &attempt;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave
         // the deletion queued for reconciliation and drain other entries.
@@ -136,10 +138,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             pending.mutation_id.parse().map_err(H::invalid)?
         };
         drop(guard);
-        let seq = blocks
-            .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly, &journal)
-            .await?
-            .map_err(|e| blocks.host.rejected(e))?;
+        let (seq, attempt) = if let Some(commits) = self.blocks.metadata_commits()
+            && pending.queued_block()
+        {
+            // The immutable journal is enough to resolve a lost response.
+            // Do not pin file buffers or a payload slot across the round trip.
+            drop(attempt);
+            let result = commits
+                .submit(&self.blocks, mutation, sealed, &journal)
+                .await?;
+            self.blocks.record_rejection(&journal, &result).await?;
+            let seq = result.map_err(|e| self.blocks.host.rejected(e))?;
+            (seq, reserve().await?)
+        } else {
+            let seq = blocks
+                .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly, &journal)
+                .await?
+                .map_err(|e| blocks.host.rejected(e))?;
+            (seq, attempt)
+        };
+        let blocks = &attempt;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         blocks.admit(source, true).await?;

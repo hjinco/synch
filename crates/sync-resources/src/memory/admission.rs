@@ -32,7 +32,8 @@ impl<K: PartialEq, V> Budget<K, V> {
 
     fn select(&self, candidate: Option<&Descriptor>) -> Option<usize> {
         self.schedule.as_ref().unwrap().select(
-            self.waiting.iter().map(|w| &w.request).chain(candidate),
+            &self.waiting,
+            candidate,
             self.reserved,
             self.bulk_reserved,
             self.active == 0,
@@ -88,7 +89,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                 }
                 ledger.schedule.as_mut().unwrap().flow.usage.waiting += 1;
             }
-            ledger.waiting.push_back(Waiter {
+            ledger.waiting.push(Waiter {
                 request: candidate,
                 slot: slot.clone(),
             });
@@ -179,7 +180,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     fn grant_waiters(&mut self) -> Vec<Waker> {
         let mut wake = Vec::new();
         while let Some(head) = self.waiting.front() {
-            if head.request.policy == Policy::Exclusive {
+            if head.policy == Policy::Exclusive {
                 self.evict_all();
             }
             let index = if self.schedule.is_some() {
@@ -190,11 +191,11 @@ impl<K: PartialEq, V> Budget<K, V> {
             } else {
                 0
             };
-            let request = &self.waiting[index].request;
+            let request = self.waiting.request(index);
             if !self.allocate(request.bytes, request.policy, request.kind) {
                 break;
             }
-            let Waiter { request, slot } = self.waiting.remove(index).unwrap();
+            let Waiter { request, slot } = self.waiting.remove(index);
             if let Some(schedule) = &mut self.schedule {
                 schedule.admit(&request);
                 self.record_schedule();
@@ -218,7 +219,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             budget.record_cancellations(pending);
             let mut wake = budget
                 .waiting
-                .drain(..)
+                .drain()
                 .filter_map(|w| match w.slot.replace(State::Released) {
                     State::Waiting(waker) => waker,
                     _ => unreachable!("only waiting slots are queued"),
@@ -376,8 +377,8 @@ impl<K: PartialEq, V> Lease<K, V> {
         }
     }
 
-    /// Revoke an unclaimed grant or remove a waiter. The caller drains
-    /// once after revoking the entire session generation.
+    /// The caller unlinks revoked waiters before draining or waking anyone.
+    /// Invalidation can then unlink an entire session in one pass.
     pub(super) fn reclaim(&self, budget: &mut Budget<K, V>) -> Option<Waker> {
         match self.slot.replace(State::Released) {
             State::Active { size, retained } => {
@@ -403,7 +404,6 @@ impl<K: PartialEq, V> Lease<K, V> {
                 if self.payload {
                     budget.schedule.as_mut().unwrap().flow.usage.waiting -= 1;
                 }
-                budget.waiting.retain(|w| !Rc::ptr_eq(&w.slot, &self.slot));
                 budget.record_cancellations(1);
                 waker
             }
@@ -412,11 +412,16 @@ impl<K: PartialEq, V> Lease<K, V> {
     }
 
     fn finish(&self) {
-        if matches!(*self.slot.borrow(), State::Released) {
-            return;
-        }
+        let waiting = match *self.slot.borrow() {
+            State::Released => return,
+            State::Waiting(_) => true,
+            State::Active { .. } => false,
+        };
         let wake = {
             let mut budget = self.budget.borrow_mut();
+            if waiting {
+                budget.waiting.remove_slot(&self.slot);
+            }
             self.reclaim(&mut budget);
             budget.drain()
         };

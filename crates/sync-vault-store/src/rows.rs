@@ -232,7 +232,7 @@ impl StateRow {
 }
 
 /// A snapshot written back as a whole record.
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StateInput {
     pub entry_id: String,

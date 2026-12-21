@@ -1,19 +1,5 @@
 [workspace]
-members = [
-    "crates/sync-platform",
-    "crates/sync-resources",
-    "crates/sync-content",
-    "crates/sync-merge",
-    "crates/sync-rules",
-    "crates/sync-vault-io",
-    "crates/sync-vault-store",
-    "crates/sync-protocol",
-    "crates/sync-diagnostics",
-    "crates/sync-runtime",
-    "crates/sync-runtime-wasm",
-    "crates/sync-native",
-    "crates/vault-crypto",
-]
+members = ["crates/*"]
 resolver = "3"
 
 [profile.test]
@@ -34,6 +20,13 @@ opt-level = 2
 [profile.release]
 lto = true
 opt-level = "s"
+
+# Keep the edit-run loop incremental. Virtual time is independent of codegen.
+[profile.simulation]
+inherits = "release"
+lto = false
+opt-level = 2
+incremental = true
 
 [profile.vault-crypto-release]
 inherits = "release"

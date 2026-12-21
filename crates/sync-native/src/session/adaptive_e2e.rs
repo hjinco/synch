@@ -31,6 +31,8 @@ pub(super) async fn open(
         interrupted: Cell::default(),
         uploads: Cell::default(),
         commits: Cell::default(),
+        put_batches: Cell::default(),
+        get_batches: Cell::default(),
     });
     Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
 }
@@ -43,6 +45,8 @@ pub(crate) struct Probe {
     interrupted: Cell<bool>,
     uploads: Cell<usize>,
     commits: Cell<usize>,
+    put_batches: Cell<usize>,
+    get_batches: Cell<usize>,
 }
 
 impl Probe {
@@ -55,6 +59,11 @@ impl Probe {
     }
 
     pub(crate) async fn completed(&self, request: &Request, reply: &Reply<Vec<u8>>) -> Result<()> {
+        match request.path() {
+            "/v1/sync/transfers/batch" => self.put_batches.set(self.put_batches.get() + 1),
+            "/v1/sync/roots/batch" => self.get_batches.set(self.get_batches.get() + 1),
+            _ => {}
+        }
         if !self.cancel || self.interrupted.get() {
             return Ok(());
         }
@@ -128,6 +137,7 @@ impl Run {
             "upgrade":upgrade,
             "metrics":budget.metrics(), "overlap":probe.overlap.get(), "cancelled":probe.interrupted.get(),
             "uploads":probe.uploads.get(), "commits":probe.commits.get(),
+            "putBatches":probe.put_batches.get(), "getBatches":probe.get_batches.get(),
             "cursor":self.store.identity()?.2, "pending":self.store.progress()?.1,
             "closed":stages.generation().is_none() && !self.engine.has_in_flight_sync(),
         });

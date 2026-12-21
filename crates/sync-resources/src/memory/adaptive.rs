@@ -1,6 +1,6 @@
 //! One HTTP controller per ledger. Only completed content requests earn
 //! probes. Throttling on control requests also backs off the shared target.
-use super::{ByteBudget, Kind, Policy, ResourceLimits, ResourceProfile};
+use super::{ByteBudget, ResourceLimits, ResourceProfile};
 use sync_platform::Bytes;
 
 const WINDOW_MS: f64 = 500.;
@@ -21,10 +21,14 @@ struct Window {
     start: Option<f64>,
     bytes: f64,
     service: f64,
+    shortest: f64,
+    longest: f64,
     notes: Vec<f64>,
     count: usize,
     busy: usize,
-    queued: usize,
+    peak: u64,
+    min_queued: usize,
+    max_queued: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -32,36 +36,78 @@ struct Sample {
     rate: f64,
     service: f64,
     note_p95: Option<f64>,
-    queue: f64,
+    peak: u64,
+    min_queued: usize,
+    max_queued: usize,
     busy: bool,
+    stable: bool,
 }
 
 impl Window {
-    fn push(&mut self, request: HttpSample, queued: usize, saturated: bool) -> Option<Sample> {
-        let elapsed = request.finished - *self.start.get_or_insert(request.started);
+    fn push(
+        &mut self,
+        request: HttpSample,
+        queued: usize,
+        saturated: bool,
+        active: u64,
+    ) -> Option<Sample> {
+        let start = self.start.get_or_insert(request.started);
+        *start = start.min(request.started);
+        let elapsed = request.finished - *start;
         self.bytes += request.bytes as f64;
-        self.service += request.finished - request.started;
+        let service = request.finished - request.started;
+        self.service += service;
+        self.shortest = if self.count == 0 {
+            service
+        } else {
+            self.shortest.min(service)
+        };
+        self.longest = self.longest.max(service);
         self.count += 1;
         self.busy += usize::from(saturated);
-        self.queued += queued;
+        self.min_queued = if self.count == 1 {
+            queued
+        } else {
+            self.min_queued.min(queued)
+        };
+        self.max_queued = self.max_queued.max(queued);
         if let Some(ms) = request.note_ms {
             self.notes.push(ms);
         }
-        if elapsed < WINDOW_MS && self.count < 256 || self.count < 8 {
+        self.peak = self.peak.max(active);
+        // The finishing request still holds its permit. Include siblings
+        // draining alongside it, then close the window before the next burst.
+        let duration = match (queued, active) {
+            (0, 1) if self.peak > 1 => WINDOW_MS / 4.,
+            (0, 2..) => WINDOW_MS * 2.,
+            _ => WINDOW_MS,
+        };
+        if self.count < 8 || self.count < 256 && elapsed < duration {
             return None;
         }
         let mut window = std::mem::take(self);
-        // Batches drain in waves. Require several observations of a full
-        // window with demand behind it before trying another slot.
-        let busy = window.busy >= 2 && window.busy * 5 >= window.count;
-        window.notes.sort_unstable_by(f64::total_cmp);
+        // Service times overlap. Ignore short local calls and require
+        // repeatable latency and real saturation before a wider probe.
+        let parallel = window.service / elapsed;
+        let stable =
+            parallel >= 2. && window.shortest >= 10. && window.longest <= window.shortest * 1.25;
+        let busy = window.busy >= 2 && (stable || window.busy * 5 >= window.count);
         let rank = (window.notes.len() * 95).div_ceil(100);
+        let note_p95 = rank
+            .checked_sub(1)
+            .map(|index| *window.notes.select_nth_unstable_by(index, f64::total_cmp).1);
+        // Keep the bounded sample buffer for the next observation window.
+        window.notes.clear();
+        self.notes = window.notes;
         Some(Sample {
             busy,
+            peak: window.peak,
+            stable,
             rate: window.bytes / elapsed,
             service: window.service / window.count as f64,
-            note_p95: rank.checked_sub(1).map(|i| window.notes[i]),
-            queue: window.queued as f64 / window.count as f64,
+            note_p95,
+            min_queued: window.min_queued,
+            max_queued: window.max_queued,
         })
     }
 }
@@ -70,7 +116,7 @@ impl Window {
 pub(super) struct Controller {
     window: Window,
     previous: Option<Sample>,
-    probing: bool,
+    probe_from: Option<u64>,
     last: Option<f64>,
     changed: Option<f64>,
     retry: f64,
@@ -86,12 +132,16 @@ impl Controller {
         if now < self.decrease {
             return target;
         }
+        // A wide trial must not inflate the limit after throttling.
+        let reduced = self
+            .probe_from
+            .map_or(target / 2, |before| before.div_ceil(2));
         self.reset();
         self.last = Some(now);
         self.changed = Some(now);
         self.retry = now + COOLDOWN_MS;
         self.decrease = now + WINDOW_MS;
-        (target / 2).max(1)
+        reduced.max(1)
     }
 
     fn observe(
@@ -99,6 +149,7 @@ impl Controller {
         request: HttpSample,
         queued: usize,
         busy: bool,
+        active: u64,
         target: u64,
         cap: u64,
     ) -> u64 {
@@ -115,10 +166,10 @@ impl Controller {
             .last
             .is_some_and(|last| now < last || now - last >= EXPIRY_MS)
         {
-            let rollback = self.probing;
+            let rollback = self.probe_from;
             self.reset();
-            if rollback {
-                return target - 1;
+            if let Some(before) = rollback {
+                return before;
             }
         }
         self.last = Some(now);
@@ -126,7 +177,7 @@ impl Controller {
         if self.changed.is_some_and(|at| request.started < at) {
             return target;
         }
-        let Some(sample) = self.window.push(request, queued, busy) else {
+        let Some(sample) = self.window.push(request, queued, busy, active) else {
             return target;
         };
         let next = self.decide(sample, now, target, cap);
@@ -137,39 +188,50 @@ impl Controller {
     }
 
     fn decide(&mut self, sample: Sample, now: f64, target: u64, cap: u64) -> u64 {
-        if !sample.busy {
+        if !sample.busy && self.probe_from.is_none() {
             self.previous = None;
-            if std::mem::take(&mut self.probing) {
-                self.retry = now + COOLDOWN_MS;
-                return target - 1;
-            }
             return target;
         }
         if let Some(base) = self.previous {
-            let growing = sample.queue > base.queue * 1.25 + 0.5;
+            // Draining a page and refilling the next one can double the
+            // mean queue at unchanged service time. Only a sustained rise
+            // in queued work signals pressure on its own.
+            let growing = base.min_queued != 0
+                && sample.min_queued as f64 > base.max_queued as f64 * 1.25 + 0.5;
             let slower = sample.service > base.service * 1.5;
             if growing || slower && sample.rate < base.rate * 0.8 {
                 return self.backoff(now, target);
             }
-            if self.probing {
-                self.probing = false;
+            if let Some(before) = self.probe_from.take() {
                 self.previous = None;
                 let notes_ok = match (base.note_p95, sample.note_p95) {
                     (Some(before), Some(after)) => after <= before,
                     (None, None) => true,
                     _ => false,
                 };
-                if !notes_ok || slower || sample.rate < base.rate * 1.05 {
+                // Finishing a whole burst in one turn can empty the queue.
+                // Only accept that result if the extra capacity was used.
+                let used_probe = sample.busy || sample.peak > before;
+                if !used_probe || !notes_ok || slower || sample.rate < base.rate * 1.05 {
                     self.retry = now + COOLDOWN_MS;
-                    return target - 1;
+                    return before;
                 }
                 return target;
             }
         }
         self.previous = Some(sample);
         if now >= self.retry && target < cap {
-            self.probing = true;
-            return target + 1;
+            self.probe_from = Some(target);
+            // Try a larger step when the queue empties between bursts.
+            // A sustained backlog grows more conservatively.
+            let step = if !sample.stable {
+                1
+            } else if sample.min_queued > 0 {
+                target.div_ceil(2)
+            } else {
+                target
+            };
+            return (target + step).min(cap);
         }
         target
     }
@@ -237,33 +299,27 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                 Feedback::Congested(now) => controller.backoff(now, target),
                 Feedback::Completed(request) => {
                     let used = schedule.used;
-                    // A protected payload can be waiting on the HTTP window
-                    // before it reaches its first HTTP stage.
-                    let mut queued = 0;
-                    let mut bulk = false;
-                    for w in waiting {
-                        let cost = w.request.cost();
-                        bulk |= cost.bulk_http > 0;
-                        if cost.http > 0
-                            || w.request.kind == Kind::Payload
-                                && w.request.policy == Policy::Protected
-                                && schedule.flow.usage.protected >= target
-                        {
-                            queued += 1;
-                        }
-                    }
+                    // Only queued HTTP stages represent wire demand. Several
+                    // prepared payloads can share the next request.
+                    let demand = waiting.demand();
+                    let queued = demand.http as usize;
+                    let bulk = demand.bulk_http > 0;
                     let saturated =
                         used.http >= target || bulk && used.bulk_http >= (target - 1).max(1);
                     controller.observe(
                         request,
                         queued,
                         saturated && queued > 0,
+                        used.http,
                         target,
                         schedule.limits.http_requests,
                     )
                 }
             };
-            if !schedule.manual_blocks && targets.http_requests != target {
+            if targets.http_requests == target {
+                return;
+            }
+            if !schedule.manual_blocks {
                 // Keep one request waiting while probing the live dispatch window.
                 let limits = schedule.limits;
                 targets.blocks = (targets.http_requests.saturating_sub(targets.lookahead) + 1)

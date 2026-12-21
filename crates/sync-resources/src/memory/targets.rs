@@ -34,6 +34,27 @@ impl ResourceLimits {
 }
 
 impl SchedulingTargets {
+    /// Bound prepared files separately from the number of HTTP requests.
+    /// A single request can serve several independent payloads.
+    pub fn file_window(self) -> u64 {
+        self.blocks.saturating_add(self.lookahead)
+    }
+
+    /// Limit prepared files to one transfer group per HTTP slot and
+    /// two more to expose demand as requests finish together.
+    pub fn batch_window(self, items: u64) -> u64 {
+        if self.blocks == 1 || items < 2 {
+            return self.file_window();
+        }
+        let group = items.min(self.lookahead.saturating_add(self.disk_reads));
+        let extra = self.http_requests.saturating_add(2).saturating_mul(group);
+        self.file_window().saturating_add(extra.min(512))
+    }
+
+    pub(super) fn max_batch_window(self) -> u64 {
+        self.batch_window(self.lookahead + self.disk_reads)
+    }
+
     fn fits(self, limits: ResourceLimits) -> bool {
         (1..=limits.max_blocks).contains(&self.blocks)
             && (1..=limits.lookahead).contains(&self.lookahead)
@@ -61,20 +82,23 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         self.inner.borrow().schedule.as_ref().map(|s| s.targets)
     }
 
-    /// Collect demand only when a policy samples it, even without metrics.
+    /// Live file admission including payloads already sharing a request.
+    pub fn preparation_window(&self) -> Option<u64> {
+        let ledger = self.inner.borrow();
+        let schedule = ledger.schedule.as_ref()?;
+        Some(schedule.flow.window(schedule.targets))
+    }
+
+    /// Live active and queued stages, independent of metrics collection.
     pub fn scheduling_snapshot(&self) -> Option<SchedulingSnapshot> {
         let ledger = self.inner.borrow();
         let schedule = ledger.schedule.as_ref()?;
-        let mut queued = ResourceUsage::default();
-        for waiter in &ledger.waiting {
-            queued.acquire(waiter.request.cost());
-        }
         Some(SchedulingSnapshot {
             limits: schedule.limits,
             baseline: schedule.baseline,
             targets: schedule.targets,
             active: schedule.used,
-            queued,
+            queued: ledger.waiting.demand(),
             pipeline: schedule.flow.usage,
         })
     }

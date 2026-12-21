@@ -1,5 +1,5 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 mod adaptive;
 pub use adaptive::HttpSample;
@@ -20,6 +20,8 @@ mod stages;
 pub use stages::{StageGrant, StageQueue};
 mod admission;
 use admission::{Lease, SharedBudget};
+mod waiting;
+use waiting::Waiting;
 mod buffer;
 pub use buffer::{Charged, Hold};
 mod shared;
@@ -197,7 +199,7 @@ struct Budget<K, V> {
     reserved: f64,
     retained: f64,
     active: usize,
-    waiting: VecDeque<Waiter>,
+    waiting: Waiting,
     caches: HashMap<CacheId, Cache<K, V>>,
     metrics: Option<Box<AdmissionMetrics>>,
     next: u64,
@@ -220,7 +222,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             reserved: 0.0,
             retained: 0.0,
             active: 0,
-            waiting: VecDeque::new(),
+            waiting: Waiting::default(),
             caches: HashMap::new(),
             metrics: None,
             next: 0,

@@ -86,6 +86,19 @@ pub fn submit<H: EventHost>(
                         change: &queued,
                     })?;
                     check()?;
+                    if let Outcome::Queued {
+                        operation: "create" | "modify",
+                        path,
+                        ..
+                    } = &queued
+                        && crate::rules::is_markdown(path)
+                    {
+                        host.operations()
+                            .scheduler
+                            .schedule
+                            .borrow_mut()
+                            .saved(path);
+                    }
                     host.notify()?;
                     Ok("queued")
                 }

@@ -68,7 +68,21 @@ impl Drop for Restore {
     }
 }
 
+impl Capacity for Vec<Hold> {
+    fn bytes(&self) -> u64 {
+        // Retain the original charges. A group never authorizes a new allocation.
+        0
+    }
+}
+
 impl Hold {
+    /// Retain all contributing payloads across one detached operation.
+    pub fn group(holds: Vec<Hold>) -> Self {
+        Self {
+            owner: Some(Rc::new(holds)),
+        }
+    }
+
     /// A host promise may outlive the Rust future that started it.
     pub fn current() -> Self {
         HOST_HOLD.with_borrow(Clone::clone)

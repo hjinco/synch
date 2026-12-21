@@ -141,6 +141,14 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         return row ? [row] : [];
       });
     }
+    if (lookups.length > 1 && lookups.every(lookup =>
+      lookup !== "all" && ("id" in lookup || "localPath" in lookup || "remotePath" in lookup)
+    )) {
+      // Check the entry and both owners in the same snapshot. Queue all
+      // point reads before waiting for IndexedDB to deliver any one result.
+      return this.db.transaction("r", this.db.entries,
+        () => Promise.all(lookups.map(lookup => this.lookup(lookup))));
+    }
     const found: EntryRecord[][] = [];
     for (const lookup of lookups) found.push(await this.lookup(lookup));
     return found;
@@ -188,18 +196,27 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
       ]);
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
-      for (const [entryId, mutation] of writes.retireUploads ?? []) {
-        await uploadParts.where("[entryId+mutation+part]").between(
-          [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
-        ).delete();
+      // Retire independent upload ranges together. Bound outstanding requests
+      // even for a large reconciliation plan, in the same atomic transaction.
+      const retired = writes.retireUploads ?? [];
+      const batchSize = 32;
+      for (let i = 0; i < retired.length; i += batchSize) {
+        await Promise.all(retired.slice(i, i + batchSize).map(([entryId, mutation]) =>
+          uploadParts.where("[entryId+mutation+part]").between(
+            [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
+          ).delete(),
+        ));
       }
       if (writes.remove.length) await table.bulkDelete(writes.remove);
-      await Promise.all([
+      const { completedEntries, totalEntries } = writes.progress;
+      const [snapshot] = await Promise.all([
+        completedEntries || totalEntries ? this.readMetadata() : undefined,
         invalidatePages(scanPages, ranges, writes),
         writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
         writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
       ]);
-      await this.applyProgressDelta(writes.progress);
+      // A missing progress cache requires a recount with the writes visible.
+      if (snapshot !== undefined) await this.ensureProgressSnapshot(snapshot, writes.progress);
       return true;
     });
   }
@@ -283,12 +300,6 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     const progress = cached ?? await this.recountProgress();
     await this.saveMetadata(metadata, progress);
     return progress;
-  }
-
-  private async applyProgressDelta(delta: SyncProgressCounts): Promise<void> {
-    if (delta.completedEntries || delta.totalEntries) {
-      await this.ensureProgressSnapshot(await this.readMetadata(), delta);
-    }
   }
 
   private async saveMetadata(

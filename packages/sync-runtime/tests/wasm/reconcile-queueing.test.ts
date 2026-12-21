@@ -193,6 +193,23 @@ describe("Reconcile queueing", () => {
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 
+  it.for(["skipped", "lost", "inconsistent"])("rejects an ambiguous transaction response without replay (%s)", async (kind, { store }) => {
+    const file = localFile("note.md", new Uint8Array([1]));
+    const transact = store.transactEntries.bind(store);
+    const apply = vi.spyOn(store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
+      if (kind === "skipped") return true;
+      await transact(reads, decide);
+      if (kind === "lost") return undefined as unknown as boolean;
+      return false;
+    });
+    const scan = createScan(store, { scanner: { listFiles: async () => [file] } });
+    await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync transaction result");
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(await store.listDirtyEntries()).toHaveLength(kind === "skipped" ? 0 : 1);
+    await scan.reconcileOnce();
+    expect(await store.listDirtyEntries()).toHaveLength(1);
+  });
+
   it("propagates the original write error without replay and releases the Rust lock", async ({ store }) => {
     const file = localFile("note.md", new Uint8Array([1]));
     const failure = new SyncStateChangedError();

@@ -7,6 +7,11 @@ pub(super) enum Payload {
     Whole(http::Whole),
 }
 
+pub(super) enum InstallBase {
+    Lookup,
+    Absent,
+}
+
 pub(super) struct Target {
     pub revision: Revision,
     pub path: String,
@@ -153,17 +158,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         block: Block,
     ) -> Result<crate::blob::VerifiedContent<H::Bytes>, H::Error> {
-        let request = http::direct(
-            remote.content_ref,
-            remote.entry_id,
-            remote.revision,
-            remote.root_cipher_bytes as usize,
-        )
-        .map_err(H::invalid)?;
-        let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
-            return Err(H::invalid("Expected block ciphertext"));
-        };
-        let bytes = self.grant()?.track(bytes)?;
+        let bytes = self.direct_bytes(remote, path, block.id).await?;
         let content = self
             .crypto(
                 self.host
@@ -189,7 +184,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Finish local recovery before installing"));
         }
         let target = self.authenticate(remote).await?;
-        match self.install_authenticated(remote, target, false).await? {
+        match self
+            .install_authenticated(remote, target, false, InstallBase::Lookup)
+            .await?
+        {
             Installation::Applied => return Ok(()),
             Installation::Deferred => {}
             Installation::Recheck(scan) => {
@@ -204,6 +202,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         remote: &Remote,
         target: Target,
         read_only: bool,
+        base: InstallBase,
     ) -> Result<Installation, H::Error> {
         let path = &target.path;
         if let Payload::Whole(object) = target.payload
@@ -217,10 +216,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         self.admit(path, false).await?;
-        let observed = store::by_id(self.tables, remote.entry_id.to_string())
-            .await
-            .map_err(Into::into)?
-            .map(|record| record.state());
+        let observed = match base {
+            InstallBase::Lookup => store::by_id(self.tables, remote.entry_id.to_string())
+                .await
+                .map_err(Into::into)?
+                .map(|record| record.state()),
+            InstallBase::Absent => None,
+        };
         // The plan can predate a save. Only a scheduled pull may consume
         // a pending mutation as an authenticated echo of a previous upload.
         if read_only && observed.as_ref().is_some_and(|state| state.dirty.is_some()) {
@@ -283,7 +285,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
-        let owner = self.ownership(remote.entry_id, &[path]).await?;
+        // Independent installs can share this lookup before issuing a GET.
+        // Keep the path lock and the full reservation while peers prepare.
+        let owner = {
+            let _prepared = self
+                .batches
+                .as_ref()
+                .and_then(|_| self.pipeline.as_ref()?.batch_slot());
+            self.ownership(remote.entry_id, &[path]).await?
+        };
         if owner.has_other_owner || owner.state != observed {
             return Ok(Installation::Deferred);
         }

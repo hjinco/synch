@@ -107,15 +107,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .map_err(H::invalid)?,
         };
         self.check()?;
-        blocks
-            .push_checked(
-                entry,
-                path,
-                pending.base_revision,
-                expected,
-                Some(state),
-                interactive,
-            )
-            .await
+        // A pending metadata commit must not retain the much larger body
+        // upload state machine while awaiting its receipt.
+        Box::pin(blocks.push_checked(
+            entry,
+            path,
+            pending.base_revision,
+            expected,
+            Some(state),
+            interactive,
+        ))
+        .await
     }
 }

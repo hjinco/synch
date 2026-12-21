@@ -80,6 +80,7 @@ impl Request {
         self.headers
             .insert("content-type", "application/octet-stream".into());
         self.upload = Some(bytes);
+        self.accepts_pending = true;
     }
 }
 

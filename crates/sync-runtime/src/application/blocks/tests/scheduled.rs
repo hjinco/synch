@@ -92,6 +92,7 @@ impl Client {
     pub(super) fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
         queue::Queue {
             read_only: false,
+            schedule: None,
             events: &self.0.events,
             blocks: self.blocks(),
             store: self,

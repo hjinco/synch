@@ -20,6 +20,10 @@ pub struct ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
+    pub fn resource_profile(&self) -> Option<ResourceProfile> {
+        self.inner.borrow().schedule.as_ref().map(|s| s.profile)
+    }
+
     /// A snapshot of the immutable limits shared by all consumers.
     pub fn resource_limits(&self) -> Option<ResourceLimits> {
         self.inner.borrow().schedule.as_ref().map(|s| s.limits)

@@ -106,14 +106,15 @@ pub trait Scan {
         Ok(())
     }
 
-    async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
-        Ok(self
-            .local()
-            .query(read::ReconcileStates)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+    async fn entries(&self) -> Result<Entries, Self::Error> {
+        Ok(Rc::new(
+            self.local()
+                .query(read::ReconcileStates)
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ))
     }
     fn stale(&self) -> Self::Error;
     /// Number of handles in the completed listing, before paging.
@@ -261,11 +262,11 @@ impl TransferChecks {
 async fn protect_transfers<S: Scan>(
     io: &S,
     watch: &Watch,
-    mut entries: Vec<Entry>,
+    mut entries: Entries,
     files: &mut owners::Files,
     rules: &impl ScanRules<S::Error>,
     changes: &mut Changes,
-) -> Result<Vec<Entry>, S::Error> {
+) -> Result<Entries, S::Error> {
     let mut kept = 0;
     let mut checks = TransferChecks::default();
     for i in 0..entries.len() {
@@ -275,7 +276,7 @@ async fn protect_transfers<S: Scan>(
         } else {
             None
         };
-        let e = &mut entries[i];
+        let e = &entries[i];
         if protect_legacy
             && (watch.recovery_pending(&e.entry_id)
                 || e.dirty.as_ref().is_some_and(|p| p.v3.is_none())
@@ -382,9 +383,9 @@ async fn protect_transfers<S: Scan>(
                         {
                             continue;
                         }
-                        e.local = None;
+                        Rc::make_mut(&mut entries)[i].local = None;
                     }
-                    e.dirty = None;
+                    Rc::make_mut(&mut entries)[i].dirty = None;
                 } else {
                     if let Some(state) = pending
                         && state
@@ -407,10 +408,9 @@ async fn protect_transfers<S: Scan>(
                 }
             }
         }
-        entries.swap(kept, i);
-        kept += 1;
+        keep(&mut entries, i, &mut kept);
     }
-    entries.truncate(kept);
+    trim(&mut entries, kept);
     Ok(entries)
 }
 

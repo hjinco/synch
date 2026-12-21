@@ -9,7 +9,7 @@ use crate::{
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 mod changes;
 mod config;
@@ -35,7 +35,7 @@ pub struct Page {
     entries: Vec<Listed>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Listed {
     #[serde(deserialize_with = "crate::safe_integer")]
@@ -155,8 +155,20 @@ impl Page {
     }
 }
 
+enum Window<'a, J, T> {
+    Admitting {
+        waiting: &'a mut VecDeque<J>,
+        may_start: &'a mut bool,
+    },
+    Finished(T, &'a mut bool),
+    // No immediately ready completion remains. Flush any follow-up reads
+    // before waiting for a slower peer or giving up the window's claims.
+    Flush,
+}
+
 pub(super) struct Queue<'a, H: Host, T, S> {
     pub read_only: bool,
+    pub schedule: Option<&'a std::cell::RefCell<crate::scheduler::Schedule>>,
     pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,
@@ -168,23 +180,26 @@ pub(super) struct Queue<'a, H: Host, T, S> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    // Only fan out bounded, independent content work. A rename, deletion
-    // or conflict can affect multiple paths and remains an ordering barrier.
-    fn batch_width(&self) -> impl Fn() -> usize + '_ {
-        // Cache the host capability check for an unscheduled page.
-        let snapshot = self
-            .blocks
+    // Plan independent paths up to a page. The live window below controls
+    // how many files may actually start, even after limits change.
+    fn group_limit(&self) -> usize {
+        if self.blocks.host.stages().is_some() {
+            PAGE
+        } else {
+            self.snapshot_width()
+        }
+    }
+
+    // A V3 unfiltered listing allows 500 rows. Leave smaller budgets on
+    // short pages, and keep targeted lookups at the 100-ID protocol limit.
+    fn listing_window(&self) -> usize {
+        self.blocks
             .host
             .budget()
             .resource_limits()
-            .is_none()
-            .then(|| self.snapshot_width());
-        move || snapshot.unwrap_or_else(|| self.scheduled_width().unwrap())
-    }
-
-    fn scheduled_width(&self) -> Option<usize> {
-        let targets = self.blocks.host.budget().scheduling_targets()?;
-        Some((targets.blocks + targets.lookahead).min(PAGE as u64) as usize)
+            .map_or(PAGE, |limits| {
+                PAGE * (limits.bytes / (96 << 20)).clamp(1, 5) as usize
+            })
     }
 
     fn snapshot_width(&self) -> usize {
@@ -210,35 +225,103 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // Dropping a future does not cancel a host copy or commit. On error,
     // keep the locks of started operations until they settle, without
     // starting queued peers or reporting progress past the failure.
-    async fn join_batch<F: Future>(
+    async fn run_window<J, F: Future>(
         &self,
         stop: &std::cell::Cell<bool>,
-        mut pending: impl ExactSizeIterator<Item = F>,
-        mut complete: impl AsyncFnMut(F::Output) -> Result<(), H::Error>,
+        saves: Option<&crate::scheduler::SaveSignal>,
+        mut pending: VecDeque<J>,
+        start: impl Fn(J) -> F,
+        mut observe: impl AsyncFnMut(Window<'_, J, F::Output>) -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
         let mut active = FuturesUnordered::new();
-        while pending.len() != 0 {
-            // Metadata awaits and progress callbacks can reduce the width
-            // after this batch was assembled but before any work started.
-            let width = self.scheduled_width().unwrap_or(pending.len());
-            for job in pending.by_ref().take(width) {
-                active.push(job);
-            }
-            while let Some(item) = active.next().await {
-                if let Err(error) = complete(item).await {
-                    stop.set(true);
-                    while !active.is_empty() {
-                        self.check()?;
-                        active.next().await;
+        let limit = pending.len();
+        let mut foreground = false;
+        let mut flush = false;
+        let result = async {
+            loop {
+                // The final acknowledgement can expose a new save. Give it
+                // one admission check before releasing this window's claims.
+                while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
+                {
+                    let window = self.blocks.preparation_window();
+                    let width = window.unwrap_or(limit) + self.blocks.waiting_metadata();
+                    // Attachments waiting for bulk grants can fill the window
+                    // while protected capacity is idle. Allow one foreground
+                    // offer to reach admission. Every resource limit still applies.
+                    let extra = active.len() >= width;
+                    if extra && (saves.is_none() || window.is_none() || foreground) {
+                        break;
                     }
-                    return Err(error);
+                    let mut may_start = !extra;
+                    self.check()?;
+                    observe(Window::Admitting {
+                        waiting: &mut pending,
+                        may_start: &mut may_start,
+                    })
+                    .await?;
+                    if !may_start {
+                        break;
+                    }
+                    let Some(job) = pending.pop_front() else {
+                        break;
+                    };
+                    if !stop.get() {
+                        foreground |= extra;
+                        let work = start(job);
+                        active.push(async move { (extra, work.await) });
+                    }
                 }
-            }
-            if pending.len() != 0 {
-                self.check()?;
+                if active.is_empty() && !flush {
+                    return Ok(());
+                }
+                let item = std::future::poll_fn(|cx| {
+                    use std::task::Poll;
+                    if !stop.get() && saves.is_some_and(|signal| signal.changed(cx.waker())) {
+                        return Poll::Ready(None);
+                    }
+                    let waiting = || {
+                        self.blocks.waiting_metadata()
+                            + self.blocks.preparation_window().unwrap_or(0)
+                    };
+                    let before = waiting();
+                    let next = active.poll_next_unpin(cx);
+                    if next.is_pending()
+                        && pending.is_empty()
+                        && let Some(batches) = &self.blocks.batches
+                    {
+                        batches.flush_tail(active.len());
+                    }
+                    if next.is_pending()
+                        && (flush || (!stop.get() && !pending.is_empty() && waiting() > before))
+                    {
+                        // A file joined a batch without a job finishing.
+                        return Poll::Ready(None);
+                    }
+                    next
+                })
+                .await;
+                let Some((extra, item)) = item else {
+                    if flush {
+                        observe(Window::Flush).await?;
+                        flush = false;
+                    }
+                    continue;
+                };
+                if extra {
+                    foreground = false;
+                }
+                observe(Window::Finished(item, &mut flush)).await?;
             }
         }
-        Ok(())
+        .await;
+        if result.is_err() {
+            stop.set(true);
+            while !active.is_empty() {
+                self.check()?;
+                active.next().await;
+            }
+        }
+        result
     }
 
     async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {
@@ -260,7 +343,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 }
 
 #[derive(Default)]
-pub(super) struct Paths(Vec<String>);
+pub(super) struct Paths(std::collections::BTreeSet<String>);
 
 impl Paths {
     pub(super) fn overlap(a: &str, b: &str) -> bool {
@@ -273,11 +356,22 @@ impl Paths {
 
     pub(super) fn add(&mut self, path: &str) -> bool {
         let key = rules::path_alias_key(path);
-        if self.0.iter().any(|p| Self::overlap(p, &key)) {
+        if key
+            .match_indices('/')
+            .any(|(i, _)| self.0.contains(&key[..i]))
+        {
             return false;
         }
-        self.0.push(key);
-        true
+        let prefix = format!("{key}/");
+        if self
+            .0
+            .range(prefix..)
+            .next()
+            .is_some_and(|p| Self::overlap(p, &key))
+        {
+            return false;
+        }
+        self.0.insert(key)
     }
 }
 
@@ -285,6 +379,24 @@ impl Paths {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn aliases_ancestors_and_descendants_conflict_in_either_order() {
+        for (a, b) in [
+            ("notes", "Notes/file.md"),
+            ("notes/file.md", "Notes/FILE.md"),
+            ("a/b", "a/b/c/d"),
+            ("é", "e\u{301}/a.md"),
+        ] {
+            for (first, second) in [(a, b), (b, a)] {
+                let mut paths = Paths::default();
+                assert!(paths.add(first));
+                assert!(paths.add("notes-other"));
+                assert!(paths.add("notes.txt"));
+                assert!(!paths.add(second));
+            }
+        }
+    }
 
     #[test]
     fn continuation_must_match_the_last_entry_and_keep_the_original_snapshot() {

@@ -3,7 +3,15 @@ use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
     pub(super) fn change(&self, destination: Option<(&str, &[u8])>) {
-        let old = self.state();
+        self.change_entry(id(2), destination);
+    }
+
+    pub(in crate::application::blocks::tests) fn change_entry(
+        &self,
+        entry: Id,
+        destination: Option<(&str, &[u8])>,
+    ) {
+        let old = self.0.tables.get(&entry.to_string()).unwrap().state();
         let previous = old.local.unwrap();
         let base = old.remote.map(Row::from).unwrap();
         let path = previous.path.as_deref().unwrap();
@@ -1108,7 +1116,13 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     let blocks = reader.blocks();
     let target = block_on(blocks.authenticate(&remote)).unwrap();
     assert_eq!(
-        block_on(blocks.install_authenticated(&remote, target, true)).unwrap_err(),
+        block_on(blocks.install_authenticated(
+            &remote,
+            target,
+            true,
+            download::InstallBase::Lookup
+        ))
+        .unwrap_err(),
         crate::application::runtime::PENDING_CHANGES
     );
     assert_eq!(reader.state(), before);

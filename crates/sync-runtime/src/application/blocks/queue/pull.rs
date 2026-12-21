@@ -1,5 +1,8 @@
+mod prepare;
 use super::{selection::Replay, *};
-use crate::{application::pull::PullStore, pull::SelectionStore};
+use crate::{application::pull::PullStore, coordinator::Watch, pull::SelectionStore};
+use futures_util::future::{Either, select};
+use prepare::Live;
 use std::collections::BTreeMap;
 
 struct Pull {
@@ -9,6 +12,58 @@ struct Pull {
     // Only IDs and lower bounds survive the bounded local lookup.
     installs: BTreeMap<String, u64>,
     install_gap: Option<u64>,
+    checkpoint: u64,
+    paused: bool,
+}
+
+impl Pull {
+    fn can_checkpoint(&self, deferred: Option<u64>) -> bool {
+        deferred.is_none()
+            && self.install_gap.is_none()
+            && self.installs.is_empty()
+            && self.replay.missing.is_empty()
+            && !self.replay.pending()
+    }
+}
+
+// A larger HTTP page can finish out of order. Count only complete groups
+// of PAGE entries and publish a contiguous prefix in listing order.
+struct Prefixes {
+    groups: Vec<(usize, u64)>,
+    next: usize,
+}
+
+impl Prefixes {
+    fn new(sequences: impl Iterator<Item = u64>) -> Self {
+        let groups = sequences
+            .skip(PAGE - 1)
+            .step_by(PAGE)
+            .map(|seq| (PAGE, seq - 1))
+            .collect();
+        Self { groups, next: 0 }
+    }
+
+    fn applied(&mut self, index: usize) -> Option<u64> {
+        let group = index / PAGE;
+        self.groups.get_mut(group)?.0 -= 1;
+        if group != self.next {
+            return None;
+        }
+        let mut prefix = None;
+        while let Some(&(0, seq)) = self.groups.get(self.next) {
+            prefix = Some(seq);
+            self.next += 1;
+        }
+        prefix
+    }
+}
+
+struct Install {
+    index: usize,
+    seq: u64,
+    remote: Remote,
+    target: Target,
+    absent: Option<Watch>,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -30,6 +85,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 BTreeMap::new()
             },
             install_gap: None,
+            checkpoint: cursor,
+            paused: false,
             replay: Replay::load(self, ids.is_none()).await?,
             progress: Progress {
                 total_known: false,
@@ -47,14 +104,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         } else {
             let deferred = self.pages(cursor, None, &mut run).await?;
+            if run.paused {
+                return Ok(());
+            }
             self.replay_installs(cursor, &mut run).await?;
             let deferred = deferred.into_iter().chain(run.install_gap).min();
             if !run.replay.missing.is_empty() {
                 return Err(H::invalid("Missing deferred file in v3 snapshot"));
             }
             self.checkpoint(
-                cursor,
-                crate::checkpoint::pull(cursor, None, deferred, run.target),
+                run.checkpoint,
+                crate::checkpoint::pull(run.checkpoint, None, deferred, run.target),
             )
             .await?;
             self.remember(run.replay.pending());
@@ -151,9 +211,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         (self.report)(run.progress)
     }
 
+    // A sequence can span pages. Only checkpoint before that sequence,
+    // keeping the original since/target pair for the live snapshot.
+    async fn save_prefix(&self, run: &mut Pull, prefix: u64) -> Result<(), H::Error> {
+        if prefix > run.checkpoint {
+            self.checkpoint(run.checkpoint, prefix).await?;
+            run.checkpoint = prefix;
+            run.paused = self
+                .schedule
+                .is_some_and(|s| s.borrow_mut().pause_for_saves());
+        }
+        Ok(())
+    }
+
     async fn install_batch(
         &self,
-        batch: &mut Vec<(u64, Remote, Target)>,
+        batch: &mut Vec<Install>,
+        mut prefixes: Option<Prefixes>,
         deferred: &mut Option<u64>,
         run: &mut Pull,
     ) -> Result<(), H::Error> {
@@ -162,18 +236,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let stop = std::cell::Cell::new(false);
         let stopped = &stop;
-        let jobs = batch.drain(..).map(|(seq, remote, target)| async move {
+        let start = |job: Install| async move {
             if stopped.get() {
                 return None;
             }
-            Some((remote.entry_id, seq, self.apply_file(remote, target).await))
-        });
-        self.join_batch(&stop, jobs, async |completed| {
-            if let Some((entry, seq, result)) = completed {
-                self.applied(entry, seq, result, deferred, run)?;
-            }
-            Ok(())
-        })
+            let id = job.remote.entry_id;
+            let result = self.apply_file(job.remote, job.target, job.absent).await;
+            Some((job.index, id, job.seq, result))
+        };
+        self.run_window(
+            &stop,
+            None,
+            std::mem::take(batch).into(),
+            start,
+            async |event| {
+                if let Window::Finished(Some((index, entry, seq, result)), _) = event {
+                    self.applied(entry, seq, result, deferred, run)?;
+                    if deferred.is_none()
+                        && !run.paused
+                        && let Some(prefix) = prefixes.as_mut().and_then(|p| p.applied(index))
+                    {
+                        self.save_prefix(run, prefix).await?;
+                        stop.set(run.paused);
+                    }
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -192,8 +281,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             entry_ids: ids,
         };
         let mut seen = HashSet::new();
+        let mut page = self.list(&request, cursor).await?;
         loop {
-            let page = self.list(&request, cursor).await?;
             if page.entries.iter().any(|item| !seen.insert(item.entry_id)) {
                 return Err(H::invalid("Repeated entry in v3 snapshot"));
             }
@@ -204,12 +293,61 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 self.replay_older(cursor, &page, run).await?;
             }
-            self.apply_page(page.entries, &mut deferred, run).await?;
-            if !page.has_more {
+            let Some(after) = page.next_after else {
+                self.apply_page(page.entries, &mut deferred, run).await?;
                 return Ok(deferred);
-            }
+            };
+            let prefix = after.updated_seq - 1;
             request.target_cursor = run.target;
-            request.after = page.next_after;
+            request.after = Some(after);
+            // Keep the first page small so time to the first file does not
+            // depend on vault size. Grow only an unfiltered run of blocks.
+            request.limit = if request.entry_ids.is_none()
+                && self.blocks.batches.is_some()
+                && page
+                    .entries
+                    .iter()
+                    .all(|r| matches!(r.content_ref, Some(ContentRef::Block(_))))
+            {
+                self.listing_window()
+            } else {
+                PAGE
+            };
+
+            // Overlap one metadata request with the current installs. Never
+            // apply future rows (or propagate their error) before this page
+            // settles. Dropping the lookup must not delay a foreground save.
+            let mut listing = std::pin::pin!(self.list(&request, cursor));
+            let prefetched = {
+                let apply = Box::pin(self.apply_page(page.entries, &mut deferred, run));
+                if request.entry_ids.is_some()
+                    || self.schedule.is_some_and(|s| s.borrow().has_saves())
+                {
+                    apply.await?;
+                    None
+                } else {
+                    match select(apply, listing.as_mut()).await {
+                        Either::Left((result, _)) => {
+                            result?;
+                            None
+                        }
+                        Either::Right((next, applying)) => {
+                            applying.await?;
+                            Some(next)
+                        }
+                    }
+                }
+            };
+            if !run.paused && request.entry_ids.is_none() && run.can_checkpoint(deferred) {
+                self.save_prefix(run, prefix).await?;
+            }
+            if run.paused {
+                return Ok(None);
+            }
+            page = match prefetched {
+                Some(next) => next?,
+                None => listing.await?,
+            };
         }
     }
 
@@ -278,10 +416,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.replay.begin(self, &entries).await?;
             self.check()?;
         }
-        let batch_width = self.batch_width();
+        let page_len = entries.len();
+        let mut prepared = self.prepare_page(&entries).await?.into_iter();
+        let width = if prepared.len() > PAGE {
+            prepared.len()
+        } else {
+            self.group_limit()
+        };
         let mut batch = Vec::new();
         let mut paths = Paths::default();
         for item in entries {
+            let plan = prepared.next();
             self.check()?;
             let seq = item.updated_seq;
             let entry = item.entry_id;
@@ -300,7 +445,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // Resolve path changes in listing order. Only independent
             // content installs can pass an unfinished download.
             if item.deleted {
-                self.install_batch(&mut batch, deferred, run).await?;
+                self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
                 let result = self.apply_tombstone(item, &mut run.replay, false).await;
                 self.applied(entry, seq, result, deferred, run)?;
@@ -336,13 +481,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 continue;
             }
             let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
-            let Some(target) = self.blocks.try_authenticate(&remote).await? else {
+            let Some(Live {
+                target,
+                record,
+                absent,
+            }) = self.live_file(&remote, plan).await?
+            else {
                 self.applied(entry, seq, Ok(false), deferred, run)?;
                 continue;
             };
-            let record = store::by_id(self.blocks.tables, entry.to_string())
-                .await
-                .map_err(Into::into)?;
             if self
                 .skip_excluded(
                     &mut run.replay,
@@ -358,7 +505,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if !self.read_only
                 && let Some(row) = record.as_ref().filter(|r| r.dirty)
             {
-                self.install_batch(&mut batch, deferred, run).await?;
+                self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
                 let recovered = Box::pin(self.reconcile_dispatch(
                     row,
@@ -377,7 +524,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .as_ref()
                     .is_none_or(|r| r.base_path.as_ref().is_none_or(|p| p == &target.path))
             {
-                self.install_batch(&mut batch, deferred, run).await?;
+                self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
                 let result = self
                     .install_config(&remote, target, config::Mode::Pull)
@@ -397,24 +544,61 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 delayed.push((seq, entry.to_string()));
                 continue;
             }
-            let width = batch_width();
             let independent = width > 1
                 && record.is_none_or(|row| {
                     !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())
                 });
             if !independent || batch.len() >= width || !paths.add(&target.path) {
-                self.install_batch(&mut batch, deferred, run).await?;
+                self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
                 paths.add(&target.path);
             }
-            batch.push((seq, remote, target));
-            if !independent || batch.len() == width {
-                self.install_batch(&mut batch, deferred, run).await?;
+            batch.push(Install {
+                index: batch.len(),
+                seq,
+                remote,
+                target,
+                absent,
+            });
+            if !independent || (batch.len() == width && page_len > width) {
+                self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
             }
         }
-        self.install_batch(&mut batch, deferred, run).await?;
+        // ID lookups never exceed PAGE. Only a complete, independent page
+        // of new files can have no outstanding move, exclusion or replay
+        // to persist in finish_page before checkpointing.
+        let prefixes = (page_len > PAGE
+            && batch.len() == page_len
+            && run.can_checkpoint(*deferred)
+            && batch.iter().all(|job| job.absent.is_some()))
+        .then(|| Prefixes::new(batch.iter().map(|job| job.seq)));
+        self.install_batch(&mut batch, prefixes, deferred, run)
+            .await?;
         self.finish_page(&mut run.replay).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_contiguous_groups_advance_before_a_sequence_shared_by_two_groups() {
+        // One sequence owns rows on both sides of the second boundary.
+        let mut groups = Prefixes::new((1..=250).map(|seq| if seq == 201 { 200 } else { seq }));
+        for i in (1..250).rev() {
+            assert_eq!(groups.applied(i), None);
+        }
+        assert_eq!(groups.applied(0), Some(199));
+    }
+
+    #[test]
+    fn an_unfinished_tail_never_publishes_an_incomplete_group() {
+        let mut groups = Prefixes::new(1..=150);
+        for i in 0..150 {
+            assert_eq!(groups.applied(i), (i == 99).then_some(99));
+        }
     }
 }

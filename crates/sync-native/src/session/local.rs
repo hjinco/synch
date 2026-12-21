@@ -161,8 +161,8 @@ impl Scan for Listing {
     type Error = Error;
     type Local = LocalIo;
     type Budget = ();
-    async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>> {
-        self.io.store.reconcile_entries()
+    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries> {
+        self.io.store.reconcile_entries().map(Into::into)
     }
     fn budget(&self) {}
     fn local(&self) -> &LocalIo {
