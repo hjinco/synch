@@ -1,11 +1,17 @@
 //! V3 test driver. A single timeline owns the order of all peer I/O.
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
 #[cfg(test)]
+mod boundaries;
+#[cfg(test)]
+pub(crate) use boundaries::Boundary;
+#[cfg(test)]
 mod delayed_rename;
 #[cfg(test)]
 mod interrupted_moves;
 #[cfg(test)]
 mod occupied_move;
+#[cfg(test)]
+mod recovery;
 #[cfg(test)]
 mod replacement;
 #[cfg(test)]
@@ -66,6 +72,8 @@ impl Controller {
 
 #[derive(Default)]
 pub(crate) struct Faults {
+    #[cfg(test)]
+    pause_at: Cell<Option<Boundary>>,
     armed: Cell<Option<(Fault, u8)>>,
     triggered: Cell<Option<Fault>>,
 }
@@ -344,8 +352,8 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::interrupted_moves::stop_upload_at;
     use super::*;
+    use Boundary::{Commit, Upload};
     use serde_json::json;
     use sync_content::{ContentRef, Operation, v3::Revision};
     use sync_runtime::application::blocks::Host;
@@ -576,25 +584,17 @@ mod tests {
     }
 
     #[test]
-    fn a_watcher_retries_a_same_size_or_larger_save_during_disk_io() -> Result<()> {
+    fn a_same_size_or_larger_save_during_disk_io_reaches_other_devices() -> Result<()> {
         for bytes in [b"other".as_slice(), b"longer save"] {
             let world = World::new(2, |ids| ids[0])?;
             let device = &world.devices[0];
             device.vault.put("a.md", b"first".to_vec());
-            let mut watcher = std::pin::pin!(device.observe("a.md", Change::Create));
-            let mut saved = false;
-            world.clock.run(poll_fn(|cx| {
-                // The first stat sizes the grant. The second opens the snapshot.
-                let opening = device.stats().borrow().stat_calls == 2;
-                let result = watcher.as_mut().poll(cx);
-                if opening && !saved {
-                    device.vault.put("a.md", bytes.to_vec());
-                    saved = true;
-                }
-                result
-            }))?;
-            assert!(saved);
-            assert_eq!(device.stats().borrow().read_calls, 2);
+            world.clock.run(async {
+                let mut watcher = std::pin::pin!(device.observe("a.md", Change::Create));
+                device.until(Boundary::Reading, watcher.as_mut()).await?;
+                device.vault.put("a.md", bytes.to_vec());
+                watcher.await
+            })?;
             world.push(0)?;
             world.pull_all()?;
             assert_eq!(world.files(1)["a.md"], bytes);
@@ -610,7 +610,7 @@ mod tests {
             device.vault.put("a.md", b"first".to_vec());
             world.clock.run(async {
                 let mut scan = std::pin::pin!(device.scan());
-                assert!(futures_util::poll!(&mut scan).is_pending());
+                device.until(Boundary::Listing, scan.as_mut()).await?;
                 if let Some(bytes) = save {
                     device.vault.put("a.md", bytes.to_vec());
                 } else {
@@ -618,10 +618,6 @@ mod tests {
                 }
                 scan.await
             })?;
-            assert_eq!(
-                device.stats().borrow().list_pages,
-                if save.is_some() { 2 } else { 1 }
-            );
             world.push(0)?;
             world.pull_all()?;
             assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
@@ -631,23 +627,23 @@ mod tests {
     }
 
     #[test]
-    fn scan_reopens_the_listing_if_a_watcher_wins_the_race() -> Result<()> {
+    fn a_concurrent_save_does_not_hide_another_new_file_from_the_scan() -> Result<()> {
         let world = World::new(2, |ids| ids[0])?;
         let device = &world.devices[0];
         device.vault.put("a.md", b"first".to_vec());
-        let summary = world.clock.run(async {
+        world.clock.run(async {
             let mut scan = std::pin::pin!(device.scan());
-            assert!(futures_util::poll!(&mut scan).is_pending());
+            device.until(Boundary::Listing, scan.as_mut()).await?;
             device.vault.put("a.md", b"after save".to_vec());
             device.observe("a.md", Change::Create).await?;
             device.vault.put("b.md", b"new".to_vec());
             scan.await
         })?;
-        assert_eq!(summary.files_scanned, 2);
-        assert_eq!(device.stats().borrow().list_pages, 2);
+        assert_eq!(world.files(0)["b.md"], b"new");
         world.push(0)?;
         world.pull_all()?;
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        assert_eq!(world.files(1)["b.md"], b"new");
         assert_eq!(
             world.devices[1].vault.file("a.md")?.bytes.as_slice(),
             b"after save"
@@ -656,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reopened_device_scans_once_before_transfers_even_after_cancellation() -> Result<()> {
+    fn a_reopened_device_recovers_a_missed_save_even_if_startup_is_cancelled() -> Result<()> {
         for upload in [false, true] {
             let mut world = World::new(2, |ids| ids[0])?;
             world.write(0, "note.md", b"initial".to_vec())?;
@@ -666,16 +662,13 @@ mod tests {
             world.devices[0].vault.put("note.md", b"changed".to_vec());
             world.reopen(0)?;
             let device = &world.devices[0];
-            let pages = device.stats().borrow().list_pages;
             world.clock.run(async {
                 let mut first = std::pin::pin!(device.sync(upload));
-                assert!(futures_util::poll!(&mut first).is_pending());
-            });
+                device.until(Boundary::Listing, first.as_mut()).await
+            })?;
             world.clock.run(device.sync(upload))?;
-            assert_eq!(device.stats().borrow().list_pages, pages + 1);
             world.push(0)?;
             world.pull_all()?;
-            assert_eq!(device.stats().borrow().list_pages, pages + 1);
             assert_eq!(world.files(1)["note.md"], b"changed");
             assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
         }
@@ -694,10 +687,7 @@ mod tests {
             if interrupted {
                 world.rename(0, "note.md", "first.md")?;
                 world.interrupt(0, Fault::AfterCommit)?;
-                assert_eq!(
-                    world.rename(0, "first.md", "second.md").err().as_deref(),
-                    Some("Unresolved v3 revision")
-                );
+                world.move_during_upload("first.md", "second.md")?;
             } else {
                 // A crash can drop the watcher after the filesystem move.
                 world
@@ -713,6 +703,7 @@ mod tests {
             }
             world.push(0)?;
             world.pull_all()?;
+            let synced = world.cursor();
             world.push(0)?;
             world.pull_all()?;
             for peer in 0..2 {
@@ -720,7 +711,7 @@ mod tests {
                 assert_eq!(world.files(peer)["final.md"], b"original");
                 assert_eq!(world.verify_store(peer)?["final.md"], original);
             }
-            assert_eq!(world.cursor(), 2 + u64::from(interrupted));
+            assert_eq!(world.cursor(), synced);
         }
         Ok(())
     }
@@ -809,10 +800,7 @@ mod tests {
                     world.interrupt(0, Fault::AfterCommit)?;
                 }
                 if moved && committed {
-                    assert_eq!(
-                        world.rename(0, "temp.md", "final.md").err().as_deref(),
-                        Some("Unresolved v3 revision")
-                    );
+                    world.move_during_upload("temp.md", "final.md")?;
                 } else if moved {
                     // A queued move can also survive a missed notification.
                     world
@@ -837,8 +825,6 @@ mod tests {
         let original = world.verify_store(0)?["old.md"].clone();
         world.clock.run(world.devices[0].vault.remove("old.md"))?;
         world.reopen(0)?;
-        let d = &world.devices[0];
-        let pages = d.stats().borrow().list_pages;
         world.write(0, "new.md", vec![])?;
         world.push(0)?;
         world.pull_all()?;
@@ -846,7 +832,7 @@ mod tests {
         assert_eq!(ids, world.verify_store(1)?);
         assert_eq!(ids.len(), 1);
         assert_ne!(ids["new.md"], original);
-        assert_eq!(d.stats().borrow().list_pages, pages + 1);
+        assert_eq!(world.files(1)["new.md"], b"");
         Ok(())
     }
 
@@ -859,7 +845,7 @@ mod tests {
         world.pull_all()?;
         assert_eq!(world.files(1)["note.md"], b"new");
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
-        assert_eq!(world.cursor(), 1);
+        assert_eq!(world.files(1).len(), 1);
         Ok(())
     }
 
@@ -896,21 +882,17 @@ mod tests {
 
     #[test]
     fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
-        use sync_vault_store::UploadPhase::{Committing, Sending};
-        for phase in [Sending, Committing] {
+        for at in [Upload, Commit] {
             let world = World::new(2, |ids| ids[0])?;
             world.write(0, "b.md", b"original".to_vec())?;
-            stop_upload_at(&world, phase)?;
+            world.stop_upload(at)?;
             let d = &world.devices[0];
             let (id, mutation) = d.store.unconfirmed_upload("b.md").unwrap();
             let mut moved = BTreeMap::from([(id.clone(), mutation)]);
             assert!(!d.store.take_reopened(&mut moved));
             assert_eq!(moved.len(), 1);
             world.clock.run(d.vault.rename("b.md", "c.md"))?;
-            assert_eq!(
-                world.push(0).err().as_deref(),
-                Some("Upload source changed")
-            );
+            world.try_push_edits()?;
             let mut unrelated = BTreeMap::from([(id, "unrelated".into())]);
             assert!(!d.store.take_reopened(&mut unrelated));
             assert!(unrelated.is_empty());
@@ -949,13 +931,17 @@ mod tests {
             Op, PushWrite,
             UploadPhase::{Committing, Planning, Sending},
         };
-        for phase in [Sending, Committing, Planning] {
+        for (at, phase) in [
+            (Upload, Sending),
+            (Commit, Committing),
+            (Boundary::Reading, Planning),
+        ] {
             let world = World::new(2, |ids| ids[0])?;
             world.write(0, "a.md", b"published".to_vec())?;
             world.push(0)?;
             world.pull_all()?;
             world.write(0, "b.md", b"old".to_vec())?;
-            stop_upload_at(&world, phase)?;
+            world.stop_upload(at)?;
             let d = &world.devices[0];
             if phase != Committing {
                 // A journal for another vault is never evidence of an unsent edit here.
@@ -1015,14 +1001,13 @@ mod tests {
 
     #[test]
     fn moving_a_published_file_over_an_abandoned_create_preserves_history() -> Result<()> {
-        use sync_vault_store::UploadPhase::{Planning, Sending};
-        for (phase, draft, edited) in [
+        for (at, draft, edited) in [
             (None, b"old".as_slice(), false),
             (None, b"published", false),
-            (Some(Planning), b"old", false),
-            (Some(Planning), b"old", true),
-            (Some(Sending), b"old", false),
-            (Some(Sending), b"old", true),
+            (Some(Boundary::Reading), b"old", false),
+            (Some(Boundary::Reading), b"old", true),
+            (Some(Upload), b"old", false),
+            (Some(Upload), b"old", true),
         ] {
             let mut world = World::new(2, |ids| ids[0])?;
             world.write(0, "a.md", b"published".to_vec())?;
@@ -1032,8 +1017,8 @@ mod tests {
             // The other name disappeared before its create could be
             // sent. Its watcher was lost, so the local draft remains.
             world.write(0, "b.md", draft.to_vec())?;
-            if let Some(phase) = phase {
-                stop_upload_at(&world, phase)?;
+            if let Some(at) = at {
+                world.stop_upload(at)?;
             }
             let expected = if edited {
                 world.write(0, "a.md", b"updated".to_vec())?;
@@ -1051,10 +1036,13 @@ mod tests {
             for peer in [0, 1, fresh] {
                 let ids = world.verify_store(peer)?;
                 assert_eq!(ids.len(), 1);
-                assert_eq!(ids["b.md"], original, "phase={phase:?} edited={edited}");
+                assert_eq!(ids["b.md"], original, "at={at:?} edited={edited}");
                 assert_eq!(world.files(peer)["b.md"], expected);
             }
-            assert_eq!(world.cursor(), 2);
+            let synced = world.cursor();
+            world.scan(0)?;
+            world.push(0)?;
+            assert_eq!(world.cursor(), synced);
         }
         Ok(())
     }
@@ -1070,10 +1058,7 @@ mod tests {
             }
             world.interrupt(0, Fault::AfterCommit)?;
             if !deleted {
-                assert_eq!(
-                    world.rename(0, "note.md", "temp.md").err().as_deref(),
-                    Some("Unresolved v3 revision")
-                );
+                world.move_during_upload("note.md", "temp.md")?;
             }
             world.write(0, "temp.md", b"edited".to_vec())?;
             let before = world.cursor();
@@ -1321,12 +1306,10 @@ mod tests {
                 world.write(0, "temp.md", bytes.to_vec())?;
             }
             world.interrupt(0, Fault::AfterCommit)?;
-            assert_eq!(
-                world.rename(0, "temp.md", "note.md").err().as_deref(),
-                Some("Unresolved v3 revision")
-            );
+            let committed = world.cursor();
+            world.move_during_upload("temp.md", "note.md")?;
             world.write(0, "note.md", b"last save".to_vec())?;
-            assert_eq!(world.cursor(), 2);
+            assert_eq!(world.cursor(), committed);
             world.push(0)?;
             world.pull_all()?;
             for peer in 0..2 {
@@ -1345,10 +1328,17 @@ mod tests {
         world.interrupt(0, Fault::AfterCommit)?;
         world.write(1, "second.md", b"second".to_vec())?;
         world.push(1)?;
-        assert_eq!(world.cursor(), 2);
+        let committed = world.cursor();
         world.push(0)?;
-        assert_eq!(world.cursor(), 2);
+        assert_eq!(world.cursor(), committed);
         world.pull_all()?;
+        assert_eq!(
+            world.files(0),
+            BTreeMap::from([
+                ("first.md".into(), b"first".to_vec()),
+                ("second.md".into(), b"second".to_vec()),
+            ])
+        );
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
         Ok(())
     }

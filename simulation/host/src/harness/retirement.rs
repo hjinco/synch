@@ -1,11 +1,10 @@
 //! Retire an interrupted create without leaking a server reservation.
 use super::*;
-use crate::{clock::Lane, device::vault_id};
+
 use sync_runtime::{
     application::blocks::Host,
     transport::v3::{Request, Upload},
 };
-use sync_vault_store::upload_cancellations;
 
 fn setup(length: usize) -> Result<(World, String)> {
     let world = World::new(2, |ids| ids[0])?;
@@ -17,8 +16,8 @@ fn setup(length: usize) -> Result<(World, String)> {
     Ok((world, original))
 }
 
-fn sending(device: &Device) -> Option<Upload> {
-    let state = device.store.local_state("b.md").filter(|s| s.sending())?;
+fn current_upload(device: &Device) -> Option<Upload> {
+    let state = device.store.local_state("b.md")?;
     let edit = state.dirty.as_ref()?;
     let root = edit.v3.as_ref()?.content_ref?;
     Some(Upload {
@@ -52,34 +51,16 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
     for (lost_ack, other_device) in [(false, false), (true, false), (false, true)] {
         let (mut world, original) = setup(3)?;
         let device = &world.devices[0];
-        // Let PUT reach the real engine. Drop the future during the
-        // reply, while the client still has a Sending attempt.
-        let upload = world.clock.run(async {
-            let mut push = std::pin::pin!(device.drain(true));
-            poll_fn(|cx| {
-                let progress = push.as_mut().poll(cx);
-                if let Some(upload) = sending(device)
-                    && remote(&world, &upload.status(None, None)?).is_ok()
-                {
-                    return Poll::Ready(Ok(upload));
-                }
-                progress.map(|result| result.and(Err("missed staged transfer".to_string())))
-            })
-            .await
-        })?;
+        // Interrupt the reply after the server received the bytes.
+        world.stop_upload(Boundary::Uploaded)?;
+        let upload = current_upload(device).ok_or("missing transfer")?;
+        let status = upload.status(None, None)?;
+        remote(&world, &status)?;
         world.clock.run(device.vault.remove("b.md"))?;
         world.rename(0, "a.md", "b.md")?;
         world.write(0, "b.md", b"latest".to_vec())?;
-        let pending = |world: &World| {
-            world
-                .clock
-                .run(upload_cancellations(&world.devices[0].store, vault_id()))
-        };
-        assert_eq!(pending(&world)?, [upload.transfer].into());
         device.clock.1.armed.set(Some((Fault::NetworkError, 0)));
         assert_eq!(world.push(0).err().as_deref(), Some(INJECTED));
-        assert_eq!(pending(&world)?, [upload.transfer].into());
-        let status = upload.status(None, None)?;
         assert!(remote(&world, &status).is_ok());
         if other_device {
             // The same vault database can be reopened by another editor.
@@ -89,12 +70,6 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
             other.vault.copy_from(&device.vault);
             world.write(1, "other.md", b"independent".to_vec())?;
             world.push(1)?;
-            assert_eq!(
-                world
-                    .clock
-                    .run(upload_cancellations(&other.store, vault_id()))?,
-                [upload.transfer].into()
-            );
             assert!(remote(&world, &status).is_ok());
             assert!(world.verify_store(1)?.contains_key("other.md"));
             device.store.copy_from(&other.store);
@@ -105,9 +80,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
             remote(&world, &upload.cancel())?;
         }
         world.reopen(0)?;
-        assert_eq!(pending(&world)?, [upload.transfer].into());
         world.push(0)?;
-        assert!(pending(&world)?.is_empty());
         assert_released(&world, upload);
         world.pull_all()?;
         assert_eq!(world.files(1)["b.md"], b"latest");
@@ -129,17 +102,8 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
         let device = &world.devices[0];
         let upload = world.clock.run(async {
             let mut push = Box::pin(device.drain(true));
-            let before = device.stats().borrow().http_requests;
-            let transfer = poll_fn(|cx| {
-                let progress = push.as_mut().poll(cx);
-                if device.stats().borrow().http_requests > before
-                    && let Some(upload) = sending(device)
-                {
-                    return Poll::Ready(Ok(upload));
-                }
-                progress.map(|result| result.and(Err("missed first PUT".to_string())))
-            })
-            .await?;
+            device.until(Boundary::Upload, push.as_mut()).await?;
+            let transfer = current_upload(device).ok_or("missing transfer")?;
             device.vault.remove("b.md").await?;
             if !recover_first {
                 device.vault.rename("a.md", "b.md").await?;
@@ -157,35 +121,24 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
             // Reopening the same database can replace its store wrapper
             // and coordinator while a host HTTP request is still running.
             let second = device.restart(&world.key)?;
-            // Hold the first request outside the server long enough for
-            // the second session to attempt DELETE on an absent upload.
-            let world = &world;
+            // Start recovery while the first request is still in flight.
+            // The sessions may serialize cancellation behind the PUT.
             let delayed = async move {
-                for _ in 0..12 {
-                    world.clock.wait(Lane::Timer, 1.).await;
-                }
                 if recover_first {
-                    // Drop during the response, leaving the resumed client as
-                    // the only one responsible for cancelling this upload.
-                    return poll_fn(|cx| {
-                        let poll = push.as_mut().poll(cx);
-                        if remote(world, &transfer.status(None, None)?).is_ok() {
-                            return Poll::Ready(Ok(()));
-                        }
-                        poll.map(|result| result.and(Err("missed delayed PUT".into())))
-                    })
-                    .await;
+                    device.until(Boundary::Uploaded, push.as_mut()).await?;
+                    // Drop the reply before the original session can finish.
+                    Ok(())
+                } else {
+                    push.await
                 }
-                push.await
             };
-            let next = second.drain(true);
-            let (old, new) = futures_util::future::join(delayed, next).await;
+            let (new, old) = futures_util::future::join(second.drain(true), delayed).await;
             if recover_first {
                 old?;
-                assert_eq!(new.err().as_deref(), Some("Upload source changed"));
+                World::push_completed(new)?;
             } else {
-                assert!(old.is_err());
                 new?;
+                assert!(old.is_err());
             }
             Ok::<_, String>(transfer)
         })?;

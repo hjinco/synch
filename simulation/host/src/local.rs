@@ -260,6 +260,13 @@ impl<'a> Scan for Listing<'a> {
     }
     async fn files(&self, _: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
         // One indexed metadata page, with no file bodies.
+        #[cfg(all(test, feature = "correctness"))]
+        self.local
+            .device
+            .clock
+            .1
+            .pause(crate::harness::Boundary::Listing)
+            .await;
         self.local.device.clock.stat().await;
         self.local.device.stats().borrow_mut().list_pages += 1;
         Ok(self

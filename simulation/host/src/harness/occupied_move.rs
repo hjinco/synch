@@ -1,8 +1,7 @@
 //! A confirmed file moves to a path whose last owner did not receive a
 //! deletion notification. The move is the only observation pairing them.
-use super::interrupted_moves::stop_upload_at;
 use super::*;
-use sync_vault_store::UploadPhase::{Committing, Sending};
+use Boundary::{Commit, Upload};
 
 fn published() -> Result<(World, String, String)> {
     let world = World::new(2, |ids| ids[0])?;
@@ -17,11 +16,7 @@ fn published() -> Result<(World, String, String)> {
 
 fn converge(world: &mut World, path: &str, id: &str) -> Result<()> {
     world.scan(0)?;
-    if let Err(error) = world.push(0) {
-        assert_eq!(error, "Upload source changed");
-    }
-    world.scan(0)?;
-    world.push(0)?;
+    world.settle_edits()?;
     world.pull_all()?;
     let fresh = world.join()?;
     world.pull(fresh)?;
@@ -58,11 +53,11 @@ fn a_published_file_keeps_history_when_the_old_owner_moved_or_disappeared() -> R
 
 #[test]
 fn a_published_file_waits_for_the_old_owners_receipt() -> Result<()> {
-    for phase in [Sending, Committing] {
+    for at in [Upload, Commit] {
         let (mut world, _, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
         world.write(0, "b.md", b"edited".to_vec())?;
-        stop_upload_at(&world, phase)?;
+        world.stop_upload(at)?;
         world.clock.run(world.devices[0].vault.remove("b.md"))?;
         world.rename(0, "c.md", "b.md")?;
         converge(&mut world, "b.md", &c)?;
@@ -97,7 +92,7 @@ fn a_missing_move_of_the_occupant_survives_its_own_receipt() -> Result<()> {
         if accepted {
             world.interrupt(0, Fault::AfterCommit)?;
         } else {
-            stop_upload_at(&world, Sending)?;
+            world.stop_upload(Upload)?;
         }
         world
             .clock
@@ -141,7 +136,7 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     let third = world.verify_store(0)?["d.md"].clone();
     world.rename(0, "a.md", "b.md")?;
     world.write(0, "b.md", b"edited".to_vec())?;
-    stop_upload_at(&world, Sending)?;
+    world.stop_upload(Upload)?;
     world.rename(0, "c.md", "x.md")?;
     world.rename(0, "d.md", "c.md")?;
     world.scan(0)?;
@@ -149,8 +144,15 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     world.clock.run(d.vault.remove("b.md"))?;
     world.rename(0, "x.md", "b.md")?;
     world.clock.run(d.scan_with_lookup(false))?;
-    assert_eq!(d.store.local_state("c.md").unwrap().entry_id, third);
-    assert_eq!(d.store.local_state("x.md").unwrap().entry_id, c);
+    world.settle_edits()?;
+    world.pull_all()?;
+    let ids = world.verify_store(1)?;
+    assert_eq!(ids["c.md"], third);
+    assert_eq!(ids["b.md"], c);
+    assert_eq!(world.files(1)["c.md"], b"separate");
+    assert_eq!(world.files(1)["b.md"], b"incoming");
+    assert_eq!(ids.len(), 2);
+    assert_eq!(world.verify_store(0)?, ids);
     Ok(())
 }
 

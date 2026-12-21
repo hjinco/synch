@@ -92,6 +92,8 @@ impl Vault {
         if stat.size != expected.size || stat.mtime != expected.mtime {
             return None;
         }
+        #[cfg(all(test, feature = "correctness"))]
+        self.clock.1.pause(crate::harness::Boundary::Reading).await;
         self.read_snapshot(&file).await;
         (self.files.borrow().get(path) == Some(&file)).then_some(file.bytes)
     }
@@ -207,6 +209,8 @@ impl Vault {
             .boundary(crate::harness::Fault::WriteError)
             .await?;
         self.put(path, bytes.to_vec());
+        #[cfg(all(test, feature = "correctness"))]
+        self.clock.1.published(path).await;
         #[cfg(feature = "correctness")]
         self.clock
             .boundary(crate::harness::Fault::AfterWrite)

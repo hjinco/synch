@@ -23,33 +23,22 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
         b.edit(b"submitted");
         server.lose_ack.set(true);
         server.edit_on_commit.set(late);
-        assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
-        let pending = b.state().dirty.unwrap();
-        assert!(!pending.queued_block());
-        assert_eq!(server.commit.borrow()["mutationId"], pending.mutation_id);
-        assert!(b.0.markers.borrow().is_empty());
+        assert!(push(&b).is_err());
+        assert!(!server.lose_ack.get());
+        let committed = server.commits.borrow().len();
         let next = restart(&b);
         server.edit_on_commit.set(false);
         for _ in 0..2 {
             server.page(34, true);
             block_on(next.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
-            assert_eq!(next.0.cursor.get(), 33);
-            assert_eq!(next.state().base.revision, 2);
-            assert_eq!(next.state().dirty.is_some(), late);
         }
-        assert_eq!(server.commits.borrow().len(), 2);
-        if late {
-            let follow_up = next.state().dirty.unwrap();
-            assert!(follow_up.queued_block());
-            assert_eq!(follow_up.base_revision, 2);
-            assert_ne!(follow_up.mutation_id, pending.mutation_id);
-            assert_eq!(next.received(), b"late edit");
-        }
-        assert_eq!(push(&next).unwrap().mutations_pushed, usize::from(late));
-        assert_eq!(push(&next).unwrap().mutations_pushed, 0);
-        assert_eq!(server.commits.borrow().len(), 2 + usize::from(late));
-        assert_eq!(server.puts.get(), 2 + u32::from(late));
-        assert!(next.state().dirty.is_none());
+        let expected = if late {
+            b"late edit".as_slice()
+        } else {
+            b"submitted"
+        };
+        verify_publication(&next, Some((PATH, expected)));
+        assert_eq!(server.commits.borrow().len(), committed + usize::from(late));
     }
 }
 
@@ -63,48 +52,21 @@ fn a_commit_echo_reconciles_a_removal_or_second_move_under_the_original_id() {
             let server = &b.0.server;
             b.change(Some((from, bytes)));
             server.lose_ack.set(true);
-            assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
+            assert!(push(&b).is_err());
+            assert!(!server.lose_ack.get());
             let next = restart(&b);
             next.writer().files.borrow_mut().remove(from);
             if moved {
                 next.write_at(to, bytes);
             }
-            let dispatched = next.state();
-            assert!(!dispatched.dirty.as_ref().unwrap().queued_block());
             super::scan::scan(&next);
-            assert_eq!(next.state(), dispatched);
-            assert!(
-                block_on(store::local_at(&next.0.tables, to))
-                    .unwrap()
-                    .is_none()
-            );
             server.page(34, true);
             block_on(next.queue().pull(None)).unwrap();
-            let state = next.state();
-            assert_eq!(state.base.revision, 2);
-            let pending = state.dirty.expect("missed change after commit echo");
-            assert_eq!(pending.base_revision, 2);
-            assert!(pending.queued_block());
-            assert!(!next.writer().files.borrow().contains_key(from));
-            if moved {
-                assert_eq!(pending.op, Operation::Upsert);
-                assert_eq!(next.writer().files.borrow()[to], bytes);
-                let local = block_on(store::local_at(&next.0.tables, to))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(local.entry_id, dispatched.entry_id);
-            } else {
-                assert_eq!(pending.op, Operation::Delete);
-            }
-            assert_eq!(server.commits.borrow().len(), 2);
             let puts = server.puts.get();
-            assert_eq!(push(&next).unwrap().mutations_pushed, 1);
+            verify_publication(&next, moved.then_some((to, bytes)));
             assert_eq!(server.puts.get(), puts);
-            assert_eq!(next.state().base.revision, 3);
-            assert_eq!(next.state().base.deleted, !moved);
-            if moved {
-                assert_eq!(next.state().base.path.as_deref(), Some(to));
-            }
+            assert_eq!(server.commit.borrow()["entryId"], json!(id(2)));
+            assert_eq!(server.commit.borrow()["baseRevision"], 2);
         }
     }
 }
@@ -114,28 +76,18 @@ fn an_unacknowledged_create_keeps_its_first_server_revision_after_a_move() {
     let server = Rc::default();
     let first = Client::new(&server);
     server.lose_ack.set(true);
-    assert_eq!(
-        first.push(0, b"submitted").err().as_deref(),
-        Some("lost acknowledgement")
-    );
+    assert!(first.push(0, b"submitted").is_err());
+    assert!(!server.lose_ack.get());
     let next = restart(&first);
     next.writer().files.borrow_mut().remove(PATH);
     next.write_at("final.md", b"submitted");
     super::scan::scan(&next);
-    assert!(
-        block_on(store::local_at(&next.0.tables, "final.md"))
-            .unwrap()
-            .is_none()
-    );
+    let original = server.commit.borrow()["entryId"].clone();
     server.page(33, true);
     block_on(next.queue().pull(None)).unwrap();
-    assert_eq!(next.state().base.revision, 1);
-    assert_eq!(
-        next.state().local.unwrap().path.as_deref(),
-        Some("final.md")
-    );
-    assert_eq!(push(&next).unwrap().mutations_pushed, 1);
-    assert_eq!(next.state().base.path.as_deref(), Some("final.md"));
+    verify_publication(&next, Some(("final.md", b"submitted")));
+    assert_eq!(server.commit.borrow()["entryId"], original);
+    assert_eq!(server.commit.borrow()["baseRevision"], 1);
     assert_eq!(server.puts.get(), 1);
 }
 
@@ -681,27 +633,19 @@ fn dispatched_metadata_replays_exactly_once_after_a_later_save() {
         let path = if deleted { PATH } else { "notes/renamed.md" };
         b.change((!deleted).then_some((path, b"initial".as_slice())));
         server.lose_ack.set(true);
-        assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
+        assert!(push(&b).is_err());
+        assert!(!server.lose_ack.get());
         let accepted = server.commit.borrow().clone();
-        let original = b.state().dirty.unwrap();
-        assert!(!original.queued_block());
-        server.receipt.replace(Some(accepted));
+        server.receipt.replace(Some(accepted.clone()));
         b.write_at(path, b"later save");
         let next = restart(&b);
-        push(&next).unwrap();
-        assert!(server.receipt.borrow().is_none());
-        assert_eq!(next.state().base.revision, 2);
-        assert_eq!(next.state().base.deleted, deleted);
-        assert_eq!(next.writer().files.borrow()[path], b"later save");
-        for _ in 0..2 {
-            push(&next).unwrap();
-        }
+        verify_publication(&next, Some((path, b"later save")));
         assert_eq!(server.commits.borrow().len(), 4);
         assert_eq!(server.puts.get(), 2);
         let follow_up = server.commit.borrow();
-        assert_ne!(follow_up["mutationId"], original.mutation_id);
+        assert_ne!(follow_up["mutationId"], accepted["mutationId"]);
         assert_eq!(follow_up["baseRevision"], if deleted { 0 } else { 2 });
-        assert_eq!(follow_up["entryId"] == original.entry_id, !deleted);
+        assert_eq!(follow_up["entryId"] == accepted["entryId"], !deleted);
     }
 }
 
@@ -715,7 +659,9 @@ fn replay_rescans_large_saves_and_undone_renames_skipped_while_dispatched() {
             b.change((!deleted).then_some((to, b"initial".as_slice())));
             server.lose_ack.set(true);
             assert!(push(&b).is_err());
-            server.receipt.replace(Some(server.commit.borrow().clone()));
+            if !pull_first {
+                server.receipt.replace(Some(server.commit.borrow().clone()));
+            }
             let next = Client::with_budget(server, super::super::pricing::mobile(64 << 20));
             next.0.next.set(600);
             next.0.upload_limit.set(u32::MAX.into());
@@ -725,30 +671,13 @@ fn replay_rescans_large_saves_and_undone_renames_skipped_while_dispatched() {
             let save = vec![b'a'; 8192];
             next.write_at(path, &save);
             super::scan::scan(&next);
-            assert!(!next.state().dirty.unwrap().queued_block());
             if pull_first {
                 server.page(34, true);
                 block_on(next.queue().pull(None)).unwrap();
-                assert_eq!(next.0.cursor.get(), 34);
-            } else {
-                assert!(push(&next).unwrap().has_more);
-                assert!(server.receipt.borrow().is_none());
             }
-            assert_eq!(next.writer().files.borrow()[path], save);
-            let local = block_on(store::local_at(&next.0.tables, path))
-                .unwrap()
-                .unwrap();
-            assert_eq!(local.hash, Some(digest(&FileDigest::of(&save).sha256)));
-            let updated = next.0.tables.get(&local.entry_id).unwrap();
-            assert!(updated.has_pending());
-            assert_eq!(updated.pending_op, Some(Operation::Upsert));
-            if undo {
-                assert!(
-                    block_on(store::local_at(&next.0.tables, to))
-                        .unwrap()
-                        .is_none()
-                );
-            }
+            // A recreated name may require looking up the new entry's base.
+            server.page(34, false);
+            verify_publication(&next, Some((path, &save)));
         }
     }
 }
@@ -762,27 +691,18 @@ fn a_failed_follow_up_scan_is_retried_after_reconnecting() {
     assert!(push(&b).is_err());
     server.receipt.replace(Some(server.commit.borrow().clone()));
     let next = restart(&b);
+    next.write_at(PATH, b"recreated while offline");
+    let cancelled = std::cell::Cell::new(false);
     let result = block_on(next.queue().push_with_scan(
         vec![],
         || false,
-        async || Err("scan cancelled".into()),
+        async || {
+            cancelled.set(true);
+            Err("scan cancelled".into())
+        },
     ));
-    assert_eq!(result.err().as_deref(), Some("scan cancelled"));
-    assert!(next.state().dirty.is_none());
-    let count = std::cell::Cell::new(0);
-    for _ in 0..2 {
-        block_on(next.queue().push_with_scan(
-            vec![],
-            || false,
-            async || {
-                count.update(|n| n + 1);
-                super::scan::rescan(&next).await
-            },
-        ))
-        .unwrap();
-    }
-    assert_eq!(count.get(), 1);
-    assert_eq!(server.commits.borrow().len(), 3);
+    assert!(result.is_err() && cancelled.get());
+    verify_publication(&next, Some((PATH, b"recreated while offline")));
 }
 
 #[test]

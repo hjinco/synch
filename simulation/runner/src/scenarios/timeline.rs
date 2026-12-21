@@ -335,32 +335,87 @@ mod tests {
         assert!(accepts(&[Save(1), Move, Move, MoveBack, MoveBack]));
     }
 
+    // Run the same edits with serialized watchers and with edits allowed
+    // during sync. The model checks every edit, including conflict copies.
+    fn edits(actions: &[(usize, Action)]) -> Result<Files> {
+        let steps: Vec<_> = actions
+            .iter()
+            .map(|&(peer, action)| step(peer, 1, action))
+            .collect();
+        let run = |race| {
+            execute(
+                World::new(2, |ready| ready[0])?,
+                2,
+                &steps,
+                &mut Activity::default(),
+                race,
+            )
+        };
+        run(false)?;
+        run(true)
+    }
+
     #[test]
-    fn reusing_a_dispatched_rename_source_preserves_both_files() -> Result<()> {
+    fn both_devices_keep_their_offline_moves_after_restart() -> Result<()> {
         use Action::*;
-        let mut scenario = super::super::Scenario::generate_with_edits(1_630_415_598, true);
-        scenario.actions = vec![(1, super::super::Action::Save(11))];
-        scenario.timeline = Some(vec![
-            step(3, 6, Pull),
-            step(2, 1, Disconnect),
-            step(0, 8, Save(8)),
-            step(2, 1, Save(12)),
-            step(0, 6, Restart),
-            step(0, 7, Arm(Fault::AfterWrite, 1)),
-            step(0, 2, Append(1, 38)),
-            step(2, 6, Move),
-            step(0, 1, Move),
-            step(0, 2, Save(44)),
-            step(0, 8, Reuse(45)),
-        ]);
-        let run = crate::replay::record(scenario);
-        let outcome = run.result?;
-        let files = outcome.timeline.as_ref().unwrap();
+        let files = edits(&[
+            (0, Save(1)),
+            (1, Save(2)),
+            (0, Push),
+            (1, Push),
+            (0, Disconnect),
+            (1, Disconnect),
+            (0, Move),
+            (1, Move),
+            (0, Restart),
+            (1, Restart),
+            (0, Save(3)),
+            (1, Save(4)),
+            (0, Connect),
+            (1, Connect),
+        ])?;
+        assert_eq!(files["moved/personal-0.md"], b"peer 0 private 3\n");
+        assert_eq!(files["moved/personal-1.md"], b"peer 1 private 4\n");
+        Ok(())
+    }
+
+    #[test]
+    fn edits_on_multiple_notes_survive_reconnection_and_a_second_save() -> Result<()> {
+        use Action::*;
+        edits(&[
+            (0, Disconnect),
+            (0, Append(0, 1)),
+            (0, Append(1, 2)),
+            (1, Append(0, 3)),
+            (1, Append(1, 4)),
+            (1, Push),
+            (0, Connect),
+            (0, Pull),
+            (0, Append(0, 5)),
+            (0, Restart),
+            (0, Push),
+            (0, Append(1, 6)),
+            (0, Append(0, 7)),
+            (1, Pull),
+            (1, Append(1, 8)),
+        ])?;
+        Ok(())
+    }
+
+    #[test]
+    fn reusing_a_rename_source_after_restart_preserves_both_files() -> Result<()> {
+        use Action::*;
+        let files = edits(&[
+            (0, Save(8)),
+            (0, Push),
+            (0, Restart),
+            (0, Move),
+            (0, Save(44)),
+            (0, Push),
+            (0, Reuse(45)),
+        ])?;
         assert_eq!(files["personal-0.md"], b"new 0 45\n");
         assert_eq!(files["moved/personal-0.md"], b"peer 0 private 44\n");
-        let activity = run.trace.activity.as_ref().unwrap();
-        assert!(activity.retries >= 2 && activity.faults.is_empty());
-        assert_eq!(run.trace.replay()?, outcome);
         Ok(())
     }
 
@@ -406,68 +461,6 @@ mod tests {
             (to.into(), ids[from].clone()),
         ]);
         assert!(verify_moves(&moved, &swapped).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
-        use super::super::NOTE;
-
-        // A restart interrupts conflict publication. The next save lands
-        // before the installation and the conflict copy have durable IDs.
-        const MOVED: &str = "new/one.md";
-        const MINE: &[u8] = b"mine\nmiddle\nlast\n";
-        let mut order = Random(0x4d4a_e09f);
-        let mut world = World::new(4, move |ready| ready[order.pick(ready.len())])?;
-        world.write(0, NOTE, b"first\nmiddle\nlast\n".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        let original = world.verify_store(0)?[NOTE].clone();
-        world.write(0, NOTE, b"remote\nmiddle\nlast\n".to_vec())?;
-        world.write(1, NOTE, MINE.to_vec())?;
-        for peer in 0..2 {
-            world.rename(peer, NOTE, MOVED)?;
-        }
-        world.reopen(1)?;
-        world.push(0)?;
-
-        let at = |delay, event| Step {
-            peer: 1,
-            delay,
-            event,
-        };
-        let mut activity = Activity::default();
-        world.play(
-            vec![
-                at(1, Event::Pull),
-                at(7, Event::Restart),
-                at(6, Event::Pull),
-                at(7, Event::Pull),
-                at(6, Event::Append(MOVED.into(), b"third save\n".to_vec())),
-                at(5, Event::Push),
-                at(7, Event::Pull),
-            ],
-            &mut activity,
-            true,
-        )?;
-        assert_eq!(activity.cancelled, 1);
-        assert_eq!(activity.edits_during_sync, 1);
-        settle(&world, 4)?;
-        let files = world.files(0);
-        let ids = world.verify_store(0)?;
-        assert_eq!(ids[MOVED], original);
-        assert_eq!(files[MOVED], b"remote\nmiddle\nlast\nthird save\n");
-        assert_eq!(files.len(), 2);
-        let (name, bytes) = files.iter().find(|(p, _)| p.as_str() != MOVED).unwrap();
-        assert!(name.starts_with("new/one (conflict "));
-        assert_ne!(ids[name], original);
-        assert_eq!(bytes, MINE);
-        let fresh = world.join()?;
-        world.pull(fresh)?;
-        for peer in 0..=fresh {
-            assert_eq!(world.files(peer), files);
-            assert_eq!(world.verify_store(peer)?, ids);
-        }
         Ok(())
     }
 

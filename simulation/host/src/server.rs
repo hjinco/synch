@@ -146,16 +146,44 @@ impl Server {
     }
 
     pub fn heads(&self) -> Result<Vec<Value>> {
-        let mut reply = self.call(
-            1,
-            json!({"op":"list","data":{
-                "sinceCursor":0,"after":null,"targetCursor":null,"limit":500
-            }}),
-        )?;
-        if reply["hasMore"] != false {
-            return Err("server snapshot exceeds simulation bound".into());
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot {
+            target_cursor: u64,
+            entries: Vec<Value>,
+            has_more: bool,
+            next_after: Option<sync_runtime::pull::After>,
         }
-        serde_json::from_value(reply["entries"].take()).map_err(|e| e.to_string())
+
+        // Verify a single server snapshot even for scans larger than a page.
+        let mut heads = Vec::new();
+        let mut target = None;
+        let mut after: Option<sync_runtime::pull::After> = None;
+        loop {
+            let reply = self.call(
+                1,
+                json!({"op":"list","data":{
+                    "sinceCursor":0,"after":after,"targetCursor":target,"limit":500
+                }}),
+            )?;
+            let page: Snapshot = serde_json::from_value(reply).map_err(|e| e.to_string())?;
+            if *target.get_or_insert(page.target_cursor) != page.target_cursor {
+                return Err("Server snapshot changed during verification".into());
+            }
+            heads.extend(page.entries);
+            if !page.has_more {
+                return Ok(heads);
+            }
+            let next = page.next_after.ok_or("Missing server continuation")?;
+            if !(1..=page.target_cursor).contains(&next.updated_seq)
+                || after.as_ref().is_some_and(|previous| {
+                    (next.updated_seq, &next.entry_id) <= (previous.updated_seq, &previous.entry_id)
+                })
+            {
+                return Err("Invalid server continuation".into());
+            }
+            after = Some(next);
+        }
     }
 
     pub fn http(

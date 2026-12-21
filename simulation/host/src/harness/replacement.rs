@@ -50,7 +50,10 @@ fn a_move_onto_a_pending_deletion_preserves_the_moved_history() -> Result<()> {
             );
             assert_eq!(world.files(peer)["a.md"], expected);
         }
-        assert_eq!(world.cursor(), 4);
+        let synced = world.cursor();
+        world.scan(0)?;
+        world.push(0)?;
+        assert_eq!(world.cursor(), synced);
     }
     Ok(())
 }

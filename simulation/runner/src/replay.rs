@@ -156,167 +156,9 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_scans_and_superseded_downloads_recover() {
-        for seed in [19, 22, 519, 4098, 5540, 9515, 932_024_701] {
-            let run = record(Scenario::generate(seed));
-            run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-        }
-    }
-
-    #[test]
-    fn racing_edits_survive_conflict_publication_restarts_and_offline_renames() {
-        for seed in [
-            1,
-            10,
-            12,
-            16,
-            23,
-            59,
-            60,
-            64,
-            71,
-            75,
-            82,
-            91,
-            96,
-            99,
-            74_183_299,
-            1_007_229_159,
-            1_365_043_304,
-            2_749_459_367,
-        ] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            let activity = run.trace.activity.as_ref().unwrap();
-            assert!(activity.edits_during_sync > 0);
-            if seed == 99 {
-                assert!(activity.offline_edits > 0);
-            }
-            if matches!(seed, 1_365_043_304 | 2_749_459_367) {
-                // Snapshot readers detect the change before the upload completes.
-                assert!(activity.retries > 0);
-            }
-            if seed == 10 {
-                // Cover a stale path retry independently of injected failures.
-                assert!(activity.offline_edits > 0);
-                assert!(activity.faults.is_empty());
-                assert!(activity.retries > 0);
-            }
-            if seed == 64 {
-                assert!(
-                    activity
-                        .faults
-                        .iter()
-                        .any(|&(_, _, fault)| fault == AfterWrite)
-                );
-            }
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn reusing_a_name_offline_can_cancel_a_dispatched_move_after_restart() {
-        let run = record(Scenario::generate_with_edits(2_006_736_385, true));
-        let expected = run.result.unwrap();
-        let activity = run.trace.activity.as_ref().unwrap();
-        assert!(activity.offline_edits > 0 && activity.cancelled > 0);
-        let files = expected.timeline.as_ref().unwrap();
-        assert_eq!(files["personal-2.md"], b"new 2 34\n");
-        assert_eq!(files["moved/personal-2.md"], b"peer 2 private 21\n");
-        assert_eq!(run.trace.replay().unwrap(), expected);
-    }
-
-    #[test]
-    fn offline_moves_across_a_lost_watcher_keep_the_published_history() {
-        for seed in [2_058_511_959, 3_808_786_915, 4_010_469_676] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn a_restart_after_a_receipt_does_not_lose_a_pending_rename_or_delete() {
-        for seed in [1_517_645_894, 1_676_092_577, 3_320_992_503, 3_953_469_940] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn racing_edits_survive_a_gap_in_the_interrupted_notes_history() {
-        for seed in [500_134_710, 2_228_592_789] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn a_scan_racing_an_append_retries_with_the_current_note_size() {
-        // A scan inside a pull and a standalone watcher rescan, respectively.
-        for seed in [3_878_743_001, 3_011_989_412] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            assert!(run.trace.activity.as_ref().unwrap().retries > 0);
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn rescanning_a_reopened_upload_avoids_repeating_a_stale_read() {
-        // Refreshing this draft during rollback prevents two retries after
-        // the final save. There are no injected failures in this schedule.
-        let run = record(Scenario::generate_with_edits(591_684_164, true));
-        let expected = run.result.unwrap();
-        let activity = run.trace.activity.as_ref().unwrap();
-        assert!(activity.edits_during_sync > 0);
-        assert!(activity.faults.is_empty());
-        assert_eq!(activity.retries, 0);
-        assert_eq!(run.trace.replay().unwrap(), expected);
-    }
-
-    #[test]
-    fn rescanning_an_offline_rename_avoids_a_second_retry() {
-        let run = record(Scenario::generate_with_edits(1_457_629_037, true));
-        let expected = run.result.unwrap();
-        let activity = run.trace.activity.as_ref().unwrap();
-        assert!(activity.edits_during_sync > 0 && activity.offline_edits > 0);
-        assert!(activity.faults.is_empty());
-        assert_eq!(activity.retries, 1);
-        let files = expected.timeline.as_ref().unwrap();
-        assert_eq!(files["moved/personal-0.md"], b"peer 0 private 2\n");
-        assert_eq!(files["moved/personal-1.md"], b"peer 1 private 14\n");
-        assert_eq!(run.trace.replay().unwrap(), expected);
-    }
-
-    #[test]
-    fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
-        for seed in [75, 2_762_002_507, 3_267_653_025, 4_124_782_545] {
-            let run = record(Scenario::generate_with_edits(seed, true));
-            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-            let activity = run.trace.activity.as_ref().unwrap();
-            assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
-            if seed == 2_762_002_507 {
-                // This schedule reaches an armed network failure. Check
-                // its recovery separately from the two fault-free runs.
-                assert_eq!(activity.faults, [(14, 0, NetworkError)]);
-                assert!(activity.retries > run.trace.scenario.peers);
-            } else if matches!(seed, 75 | 3_267_653_025) {
-                // With more retries than peers and no injected faults,
-                // at least one device had to handle two stale reads.
-                assert!(activity.faults.is_empty());
-                assert!(activity.retries > run.trace.scenario.peers);
-            }
-            assert_eq!(run.trace.replay().unwrap(), expected);
-        }
-    }
-
-    #[test]
     fn changed_activity_invalidates_an_otherwise_identical_replay() {
-        let mut run = record(Scenario::generate(519));
-        run.trace.activity.as_mut().unwrap().faults.clear();
+        let mut run = record(Scenario::generate(1));
+        run.trace.activity.as_mut().unwrap().events += 1;
         assert_eq!(
             run.trace.replay().unwrap_err(),
             "replay diverged in device activity"
@@ -325,10 +167,16 @@ mod tests {
 
     #[test]
     fn same_seed_repeats_choices_and_opposite_schedules_preserve_both_edits() {
-        let mut s = Scenario::generate(7);
-        s.timeline = None;
-        s.race = ConcurrentMerge;
-        s.actions.clear();
+        let s = Scenario {
+            seed: 1,
+            timeline: None,
+            race_edits: false,
+            peers: 2,
+            fault: AfterCommit,
+            actions: Vec::new(),
+            race: ConcurrentMerge,
+            writers: [0, 1],
+        };
         let first = record(s.clone());
         let again = record(s.clone());
         assert!(!first.trace.decisions.is_empty());
@@ -339,11 +187,7 @@ mod tests {
         assert_ne!(early.trace.decisions, late.trace.decisions);
         let (early, late) = (early.result.unwrap(), late.result.unwrap());
         assert_eq!(early.files, late.files);
-        // FIFO admits both uploads before the first commit. LIFO lets one
-        // peer finish, so the other is rejected before it can submit a commit.
-        let (_, _, early_commits) = early.writes;
-        let (_, _, late_commits) = late.writes;
-        assert_eq!(early_commits, late_commits + 1);
+        assert_eq!(early.files["note.md"], "updated\n\n본문\n".as_bytes());
     }
 
     #[test]

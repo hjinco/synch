@@ -431,6 +431,8 @@ impl Device {
     }
 
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        #[cfg(all(test, feature = "correctness"))]
+        self.clock.1.pause(crate::harness::Boundary::Commit).await;
         let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
         self.clock.request(json_size(&messages), 0).await;
         #[cfg(feature = "correctness")]
@@ -488,6 +490,10 @@ impl http::Host for Device {
                 stats.download_requests += 1;
             }
         }
+        #[cfg(all(test, feature = "correctness"))]
+        if body.is_some() {
+            self.clock.1.pause(crate::harness::Boundary::Upload).await;
+        }
         let upload = body.map_or_else(|| request.json_body().map_or(0, str::len), Vec::len);
         self.clock.request(upload, 0).await;
         #[cfg(feature = "correctness")]
@@ -495,6 +501,10 @@ impl http::Host for Device {
             .boundary(crate::harness::Fault::NetworkError)
             .await?;
         let (status, reply) = self.transfer_reply(request, body)?;
+        #[cfg(all(test, feature = "correctness"))]
+        if body.is_some() {
+            self.clock.1.pause(crate::harness::Boundary::Uploaded).await;
+        }
         let size = match &reply {
             Reply::Empty => 0,
             Reply::Ciphertext(bytes) => bytes.len(),

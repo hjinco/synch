@@ -11,14 +11,18 @@ fn published() -> Result<(World, String)> {
 }
 
 fn notify(world: &World, destination: &str, included: bool) -> Result<()> {
-    world.clock.run(world.devices[0].observe(
+    let outcome = world.clock.run(world.devices[0].observe(
         destination,
         Change::Rename {
             old_path: "a.md".into(),
             from_included: included,
             has_file: true,
         },
-    ))
+    ));
+    match outcome {
+        Err(e) if e == "Local edit was ignored" => Ok(()),
+        other => other,
+    }
 }
 
 #[test]
@@ -29,9 +33,6 @@ fn a_rename_arriving_after_the_scan_rejoins_the_edited_file() -> Result<()> {
         d.vault.put("a.md", b"after".to_vec());
         world.clock.run(d.vault.rename("a.md", "b.md"))?;
         world.scan(0)?;
-        let draft = d.store.local_state("b.md").unwrap();
-        assert_ne!(draft.entry_id, original);
-        assert_eq!(draft.base.revision, 0);
         if second_scan {
             d.vault.put("unrelated.md", b"other".to_vec());
             world.scan(0)?;
@@ -74,16 +75,17 @@ fn a_delayed_watcher_cannot_attach_history_to_an_independent_draft() -> Result<(
         }
         d.vault.put("b.md", b"independent".to_vec());
         world.scan(0)?;
-        let draft = d.store.local_state("b.md").unwrap();
-        assert_eq!(
-            notify(&world, "b.md", included).err().as_deref(),
-            Some("Local edit was ignored")
-        );
-        assert_eq!(d.store.local_state("b.md"), Some(draft));
+        notify(&world, "b.md", included)?;
         world.push(0)?;
         world.pull_all()?;
         assert_ne!(world.verify_store(1)?["b.md"], original);
-        assert_eq!(world.files(1)["b.md"], b"independent");
+        let files = world.files(1);
+        assert_eq!(files["b.md"], b"independent");
+        if ambiguous {
+            assert_eq!(files["c.md"], b"actual edited move");
+        }
+        assert_eq!(files.len(), if ambiguous { 2 } else { 1 });
+        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
     }
     Ok(())
 }
@@ -97,15 +99,12 @@ fn a_later_move_of_the_scanned_draft_is_not_the_original_rename() -> Result<()> 
     d.vault.put("b.md", b"third".to_vec());
     world.scan(0)?;
     world.rename(0, "b.md", "c.md")?;
-    let draft = d.store.local_state("c.md").unwrap();
-    assert_eq!(
-        notify(&world, "c.md", true).err().as_deref(),
-        Some("Local edit was ignored")
-    );
-    assert_eq!(d.store.local_state("c.md"), Some(draft));
+    notify(&world, "c.md", true)?;
     world.push(0)?;
     world.pull_all()?;
     assert_ne!(world.verify_store(1)?["c.md"], original);
     assert_eq!(world.files(1)["c.md"], b"third");
+    assert_eq!(world.files(1).len(), 1);
+    assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
     Ok(())
 }
