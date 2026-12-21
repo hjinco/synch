@@ -1,5 +1,6 @@
 pub mod dispatch;
 mod gate;
+pub(crate) mod journal;
 mod rename;
 use super::*;
 use crate::mutation::Edit;
@@ -153,8 +154,37 @@ pub(super) async fn record<E: Events>(
     coordinator: &Coordinator,
     check: &dyn Fn() -> Result<(), E::Error>,
 ) -> Result<bool, E::Error> {
+    journal::load(io, coordinator).await?;
+    let from = match &event {
+        Event::Write {
+            old_path: Some(from),
+            ..
+        } => from.as_str(),
+        _ => path,
+    };
+    let before = coordinator.observed_at(from);
     let protected = io.protect_legacy();
-    let mut recording = plan(io, path, &event, protected, coordinator).await?;
+    let recording = plan(io, path, &event, protected, coordinator).await;
+    // An unresolved upload deliberately reports an error after recording
+    // the rename. Persist that evidence before returning to the caller.
+    let after = coordinator.observed_at(path).or_else(|| {
+        // A rename with stale bytes cannot revoke an earlier observation.
+        (from != path && before.is_some())
+            .then(|| coordinator.observed_at(from))
+            .flatten()
+    });
+    if before != after {
+        check()?;
+        journal::save(
+            io,
+            coordinator,
+            before,
+            after,
+            matches!(event, Event::Delete { .. }),
+        )
+        .await?;
+    }
+    let mut recording = recording?;
     // Losing the socket cannot discard a delete event. Re-plan once under
     // the same path locks, conservatively retaining any prior dispatch.
     check()?;

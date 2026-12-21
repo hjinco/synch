@@ -67,6 +67,7 @@ pub(super) struct Owners {
     occupied: HashSet<String>,
     deferred: HashSet<String>,
     pub missing: Vec<usize>,
+    pub deleted_moves: HashSet<usize>,
 }
 impl Owners {
     pub fn track_moves(&mut self, entries: &[Entry], watch: &Watch) {
@@ -74,6 +75,23 @@ impl Owners {
             return;
         }
         for (i, entry) in entries.iter().enumerate() {
+            if let Some(local) = &entry.local
+                && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                && watch.deleted_move(&entry.entry_id, path, hash)
+                && self.local.get(path) == Some(&i)
+            {
+                self.deleted_moves.insert(i);
+                if !self.missing.contains(&i) {
+                    self.missing.push(i);
+                }
+                self.local.remove(path);
+                if let Some(base) = live(entry.remote.as_ref())
+                    && self.visible.get(base) == Some(&i)
+                {
+                    self.visible.remove(base);
+                }
+                continue;
+            }
             if let Some(local) = &entry.local
                 && (entry.base_is_v3 || local.v3.is_some())
                 && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())

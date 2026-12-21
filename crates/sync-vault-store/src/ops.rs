@@ -18,6 +18,7 @@ use crate::Row;
 
 mod cancellations;
 mod commit_push;
+pub(crate) mod moves;
 mod reconcile;
 pub use cancellations::upload_cancellations;
 pub use commit_push::PushWrite;
@@ -49,6 +50,11 @@ pub enum Op {
         entry: String,
         mutation: String,
         deleted: bool,
+    },
+    #[serde(skip)]
+    ObservedMoves {
+        vault: sync_content::v3::Id,
+        edit: moves::MoveEdit,
     },
     #[serde(skip)]
     ConfirmUploadCancellation {
@@ -374,6 +380,11 @@ impl Plan {
             Op::Reconcile(updates) => {
                 Reads::for_ids("reconcile", updates.iter().map(|u| &u.entry_id))
             }
+            Op::ObservedMoves { vault, edit } => Reads::for_entries(
+                "observedMoves",
+                std::iter::once(id(&moves::key(*vault)))
+                    .chain(edit.entries().iter().map(|k| id(k))),
+            ),
             Op::ConfirmUploadCancellation { vault, .. } => {
                 single("cancelUpload", &cancellations::key(*vault))
             }
@@ -538,6 +549,11 @@ impl Plan {
             }
             Op::CommitPush(writes) => {
                 if !commit_push::apply(writes, &mut draft, &mut blobs)? {
+                    return Ok(None);
+                }
+            }
+            Op::ObservedMoves { vault, edit } => {
+                if !moves::apply(&mut draft, *vault, edit)? {
                     return Ok(None);
                 }
             }

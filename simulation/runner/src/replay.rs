@@ -293,12 +293,17 @@ mod tests {
 
     #[test]
     fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
-        for seed in [2_762_002_507, 3_267_653_025, 4_124_782_545] {
+        for seed in [75, 2_762_002_507, 3_267_653_025, 4_124_782_545] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let activity = run.trace.activity.as_ref().unwrap();
             assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
-            if matches!(seed, 2_762_002_507 | 3_267_653_025) {
+            if seed == 2_762_002_507 {
+                // This schedule reaches an armed network failure. Check
+                // its recovery separately from the two fault-free runs.
+                assert_eq!(activity.faults, [(14, 0, NetworkError)]);
+                assert!(activity.retries > run.trace.scenario.peers);
+            } else if matches!(seed, 75 | 3_267_653_025) {
                 // With more retries than peers and no injected faults,
                 // at least one device had to handle two stale reads.
                 assert!(activity.faults.is_empty());

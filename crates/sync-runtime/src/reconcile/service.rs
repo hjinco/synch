@@ -419,6 +419,15 @@ async fn protect_transfers<S: Scan>(
                     {
                         held.insert(source);
                     }
+                    if let Some(local) = &e.local
+                        && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                        && files.contains(path)
+                        && watch.deleted_move(&e.entry_id, path, hash)
+                    {
+                        // A dropped watcher may have moved another file
+                        // here. Reconcile both names after the receipt.
+                        possible_rename = true;
+                    }
                     let displacing = pending.and_then(StateRow::pending_displacement_path);
                     if let Some(path) = &displacing {
                         // A hidden destination may be someone else's move.
@@ -537,6 +546,12 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("loadEntriesMs")?;
     let entries = io.entries().await?;
     check()?;
+    // A blank replica cannot own a previous upload. Do not require
+    // a remote vault ID before its first connection is established.
+    if !entries.is_empty() {
+        local::events::journal::load(io.local(), watch.coordinator()).await?;
+        check()?;
+    }
     watch.retain_moves(
         entries
             .iter()
@@ -606,7 +621,8 @@ pub(crate) async fn attempt<S: Scan>(
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
     let mut reused: HashSet<_> = reserved.values().copied().collect();
     for &i in &owners.missing {
-        if reused.contains(&i)
+        if owners.deleted_moves.contains(&i)
+            || reused.contains(&i)
             || entries[i]
                 .local
                 .as_ref()
@@ -729,7 +745,7 @@ pub(crate) async fn attempt<S: Scan>(
     for i in owners.missing {
         // A rename may also change the length. Until unowned paths can
         // be inspected, absence alone is insufficient evidence of deletion.
-        if possible_rename || reused.contains(&i) {
+        if (possible_rename && !owners.deleted_moves.contains(&i)) || reused.contains(&i) {
             continue;
         }
         let e = &entries[i];

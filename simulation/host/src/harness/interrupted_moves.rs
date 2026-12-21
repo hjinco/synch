@@ -249,12 +249,20 @@ fn saving_the_destination_then_reusing_the_upload_source_keeps_both_files() -> R
 
 #[test]
 fn an_undo_ends_the_move_even_when_the_former_target_is_reused() -> Result<()> {
-    for phase in [Sending, Committing] {
-        let (world, original) = interrupted(phase, false)?;
+    for (phase, restart) in [
+        (Sending, false),
+        (Sending, true),
+        (Committing, false),
+        (Committing, true),
+    ] {
+        let (mut world, original) = interrupted(phase, false)?;
         move_pending(&world, "c.md");
         world.write(0, "c.md", b"latest".to_vec())?;
         world.rename(0, "c.md", "b.md")?;
         world.write(0, "c.md", b"latest".to_vec())?;
+        if restart {
+            world.reopen(0)?;
+        }
         settle(&world)?;
         let ids = world.verify_store(1)?;
         assert_eq!(ids["b.md"], original);
@@ -350,5 +358,70 @@ fn a_new_create_at_the_source_cannot_rewrite_an_edit_reopened_for_rescan() -> Re
         assert_eq!(world.files(1)["c.md"], b"latest");
         assert_eq!(world.files(1)[replacement], b"replacement");
     }
+    Ok(())
+}
+
+#[test]
+fn a_saved_move_still_awaiting_receipt_survives_a_restart() -> Result<()> {
+    for phase in [Sending, Committing] {
+        for scan in [false, true] {
+            let (mut world, original) = interrupted(phase, false)?;
+            move_pending(&world, "c.md");
+            world.write(0, "c.md", b"latest".to_vec())?;
+            if scan {
+                world.scan(0)?;
+            }
+            world.reopen(0)?;
+            settle(&world)?;
+            assert_eq!(world.verify_store(1)?["c.md"], original);
+            assert_eq!(world.files(1)["c.md"], b"latest");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn restart_after_a_delete_cannot_give_the_old_upload_a_new_files_history() -> Result<()> {
+    for edited in [false, true] {
+        let mut world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"original".to_vec())?;
+        world.write(0, "other.md", b"unrelated".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let incoming = world.verify_store(0)?["other.md"].clone();
+        world.rename(0, "a.md", "b.md")?;
+        if edited {
+            world.write(0, "b.md", b"edited".to_vec())?;
+        }
+        world.interrupt(0, Fault::AfterCommit)?;
+        move_pending(&world, "c.md");
+        world.scan(0)?;
+        world.delete(0, "c.md")?;
+        // The next rename reached disk, but the watcher was lost on restart.
+        world
+            .clock
+            .run(world.devices[0].vault.rename("other.md", "b.md"))?;
+        world.reopen(0)?;
+        settle(&world)?;
+        assert_eq!(world.verify_store(1)?["b.md"], incoming);
+        assert_eq!(world.files(1)["b.md"], b"unrelated");
+        assert_eq!(world.files(1).len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_first_upload_with_a_lost_receipt_keeps_its_id_after_a_save_and_restart() -> Result<()> {
+    let mut world = World::new(2, |ids| ids[0])?;
+    world.write(0, "b.md", b"original".to_vec())?;
+    world.interrupt(0, Fault::AfterCommit)?;
+    world.pull(1)?;
+    let original = world.verify_store(1)?["b.md"].clone();
+    move_pending(&world, "c.md");
+    world.write(0, "c.md", b"latest".to_vec())?;
+    world.reopen(0)?;
+    settle(&world)?;
+    assert_eq!(world.verify_store(1)?["c.md"], original);
+    assert_eq!(world.files(1)["c.md"], b"latest");
     Ok(())
 }

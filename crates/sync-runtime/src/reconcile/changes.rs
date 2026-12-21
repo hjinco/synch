@@ -6,7 +6,7 @@ use crate::{
     local::events::Events,
 };
 use std::collections::{HashMap, HashSet};
-use sync_vault_store::{Op, PushWrite, Row, StateRow, Update};
+use sync_vault_store::{MoveEdit, Op, PushWrite, Row, StateRow, Update};
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -265,6 +265,16 @@ impl WritePlan {
             }
             before_write()?;
             io.local().commit(op).await?;
+        }
+        if let Some((vault, entries)) = watch.moves_to_prune(&self.resources.entries) {
+            before_write()?;
+            io.local()
+                .commit(Op::ObservedMoves {
+                    vault,
+                    edit: MoveEdit::Prune(entries.clone()),
+                })
+                .await?;
+            watch.forget_moves(entries);
         }
         if let Some(candidate) = self.candidate {
             watch.remember_move(candidate);

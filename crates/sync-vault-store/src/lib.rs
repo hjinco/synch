@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub use identity::{ContentFields, RevisionInfo, RevisionSnapshot};
 pub use model::{Blocked, BlockedReason, Dirty, Pending, Row, Stat, Status, Update};
+pub use ops::moves::{MoveDestination, MoveEdit, ObservedMove};
 pub use ops::{Deferred, EditPolicy, Op, Plan, PushWrite, Reconcile, upload_cancellations};
 pub use query::Query;
 pub use record::{Mutation, Progress, Record, count};

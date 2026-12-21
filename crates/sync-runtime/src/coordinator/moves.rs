@@ -1,6 +1,7 @@
 //! Associate a deferred move with the upload that still owns its source.
-//! Explicit rename events identify both names. A scanner after restart
+//! Explicit notifications survive restart. A scan without a notification
 //! can only infer a unique match by content.
+pub(super) mod journal;
 use super::{Coordinator, Key, State, Watch};
 
 pub(super) struct DeferredMove {
@@ -125,8 +126,12 @@ impl Coordinator {
 
     pub(crate) fn moved_from(&self, entry: &str, path: &str, hash: &str) -> bool {
         let state = self.0.borrow();
-        !state.deferred_moves.is_empty()
-            && state
+        state
+            .journal
+            .saved
+            .get(entry)
+            .is_some_and(|m| m.target.is_none() && m.source == path && m.hash == hash)
+            || state
                 .deferred_moves
                 .get(entry)
                 .and_then(|m| m.from.as_ref())
@@ -173,7 +178,8 @@ impl Watch {
     }
 
     pub(crate) fn has_moves(&self) -> bool {
-        !self.coordinator.0.borrow().deferred_moves.is_empty()
+        let state = self.coordinator.0.borrow();
+        !state.deferred_moves.is_empty() || !state.journal.saved.is_empty()
     }
 
     pub(crate) fn move_target(&self, entry: &str, from: &str, hash: &str) -> Option<MoveTarget> {

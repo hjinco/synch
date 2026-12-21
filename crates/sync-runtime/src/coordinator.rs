@@ -65,6 +65,7 @@ struct State {
     // Keep the destination attached to its owner through the receipt
     // rescan, even when the published name has been reused.
     deferred_moves: HashMap<String, moves::DeferredMove>,
+    journal: moves::journal::Journal,
     // An explicit watcher can arrive after a scan recorded a create
     // and a deletion. Keep each candidate only while the draft is pending.
     scanned_moves: HashMap<String, ScannedMove>,

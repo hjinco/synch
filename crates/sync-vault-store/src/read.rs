@@ -13,6 +13,7 @@ mod private {
     impl Sealed for super::Pending {}
     impl Sealed for super::Remotes {}
     impl Sealed for super::ReconcileStates {}
+    impl Sealed for super::ObservedMoves {}
 }
 
 /// A store-defined query and its result.
@@ -29,6 +30,22 @@ mod private {
 pub trait Read: private::Sealed {
     type Output;
     async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error>;
+}
+
+/// Entries that no longer describe the same upload are only eligible
+/// for conditional cleanup. They must not influence path ownership.
+#[derive(Default)]
+pub struct MoveHistory {
+    pub active: Vec<crate::ObservedMove>,
+    pub stale: Vec<String>,
+}
+
+pub struct ObservedMoves(pub sync_content::v3::Id);
+impl Read for ObservedMoves {
+    type Output = MoveHistory;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        crate::ops::moves::load(store, self.0).await
+    }
 }
 
 pub struct ById<T> {
