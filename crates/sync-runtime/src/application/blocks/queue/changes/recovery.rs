@@ -71,7 +71,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             },
             _ => return Ok(false),
         };
-        let Some(bytes) = blocks.move_cost(length.max(previous)) else {
+        // The journaled block may no longer be available on the server.
+        // Price a possible append before acquiring any grant or path lock.
+        let append = if self.read_only {
+            None
+        } else {
+            blocks.pending_append(state, old).await?
+        };
+        let required = append
+            .as_ref()
+            .map_or(length.max(previous), |note| note.size);
+        let Some(bytes) = blocks.move_cost(required) else {
             return Ok(false);
         };
         {
@@ -83,7 +93,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     stages::OperationKind::Metadata { upload: false },
                 )
                 .await?;
-            attempt.host.limit_verification(length.max(previous));
+            attempt.host.limit_verification(required);
             let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
             self.check()?;
             for name in &paths {
@@ -94,6 +104,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             let writer = attempt.host.writer();
             let exists = !old.deleted && writer.exists(destination).await?;
+            if let Some(note) = append {
+                return if exists {
+                    attempt.apply_append(note, entry, bytes).await
+                } else {
+                    Ok(false)
+                };
+            }
             let mut present = match source {
                 Some(name) => writer.exists(name).await?,
                 None => false,
