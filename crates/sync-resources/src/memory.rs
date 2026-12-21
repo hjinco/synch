@@ -1,6 +1,8 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
 use std::collections::{HashMap, VecDeque};
 
+mod adaptive;
+pub use adaptive::HttpSample;
 mod fixed;
 pub use fixed::{FixedProfile, ResourceLimits};
 mod schedule;

@@ -15,7 +15,8 @@ pub struct SchedulingTargets {
 }
 
 impl ResourceLimits {
-    /// The initial policy and fallback when adaptive signals disappear.
+    /// Use the full HTTP allowance. For adaptive budgets the original
+    /// starting point is available as SchedulingSnapshot::baseline.
     pub fn fixed_targets(self) -> SchedulingTargets {
         SchedulingTargets {
             blocks: self.initial_blocks,
@@ -42,6 +43,7 @@ impl SchedulingTargets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchedulingSnapshot {
     pub limits: ResourceLimits,
+    pub baseline: SchedulingTargets,
     pub targets: SchedulingTargets,
     pub active: ResourceUsage,
     pub queued: ResourceUsage,
@@ -64,6 +66,13 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         }
         Some(SchedulingSnapshot {
             limits: schedule.limits,
+            baseline: SchedulingTargets {
+                http_requests: schedule
+                    .adaptive
+                    .as_ref()
+                    .map_or(schedule.limits.http_requests, |a| a.seed),
+                ..schedule.limits.fixed_targets()
+            },
             targets: schedule.targets,
             active: schedule.used,
             queued,
@@ -86,11 +95,22 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                 "Scheduling targets must be positive and within profile limits.",
             ));
         }
+        self.apply_targets(targets, true);
+        Ok(())
+    }
+
+    pub(super) fn apply_targets(&self, targets: SchedulingTargets, manual: bool) {
         let wake = {
             let mut ledger = self.inner.borrow_mut();
             let schedule = ledger.fixed.as_mut().unwrap();
             if schedule.targets == targets {
-                return Ok(());
+                return;
+            }
+            if manual
+                && schedule.targets.http_requests != targets.http_requests
+                && let Some(policy) = &mut schedule.adaptive
+            {
+                policy.reset();
             }
             schedule.targets = targets;
             if let Some(metrics) = &mut ledger.metrics {
@@ -102,6 +122,5 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         for waker in wake {
             waker.wake();
         }
-        Ok(())
     }
 }

@@ -26,6 +26,20 @@ describe("durable comparison results", () => {
     expect(() => options(["--client", "all", "--suite", "bandwidth"])).toThrow("smoke");
   });
 
+  it("pairs identical fixed and adaptive workloads outside default suites", () => {
+    const workloads = selectScenarios("scheduling");
+    expect(workloads).toHaveLength(4);
+    expect(selectScenarios("full").some(s => s.scheduler)).toBe(false);
+    for (const operation of ["push", "pull"]) {
+      const pair = workloads.filter(s => s.operation === operation);
+      expect(pair.map(s => s.scheduler)).toEqual(["fixed", "adaptive"]);
+      expect(pair[0]).toEqual({ ...pair[1], id: pair[0].id, scheduler: "fixed" });
+      const run = report();
+      run.scenarios[0].scenario = pair[0];
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
+  });
+
   it("keys comparison groups by client and requires smoke milestones", () => {
     const value = report();
     const group = value.scenarios[0];
@@ -88,6 +102,12 @@ describe("durable comparison results", () => {
     validateReport(candidate);
     metrics.scheduling = scheduling;
     expect(() => renderReport({ schemaVersion: 1, kind: "comparison", base, candidate })).not.toThrow();
+
+    candidate.scenarios[0].scenario = selectScenarios("scheduling")[1];
+    Object.assign(metrics, { effectiveMiBPerSec: 4, noteAppliedP95Ms: 90, peakChargedBytes: 2 ** 20 });
+    expect(renderReport(candidate)).toContain("| push-mixed-adaptive | Run | 4.0 | 90.0 | 1.0 | 0.0 | 3.0 | 3.0 |");
+    candidate.scenarios[0].scenario = selectScenarios("scheduling")[0];
+    expect(() => validateReport(candidate)).toThrow("Invalid");
 
     for (const invalid of [
       { scheduling: {} }, { scheduling: null }, { scheduling: { ...scheduling, path: "private" } },

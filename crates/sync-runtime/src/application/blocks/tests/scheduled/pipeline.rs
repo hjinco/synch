@@ -394,3 +394,61 @@ fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
     assert_eq!(reader.writer().files.borrow().len(), 5);
     idle(&reader);
 }
+
+#[test]
+fn control_throttling_reduces_http_only_for_live_adaptive_sessions() {
+    let budget = ByteBudget::adaptive(
+        crate::memory::FixedProfile::Cli,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = Client::with_budget(&Rc::default(), budget);
+    let blocks = client.blocks();
+    for (error, expected) in [("lost", 4), ("throttled", 2), ("throttled", 2)] {
+        let result =
+            run_ready(blocks.control(Stage::Http, async { Err::<(), _>(error.to_owned()) }));
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(
+            client.budget().scheduling_targets().unwrap().http_requests,
+            expected
+        );
+        idle(&client);
+    }
+}
+
+#[test]
+fn note_puts_can_open_one_more_slot_for_a_waiting_attachment() {
+    let budget = ByteBudget::adaptive(
+        crate::memory::FixedProfile::Cli,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let server = Rc::<Server>::default();
+    let client = Client::with_budget(&server, budget.clone());
+    let queue = client.stages().unwrap();
+    let busy: Vec<_> = (0..3)
+        .map(|_| run_ready(queue.request(0, work(Stage::Http))).unwrap())
+        .collect();
+    let attachment = queue.request(0, work(Stage::Http));
+    assert_eq!(budget.pending(), 1);
+    server.http_ms.set(80);
+    server.page(0, false);
+    let ids = (2..10)
+        .map(|n| {
+            client.edit_at(id(n), &format!("notes/{n}.md"), &[n as u8]);
+            id(n).to_string()
+        })
+        .collect();
+    let result = run_ready(client.queue().push(ids, || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 8);
+    assert_eq!(budget.scheduling_targets().unwrap().http_requests, 5);
+    drop(run_ready(attachment).unwrap());
+    drop(busy);
+    idle(&client);
+}

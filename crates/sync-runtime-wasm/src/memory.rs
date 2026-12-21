@@ -94,12 +94,42 @@ pub fn create_fixed_budget(
     #[wasm_bindgen(unchecked_param_type = "Partial<import('../content/runtime').ResourceLimits>")]
     overrides: JsValue,
 ) -> Result<SharedBudget, JsValue> {
+    scheduled(mobile, total, host, overrides, false)
+}
+
+/// Only the test host opts into these ceilings. Both plugin hosts use snapshots.
+#[cfg(feature = "test-support")]
+#[wasm_bindgen(js_name = createAdaptiveBudget)]
+pub fn create_adaptive_budget(
+    mobile: bool,
+    total: Option<f64>,
+    #[wasm_bindgen(unchecked_param_type = "Partial<import('../content/runtime').ResourceLimits>")]
+    host: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Partial<import('../content/runtime').ResourceLimits>")]
+    overrides: JsValue,
+) -> Result<SharedBudget, JsValue> {
+    scheduled(mobile, total, host, overrides, true)
+}
+
+#[cfg(feature = "test-support")]
+fn scheduled(
+    mobile: bool,
+    total: Option<f64>,
+    host: JsValue,
+    overrides: JsValue,
+    adaptive: bool,
+) -> Result<SharedBudget, JsValue> {
     let profile = if mobile {
         FixedProfile::ObsidianMobile
     } else {
         FixedProfile::ObsidianDesktop
     };
-    let budget = ByteBudget::fixed(profile, total, limits(host)?, limits(overrides)?, invalid)?;
+    let create = if adaptive {
+        ByteBudget::adaptive
+    } else {
+        ByteBudget::fixed
+    };
+    let budget = create(profile, total, limits(host)?, limits(overrides)?, invalid)?;
     Ok(SharedBudget {
         limit: None,
         budget,

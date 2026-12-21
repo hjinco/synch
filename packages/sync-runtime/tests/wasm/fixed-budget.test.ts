@@ -1,4 +1,4 @@
-import { createBytesInFlightBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { createAdaptiveBudget, createBytesInFlightBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
@@ -104,5 +104,19 @@ it("shares one fixed queue across engines, including a consumer created at full 
     await release();
     await Promise.all([engine.dispose(), peer.dispose()]);
     budget.dispose();
+  }
+});
+
+it("allows adaptive HTTP probes within the dispatch window and explicit caps", () => {
+  const desktop = createAdaptiveBudget(false, undefined, {}, {});
+  const mobile = createAdaptiveBudget(true, undefined, {}, {});
+  const capped = createAdaptiveBudget(false, undefined, { httpRequests: 6 }, { httpRequests: 5 });
+  try {
+    expect(desktop.fixedLimits?.httpRequests).toBe(11);
+    expect(mobile.fixedLimits?.httpRequests).toBe(3);
+    expect(capped.fixedLimits?.httpRequests).toBe(5);
+    expect(() => createAdaptiveBudget(false, undefined, { httpRequests: 0 }, {})).toThrow(TypeError);
+  } finally {
+    for (const budget of [desktop, mobile, capped]) budget.dispose();
   }
 });

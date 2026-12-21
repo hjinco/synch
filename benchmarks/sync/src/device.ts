@@ -98,7 +98,14 @@ export class Device {
     },
   });
 
-  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
+  private readonly scheduled?: { content: testing.SyncContentRuntime; budget: ReturnType<typeof testing.createFixedBudget> };
+
+  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, scheduler?: Scenario["scheduler"]) {
+    if (scheduler) {
+      const create = scheduler === "adaptive" ? testing.createAdaptiveBudget : testing.createFixedBudget;
+      const budget = create(false, undefined, {}, {});
+      this.scheduled = { budget, content: new testing.SyncContentRuntime({ byteBudget: budget }) };
+    }
     this.vault = new FilesystemVault(directory);
     const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
     const requests: SyncRequestDeps = {
@@ -115,6 +122,7 @@ export class Device {
     };
     let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
+      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : {}),
       readDeployment: async () => protocol,
       async confirmDeployment(_base, observed) {
         if (protocol !== "v3") protocol = observed;
@@ -183,7 +191,14 @@ export class Device {
       pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
   }
   async close() {
-    try { await this.runtime.dispose(); } finally { this.transport.close(); await this.store.close(); }
+    try {
+      await this.runtime.dispose();
+    } finally {
+      this.transport.close();
+      this.scheduled?.budget.dispose();
+      await this.scheduled?.content.dispose();
+      await this.store.close();
+    }
   }
 }
 function delay(ms: number): Promise<void> | undefined {

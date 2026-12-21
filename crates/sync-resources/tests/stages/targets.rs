@@ -319,3 +319,60 @@ fn a_woken_session_can_reenter_and_revoke_an_unclaimed_grant() {
     drop(active);
     idle(&memory);
 }
+
+#[test]
+fn adaptive_feedback_rechecks_waiters_on_the_shared_ledger_and_preserves_local_targets() {
+    let memory = Memory::adaptive(
+        FixedProfile::Cli,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let queue = memory.stages().unwrap();
+    let peer = memory.clone();
+    let fixed = memory.scheduling_targets().unwrap();
+    let local = SchedulingTargets {
+        cpu_jobs: 1,
+        ..fixed
+    };
+    memory.set_scheduling_targets(local).unwrap();
+    memory.enable_metrics();
+    let mut live: Vec<_> = (0..4)
+        .map(|_| run_immediate(queue.request(0, edit(Stage::Http, 0))).unwrap())
+        .collect();
+    let waiting = queue.request(0, edit(Stage::Http, 0));
+    for i in 0..8 {
+        let started = 100. * i as f64;
+        peer.http_completed(HttpSample {
+            started,
+            finished: started + 50.,
+            bytes: 1024,
+            note_ms: Some(50.),
+        });
+    }
+    live.push(run_immediate(waiting).unwrap());
+    assert_eq!(
+        memory.scheduling_targets().unwrap(),
+        SchedulingTargets {
+            http_requests: 5,
+            ..local
+        }
+    );
+    peer.http_congested(800.);
+    assert_eq!(
+        memory.scheduling_targets().unwrap(),
+        SchedulingTargets {
+            http_requests: 2,
+            ..local
+        }
+    );
+    assert_eq!(memory.scheduling_snapshot().unwrap().active.http, 5);
+    drop(live);
+    idle(&memory);
+    assert_eq!(
+        memory.metrics().unwrap().scheduling.unwrap().target_changes,
+        2
+    );
+}

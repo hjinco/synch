@@ -78,6 +78,11 @@ export function blobPath(vault: string, blob: string): string;
 
 export function countEntryProgress(rows: import('../../src/store/entry-record').EntryRecord[]): import('../../src/store/records').SyncProgressCounts;
 
+/**
+ * Only the test host opts into these ceilings. Both plugin hosts use snapshots.
+ */
+export function createAdaptiveBudget(mobile: boolean, total: number | null | undefined, host: Partial<import('../../src/content/runtime').ResourceLimits>, overrides: Partial<import('../../src/content/runtime').ResourceLimits>): SharedBudget;
+
 export function createEmptyEntryRecord(entry_id: string): import('../../src/store/entry-record').EntryRecord;
 
 /**
@@ -161,6 +166,7 @@ export interface InitOutput {
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
+    readonly createAdaptiveBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
     readonly createFixedBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];

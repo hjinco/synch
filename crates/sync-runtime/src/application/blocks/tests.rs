@@ -157,6 +157,7 @@ impl Client {
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
         Blocks {
             grant: None,
+            note_queued: None,
             generation: self.stages().and_then(StageQueue::generation),
             pipeline: None,
             host: self.clone(),
@@ -219,6 +220,9 @@ impl Host for Client {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|e| e.to_string())
+    }
+    fn http_congested(error: &String) -> bool {
+        error == "throttled"
     }
     fn server_code(error: &String) -> Option<String> {
         Some(error.clone())

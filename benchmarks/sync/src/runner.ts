@@ -78,6 +78,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
         type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
+        ...(name === "client" && scenario.scheduler ? { scheduler: scenario.scheduler } : {}),
         ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),
       });
       if (!session.policy) throw new Error("Server did not advertise policy");

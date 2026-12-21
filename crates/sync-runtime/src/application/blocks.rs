@@ -89,6 +89,9 @@ pub trait Host: Clone + 'static {
         Ok(None)
     }
     fn server_code(error: &Self::Error) -> Option<String>;
+    fn http_congested(_error: &Self::Error) -> bool {
+        false
+    }
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;
     fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
@@ -323,6 +326,7 @@ type Grant<H> = ContentReservation<<H as Host>::Bytes, <H as Host>::Error>;
 
 pub struct Blocks<'a, H: Host, T> {
     grant: Option<Grant<H>>,
+    note_queued: Option<f64>,
     generation: Option<u64>,
     pipeline: Option<sync_resources::memory::Pipeline<'a, H::Bytes, H::Error>>,
     host: H,
@@ -341,6 +345,7 @@ impl<S: crate::application::pull::PullStore> Attachment<S> {
     ) -> Blocks<'_, H, impl Tables<Error: Into<S::Error>>> {
         Blocks {
             grant: None,
+            note_queued: None,
             generation: host.stages().and_then(StageQueue::generation),
             pipeline: None,
             host,
@@ -502,7 +507,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
             _ => Hold::current(),
         };
-        request
+        let budget = self.host.budget();
+        let started = (self.pipeline.is_some() && budget.adaptive_http()).then(|| self.host.now());
+        let reply = request
             .send_held(self.host.http(), body, hold, move || {
                 host.budget().check()?;
                 if let Some(queue) = host.stages() {
@@ -510,7 +517,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 host.session(&path, upload)
             })
-            .await
+            .await?;
+        if let Some(started) = started
+            && self.check_generation().is_ok()
+        {
+            // Count actual ciphertext, never a GET limit or a control response.
+            let bytes = match &reply {
+                Reply::Ciphertext(data) => data.len(),
+                _ => body.map_or(0, Bytes::len),
+            };
+            if bytes > 0 {
+                let finished = self.host.now();
+                budget.http_completed(sync_resources::memory::HttpSample {
+                    started,
+                    finished,
+                    bytes: bytes as u64,
+                    note_ms: self.note_queued.map(|queued| finished - queued),
+                });
+            }
+        }
+        Ok(reply)
     }
 
     async fn snapshot(&self, id: Id, path: &str) -> Result<Option<StateRow>, H::Error> {

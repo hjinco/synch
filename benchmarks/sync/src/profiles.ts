@@ -8,6 +8,7 @@ export const reconcileIds = [
 export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
   widths?: ScanWidths;
+  scheduler?: "fixed" | "adaptive";
   id: string;
   version: 1;
   fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
@@ -62,13 +63,27 @@ export const tuningScenarios: Scenario[] = [
   operation: "reconcile", widths,
 }));
 
+// Identical fixture and transport for each pair. Only the measured client
+// opts into the shared stage scheduler.
+export const schedulingScenarios: Scenario[] = (["push", "pull"] as const).flatMap(operation =>
+  (["fixed", "adaptive"] as const).map(scheduler => ({
+    ...direct, id: `${operation}-mixed-${scheduler}`, fixture: "mixed" as const, operation, scheduler,
+    uploadDelayMs: 40, downloadDelayMs: 40,
+    ...(operation === "pull" ? { bandwidth: [
+      { afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 },
+      { afterMs: 1000, bytesPerSecond: 512 * 1024 },
+      { afterMs: 2500, bytesPerSecond: 4 * 1024 ** 2 },
+    ] } : {}),
+  })));
+
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "reconcile-tuning" && suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (suite !== "scheduling" && suite !== "reconcile-tuning" && suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
   if (id) {
-    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id) ?? tuningScenarios.find(s => s.id === id);
+    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id) ?? tuningScenarios.find(s => s.id === id) ?? schedulingScenarios.find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
+  if (suite === "scheduling") return schedulingScenarios;
   if (suite === "reconcile-tuning") return tuningScenarios;
   if (suite === "reconcile") return reconcileScenarios;
   if (suite === "smoke") return scenarios.filter(s => smokeIds.includes(s.id));

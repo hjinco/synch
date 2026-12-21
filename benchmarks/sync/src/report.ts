@@ -1,4 +1,4 @@
-import { isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
+import { schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
 const reconcileFields = [
   "filesScanned", "filesQueuedForUpsert", "filesQueuedForDelete", "filesPerSec", "effectiveMiBPerSec",
@@ -104,6 +104,11 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     const reconcile = scenario.operation === "reconcile";
     const delays = ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"];
     if (scenario.version !== 1 || reconcile !== (options.isolation === "fresh-process/local-store")) fail();
+    const scheduled = schedulingScenarios.find(s => s.id === scenario.id);
+    if (scheduled) {
+      if (client !== "node-wasm" || scenario.scheduler !== scheduled.scheduler
+        || scenario.fixture !== scheduled.fixture || scenario.operation !== scheduled.operation) fail();
+    } else if (scenario.scheduler !== undefined) fail();
     const tuning = tuningScenarios.find(s => s.id === scenario.id);
     if (tuning) {
       const widths = record(scenario.widths);
@@ -156,6 +161,12 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed" && scheduled) {
+        if (!nonnegative(metrics.noteAppliedP95Ms) || !nonnegative(metrics.effectiveMiBPerSec)
+          || !nonnegative(metrics.peakChargedBytes) || !nonnegative(metrics.peakSampledRssBytes)
+          || !record(metrics.scheduling).peakHttpRequests
+          || (scheduled.scheduler === "fixed" && record(metrics.scheduling).targetChanges !== 0)) fail();
+      }
       if (sample.status === "passed" && reconcile) {
         const fixture = record(sample.fixture);
         const reopen = scenario.id === "reopen-unchanged-10k";
@@ -261,6 +272,25 @@ export function renderReport(input: Report | Comparison): string {
       const note = push ? "firstNoteCommitAckMs" : "firstNoteAppliedMs";
       const base = input.kind === "comparison" ? input.base : undefined;
       text += `| ${group.client ?? "node-wasm"} | ${group.scenario.id} | ${event} | ${base ? duration(base, note) : "—"} | ${duration(current, note)} | ${push && base ? duration(base, "scanMs") : "—"} | ${push ? duration(current, "scanMs") : "—"} |\n`;
+    }
+  }
+  if (current.scenarios.some(group => group.scenario.scheduler)) {
+    text += "\n### Scheduling medians\n\n";
+    text += "| Scenario | Run | MiB/s | Note completion p95 (ms) | Peak charged (MiB) | Peak RSS (MiB) | Peak HTTP | Target changes |\n";
+    text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const [index, report] of reports.entries()) {
+      const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+      for (const { scenario, samples } of report.scenarios) {
+        if (!scenario.scheduler) continue;
+        const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
+        const format = (read: (m: Metrics) => number) => median(measured.map(read))?.toFixed(1) ?? "—";
+        const values = [
+          format(m => m.effectiveMiBPerSec!), format(m => m.noteAppliedP95Ms!),
+          format(m => m.peakChargedBytes! / 1024 ** 2), format(m => m.peakSampledRssBytes! / 1024 ** 2),
+          format(m => m.scheduling!.peakHttpRequests), format(m => m.scheduling!.targetChanges),
+        ];
+        text += `| ${scenario.id} | ${label} | ${values.join(" | ")} |\n`;
+      }
     }
   }
   if (current.scenarios.some(group => isMemoryScenario(group.scenario))) {
