@@ -2,6 +2,7 @@
 //! replacing the note or moving a conflicting draft out of its way.
 use super::*;
 use crate::pull::PathFilter;
+mod published;
 
 enum Publication {
     Download(FileDigest),
@@ -16,6 +17,7 @@ struct Source<'a> {
     target: &'a str,
     path: &'a str,
     digest: FileDigest,
+    can_extend_source: bool,
     publication: Publication,
 }
 
@@ -36,8 +38,20 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
         || old.revision == head.revision && old != head
         || state.merge_output().is_some()
         || old.hash == local.hash
-        || !matches!(info.content_ref, Some(ContentRef::Block(_)))
-        || length == 0
+    {
+        return None;
+    }
+    // The pre-move case needs an unambiguous non-empty prefix. A
+    // published copy instead proves the entire draft by its digest.
+    let moved = old.path != local.path || state.base.path != local.path;
+    let can_extend_source = length > 0
+        && matches!(info.content_ref, Some(ContentRef::Block(_)))
+        && (!moved
+            || matches!(
+                remote.content_ref,
+                Some(ContentRef::Block(_) | ContentRef::Manifest(_))
+            ));
+    if !can_extend_source && (!moved || info.content_ref.is_none() || remote.content_ref.is_none())
     {
         return None;
     }
@@ -48,16 +62,6 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
                 && pending.matches_v3_edit(local, &state.base) =>
         {
             let copy = changes::recorded_conflict(state, old)?;
-            // A same-name conflict needs only the authenticated local
-            // prefix. A move can also have installed replacement bytes.
-            if (old.path != local.path || state.base.path != local.path)
-                && !matches!(
-                    remote.content_ref,
-                    Some(ContentRef::Block(_) | ContentRef::Manifest(_))
-                )
-            {
-                return None;
-            }
             // A moved replacement can reach the live name before the
             // entry commit. Check it before adopting an apparent append.
             let replacement = if state.base.path != local.path
@@ -84,6 +88,7 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
         target,
         path,
         digest,
+        can_extend_source,
         publication,
     })
 }
@@ -101,6 +106,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             target,
             path,
             digest,
+            can_extend_source,
             publication,
         }) = interrupted_source(state, head)
         else {
@@ -136,16 +142,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Publication::Download(_) if !self.store.deferred() => return Ok(true),
             Publication::Download(incoming) => Some(*incoming),
         };
-        let Some(size) = blocks.append_size(path, digest.length).await? else {
-            return Ok(true);
-        };
-        let Some(bytes) = blocks.move_cost(size) else {
-            return Ok(true);
-        };
         // Lock all names identifying the journal and the next head. The
         // original name may already belong to an independent draft.
         let touched = paths.len();
-        if matches!(publication, Publication::Conflict { .. }) {
+        if let Publication::Conflict { copy, .. } = &publication {
             for name in [
                 state.base.path.as_deref(),
                 old.path.as_deref(),
@@ -167,7 +167,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 paths.push(name);
             }
+            if state.base.path.as_deref() != Some(path) || target != path {
+                blocks.admit(copy, false).await?;
+                if blocks.host.writer().exists(copy).await? {
+                    // Finishing the old installation clears its index.
+                    // A newer head must survive another restart even
+                    // when the cursor has already passed it.
+                    if old.revision == head.revision || self.store.deferred() {
+                        Box::pin(self.recover_copy_append(state, entry, &paths, copy, digest))
+                            .await?;
+                    }
+                    return Ok(true);
+                }
+            }
         }
+        if !can_extend_source {
+            return Ok(true);
+        }
+        let Some(size) = blocks.append_size(path, digest.length).await? else {
+            return Ok(true);
+        };
+        let Some(bytes) = blocks.move_cost(size) else {
+            return Ok(true);
+        };
         let resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: paths.iter().map(|s| s.to_string()).collect(),
