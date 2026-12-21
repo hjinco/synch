@@ -79,6 +79,19 @@ impl Vault {
         stats.read_bytes += file.bytes.len();
     }
 
+    // The listing and the bytes it prices must describe the same file.
+    // An external save may win while the reader waits for either admission
+    // or disk I/O. Never read a larger allocation under the old grant.
+    pub async fn read_listed(&self, path: &str, expected: Stat) -> Option<Rc<Vec<u8>>> {
+        let file = self.files.borrow().get(path)?.clone();
+        let stat = file.stat();
+        if stat.size != expected.size || stat.mtime != expected.mtime {
+            return None;
+        }
+        self.read_snapshot(&file).await;
+        (self.files.borrow().get(path) == Some(&file)).then_some(file.bytes)
+    }
+
     pub async fn move_verified(
         &self,
         from: &str,

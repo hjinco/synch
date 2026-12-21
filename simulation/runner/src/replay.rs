@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_racing_an_append_retries_with_the_current_note_size() {
+        // A scan inside a pull and a standalone watcher rescan, respectively.
+        for seed in [3_878_743_001, 3_011_989_412] {
+            let run = record(Scenario::generate_with_edits(seed, true));
+            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            assert!(run.trace.activity.as_ref().unwrap().retries > 0);
+            assert_eq!(run.trace.replay().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
         for seed in [1_365_043_304, 2_749_459_367, 3_267_653_025, 4_124_782_545] {
             let run = record(Scenario::generate_with_edits(seed, true));

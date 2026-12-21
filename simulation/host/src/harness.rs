@@ -463,6 +463,61 @@ mod tests {
     }
 
     #[test]
+    fn a_watcher_retries_a_same_size_or_larger_save_during_disk_io() -> Result<()> {
+        for bytes in [b"other".as_slice(), b"longer save"] {
+            let world = World::new(2, |ids| ids[0])?;
+            let device = &world.devices[0];
+            device.vault.put("a.md", b"first".to_vec());
+            let mut watcher = std::pin::pin!(device.observe("a.md", Change::Create));
+            let mut saved = false;
+            world.clock.run(poll_fn(|cx| {
+                // The first stat sizes the grant. The second opens the snapshot.
+                let opening = device.stats().borrow().stat_calls == 2;
+                let result = watcher.as_mut().poll(cx);
+                if opening && !saved {
+                    device.vault.put("a.md", bytes.to_vec());
+                    saved = true;
+                }
+                result
+            }))?;
+            assert!(saved);
+            assert_eq!(device.stats().borrow().read_calls, 2);
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(world.files(1)["a.md"], bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_cannot_pair_new_bytes_with_an_old_stat_before_the_watcher_runs() -> Result<()> {
+        for save in [Some(b"other".as_slice()), Some(b"longer save"), None] {
+            let world = World::new(2, |ids| ids[0])?;
+            let device = &world.devices[0];
+            device.vault.put("a.md", b"first".to_vec());
+            world.clock.run(async {
+                let mut scan = std::pin::pin!(device.scan());
+                assert!(futures_util::poll!(&mut scan).is_pending());
+                if let Some(bytes) = save {
+                    device.vault.put("a.md", bytes.to_vec());
+                } else {
+                    device.vault.remove("a.md").await?;
+                }
+                scan.await
+            })?;
+            assert_eq!(
+                device.stats().borrow().list_pages,
+                if save.is_some() { 2 } else { 1 }
+            );
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+            assert_eq!(world.files(1).get("a.md").map(Vec::as_slice), save);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn scan_reopens_the_listing_if_a_watcher_wins_the_race() -> Result<()> {
         let world = World::new(2, |ids| ids[0])?;
         let device = &world.devices[0];

@@ -1,13 +1,13 @@
 //! An external action races the running peer queues. Each timer competes
 //! with real I/O tickets, so an action can land inside an upload or install.
 use super::{Fault, INJECTED, World};
-use crate::{Device, Result, clock::Lane};
+use crate::{Device, Result, clock::Lane, local::STALE_LISTING};
 use std::{
     future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
 };
-use sync_runtime::local::events::Change;
+use sync_runtime::{coordinator::Store as _, local::events::Change};
 use sync_vault_io::Writer;
 
 pub struct Step {
@@ -72,8 +72,14 @@ impl Work {
 
     // Only retry these specific stale reads when a concurrent or
     // unresolved watcher event could have invalidated the snapshot.
-    fn invalidated(&self, error: &str) -> bool {
-        self.edited
+    fn invalidated(&self, error: &str, unresolved_edit: bool) -> bool {
+        // A drain can scan too. After the runtime exhausts its bounded
+        // pre-write attempts, only a watcher overlapping this job can
+        // request a fresh pass. An older deferred edit cannot keep it alive.
+        if error == STALE_LISTING {
+            return self.edited;
+        }
+        (self.edited || unresolved_edit)
             && matches!(
                 error,
                 "Missing file"
@@ -139,10 +145,9 @@ impl Actor {
             };
             self.job = Some(Work::new(d.clone(), operation));
         }
-        // The queue can start another job while the watcher is still recording
-        // a save. A deferred watcher can also leave a stale upload across restart.
+        // A new job can start while the watcher is still recording a save.
         let job = self.job.as_mut().unwrap();
-        job.edited |= observing || self.unresolved_edit;
+        job.edited |= observing;
         job.task.as_mut().poll(cx)
     }
 }
@@ -191,7 +196,7 @@ impl Schedule<'_> {
                 if let Poll::Ready(result) = poll {
                     let job = actor.job.take().unwrap();
                     match result {
-                        Err(e) if e == INJECTED || job.invalidated(&e) => {
+                        Err(e) if e == INJECTED || job.invalidated(&e, actor.unresolved_edit) => {
                             // A pull drain can also dispatch pending uploads.
                             // Refresh stale paths before either drain retries.
                             if e != INJECTED {
@@ -370,10 +375,13 @@ impl Schedule<'_> {
 
         match self.progress(Some(i), d.observe(&path, change)).await {
             Err(e)
-                if matches!(
-                    e.as_str(),
-                    "Unresolved v3 revision" | "Unresolved v3 deletion" | "Local edit was ignored"
-                ) =>
+                if d.store.changed(&e)
+                    || matches!(
+                        e.as_str(),
+                        "Unresolved v3 revision"
+                            | "Unresolved v3 deletion"
+                            | "Local edit was ignored"
+                    ) =>
             {
                 self.actors[i].unresolved_edit = true;
                 self.actors[i].rescan = true;
@@ -429,5 +437,24 @@ impl World {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_unresolved_edit_cannot_renew_an_exhausted_scan() {
+        let mut job = Work {
+            operation: Operation::Scan,
+            task: Box::pin(async { Ok(()) }),
+            edited: false,
+        };
+        assert!(!job.invalidated(STALE_LISTING, true));
+        assert!(job.invalidated("Upload source changed", true));
+        job.edited = true;
+        assert!(job.invalidated(STALE_LISTING, false));
+        assert!(!job.invalidated("commit failed", true));
     }
 }

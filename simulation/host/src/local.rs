@@ -2,6 +2,7 @@ use crate::{Device, Result, device::vault_id, digest};
 use sync_content::v3::{Metadata, Revision};
 use sync_runtime::{
     VAULT_KEY_VERSION,
+    coordinator::Store as _,
     local::{
         Paths,
         events::{self, Change, Content, Events, FileRead, Observation, Observer, Outcome},
@@ -92,30 +93,38 @@ impl Events for Local<'_> {
 }
 
 impl Observer for Local<'_> {
-    type Reservation = ContentReservation<Vec<u8>, String>;
+    type Reservation = (u64, ContentReservation<Vec<u8>, String>);
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation> {
         let size = self
             .device
             .vault
             .stat(self.path)
             .await
-            .ok_or("Missing user edit")?
-            .size;
-        self.device
-            .budget
-            .request_bounded(size.max(minimum) as u64)
-            .await
+            .map_or(0., |s| s.size);
+        let limit = size.max(minimum) as u64;
+        Ok((limit, self.device.budget.request_bounded(limit).await?))
     }
-    async fn read_file(&self, _: &Self::Reservation) -> Result<FileRead> {
-        let bytes = self.device.vault.read(self.path).await?;
+    async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead> {
+        let vault = &self.device.vault;
+        let Some(stat) = vault.stat(self.path).await else {
+            return Err(self.device.store.stale());
+        };
+        if stat.size > reservation.0 as f64 {
+            return Ok(FileRead::Grow {
+                required: stat.size,
+            });
+        }
+        let Some(bytes) = vault.read_listed(self.path, stat).await else {
+            return Err(self.device.store.stale());
+        };
         Ok(FileRead::Ready(Content {
             hash: digest(&bytes),
-            stat: self.device.vault.stat(self.path).await,
+            stat: Some(stat),
         }))
     }
 }
 
-const STALE_LISTING: &str = "Stale listing";
+pub(crate) const STALE_LISTING: &str = "Stale listing";
 
 struct Listing<'a> {
     local: Local<'a>,
@@ -243,7 +252,11 @@ impl<'a> Scan for Listing<'a> {
         let size = file.stat.size as u64;
         let _grant = device.budget.request_hash(size).await?;
         let start = device.clock.now();
-        let bytes = device.vault.read(&file.path).await?;
+        let bytes = device
+            .vault
+            .read_listed(&file.path, file.stat)
+            .await
+            .ok_or_else(|| self.stale())?;
         let end = device.clock.now();
         device
             .budget
