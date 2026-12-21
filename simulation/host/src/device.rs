@@ -341,6 +341,9 @@ impl Host for Device {
             remove: true,
         }
     }
+    async fn has_displacement_capture(&self, mutation: sync_content::v3::Id) -> Result<bool> {
+        Ok(self.vault.has_displacement_capture(mutation))
+    }
     async fn move_checked(
         &self,
         from: &str,

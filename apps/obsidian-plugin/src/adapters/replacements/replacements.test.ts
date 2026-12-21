@@ -509,3 +509,21 @@ describe("attachment replacement", () => {
     expect(await t.host.readBytes(t.source)).toEqual(original);
   });
 });
+
+it("retires a protected displacement capture only after verified publication", async () => {
+  const t = await setup();
+  const operation = t.id + "-0";
+  const to = "Media/other.mp4";
+  const duplicate = "Media/fresh.mp4";
+  expect(await t.host.hasMoveCapture(operation)).toBe(false);
+  expect(await t.host.moveVerifiedFile(path, to, t.expected, original.length, operation)).toBe(true);
+  expect(await t.host.hasMoveCapture(operation)).toBe(false);
+  expect(await t.host.readBytes(to)).toEqual(original);
+  const saved = (await t.storage.list(".trash")).files.find(name => name.startsWith(".trash/synch-restored-"));
+  expect(saved).toBeDefined();
+  expect(await t.host.readBytes(saved!)).toEqual(original);
+  await t.host.writeBinary(to, edit);
+  expect(await t.host.moveVerifiedFile(path, duplicate, t.expected, original.length, operation)).toBe(false);
+  expect(await t.host.exists(duplicate)).toBe(false);
+  expect(await t.host.readBytes(to)).toEqual(edit);
+});

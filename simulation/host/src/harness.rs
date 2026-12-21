@@ -1,6 +1,8 @@
 //! V3 test driver. A single timeline owns the order of all peer I/O.
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
 #[cfg(test)]
+mod replacement;
+#[cfg(test)]
 mod retirement;
 mod timeline;
 use crate::{

@@ -24,7 +24,12 @@ pub(super) struct Apply<'a, H: Host, T, M, W> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
     Apply<'_, H, T, M, W>
 {
-    async fn verify_owner(&self, state: &StateRow) -> Result<bool, H::Error> {
+    pub(super) async fn run(
+        self,
+        state: StateRow,
+        row: RemoteRow,
+        envelope: &str,
+    ) -> Result<Action, H::Error> {
         (self.check)()?;
         let paths = &self.change.paths;
         self.blocks.admit(&paths.source, false).await?;
@@ -36,28 +41,39 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .blocks
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
-        if !owner.permits(&[&paths.source, paths.install()]) {
-            return Ok(false);
-        }
-        if owner.state.as_ref() != Some(state) {
+        if owner.state.as_ref() != Some(&state) {
             return Err(H::invalid("Remote edit snapshot changed"));
         }
-        if paths.keep_name
-            && !owner.recreated_source()
-            && self.blocks.host.writer().exists(&paths.base).await?
-        {
-            return Ok(false);
+        if let Some(moved) = owner.replacing_move() {
+            // A deletion or remote move can release the name. Only install
+            // a live successor at its new, vacant path. The old path already
+            // belongs to a different local file.
+            if row.v3.is_none()
+                || !matches!(self.change.plan, Plan::Acknowledge { .. })
+                || !state
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.queued_block() || dispatch::matches_echo(p, &row, envelope))
+            {
+                return Ok(Action::Defer);
+            }
+            if !row.deleted
+                && (!paths.moved()
+                    || moved.base.path == row.path
+                    || self.ready.is_none()
+                    || self.blocks.host.writer().exists(&paths.target).await?)
+            {
+                return Ok(Action::Defer);
+            }
+            let next = resolved(&state, &row, false);
+            self.blocks.persist(Some(state), next).await?;
+            return self.publish(row).await;
         }
-        Ok(true)
-    }
-
-    pub(super) async fn run(
-        self,
-        state: StateRow,
-        row: RemoteRow,
-        envelope: &str,
-    ) -> Result<Action, H::Error> {
-        if !self.verify_owner(&state).await? {
+        if !owner.permits(&[&paths.source, paths.install()])
+            || paths.keep_name
+                && !owner.recreated_source()
+                && self.blocks.host.writer().exists(&paths.base).await?
+        {
             return Ok(Action::Defer);
         }
         let change = self.change;

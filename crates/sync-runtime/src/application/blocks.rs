@@ -202,6 +202,12 @@ pub trait Host: Clone + 'static {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
     }
+    /// Atomic renames never hide a source between capture and publication.
+    /// Adapters that stage a move must report an unconsumed capture even
+    /// if a different file has appeared at either name.
+    async fn has_displacement_capture(&self, _mutation: Id) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     /// The default uses the same vault writer as v2. Native hosts may
     /// provide stronger guarantees such as exclusive moves and local trash.
     async fn move_checked(

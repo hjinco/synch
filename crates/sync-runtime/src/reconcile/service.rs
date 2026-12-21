@@ -266,8 +266,9 @@ async fn protect_transfers<S: Scan>(
     files: &mut owners::Files,
     rules: &impl ScanRules<S::Error>,
     changes: &mut Changes,
-) -> Result<(Entries, owners::DispatchedMoves), S::Error> {
+) -> Result<(Entries, owners::DispatchedMoves, bool), S::Error> {
     let mut missing = owners::DispatchedMoves::default();
+    let mut possible_rename = false;
     let mut vault = None;
     let mut kept = 0;
     let mut checks = TransferChecks::default();
@@ -359,6 +360,28 @@ async fn protect_transfers<S: Scan>(
                 } else {
                     pending
                 };
+                // A pending deletion owns only the server name after a
+                // different published file is moved here. Keep its listing
+                // available even when the host has no lookup by path.
+                let deletion;
+                let pending = if let Some(state) = pending
+                    && let Some(path) = state.base.path.as_deref()
+                    && files.contains(path)
+                    && state.deleting_v3_path(path, crate::VAULT_KEY_VERSION)
+                {
+                    let current = io.local().local_at(path).await?;
+                    let replaced = current.is_some_and(|row| {
+                        row.entry_id != state.entry_id && row.live_path() == Some(path)
+                    });
+                    deletion = state.clone();
+                    checks = TransferChecks::default();
+                    if replaced {
+                        continue;
+                    }
+                    Some(&deletion)
+                } else {
+                    pending
+                };
                 if let Some(path) = setting
                     && let Some(state) = pending
                     && state.editable_v3(crate::VAULT_KEY_VERSION)
@@ -389,7 +412,13 @@ async fn protect_transfers<S: Scan>(
                     }
                     Rc::make_mut(&mut entries)[i].dirty = None;
                 } else {
-                    if let Some(state) = pending
+                    let displacing = pending.and_then(StateRow::pending_displacement_path);
+                    if let Some(path) = &displacing {
+                        // A hidden destination may be someone else's move.
+                        // Wait for the journal to release it before treating
+                        // missing files elsewhere as deletions.
+                        possible_rename |= files.remove(path);
+                    } else if let Some(state) = pending
                         && state
                             .remote
                             .as_ref()
@@ -400,12 +429,12 @@ async fn protect_transfers<S: Scan>(
                     }
                     if let Some(state) = pending
                         && let Some(edit) = &state.dirty
-                        && !edit.queued_block()
+                        && (!edit.queued_block() || displacing.is_some())
                         && let Some(path) = state.local.as_ref().and_then(Row::live_path)
                         && !files.contains(path)
                         // Sending precedes any commit request. Even a day
                         // later it can still be cancelled and reopened.
-                        && (state.sending() || mutation::receipt_valid(edit.created_at, io.local().now()))
+                        && (displacing.is_some() || state.sending() || mutation::receipt_valid(edit.created_at, io.local().now()))
                     {
                         let resolve = vault.is_none() && edit.upload_attempt().is_some();
                         if resolve {
@@ -427,7 +456,7 @@ async fn protect_transfers<S: Scan>(
                         .chain(e.remote.iter().filter(|r| !r.deleted))
                         .filter_map(|r| r.path.as_deref())
                     {
-                        files.remove(path);
+                        possible_rename |= files.remove(path) && displacing.is_some();
                     }
                     continue;
                 }
@@ -436,7 +465,7 @@ async fn protect_transfers<S: Scan>(
         keep(&mut entries, i, &mut kept);
     }
     trim(&mut entries, kept);
-    Ok((entries, missing))
+    Ok((entries, missing, possible_rename))
 }
 
 pub(crate) async fn attempt<S: Scan>(
@@ -481,7 +510,7 @@ pub(crate) async fn attempt<S: Scan>(
     let mut changes = Changes::default();
     let initial = entries.is_empty();
     let protected = io.local().protect_legacy();
-    let (entries, mut dispatched) =
+    let (entries, mut dispatched, mut possible_rename) =
         protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
@@ -498,7 +527,6 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let mut summary = Summary::default();
     let mut requested = vec![];
-    let mut possible_rename = false;
     for file in files.ordered() {
         if summary.files_scanned != 0 && summary.files_scanned % BATCH == 0 {
             io.yield_if_needed().await?;

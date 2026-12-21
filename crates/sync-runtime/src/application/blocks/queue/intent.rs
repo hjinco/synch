@@ -63,6 +63,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Err(invalid());
         }
         let info = pending.v3.as_ref().ok_or_else(invalid)?;
+        if pending.displacing()
+            || pending.queued_block() && blocks.waits_for_destination(state).await?
+        {
+            return Ok(None);
+        }
         if dispatch::metadata_only(state, info) {
             return self.metadata_only(state, pending, entry, info).await;
         }

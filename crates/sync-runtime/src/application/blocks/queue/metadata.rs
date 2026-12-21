@@ -75,11 +75,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let attempt = reserve().await?;
         let blocks = &attempt;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
-        // A file may have reappeared but been too large to scan. Leave
-        // the deletion queued for reconciliation and drain other entries.
+        // A file can reappear before dispatch, even if it is too large
+        // to scan. Only a separate published move can have this name.
         if deleted && pending.queued_block() {
             blocks.admit(source, true).await?;
-            if blocks.host.writer().exists(source).await? {
+            if blocks.host.writer().exists(source).await?
+                && !blocks.ownership(entry, &[source]).await?.replaced_by_move()
+            {
                 return Ok(None);
             }
         }
@@ -111,12 +113,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if owner.state.as_ref() != Some(expected) {
                 return Err(changed());
             }
-            // A missed removal can leave the new draft in place. Wait
-            // for it to reconcile both rows, even when the path is empty.
-            if deleted && owner.replacement().is_some() {
+            // A new draft over an unsent deletion needs reconciliation.
+            // A move already has its own identity and waits for the deletion.
+            if deleted
+                && (owner.replacement().is_some()
+                    || owner
+                        .replacing_move()
+                        .and_then(|s| s.dirty.as_ref())
+                        .is_some_and(|p| p.displacing()))
+            {
                 return Ok(false);
             }
-            if !owner.permits(&[path]) || appeared && !owner.recreated_source() {
+            if !owner.replaced_by_move()
+                && (!owner.permits(&[path]) || appeared && !owner.recreated_source())
+            {
                 return Err(changed());
             }
             self.check()?;
@@ -189,28 +199,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         self.check()?;
         blocks.admit(source, true).await?;
         blocks.admit(path, true).await?;
-        let owner = blocks.rename_snapshot(entry, source, path).await?;
+        let owner = blocks.ownership(entry, &[source, path]).await?;
         if owner.state.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
         }
-        let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());
-        blocks
-            .acknowledge(
-                journal,
-                RemoteRow {
-                    entry_id: state.entry_id.clone(),
-                    path: Some(path.into()),
-                    revision: revision.revision,
-                    v3: pending.v3.clone(),
-                    blob_id: None,
-                    hash: pending.hash.clone(),
-                    deleted,
-                    updated_at: blocks.host.now(),
-                },
-                entry,
-                true,
-            )
-            .await?;
+        let row = RemoteRow {
+            entry_id: state.entry_id.clone(),
+            path: Some(path.into()),
+            revision: revision.revision,
+            v3: pending.v3.clone(),
+            blob_id: None,
+            hash: pending.hash.clone(),
+            deleted,
+            updated_at: blocks.host.now(),
+        };
+        if deleted && owner.replaced_by_move() {
+            // The live file already has its own entry. Persist only the
+            // tombstone and wake any move deferred earlier in this turn.
+            let _rescan = blocks.rescan_after_dispatch();
+            blocks.persist(Some(journal), installed(row)).await?;
+        } else {
+            if !owner.permits(&[path]) {
+                return Err(H::invalid("Block path ownership changed"));
+            }
+            let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());
+            blocks.acknowledge(journal, row, entry, true).await?;
+        }
         Ok(Some(seq))
     }
 }

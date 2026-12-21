@@ -334,7 +334,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
-        if !state.keys_available(blocks.version) {
+        if !state.keys_available(blocks.version)
+            || state.dirty.as_ref().is_some_and(|p| p.displacing())
+        {
             return Ok(Action::Defer);
         }
         if let Some(output) = state.merge_output() {

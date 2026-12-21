@@ -7,6 +7,7 @@ enum Overlap {
     None,
     RecreatedSource(Box<Record>),
     PublishedSource,
+    ReplacedByMove(Box<StateRow>),
     WaitingForRename,
     QueuedReplacement(Box<StateRow>),
     Other,
@@ -42,6 +43,17 @@ impl Ownership {
 
     pub(super) fn recreated_source(&self) -> bool {
         matches!(self.overlap, Overlap::RecreatedSource(_))
+    }
+
+    pub(super) fn replaced_by_move(&self) -> bool {
+        self.replacing_move().is_some()
+    }
+
+    pub(super) fn replacing_move(&self) -> Option<&StateRow> {
+        match &self.overlap {
+            Overlap::ReplacedByMove(moved) => Some(moved),
+            _ => None,
+        }
     }
 
     pub(super) fn published_source(&self) -> bool {
@@ -96,7 +108,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .as_ref()
                 .and_then(|l| l.path.as_deref())
                 .is_some_and(|path| rules::path_alias_key(path) != rules::path_alias_key(base))
-            && self.queued_create(draft, base)
+            && (self.queued_create(draft, base) || self.following_move(moved, draft, base))
+    }
+
+    // A third published file may have moved into the old name while
+    // the first move was being recovered. Its own base must be separate
+    // from both ends of the move. Never treat a swap as a free path.
+    fn following_move(&self, moved: &StateRow, next: &StateRow, path: &str) -> bool {
+        let Some(original) = next.base.path.as_deref() else {
+            return false;
+        };
+        let key = rules::path_alias_key(original);
+        key != rules::path_alias_key(path)
+            && moved
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .is_some_and(|p| rules::path_alias_key(p) != key)
+            && next.local.as_ref().and_then(Row::live_path) == Some(path)
+            && next
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.queued_block() && p.op == Operation::Upsert)
+            && next.remote_matches_live_v3_base()
+            && next.editable_v3(self.version)
+            && next.matches_upload(self.vault)
     }
 
     fn queued_create(&self, draft: &StateRow, path: &str) -> bool {
@@ -147,6 +183,46 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .is_some_and(|p| self.queued_create(draft, p))
     }
 
+    fn moves_onto_delete(&self, moved: &StateRow, deletion: &StateRow) -> bool {
+        let Some(path) = moved.local.as_ref().and_then(Row::live_path) else {
+            return false;
+        };
+        moved.base.path.as_deref().is_some_and(|base| base != path)
+            && moved.remote_matches_live_v3_base()
+            && moved
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.op == Operation::Upsert)
+            && (moved.editable_v3(self.version)
+                || moved.keys_available(self.version)
+                    && deletion
+                        .entry_id
+                        .parse()
+                        .ok()
+                        .and_then(|id| moved.displacement(self.vault, id))
+                        .is_some())
+            && moved.matches_upload(self.vault)
+            && deletion.deleting_v3_path(path, self.version)
+    }
+
+    // A save hint can select the second move first. Wait until the
+    // deletion or preceding move has released its remote name.
+    pub(super) async fn waits_for_destination(&self, moved: &StateRow) -> Result<bool, H::Error> {
+        let Some(path) = moved.local.as_ref().and_then(Row::live_path) else {
+            return Ok(false);
+        };
+        if moved.base.path.as_deref().is_none_or(|base| base == path) {
+            return Ok(false);
+        }
+        let rows = self
+            .read_owners(vec![Lookup::RemotePath(path.to_owned())])
+            .await?;
+        Ok(rows.into_iter().flatten().any(|r| {
+            let previous = r.state();
+            self.moves_onto_delete(moved, &previous) || self.shares_source(&previous, moved)
+        }))
+    }
+
     fn overlap(
         &self,
         state: Option<&StateRow>,
@@ -165,6 +241,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Overlap::RecreatedSource(Box::new(other))
         } else if Self::source_was_published(state, &competing) {
             Overlap::PublishedSource
+        } else if self.moves_onto_delete(&competing, state) {
+            Overlap::ReplacedByMove(Box::new(competing))
         } else if self.shares_source(&competing, state) {
             Overlap::WaitingForRename
         } else if self.replaces_delete(state, &competing) || self.replaces_delete(&competing, state)

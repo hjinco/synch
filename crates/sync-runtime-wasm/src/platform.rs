@@ -70,6 +70,8 @@ extern "C" {
     fn files_changed(this: &VaultFiles, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = verificationSize)]
     pub(crate) fn verification_size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hasMoveCapture)]
+    pub(crate) fn has_move_capture(this: &VaultFiles, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = moveVerifiedFile)]
     pub(crate) fn move_verified(
         this: &VaultFiles,

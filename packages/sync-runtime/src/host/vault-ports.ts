@@ -59,6 +59,8 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
     readonly rename?: boolean;
     readonly remove?: boolean;
   };
+  /** Required if a rename can leave an unpublished file outside the vault listing. */
+  hasMoveCapture?(operation: string): Promise<boolean>;
   /** Capture the original and verify the outcome, including after a restart.
    * Equal paths restore a verified capture only if the live name is absent. */
   moveVerifiedFile?(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean>;

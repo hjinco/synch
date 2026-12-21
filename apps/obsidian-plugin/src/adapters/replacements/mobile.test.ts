@@ -158,3 +158,76 @@ it("recovers a mobile conflict rollback after the copy entered trash", async () 
   expect(await vault.exists(copy)).toBe(false);
   expect((await storage.list(dir)).files).toEqual([]);
 });
+
+it("resumes a captured displacement without touching either reused name", async () => {
+  const { vault, storage } = setup();
+  const operation = id + "-0";
+  const directory = ".trash/synch-" + operation;
+  const saved = directory + "/" + crypto.randomUUID();
+  const hash = await hashBytes(base);
+  await storage.mkdir(".trash");
+  await storage.mkdir(directory);
+  await vault.writeBinary(saved, base);
+  await vault.writeBinary(path, next);
+  await vault.writeBinary("taken.png", next);
+  expect(await vault.hasMoveCapture(operation)).toBe(true);
+  expect(await vault.moveVerifiedFile(path, "taken.png", hash, next.length, operation)).toBe(false);
+  expect(await vault.hasMoveCapture(operation)).toBe(true);
+  expect(await vault.moveVerifiedFile(path, "free.png", hash, next.length, operation)).toBe(true);
+  expect(await vault.hasMoveCapture(operation)).toBe(false);
+  expect(await vault.readBytes("free.png")).toEqual(base);
+  expect(await vault.readBytes("taken.png")).toEqual(next);
+  expect(await vault.readBytes(path)).toEqual(next);
+});
+
+it("does not treat unrecognized trash contents as a completed displacement", async () => {
+  const { vault, storage } = setup();
+  const operation = id + "-0";
+  const directory = ".trash/synch-" + operation;
+  await storage.mkdir(".trash");
+  await storage.mkdir(directory);
+  await storage.mkdir(directory + "/unknown");
+  await expect(vault.hasMoveCapture(operation)).rejects.toThrow("Cannot use the replacement directory");
+});
+
+it("preserves a source recreated while the first displacement is being captured", async () => {
+  const { vault, storage } = setup();
+  const operation = id + "-0";
+  await writeMode(storage);
+  await vault.writeBinary(path, base);
+  const rename = storage.rename.bind(storage);
+  vi.spyOn(storage, "rename").mockImplementationOnce(async (from, to) => {
+    await rename(from, to);
+    await vault.writeBinary(from, next);
+  });
+  expect(await vault.moveVerifiedFile(path, "recovered.png", await hashBytes(base), base.length, operation)).toBe(true);
+  expect(await vault.readBytes(path)).toEqual(next);
+  expect(await vault.readBytes("recovered.png")).toEqual(base);
+  expect(await vault.hasMoveCapture(operation)).toBe(false);
+});
+
+it("waits for an aborted session's in-flight capture before probing a displacement", async () => {
+  const { vault, storage, controller } = setup();
+  const operation = id + "-0";
+  await writeMode(storage);
+  await vault.writeBinary(path, base);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const rename = storage.rename.bind(storage);
+  vi.spyOn(storage, "rename").mockImplementationOnce(async (from, to) => {
+    entered.resolve();
+    await release.promise;
+    await rename(from, to);
+  });
+  const move = vault.moveVerifiedFile(path, "other.png", await hashBytes(base), base.length, operation);
+  await entered.promise;
+  controller.abort();
+  const list = vi.spyOn(storage, "list");
+  const probe = vault.hasMoveCapture(operation);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const early = list.mock.calls.length;
+  release.resolve();
+  expect(await move).toBe(false);
+  expect(await probe).toBe(true);
+  expect(early).toBe(0);
+});

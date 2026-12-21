@@ -115,6 +115,15 @@ async fn owner<E: Events>(
         return Ok((Some(row), source));
     }
     let pending = io.query(read::pending()).await?;
+    // Do not assign a new identity to a conflict copy that appeared
+    // just before the adapter was interrupted.
+    for edit in pending.iter().filter(|p| p.displacing()) {
+        if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
+            && state.pending_displacement_path().as_deref() == Some(path)
+        {
+            return Ok((None, Source::PossibleMove));
+        }
+    }
     // A scan can queue a deletion before the rename event arrives.
     if let Some(old) = old
         && let Some(row) = deleted(io, old, &pending).await?

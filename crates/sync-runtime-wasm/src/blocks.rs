@@ -425,6 +425,12 @@ impl blocks::Host for Direct {
         }
         Ok((hash, u64::from(length)))
     }
+    async fn has_displacement_capture(&self, mutation: Id) -> Result<bool> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        crate::platform::boolean(
+            crate::platform::wait(files.has_move_capture(&format!("{mutation}-0"))).await?,
+        )
+    }
     async fn move_checked(
         &self,
         from: &str,

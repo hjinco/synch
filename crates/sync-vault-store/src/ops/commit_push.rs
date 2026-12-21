@@ -22,6 +22,8 @@ pub struct PushWrite {
     #[serde(skip)]
     merge_output: Option<Value>,
     #[serde(skip)]
+    displacement: Option<Box<Value>>,
+    #[serde(skip)]
     retire: Option<Retirement>,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
@@ -76,6 +78,7 @@ impl PushWrite {
             queue_block: false,
             upload_attempt: None,
             merge_output: None,
+            displacement: None,
             retire: None,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
@@ -97,6 +100,31 @@ impl PushWrite {
         write.merge_output = Some(marker.clone());
         let mut journal = expected;
         journal.dirty.as_mut()?.merge_output = Some(marker);
+        Some((write, journal))
+    }
+
+    /// Freeze the pending move before the adapter may hide its source.
+    pub fn prepare_displacement(
+        expected: StateRow,
+        vault: Id,
+        owner: Id,
+        slot: u32,
+    ) -> Option<(Self, StateRow)> {
+        // An independent save can claim even a conflict copy before
+        // publication. Advance one name at a time without losing the capture.
+        if expected.dirty.as_ref()?.displacing() {
+            if expected.displacement(vault, owner)?.checked_add(1)? != slot {
+                return None;
+            }
+        } else if slot > 1 {
+            return None;
+        }
+        let marker = Box::new(expected.displacement_binding(vault, owner, slot)?);
+        let mut write =
+            Self::observed(Some(expected.clone()), expected.clone().into(), false).queue_block();
+        write.displacement = Some(marker.clone());
+        let mut journal = expected;
+        journal.dirty.as_mut()?.displacement = Some(marker);
         Some((write, journal))
     }
 
@@ -244,6 +272,13 @@ pub(super) fn apply(
         // one mutation so unrelated writes can never mark a later upload unsent.
         let replaced = record.pending_mutation_id.as_ref()
             != current.and_then(|r| r.pending_mutation_id.as_ref());
+        if let Some(marker) = &write.displacement {
+            record
+                .extra
+                .insert(Record::DISPLACEMENT.into(), marker.as_ref().clone());
+        } else if replaced || write.queue_block {
+            record.extra.remove(Record::DISPLACEMENT);
+        }
         if let Some(output) = &write.merge_output {
             record
                 .extra

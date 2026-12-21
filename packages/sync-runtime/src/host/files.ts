@@ -163,6 +163,7 @@ export function vaultFiles(vault: SyncVaultAccess) {
         default: return false;
       }
     },
+    hasMoveCapture: vault.hasMoveCapture?.bind(vault) ?? (async () => false),
     moveVerifiedFile: vault.moveVerifiedFile?.bind(vault),
     kind,
     folder: async (path: string) => !vault.statKind || await vault.statKind(path) === "folder",

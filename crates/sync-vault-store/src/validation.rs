@@ -108,6 +108,52 @@ impl StateRow {
         ))
     }
 
+    // The operation remains the same even if the remote file at the
+    // occupied name changes again. The slot selects a name derived
+    // from the moved entry, never an arbitrary path from the receipt.
+    pub(super) fn displacement_binding(
+        &self,
+        vault: Id,
+        owner: Id,
+        slot: u32,
+    ) -> Option<serde_json::Value> {
+        let p = self.dirty.as_ref()?;
+        let local = self.local.as_ref()?;
+        if !p.queued_block
+            || p.upload_attempt.is_some()
+            || p.merge_output.is_some()
+            || p.blocked.is_some()
+            || !p.matches_v3_edit(local, &self.base)
+            || !self.remote_matches_live_v3_base()
+            || local.live_path()? == self.base.path.as_deref()?
+            || self.entry_id == owner.to_string()
+        {
+            return None;
+        }
+        let snapshot = serde_json::to_vec(&(
+            vault,
+            owner,
+            slot,
+            &self.entry_id,
+            &self.base,
+            &local.path,
+            &local.hash,
+            &local.v3,
+            p,
+        ))
+        .ok()?;
+        Some(serde_json::json!({
+            "slot": slot,
+            "snapshot": STANDARD.encode(sync_content::v3::FileDigest::of(&snapshot).sha256),
+        }))
+    }
+
+    pub fn displacement(&self, vault: Id, owner: Id) -> Option<u32> {
+        let marker = self.dirty.as_ref()?.displacement.as_deref()?;
+        let slot = marker["slot"].as_u64()?.try_into().ok()?;
+        (self.displacement_binding(vault, owner, slot)? == *marker).then_some(slot)
+    }
+
     pub fn matches_upload(&self, vault: Id) -> bool {
         let Some(p) = self.dirty.as_ref().filter(|p| p.upload_attempt.is_some()) else {
             return true;
@@ -142,9 +188,10 @@ impl StateRow {
             return false;
         };
         if let Some(p) = &self.dirty {
-            if p.upload_attempt
-                .as_ref()
-                .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION)
+            if p.displacing()
+                || p.upload_attempt
+                    .as_ref()
+                    .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION)
                 || !p.queued_block
                 || p.blocked.is_some()
                 || !p.matches_v3_edit(local, &self.base)

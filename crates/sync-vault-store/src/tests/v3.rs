@@ -772,3 +772,49 @@ fn a_merge_output_is_bound_to_the_queued_move_and_exact_remote_head() {
             .contains_key("v3MergeOutput")
     );
 }
+
+#[test]
+fn a_displacement_reopens_only_for_its_vault_owner_and_queued_move() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let prior = store.get(ENTRY).unwrap().state();
+    let mut next = json!(prior);
+    next["dirty"] = pending_edit(&block());
+    next["local"]["path"] = json!("mine.md");
+    next["local"]["hash"] = next["dirty"]["hash"].clone();
+    next["local"]["v3"] = next["dirty"]["v3"].clone();
+    let (start, queued) = PushWrite::queued_edit(prior, serde_json::from_value(next).unwrap());
+    let commit = |w| block_on(run(&store, Op::CommitPush(vec![w]))).unwrap();
+    assert!(commit(start));
+    let vault = MUTATION.parse().unwrap();
+    let owner = ID.parse().unwrap();
+    let (prepare, journal) =
+        PushWrite::prepare_displacement(queued.clone(), vault, owner, 1).unwrap();
+    assert!(commit(prepare));
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let state = reopened.get(ENTRY).unwrap().state();
+    assert_eq!(state, journal);
+    assert_eq!(state.displacement(vault, owner), Some(1));
+    assert_eq!(state.displacement(owner, vault), None);
+    assert_eq!(state.displacement(vault, ENTRY.parse().unwrap()), None);
+    assert_eq!(json!(state), json!(queued));
+    assert!(PushWrite::prepare_displacement(state.clone(), vault, owner, 0).is_none());
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.dirty.as_mut().unwrap().mutation_id = ID.into(),
+        |s| s.local.as_mut().unwrap().path = Some("changed.md".into()),
+        |s| s.local.as_mut().unwrap().hash = Some("ff".repeat(32)),
+        |s| s.remote.as_mut().unwrap().revision += 1,
+        |s| s.dirty.as_mut().unwrap().displacement.as_mut().unwrap()["slot"] = json!(0),
+    ];
+    for change in changes {
+        let mut wrong = state.clone();
+        change(&mut wrong);
+        assert_eq!(wrong.displacement(vault, owner), None);
+    }
+    let clear =
+        |expected| PushWrite::observed(Some(expected), queued.clone().into(), false).queue_block();
+    assert!(!commit(clear(queued.clone())));
+    assert!(commit(clear(journal)));
+    assert_eq!(store.get(ENTRY).unwrap().state(), queued);
+}

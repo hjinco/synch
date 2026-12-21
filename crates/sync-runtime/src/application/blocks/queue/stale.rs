@@ -1,4 +1,5 @@
 mod append;
+mod displaced;
 use super::dispatch::{BeforeRefresh, Decision};
 use super::receipt::Receipt;
 use super::*;
@@ -50,6 +51,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let mut state = record.state();
+        if state.dirty.as_ref().is_some_and(|p| p.displacing()) {
+            return Ok(false);
+        }
+        if row.v3.is_some()
+            && row.revision > state.base.revision
+            && let Some(path) = state.base.path.as_deref()
+            && state.deleting_v3_path(path, self.blocks.version)
+            && !Box::pin(self.restore_displaced_move(&state, path, row, replay)).await?
+        {
+            return Ok(false);
+        }
         let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
             replay.marked(id)
         })

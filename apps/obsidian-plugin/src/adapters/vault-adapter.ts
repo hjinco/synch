@@ -14,7 +14,7 @@ import {
 } from "@synch/sync-runtime/vault";
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { createDirect, finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
-import { moveVerified } from "./verified-move";
+import { hasMoveCapture, moveVerified } from "./verified-move";
 import { writeMode } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
@@ -336,6 +336,10 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const manifest = this.plugin.manifest;
     const dir = manifest.dir ?? `${this.configDir()}/plugins/${manifest.id}`;
     return `${dir}/.synch-write-${encodeURIComponent(operationId)}.tmp`;
+  }
+
+  async hasMoveCapture(operation: string): Promise<boolean> {
+    return hasMoveCapture(this.plugin.app.vault.adapter, operation);
   }
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {

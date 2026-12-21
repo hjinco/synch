@@ -44,8 +44,8 @@ async fn retire<E: Events>(io: &E, draft: &StateRow) -> Result<Option<PushWrite>
         .then(|| PushWrite::retire_sending(draft.clone(), vault)))
 }
 
-/// The watcher holds both names and their discovered entries. Anything
-/// already published or awaiting a commit receipt keeps its original claim.
+/// The watcher holds both names. A deleted destination can retain its
+/// remote claim until its receipt arrives, without owning the moved file.
 pub(super) async fn over_claim<E: Events>(
     io: &E,
     coordinator: &Coordinator,
@@ -63,33 +63,47 @@ pub(super) async fn over_claim<E: Events>(
     else {
         return Ok(Recording::Rescan);
     };
-    let Some(id) = owners.visible else {
-        return Ok(Recording::Rescan);
+    let id = match (&owners.visible, &owners.remote) {
+        (Some(id), None) => id,
+        (None, Some(remote)) => &remote.entry_id,
+        _ => return Ok(Recording::Rescan),
     };
-    if owners.remote.is_some()
-        || id == source.entry_id
+    if id == &source.entry_id
         || io.local_protocol() != Some(SyncProtocol::V3)
         || source.live_hash(from) != Some(hash)
         || coordinator.recovery_pending(&source.entry_id)
-        || coordinator.recovery_pending(&id)
+        || coordinator.recovery_pending(id)
     {
         return Ok(Recording::Rescan);
     }
-    let states = io.query(read::States(&[&source.entry_id, &id])).await?;
-    let [Some(published), Some(draft)] = states.as_slice() else {
+    let states = io.query(read::States(&[&source.entry_id, id])).await?;
+    let [Some(published), Some(previous)] = states.as_slice() else {
         return Ok(Recording::Rescan);
     };
     if published.local.as_ref() != Some(source)
         || !published.remote_matches_live_v3_base()
-        || draft.base.revision != 0
-        || draft.base.path.is_some()
-        || draft.local.as_ref().and_then(Row::live_path) != Some(path)
         || !editable(io, published).await?
     {
         return Ok(Recording::Rescan);
     }
-    let Some(retirement) = retire(io, draft).await? else {
-        return Ok(Recording::Rescan);
+    let destination = if owners.remote.is_some() {
+        if previous.remote != owners.remote || !previous.deleting_v3_path(path, VAULT_KEY_VERSION) {
+            return Ok(Recording::Rescan);
+        }
+        // Compare the deletion in the same transaction. Its original
+        // mutation and dispatch state are still needed for replay.
+        PushWrite::observed(Some(previous.clone()), previous.clone().into(), false)
+    } else {
+        if previous.base.revision != 0
+            || previous.base.path.is_some()
+            || previous.local.as_ref().and_then(Row::live_path) != Some(path)
+        {
+            return Ok(Recording::Rescan);
+        }
+        let Some(retirement) = retire(io, previous).await? else {
+            return Ok(Recording::Rescan);
+        };
+        retirement
     };
 
     let base = published.remote.clone().map(Into::into);
@@ -113,7 +127,7 @@ pub(super) async fn over_claim<E: Events>(
     // upload task cannot commit after its draft has been retired.
     // A late watcher may also have missed a new file at the old name.
     Ok(Recording::QueueAndRescan(Op::CommitPush(vec![
-        retirement,
+        destination,
         PushWrite::observed(Some(published.clone()), next, false).queue_block(),
     ])))
 }

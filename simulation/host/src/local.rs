@@ -160,13 +160,17 @@ impl Device {
     }
 
     pub async fn scan(&self) -> Result<Summary> {
+        self.scan_with_lookup(true).await
+    }
+
+    pub(crate) async fn scan_with_lookup(&self, lookup: bool) -> Result<Summary> {
         let summary = self
             .session
             .scan(
                 async || Ok(self.listing()),
                 |error| error == STALE_LISTING,
                 self,
-                Options::new(true, false, false, Some(self.config.readers as f64)),
+                Options::new(lookup, false, false, Some(self.config.readers as f64)),
             )
             .await?;
         #[cfg(feature = "correctness")]

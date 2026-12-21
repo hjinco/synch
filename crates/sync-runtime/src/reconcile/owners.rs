@@ -107,7 +107,11 @@ impl DispatchedMoves {
         // touching the real journal, including first uploads with no base.
         let mut draft = state.clone();
         draft.dirty.as_mut().unwrap().reopen();
-        if !draft.editable_v3(crate::VAULT_KEY_VERSION) {
+        // A journaled displacement cannot be edited until its adapter
+        // finishes. Its matching bytes at a new name must wait too.
+        if !draft.editable_v3(crate::VAULT_KEY_VERSION)
+            && draft.pending_displacement_path().is_none()
+        {
             return;
         }
         self.0

@@ -27,6 +27,8 @@ pub struct Vault {
     // Like the native adapter, retain removes under the exact journal
     // revision. Captures survive a restart and never appear in a listing.
     captures: RefCell<BTreeMap<(Id, u64), File>>,
+    #[cfg(all(test, feature = "correctness"))]
+    pub capture_next_move: Cell<bool>,
     sequence: Cell<u64>,
     clock: Clock,
     stats: Metrics,
@@ -37,6 +39,8 @@ impl Vault {
         Self {
             files: RefCell::default(),
             captures: RefCell::default(),
+            #[cfg(all(test, feature = "correctness"))]
+            capture_next_move: Cell::default(),
             sequence: Cell::default(),
             clock,
             stats,
@@ -92,6 +96,10 @@ impl Vault {
         (self.files.borrow().get(path) == Some(&file)).then_some(file.bytes)
     }
 
+    pub(crate) fn has_displacement_capture(&self, mutation: Id) -> bool {
+        self.captures.borrow().contains_key(&(mutation, 0))
+    }
+
     pub async fn move_verified(
         &self,
         from: &str,
@@ -111,8 +119,16 @@ impl Vault {
         if let Some(path) = destination {
             self.stat(path).await;
         }
+        // A staged displacement can restart with either name reused.
+        let captured = destination.is_some()
+            && revision.revision == 0
+            && self.captures.borrow().contains_key(&key);
         let inspect = || {
-            let original = self.files.borrow().get(from).cloned();
+            let original = if captured {
+                self.captures.borrow().get(&key).cloned()
+            } else {
+                self.files.borrow().get(from).cloned()
+            };
             let moved = match destination {
                 Some(path) => self.files.borrow().get(path).cloned(),
                 None => self.captures.borrow().get(&key).cloned(),
@@ -149,8 +165,20 @@ impl Vault {
             let saved = self.captures.borrow_mut().remove(&key).unwrap();
             self.files.borrow_mut().insert(from.into(), saved);
         } else {
-            let original = self.files.borrow_mut().remove(from).unwrap();
+            let original = if captured {
+                self.captures.borrow_mut().remove(&key).unwrap()
+            } else {
+                self.files.borrow_mut().remove(from).unwrap()
+            };
             if let Some(path) = destination {
+                #[cfg(all(test, feature = "correctness"))]
+                if self.capture_next_move.take() {
+                    self.captures.borrow_mut().insert(key, original);
+                    self.clock
+                        .boundary(crate::harness::Fault::AfterWrite)
+                        .await?;
+                    return Ok(false);
+                }
                 self.files.borrow_mut().insert(path.into(), original);
             } else {
                 self.captures.borrow_mut().insert(key, original);

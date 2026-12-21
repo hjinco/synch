@@ -152,6 +152,15 @@ impl Draft {
             }
         }
         if let Some(next) = &mut record
+            && next.extra.contains_key(Record::DISPLACEMENT)
+            && (!next.has_pending()
+                || self
+                    .get(id)
+                    .is_none_or(|old| old.pending_mutation_id != next.pending_mutation_id))
+        {
+            next.extra.remove(Record::DISPLACEMENT);
+        }
+        if let Some(next) = &mut record
             && next.extra.contains_key(Record::MERGE_OUTPUT)
             && next.state().merge_output().is_none()
         {
