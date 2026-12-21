@@ -108,6 +108,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             )
         };
         Ok(Blocks {
+            batches: self.batches.clone(),
             host: self.host.for_grant(&grant),
             grant: Some(grant),
             note_queued,

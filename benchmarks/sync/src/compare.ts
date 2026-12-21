@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { createReport, generatedDirectories, nativeBuildArgs, options, root, save, sourceIdentity } from "./cli";
 import { assertComparable, renderReport, successful, type Report, type Comparison } from "./report";
 import { checkoutReportPath, runComparisonSample } from "./comparison-sample";
+import { workerTimeoutMs } from "./profiles";
 
 const active = new Set<ChildProcess>();
 let interrupted = false;
@@ -25,13 +26,15 @@ function interrupt() {
   }
 }
 
-function command(executable: string, args: string[], cwd: string, input?: string, cleanup = false): Promise<string> {
+function command(executable: string, args: string[], cwd: string,
+  { input, cleanup, timeoutMs = 20 * 60_000 }: { input?: string; cleanup?: boolean; timeoutMs?: number } = {},
+): Promise<string> {
   if (interrupted && !cleanup) return Promise.reject(new Error("Comparison interrupted"));
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, args, { cwd, stdio: ["pipe", "pipe", "pipe"], shell: false, detached: process.platform !== "win32", env: { ...process.env, CI: "true" } });
     active.add(child);
-    const deadline = setTimeout(() => terminate(child, "SIGTERM"), 20 * 60_000);
-    const force = setTimeout(() => terminate(child, "SIGKILL"), 20 * 60_000 + 15_000);
+    const deadline = setTimeout(() => terminate(child, "SIGTERM"), timeoutMs);
+    const force = setTimeout(() => terminate(child, "SIGKILL"), timeoutMs + 15_000);
     let output = "", errors = "";
     // Decode across chunk boundaries so multilingual patches survive git diff -> apply.
     child.stdout.setEncoding("utf8");
@@ -99,7 +102,7 @@ async function main() {
       if (working) {
         dirtyHash = (await sourceIdentity(root)).dirtyHash;
         const patch = await command("git", ["diff", "HEAD", "--binary"], root);
-        if (patch) await command("git", ["apply", "--binary", "-"], checkout, patch);
+        if (patch) await command("git", ["apply", "--binary", "-"], checkout, { input: patch });
         const untracked = (await command("git", ["ls-files", "--others", "--exclude-standard", "-z"], root)).split("\0").filter(Boolean);
         for (const file of untracked) {
           await mkdir(dirname(join(checkout, file)), { recursive: true });
@@ -136,7 +139,8 @@ async function main() {
           console.log(`${side ? "candidate" : "base"}: ${config.groups[s].client}/${config.groups[s].scenario.id}, ${sample < 0 ? "rehearsal" : `sample ${sample + 1}`}`);
           const expected = { ...reports[side], options: { ...reports[side].options, iterations: 1, warmup: 0 }, scenarios: [{ ...config.groups[s], samples: [] }] };
           const result = await runComparisonSample(temporary, expected, sample < 0, output =>
-            command(process.execPath, ["--import", "tsx", "src/comparison-cli.ts", join(temporary, side ? "candidate-template" : "base-template"), "--server", config.runtime, "--client", config.groups[s].client, "--scenario", config.groups[s].scenario.id, "--iterations", "1", "--warmup", "0", "--output", output], join(checkouts[side], "benchmarks/sync")));
+            command(process.execPath, ["--import", "tsx", "src/comparison-cli.ts", join(temporary, side ? "candidate-template" : "base-template"), "--server", config.runtime, "--client", config.groups[s].client, "--scenario", config.groups[s].scenario.id, "--iterations", "1", "--warmup", "0", "--output", output],
+              join(checkouts[side], "benchmarks/sync"), { timeoutMs: 4 * workerTimeoutMs(config.groups[s].scenario) }));
           reports[side].scenarios[s].samples.push(result);
           await save(config.output, comparison);
           if (result.status === "failed") console.error(result.error);
@@ -149,7 +153,7 @@ async function main() {
     console.log(`Raw results: ${config.output}`);
     if (!reports.every(successful)) process.exitCode = 1;
   } finally {
-    for (const checkout of checkouts.reverse()) await command("git", ["worktree", "remove", "--force", checkout], root, undefined, true);
+    for (const checkout of checkouts.reverse()) await command("git", ["worktree", "remove", "--force", checkout], root, { cleanup: true });
     await rm(temporary, { recursive: true, force: true });
     process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt);
   }

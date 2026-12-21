@@ -1,5 +1,9 @@
 use super::*;
-use crate::{memory::Stage, test_support::run_ready};
+use crate::{
+    memory::Stage,
+    scheduler::Schedule,
+    test_support::{faults::Point, run_ready},
+};
 use futures_util::FutureExt;
 
 const NOTE: &str = "notes/independent.md";
@@ -313,35 +317,7 @@ fn push_uses_live_lookahead_during_assembly_and_between_batches() {
 fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
     use crate::memory::ResourceProfile;
     let server = Rc::default();
-    let sender = Client::new(&server);
-    sender.push(0, b"ok").unwrap();
-    // All five revisions reference the same block at independent paths.
-    let remote = server.remote();
-    let entries: Vec<_> = (2..=6)
-        .map(|n| {
-            let revision = Revision {
-                entry_id: id(n),
-                revision: 1,
-                op: Operation::Upsert,
-                content_ref: Some(remote.content_ref),
-            };
-            let meta = Metadata {
-                path: format!("notes/{n}.md"),
-                content_key_version: Some(KeyVersion::MIN),
-                length: Some(2),
-                sha256: Some(FileDigest::of(b"ok").sha256),
-            };
-            let cipher = sender.cipher().v3(id(1), KeyVersion::MIN);
-            let mut item = json!(&remote);
-            item["entryId"] = json!(id(n));
-            item["updatedSeq"] = json!(n);
-            item["encryptedMetadata"] =
-                json!(block_on(cipher.seal_revision(revision, &meta)).unwrap());
-            item
-        })
-        .collect();
-    server.page(6, false);
-    server.pages.borrow_mut()[0]["entries"] = json!(entries);
+    note_page(&server, 6);
     let budget = ByteBudget::adaptive(
         ResourceProfile::ObsidianDesktop,
         None,
@@ -451,4 +427,345 @@ fn note_puts_can_open_one_more_slot_for_a_waiting_attachment() {
     drop(run_ready(attachment).unwrap());
     drop(busy);
     idle(&client);
+}
+
+#[test]
+fn stalled_first_request_does_not_hold_up_the_next_window() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    let ids = (2..=8)
+        .map(|n| {
+            client.edit_at(id(n), &format!("notes/{n}.md"), &[n as u8]);
+            id(n).to_string()
+        })
+        .collect();
+    server.page(0, false);
+    server.stall_put.set(true);
+    let queue = client.queue();
+    let mut work = Box::pin(queue.push(ids, || false));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert_eq!(server.commits.borrow().len(), 6);
+    assert_eq!(client.0.cursor.get(), 0);
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(work).is_err());
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+fn push_schedule() -> RefCell<Schedule> {
+    let mut schedule = Schedule::default();
+    schedule.start().unwrap();
+    schedule.queue(crate::scheduler::Work::Push);
+    schedule.begin_batch(schedule.status().generation).unwrap();
+    RefCell::new(schedule)
+}
+
+#[test]
+fn a_live_save_precedes_the_rest_of_the_backlog_even_with_a_stalled_put() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    let schedule = push_schedule();
+    for n in 2..=9 {
+        client.edit_at(id(n), &format!("notes/{n}.md"), &[n as u8]);
+    }
+    // A foreground save arrives after the first window was planned.
+    let saved = Cell::new(false);
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries == 1 && !saved.replace(true) {
+            client.edit_at(id(30), NOTE, b"new");
+            schedule.borrow_mut().saved(NOTE);
+        }
+        Ok(())
+    };
+    server.page(0, false);
+    let mut queue = client.queue();
+    queue.schedule = Some(&schedule);
+    queue.report = &report;
+    server.stall_put.set(true);
+    server.page(33, false);
+    let mut work = Box::pin(queue.push(vec![], || false));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert!(saved.get());
+    assert_eq!(server.commits.borrow().len(), 8);
+    let position = server
+        .commits
+        .borrow()
+        .iter()
+        .position(|id_| id_ == &json!(id(30)))
+        .unwrap();
+    assert!(position <= 2, "save committed at {position}");
+    // The only active job now is the stalled PUT. No completion will
+    // wake the loop when the next save arrives.
+    let late = "notes/late.md";
+    client.edit_at(id(31), late, b"late");
+    server.page(33, false);
+    schedule.borrow_mut().saved(late);
+    assert!(work.as_mut().now_or_never().is_none());
+    assert_eq!(server.commits.borrow().last(), Some(&json!(id(31))));
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(work).is_err());
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+#[test]
+fn a_live_save_uses_protected_capacity_behind_a_full_attachment_window() {
+    for count in [3, 5] {
+        let server = Rc::default();
+        let client = mobile(&server);
+        let schedule = push_schedule();
+        for n in 2..2 + count {
+            client.edit_at(id(n), &format!("media/{n}.png"), &[n as u8]);
+        }
+        server.page(0, false);
+        server.stall_put.set(true);
+        let mut queue = client.queue();
+        queue.schedule = Some(&schedule);
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        let usage = client.stages().unwrap().pipeline_usage();
+        assert_eq!((usage.bulk, usage.waiting, usage.protected), (1, 2, 0));
+        assert!(server.late_body.borrow().is_some());
+        assert!(server.commits.borrow().is_empty());
+
+        // Leave a blocked attachment and both lookahead slots occupied.
+        // Only the saved note can use the reserved foreground capacity.
+        client.edit_at(id(30), NOTE, b"saved");
+        server.page(0, false);
+        schedule.borrow_mut().saved(NOTE);
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(*server.commits.borrow(), [json!(id(30))]);
+        assert_eq!(client.stages().unwrap().pipeline_usage(), usage);
+        assert_eq!(client.0.cursor.get(), 0);
+
+        client.stages().unwrap().invalidate();
+        assert!(run_ready(push).is_err());
+        drop(server.late_body.take());
+        idle(&client);
+    }
+}
+
+#[test]
+fn a_second_save_of_the_same_note_does_not_wait_for_a_stalled_peer() {
+    for during_commit in [false, true] {
+        let server = Rc::default();
+        let client = mobile(&server);
+        let schedule = push_schedule();
+        client.edit_at(id(2), "notes/first.md", b"stalled");
+        client.edit_at(id(3), NOTE, b"first");
+        server.page(0, false);
+        server.stall_put.set(true);
+        let faults = &client.0.tables.faults;
+        if during_commit {
+            faults.pause(Point::ServerCommitted, 1);
+        }
+        let mut queue = client.queue();
+        queue.schedule = Some(&schedule);
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(*server.commits.borrow(), [json!(id(3))]);
+
+        if during_commit {
+            faults.assert_paused(Point::ServerCommitted);
+            // The dispatched journal is immutable. Acknowledgement will
+            // register the changed file as a fresh local edit.
+            client.write_at(NOTE, b"next");
+            schedule.borrow_mut().saved(NOTE);
+            assert!(push.as_mut().now_or_never().is_none());
+            assert!(!schedule.borrow().has_saves());
+            assert_eq!(server.commits.borrow().len(), 1);
+            faults.resume();
+        } else {
+            client.edit_at(id(3), NOTE, b"next");
+            schedule.borrow_mut().saved(NOTE);
+        }
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(*server.commits.borrow(), [json!(id(3)), json!(id(3))]);
+        let row = client.0.tables.get(&id(3).to_string()).unwrap();
+        assert_eq!(row.base_revision, 2);
+        assert!(!row.has_pending());
+        assert_eq!(client.0.cursor.get(), 0);
+        client.stages().unwrap().invalidate();
+        assert!(run_ready(push).is_err());
+        drop(server.late_body.take());
+        idle(&client);
+    }
+}
+
+#[test]
+fn a_save_during_the_last_commit_precedes_the_next_page() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    let schedule = push_schedule();
+
+    for n in 2..=100 {
+        client.edit_at(id(n), &format!("notes/{n}.md"), b"other");
+    }
+    client.edit_at(id(101), NOTE, b"first");
+    client.edit_at(id(102), "notes/next.md", b"stalled");
+    server.page(0, false);
+    server.page(33, false);
+    let faults = &client.0.tables.faults;
+    faults.pause(Point::ServerCommitted, 100);
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries == 101 {
+            server.stall_put.set(true);
+        }
+        Ok(())
+    };
+    let mut queue = client.queue();
+    queue.schedule = Some(&schedule);
+    queue.report = &report;
+    let mut push = Box::pin(queue.push(vec![], || false));
+    assert!(push.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::ServerCommitted);
+    assert_eq!(server.commits.borrow().last(), Some(&json!(id(101))));
+    client.write_at(NOTE, b"next");
+    schedule.borrow_mut().saved(NOTE);
+    assert!(push.as_mut().now_or_never().is_none());
+    assert!(!schedule.borrow().has_saves());
+    faults.resume();
+
+    assert!(push.as_mut().now_or_never().is_none());
+    assert!(server.late_body.borrow().is_some());
+    assert_eq!(server.commits.borrow().len(), 101);
+    let row = client.0.tables.get(&id(101).to_string()).unwrap();
+    assert_eq!(row.base_revision, 2);
+    assert!(!row.has_pending());
+    assert_eq!(client.0.cursor.get(), 0);
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(push).is_err());
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+fn note_page(server: &Rc<Server>, last: u32) {
+    let sender = Client::new(server);
+    sender.push(0, b"ok").unwrap();
+    // All revisions reference the same block at independent paths.
+    let remote = server.remote();
+    let entries: Vec<_> = (2..=last)
+        .map(|n| {
+            let revision = Revision {
+                entry_id: id(n),
+                revision: 1,
+                op: Operation::Upsert,
+                content_ref: Some(remote.content_ref),
+            };
+            let meta = Metadata {
+                path: format!("notes/{n}.md"),
+                content_key_version: Some(KeyVersion::MIN),
+                length: Some(2),
+                sha256: Some(FileDigest::of(b"ok").sha256),
+            };
+            let cipher = sender.cipher().v3(id(1), KeyVersion::MIN);
+            let mut item = json!(&remote);
+            item["entryId"] = json!(id(n));
+            item["updatedSeq"] = json!(n);
+            item["encryptedMetadata"] =
+                json!(block_on(cipher.seal_revision(revision, &meta)).unwrap());
+            item
+        })
+        .collect();
+    server.page(last as u64, false);
+    server.pages.borrow_mut()[0]["entries"] = json!(entries);
+}
+
+#[test]
+fn first_download_groups_verified_notes_with_one_http_per_request() {
+    for enabled in [false, true] {
+        let server = Rc::default();
+        note_page(&server, 6);
+        let reader = mobile(&server);
+        server.batch_get.set(enabled);
+        let mut queue = reader.queue();
+        queue.blocks.batches = Some(Default::default());
+        let budget = reader.budget();
+        let mut targets = budget.scheduling_targets().unwrap();
+        targets.http_requests = 1;
+        budget.set_scheduling_targets(targets).unwrap();
+        run_ready(queue.pull(None)).unwrap();
+        assert_eq!(reader.0.cursor.get(), 6);
+        assert_eq!(reader.writer().files.borrow().len(), 5);
+        let batches = server.get_batches.borrow();
+        assert_eq!(batches.is_empty(), !enabled);
+        assert_eq!(
+            server.gets.get() as usize + batches.iter().sum::<usize>(),
+            5
+        );
+        let requests = server.gets.get() as usize + batches.len();
+        assert_eq!(
+            budget.metrics().unwrap().stage_timings.unwrap().http.calls as usize,
+            requests
+        );
+        idle(&reader);
+    }
+}
+
+#[test]
+fn a_partial_get_preserves_siblings_without_retrying_corrupt_or_denied_data() {
+    for fault in [
+        "not_attempted",
+        "object_read_failed",
+        "storage_timeout",
+        "not_found",
+        "server_update_required",
+        "tamper",
+        "trailing",
+    ] {
+        let server = Rc::default();
+        note_page(&server, 3);
+        server.batch_get.set(true);
+        server.get_fault.set(Some(fault));
+        let reader = mobile(&server);
+        let mut queue = reader.queue();
+        queue.blocks.batches = Some(Default::default());
+        let result = run_ready(queue.pull(None));
+        assert_eq!(*server.get_batches.borrow(), [2]);
+        let transient = matches!(
+            fault,
+            "not_attempted" | "object_read_failed" | "storage_timeout"
+        );
+        assert_eq!(server.gets.get(), u32::from(transient), "{fault}");
+        assert_eq!(result.is_ok(), transient, "{fault}");
+        assert_eq!(
+            reader.0.cursor.get(),
+            if transient { 3 } else { 0 },
+            "{fault}"
+        );
+        let expected = if transient {
+            2
+        } else if fault == "trailing" {
+            0
+        } else {
+            1
+        };
+        assert_eq!(reader.writer().files.borrow().len(), expected, "{fault}");
+        idle(&reader);
+    }
+}
+
+#[test]
+fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() {
+    let server = Rc::default();
+    note_page(&server, 3);
+    server.batch_get.set(true);
+    server.get_fault.set(Some("stall"));
+    let reader = mobile(&server);
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    let mut pull = Box::pin(queue.pull(None));
+    // Offers yield once to the other file before starting HTTP.
+    for _ in 0..2 {
+        assert!(pull.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(*server.get_batches.borrow(), [2]);
+    reader.stages().unwrap().invalidate();
+    assert!(run_ready(pull).is_err());
+    let usage = reader.budget().usage();
+    assert!(usage.retained >= 2. * 2. * (128. + 8. + 6.));
+    assert!(reader.writer().files.borrow().is_empty());
+    assert_eq!(reader.0.cursor.get(), 0);
+    drop(server.late_body.take());
+    idle(&reader);
 }

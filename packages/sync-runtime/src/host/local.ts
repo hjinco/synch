@@ -52,6 +52,12 @@ export function createScanYield() {
   return typeof document === "undefined" ? async () => {} : taskYield(12);
 }
 
+// Rust can poll ready siblings immediately. JS storage and crypto promises
+// also need a host task boundary. Yield once per group, without a timer.
+export function createBatchYield() {
+  return taskYield(0);
+}
+
 function taskYield(intervalMs: number) {
   let last = performance.now();
   return async () => {

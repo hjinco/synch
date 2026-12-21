@@ -89,6 +89,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         check()?;
         let queue = Queue {
             read_only: false,
+            schedule: None,
             events: engine.event_gate(),
             blocks: bound.blocks(host, vault),
             store: &bound.store,
@@ -324,11 +325,17 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
         .open_block(socket.clone(), policy.clone(), upload)
         .await?;
     check()?;
-    // The current key provider exposes only the original vault key.
+    // Keep every collector scoped to the negotiated socket and this drain.
+    let scheduled = matches!(work, Drain::Push { .. } | Drain::Pull(PullMode::Scheduled));
+    let mut blocks = bound.blocks(host, vault);
+    if scheduled || matches!(work, Drain::Replica(_)) {
+        blocks.batches = Some(Default::default());
+    }
     let queue = Queue {
         read_only: matches!(work, Drain::Replica(_)),
+        schedule: scheduled.then_some(&engine.core.scheduler.schedule),
         events: engine.event_gate(),
-        blocks: bound.blocks(host, vault),
+        blocks,
         store: &bound.store,
         selection: policy.selection(),
         check: &check,
@@ -347,7 +354,9 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
         Drain::Pull(PullMode::Scheduled) => {
             queue.pull(None).await?;
             check()?;
-            if engine.core.pending_config(&files)? {
+            if !engine.core.scheduler.schedule.borrow().pull_paused()
+                && engine.core.pending_config(&files)?
+            {
                 let rules = files.current_rules()?;
                 engine
                     .core

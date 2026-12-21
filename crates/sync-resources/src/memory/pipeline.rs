@@ -62,7 +62,7 @@ impl Flow {
         } else {
             // Bound small payloads too, even for empty files. Keep them
             // independent of a stalled attachment.
-            targets.http_requests.saturating_sub(self.usage.protected)
+            targets.file_window().saturating_sub(self.usage.protected)
         }
     }
 
@@ -294,6 +294,14 @@ impl Drop for Running<'_> {
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+    pub fn priority(&self) -> super::Priority {
+        self.work.priority
+    }
+
+    pub fn bulk(&self) -> bool {
+        self.reservation.lease.policy.bulk()
+    }
+
     pub fn reservation(&self) -> &ContentReservation<B, E> {
         &self.reservation
     }

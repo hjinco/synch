@@ -203,6 +203,8 @@ fn session(protocol: SyncProtocol) -> NegotiatedSession {
     use crate::realtime::{Capabilities, Deployment};
     NegotiatedSession {
         capabilities: Capabilities {
+            block_put_batch: None,
+            block_get_batch: None,
             deployment: Deployment::SelfHosted,
             api_version: None,
             presence: false,

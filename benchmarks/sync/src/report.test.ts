@@ -305,3 +305,34 @@ it("isolates local work experiments by client and validates aggregate counters",
     expect(() => validateReport(run)).toThrow("Invalid");
   }
 });
+
+it("compares all initial sizes on both clients with shaped transfers only on Node/Wasm", () => {
+  const { groups } = options(["--suite", "initial-all"], true);
+  expect(groups).toHaveLength(18);
+  for (const { scenario, client } of groups) {
+    expect(options(["--client", client, "--scenario", scenario.id]).groups).toEqual([{ scenario, client }]);
+  }
+  const native = options(["--suite", "initial-all", "--client", "rust-native"]).groups;
+  expect(native).toHaveLength(8);
+  expect(native).toEqual(groups.filter(g => g.client === "rust-native"));
+  expect(() => options(["--suite", "initial-all", "--client", "rust-native", "--scenario", "push-initial-priority"])).toThrow();
+});
+
+it("measures initial transfers on both clients and requires completed foreground saves", () => {
+  expect(options(["--suite", "initial-sync"]).groups.map(g => [g.client, g.scenario.operation])).toEqual([
+    ["node-wasm", "push"], ["node-wasm", "pull"], ["rust-native", "push"], ["rust-native", "pull"],
+  ]);
+  expect(() => options(["--suite", "initial-latency", "--client", "rust-native"])).toThrow();
+  const data = report();
+  const group = data.scenarios[0];
+  group.scenario = selectScenarios("initial-latency")[0];
+  const metrics = group.samples[0].metrics!;
+  Object.assign(metrics, { filesApplied: 1, filesPerSec: 10, scanAndTransferMs: 120, peakChargedBytes: 1024 });
+  expect(() => validateReport(data)).toThrow();
+  Object.assign(metrics, {
+    priorityEdits: 20, priorityEditP95Ms: 6, uploadRequests: 3, commitRequests: 2,
+    transferItemsP50: 5, transferItemsP95: 9, commitItemsP95: 7,
+  });
+  expect(() => validateReport(data)).not.toThrow();
+  expect(renderReport(data)).toContain("| node-wasm | push-initial-priority | Run | 120.0 | 10.0 | — | 3.0 | 5.0 / 9.0 | 2.0 | 7.0 | 6.0 | 1.0 |");
+});

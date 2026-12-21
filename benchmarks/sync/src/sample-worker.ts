@@ -5,8 +5,8 @@ import type { Scenario } from "./profiles";
 
 export type Command =
   | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"] }
-  | { type: "init"; measureHttp?: boolean; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
-  | { type: "queue"; paths: string[] }
+  | { type: "init"; indexed?: boolean; measureHttp?: boolean; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
+  | { type: "queue"; paths: string[]; priorityEdits?: number }
   | { type: "sync" }
   | { type: "change"; fixture: Fixture }
   | { type: "measure"; scenario: Scenario }
@@ -17,7 +17,8 @@ async function handle(command: Command) {
   if (command.type === "init") {
     const remote = attachVault(command.baseUrl, command.cookie, command.vaultId, new Uint8Array(command.key));
     // Every receiver independently fetches and unwraps the real server envelope.
-    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command.localWork, command.measureHttp);
+    const store = command.indexed ? new (await import("./initial-store")).InitialStore(undefined, null) : undefined;
+    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command.localWork, command.measureHttp, store);
     await device.initialize(remote);
     await device.connect();
     return { cursor: device.cursor, policy: device.policy };
@@ -33,7 +34,7 @@ async function handle(command: Command) {
   }
   if (!device) throw new Error("Worker is not initialized");
   switch (command.type) {
-    case "queue": await device.queue(command.paths); break;
+    case "queue": await device.queue(command.paths, command.priorityEdits); break;
     case "sync": await device.sync(); return device.cursor;
     case "change":
       await applyChanges(command.fixture, device.vault.directory);

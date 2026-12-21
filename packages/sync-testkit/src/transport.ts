@@ -22,7 +22,10 @@ export function createTransport(hooks: TransportHooks = {}, timeoutMs = 120_000)
       });
       const arrayBuffer = await response.arrayBuffer();
       hooks.response?.(input, response.status, arrayBuffer);
-      if (response.ok && input.url.includes("/blobs/")) return { status: response.status, arrayBuffer };
+      const binary = (!input.method || input.method === "GET")
+        ? input.url.includes("/blobs/") || input.url.includes("/objects/")
+        : input.method === "POST" && input.url.endsWith("/roots/batch");
+      if (response.ok && binary) return { status: response.status, arrayBuffer };
       const text = new TextDecoder().decode(arrayBuffer);
       let json: unknown;
       try { json = JSON.parse(text); } catch { /* Non-JSON errors remain readable. */ }

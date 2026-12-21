@@ -320,10 +320,10 @@ impl<
             .map_err(H::invalid)?;
         let cache = self.engine.host.cache()?;
         let mut retry = upload::RetryBody {
-            cache: &cache,
-            vault: &self.engine.vault.to_string(),
-            root: &sent.id.to_string(),
-            metadata: &self.journal.cache_scope(),
+            cache,
+            vault: self.engine.vault.to_string(),
+            root: sent.id.to_string(),
+            metadata: self.journal.cache_scope(),
             bytes: Some(bytes),
         };
         // Retain just this ciphertext while resolving an ambiguous PUT.

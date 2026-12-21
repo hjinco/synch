@@ -135,3 +135,21 @@ describe("push benchmark observations", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it("measures items per request and latency from the foreground save, ignoring replays", () => {
+  let clock = 0;
+  const metrics = new SyncMetrics(() => clock);
+  metrics.start();
+  for (const size of [1, 16, 4]) metrics.transferStarted(size);
+  metrics.commitStarted(8);
+  clock = 120;
+  metrics.editStarted("saved.md");
+  clock = 150;
+  metrics.fileCompleted("saved.md");
+  clock = 400;
+  metrics.fileCompleted("saved.md");
+  metrics.stop();
+  expect(metrics.snapshot()).toMatchObject({
+    priorityEdits: 1, priorityEditP95Ms: 30, transferItemsP50: 4, transferItemsP95: 16, commitItemsP95: 8,
+  });
+});

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { selfHostTarget } from "@synch/sync-testkit/server";
-import { selectScenarios, smokeIds, type Client, type Runtime } from "./profiles";
+import { initialSync, selectScenarios, smokeIds, type Client, type Runtime } from "./profiles";
 import { runSample } from "./runner";
 import { renderReport, successful, type Report } from "./report";
 
@@ -39,12 +39,14 @@ export function options(args: string[], compare = false): BenchmarkOptions {
   }
   if (runtime !== "self-host" && scenarios.some(s => s.operation === "reconcile")) throw new Error("Reconcile runs locally with Node/Wasm");
   const local = scenarios.every(s => s.localWork);
-  const supportsNative = local || scenarios.every(s => smokeIds.includes(s.id));
+  const initialAll = values.suite === "initial-all" && !values.scenario;
+  const supportsNative = local || initialAll || scenarios.every(s => smokeIds.includes(s.id) || initialSync.includes(s));
   const selected = values.client ?? (supportsNative ? "all" : "node-wasm");
   if (selected !== "all" && selected !== "node-wasm" && selected !== "rust-native") throw new Error(`Unknown client: ${selected}`);
-  if (selected !== "node-wasm" && !supportsNative) throw new Error("Native measurements support smoke and local read-ahead scenarios");
+  if (selected !== "node-wasm" && !supportsNative) throw new Error("Native measurements support smoke, initial-sync and local read-ahead scenarios");
   const clients: Client[] = selected === "all" ? ["node-wasm", "rust-native"] : [selected];
   const groups = clients.flatMap(client => scenarios
+    .filter(s => !initialAll || client === "node-wasm" || initialSync.includes(s))
     .filter(s => !local || (client === "rust-native") === (s.localWork === "read-ahead"))
     .map(scenario => ({ client, scenario })));
   if (groups.length === 0) throw new Error("No local scheduling scenarios for this client");

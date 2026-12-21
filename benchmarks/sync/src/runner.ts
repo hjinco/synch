@@ -6,7 +6,7 @@ import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { FilesystemVault } from "./vault";
 import { materialize, verifyVault } from "./fixtures";
 import { Worker } from "./worker";
-import { isSchedulingScenario, smokeIds, type Client, type Scenario, type Runtime } from "./profiles";
+import { isSchedulingScenario, smokeIds, workerTimeoutMs, type Client, type Scenario, type Runtime } from "./profiles";
 import type { PreparationTimings, Sample } from "./report";
 
 /** One server, store, and client process per sample. Seeding clients stay separate. */
@@ -74,10 +74,10 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       await mkdir(vaultDirectory, { recursive: true });
       const native = name === "client" && measuredClient === "rust-native";
       if (native && !bearer) throw new Error("Server did not issue a native session token");
-      const worker = new Worker(native ? root : undefined);
+      const worker = new Worker(native ? root : undefined, workerTimeoutMs(scenario));
       workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
-        type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
+        type: "init", indexed: scenario.fixture.startsWith("initial-"), directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
         ...(name === "client" && isSchedulingScenario(scenario.id) ? { measureHttp: true } : {}),
         ...(name === "client" && scenario.localWork ? { localWork: scenario.localWork } : {}),
         ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),
@@ -101,7 +101,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     const client = await makeWorker("client");
     finishPhase("clientConnect");
     if (scenario.operation === "push") {
-      await client.call({ type: "queue", paths: fixture.entries.map(e => e.path) });
+      await client.call({ type: "queue", paths: fixture.entries.map(e => e.path), priorityEdits: scenario.priorityEdits });
       finishPhase("clientQueue");
     }
     if (scenario.operation === "incremental") {
@@ -114,7 +114,10 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     sample.preparationMs = performance.now() - started;
     measured = true;
     const result = await client.call<{ metrics: NonNullable<Sample["metrics"]>; cursor: number; error?: string }>({ type: "measure", scenario });
-    sample.metrics = { ...result.metrics, effectiveMiBPerSec: sample.fixture.changedBytes / 1024 ** 2 / (result.metrics.totalMs / 1000) };
+    const seconds = result.metrics.totalMs / 1000;
+    sample.metrics = { ...result.metrics, effectiveMiBPerSec: sample.fixture.changedBytes / 1024 ** 2 / seconds,
+      filesPerSec: result.metrics.filesApplied / seconds,
+      scanAndTransferMs: (result.metrics.scanMs ?? 0) + result.metrics.totalMs };
     if (result.error) throw new Error(result.error);
     verificationStart = performance.now();
     targetCursor = scenario.operation === "push" ? result.cursor : targetCursor;

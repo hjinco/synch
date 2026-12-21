@@ -94,3 +94,13 @@ for (const id of ["initial-notes-1k", "reopen-unchanged-10k"]) {
     expect(sample.metrics?.commitMs).toBeDefined();
   });
 }
+
+it("publishes foreground saves through the event source while draining a prepared backlog", async () => {
+  const [priority] = selectScenarios("initial-latency");
+  const sample = await runSample(root, "self-host", {
+    ...priority, priorityEdits: 3, uploadDelayMs: 0, commitDelayMs: 0,
+  }, false);
+  expect(sample.status, String(sample.error)).toBe("passed");
+  expect(sample.metrics).toMatchObject({ filesApplied: 1000, priorityEdits: 3 });
+  expect(sample.metrics?.priorityEditP95Ms).toBeGreaterThan(0);
+});

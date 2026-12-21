@@ -9,7 +9,7 @@ use crate::{
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 mod changes;
 mod config;
@@ -155,8 +155,17 @@ impl Page {
     }
 }
 
+enum Window<'a, J, T> {
+    Admitting {
+        waiting: &'a mut VecDeque<J>,
+        may_start: &'a mut bool,
+    },
+    Finished(T),
+}
+
 pub(super) struct Queue<'a, H: Host, T, S> {
     pub read_only: bool,
+    pub schedule: Option<&'a std::cell::RefCell<crate::scheduler::Schedule>>,
     pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,
@@ -168,23 +177,14 @@ pub(super) struct Queue<'a, H: Host, T, S> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    // Only fan out bounded, independent content work. A rename, deletion
-    // or conflict can affect multiple paths and remains an ordering barrier.
-    fn batch_width(&self) -> impl Fn() -> usize + '_ {
-        // Cache the host capability check for an unscheduled page.
-        let snapshot = self
-            .blocks
-            .host
-            .budget()
-            .resource_limits()
-            .is_none()
-            .then(|| self.snapshot_width());
-        move || snapshot.unwrap_or_else(|| self.scheduled_width().unwrap())
-    }
-
-    fn scheduled_width(&self) -> Option<usize> {
-        let targets = self.blocks.host.budget().scheduling_targets()?;
-        Some((targets.blocks + targets.lookahead).min(PAGE as u64) as usize)
+    // Plan independent paths up to a page. The live window below controls
+    // how many files may actually start, even after limits change.
+    fn group_limit(&self) -> usize {
+        if self.blocks.host.stages().is_some() {
+            PAGE
+        } else {
+            self.snapshot_width()
+        }
     }
 
     fn snapshot_width(&self) -> usize {
@@ -210,35 +210,74 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // Dropping a future does not cancel a host copy or commit. On error,
     // keep the locks of started operations until they settle, without
     // starting queued peers or reporting progress past the failure.
-    async fn join_batch<F: Future>(
+    async fn run_window<J, F: Future>(
         &self,
         stop: &std::cell::Cell<bool>,
-        mut pending: impl ExactSizeIterator<Item = F>,
-        mut complete: impl AsyncFnMut(F::Output) -> Result<(), H::Error>,
+        saves: Option<&crate::scheduler::SaveSignal>,
+        mut pending: VecDeque<J>,
+        start: impl Fn(J) -> F,
+        mut observe: impl AsyncFnMut(Window<'_, J, F::Output>) -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
         let mut active = FuturesUnordered::new();
-        while pending.len() != 0 {
-            // Metadata awaits and progress callbacks can reduce the width
-            // after this batch was assembled but before any work started.
-            let width = self.scheduled_width().unwrap_or(pending.len());
-            for job in pending.by_ref().take(width) {
-                active.push(job);
-            }
-            while let Some(item) = active.next().await {
-                if let Err(error) = complete(item).await {
-                    stop.set(true);
-                    while !active.is_empty() {
-                        self.check()?;
-                        active.next().await;
+        let budget = self.blocks.host.budget();
+        let limit = pending.len();
+        let result = async {
+            loop {
+                // The final acknowledgement can expose a new save. Give it
+                // one admission check before releasing this window's claims.
+                while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
+                {
+                    let targets = budget.scheduling_targets();
+                    let width =
+                        targets.map_or(limit, |t| t.file_window().min(PAGE as u64) as usize);
+                    // Attachments waiting for bulk grants can fill the window
+                    // while protected capacity is idle. Allow one foreground
+                    // offer to reach admission. Every resource limit still applies.
+                    let mut may_start = active.len() < width;
+                    if !may_start && (active.len() > width || saves.is_none() || targets.is_none())
+                    {
+                        break;
                     }
-                    return Err(error);
+                    self.check()?;
+                    observe(Window::Admitting {
+                        waiting: &mut pending,
+                        may_start: &mut may_start,
+                    })
+                    .await?;
+                    if !may_start {
+                        break;
+                    }
+                    let Some(job) = pending.pop_front() else {
+                        break;
+                    };
+                    if !stop.get() {
+                        active.push(start(job));
+                    }
                 }
-            }
-            if pending.len() != 0 {
-                self.check()?;
+                if active.is_empty() {
+                    return Ok(());
+                }
+                let item = std::future::poll_fn(|cx| {
+                    use std::task::Poll;
+                    if !stop.get() && saves.is_some_and(|signal| signal.changed(cx.waker())) {
+                        return Poll::Ready(None);
+                    }
+                    active.poll_next_unpin(cx)
+                })
+                .await;
+                let Some(item) = item else { continue };
+                observe(Window::Finished(item)).await?;
             }
         }
-        Ok(())
+        .await;
+        if result.is_err() {
+            stop.set(true);
+            while !active.is_empty() {
+                self.check()?;
+                active.next().await;
+            }
+        }
+        result
     }
 
     async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {

@@ -34,6 +34,12 @@ impl ResourceLimits {
 }
 
 impl SchedulingTargets {
+    /// Bound prepared files separately from the number of HTTP requests.
+    /// A single request can serve several independent payloads.
+    pub fn file_window(self) -> u64 {
+        self.blocks.saturating_add(self.lookahead)
+    }
+
     fn fits(self, limits: ResourceLimits) -> bool {
         (1..=limits.max_blocks).contains(&self.blocks)
             && (1..=limits.lookahead).contains(&self.lookahead)

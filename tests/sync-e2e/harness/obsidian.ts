@@ -1,10 +1,9 @@
-import { SyncContentRuntime, applyReconcileEntryUpdates, createBytesInFlightBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
+import { applyReconcileEntryUpdates } from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
-import { createVault, signUp } from "@synch/sync-testkit/account";
+import { signUp } from "@synch/sync-testkit/account";
 import { startServer, startUpgradeServer, type TestServer } from "@synch/sync-testkit/server";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
-import { snapshotVault } from "../../../apps/obsidian-plugin/src/test-support/snapshot-vault";
-import { CONFIG_DIR, VaultDevice } from "./device";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { snapshotSetup } from "./snapshot";
 import { sample } from "./sample";
 
 const MiB = 1024 ** 2;
@@ -26,44 +25,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
   describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, platform => {
     const mobile = platform === "mobile";
-    async function setup(
-      bulk?: number | "legacy",
-      existing?: {
-        remote: Awaited<ReturnType<typeof createVault>>;
-        vault?: ReturnType<typeof snapshotVault>;
-        store?: ReturnType<typeof createTestSyncStore>;
-      },
-    ) {
-      const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
-      const vault = existing?.vault ?? snapshotVault(mobile, CONFIG_DIR);
-      const protectedBytes = (mobile ? 8 : 24) * MiB;
-      const limit = typeof bulk === "number" ? protectedBytes + bulk : undefined;
-      const budget = bulk === "legacy"
-        ? createBytesInFlightBudget(4 * MiB)
-        : createBytesInFlightBudget(limit, mobile);
-      const content = new SyncContentRuntime({ byteBudget: budget });
-      const store = existing?.store ?? createTestSyncStore(undefined, null);
-      const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, store, content, vault.configSource);
-      const { runtime } = device;
-      runtime.enableAdmissionMetrics();
-      let closed = false;
-      async function close() {
-        if (closed) return;
-        closed = true;
-        try {
-          await device.close();
-          await content.dispose();
-          expect(vault.bypasses).toBe(0);
-          expect(runtime.hasInFlightSyncWork()).toBe(false);
-        } finally {
-          budget.dispose();
-        }
-      }
-      if (!existing?.vault) onTestFinished(() => vault.restore());
-      onTestFinished(close);
-      await device.initialize(remote);
-      return { device, vault, runtime, store, content, budget, remote, close };
-    }
+    const setup = snapshotSetup(platform, () => ({ baseUrl: server.baseUrl, cookie }));
 
     const settings = ".obsidian/app.json";
     const encode = (value: string) => new TextEncoder().encode(value);
@@ -105,6 +67,8 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     it.runIf(protocol === "v3")("finishes active uploads after a sibling fails and retries only pending notes", async () => {
       const sender = await setup();
+      // This test injects a per-file PUT failure on a server without SBT2.
+      sender.device.network.blockPutBatch = false;
       const width = mobile ? 2 : 4;
       for (let i = 0; i <= width; i++) await sender.vault.save(`note-${i}.md`, encode(String(i)));
       const http = sender.device.network.httpClient;

@@ -290,34 +290,44 @@ fn even_empty_notes_are_bounded_and_shutdown_wakes_the_source() {
     let queue = memory.stages().unwrap();
     let work = edit(Stage::Disk, 0);
     let offer = || queue.try_start(0, work, 0, finish).unwrap().unwrap();
-    let running = queue
-        .try_start(0, work, 0, async |job| {
-            finish(job).await?;
-            pending::<Result<(), String>>().await
-        })
-        .unwrap()
-        .unwrap();
-    let mut running = Box::pin(running);
-    assert!(running.as_mut().now_or_never().is_none());
+    // One HTTP slot can serve all three prepared notes. Even zero-byte
+    // files stop at the file window and the two descriptor lookahead.
+    let mut running = Vec::new();
+    for _ in 0..3 {
+        let mut job = Box::pin(
+            queue
+                .try_start(0, work, 0, async |job| {
+                    finish(job).await?;
+                    pending::<Result<(), String>>().await
+                })
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(job.as_mut().now_or_never().is_none());
+        running.push(job);
+    }
     let (one, two) = (offer(), offer());
     assert!(queue.try_start(0, work, 0, finish).unwrap().is_none());
     assert_eq!(
         queue.pipeline_usage(),
         PipelineUsage {
             waiting: 2,
-            protected: 1,
+            protected: 3,
             bulk: 0
         }
     );
     let (results, ()) = run_ready(join(
         join(
-            join(running, queue.wait_for_space(0, work, 0)),
+            join(
+                futures_util::future::join_all(running),
+                queue.wait_for_space(0, work, 0),
+            ),
             join(one, two),
         ),
         async { memory.cancel("shutdown".to_owned()) },
     ));
     let ((active, source), (first, second)) = results;
-    for result in [active, source, first, second] {
+    for result in active.into_iter().chain([source, first, second]) {
         assert_eq!(result.unwrap_err(), "shutdown");
     }
     idle(&memory);

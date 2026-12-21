@@ -104,6 +104,18 @@ impl blocks::Host for Direct {
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
     }
+    async fn batch_turn(&self) -> Result<()> {
+        tokio::task::yield_now().await;
+        self.budget().check()
+    }
+    fn batch_error(code: String) -> Error {
+        Error::Remote {
+            message: format!("Block transfer failed ({code})"),
+            code,
+            realtime: false,
+            status: None,
+        }
+    }
     fn rejected(&self, error: ServerRejection) -> Error {
         Error::Remote {
             code: error.code,

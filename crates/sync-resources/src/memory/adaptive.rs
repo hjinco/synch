@@ -1,6 +1,6 @@
 //! One HTTP controller per ledger. Only completed content requests earn
 //! probes. Throttling on control requests also backs off the shared target.
-use super::{ByteBudget, Kind, Policy, ResourceLimits, ResourceProfile};
+use super::{ByteBudget, ResourceLimits, ResourceProfile};
 use sync_platform::Bytes;
 
 const WINDOW_MS: f64 = 500.;
@@ -237,18 +237,14 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
                 Feedback::Congested(now) => controller.backoff(now, target),
                 Feedback::Completed(request) => {
                     let used = schedule.used;
-                    // A protected payload can be waiting on the HTTP window
-                    // before it reaches its first HTTP stage.
+                    // Only queued HTTP stages represent wire demand. Several
+                    // prepared payloads can share the next request.
                     let mut queued = 0;
                     let mut bulk = false;
                     for w in waiting {
                         let cost = w.request.cost();
                         bulk |= cost.bulk_http > 0;
-                        if cost.http > 0
-                            || w.request.kind == Kind::Payload
-                                && w.request.policy == Policy::Protected
-                                && schedule.flow.usage.protected >= target
-                        {
+                        if cost.http > 0 {
                             queued += 1;
                         }
                     }

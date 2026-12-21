@@ -79,6 +79,8 @@ extern "C" {
         limit: u32,
         operation: &str,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = yieldBatch)]
+    pub(crate) async fn yield_batch(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = yieldUpload)]
     pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = deferredSnapshot)]

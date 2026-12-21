@@ -9,6 +9,7 @@ struct Pull {
     // Only IDs and lower bounds survive the bounded local lookup.
     installs: BTreeMap<String, u64>,
     install_gap: Option<u64>,
+    pause_at: Option<u64>,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -30,6 +31,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 BTreeMap::new()
             },
             install_gap: None,
+            pause_at: None,
             replay: Replay::load(self, ids.is_none()).await?,
             progress: Progress {
                 total_known: false,
@@ -47,6 +49,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         } else {
             let deferred = self.pages(cursor, None, &mut run).await?;
+            if let Some(prefix) = run.pause_at {
+                return self.checkpoint(cursor, prefix).await;
+            }
             self.replay_installs(cursor, &mut run).await?;
             let deferred = deferred.into_iter().chain(run.install_gap).min();
             if !run.replay.missing.is_empty() {
@@ -162,18 +167,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let stop = std::cell::Cell::new(false);
         let stopped = &stop;
-        let jobs = batch.drain(..).map(|(seq, remote, target)| async move {
+        let start = |(seq, remote, target): (u64, Remote, Target)| async move {
             if stopped.get() {
                 return None;
             }
             Some((remote.entry_id, seq, self.apply_file(remote, target).await))
-        });
-        self.join_batch(&stop, jobs, async |completed| {
-            if let Some((entry, seq, result)) = completed {
-                self.applied(entry, seq, result, deferred, run)?;
-            }
-            Ok(())
-        })
+        };
+        self.run_window(
+            &stop,
+            None,
+            std::mem::take(batch).into(),
+            start,
+            async |event| {
+                if let Window::Finished(Some((entry, seq, result))) = event {
+                    self.applied(entry, seq, result, deferred, run)?;
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -207,6 +218,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             self.apply_page(page.entries, &mut deferred, run).await?;
             if !page.has_more {
                 return Ok(deferred);
+            }
+            // The last sequence may span pages. Retain it in the next
+            // listing, and never complete selection replay on a partial scan.
+            if request.entry_ids.is_none()
+                && deferred.is_none()
+                && run.install_gap.is_none()
+                && run.installs.is_empty()
+                && run.replay.missing.is_empty()
+                && !run.replay.pending()
+                && let Some(next) = &page.next_after
+                && next.updated_seq > cursor + 1
+                && self
+                    .schedule
+                    .is_some_and(|s| s.borrow_mut().pause_for_saves())
+            {
+                run.pause_at = Some(next.updated_seq - 1);
+                return Ok(None);
             }
             request.target_cursor = run.target;
             request.after = page.next_after;
@@ -278,7 +306,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.replay.begin(self, &entries).await?;
             self.check()?;
         }
-        let batch_width = self.batch_width();
+        let width = self.group_limit();
         let mut batch = Vec::new();
         let mut paths = Paths::default();
         for item in entries {
@@ -397,7 +425,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 delayed.push((seq, entry.to_string()));
                 continue;
             }
-            let width = batch_width();
             let independent = width > 1
                 && record.is_none_or(|row| {
                     !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())

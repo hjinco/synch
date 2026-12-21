@@ -153,17 +153,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         block: Block,
     ) -> Result<crate::blob::VerifiedContent<H::Bytes>, H::Error> {
-        let request = http::direct(
-            remote.content_ref,
-            remote.entry_id,
-            remote.revision,
-            remote.root_cipher_bytes as usize,
-        )
-        .map_err(H::invalid)?;
-        let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
-            return Err(H::invalid("Expected block ciphertext"));
-        };
-        let bytes = self.grant()?.track(bytes)?;
+        let bytes = self.direct_bytes(remote, path, block.id).await?;
         let content = self
             .crypto(
                 self.host

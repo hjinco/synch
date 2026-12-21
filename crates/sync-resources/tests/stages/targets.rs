@@ -186,6 +186,7 @@ fn shrinking_both_payload_windows_allows_continuations_and_preserves_bytes() {
     memory
         .set_scheduling_targets(SchedulingTargets {
             blocks: 1,
+            lookahead: 2,
             http_requests: 1,
             ..baseline
         })

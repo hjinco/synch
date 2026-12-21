@@ -203,6 +203,11 @@ impl blocks::Host for Direct {
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
     }
+    fn batch_error(code: String) -> JsValue {
+        let error = invalid(&format!("Block transfer failed ({code})"));
+        let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
+        error
+    }
     fn rejected(&self, error: ServerRejection) -> JsValue {
         let io: &PushHost = self.policy.host.vault.as_ref();
         io.rejected(&error)
@@ -337,6 +342,11 @@ impl blocks::Host for Direct {
             rename: self.supports("rename"),
             remove: self.supports("remove"),
         }
+    }
+    async fn batch_turn(&self) -> Result<()> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files.yield_batch().await?;
+        self.budget().check()
     }
     async fn yield_upload(&self) -> Result<()> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();

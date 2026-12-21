@@ -7,7 +7,7 @@ mod compatibility;
 pub use compatibility::test_grace;
 mod protocol;
 mod version;
-pub use capabilities::{Capabilities, Deployment};
+pub use capabilities::{BlockBatch, Capabilities, Deployment};
 pub use compatibility::{
     DeploymentState, LocalEdits, NegotiatedSession, ReadSource, SyncProtocol,
     server_upgrade_deadline,

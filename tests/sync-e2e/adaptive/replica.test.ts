@@ -120,18 +120,14 @@ it("crosses a page boundary behind a blocked attachment and only downloads the g
 
   const peer = await replica(remote);
   const { network, runtime } = peer.device;
-  const request = network.httpClient.request.bind(network.httpClient);
-  const downloads: string[] = [];
-  network.httpClient.request = async input => {
-    if (input.url.includes("/v1/sync/roots/")) downloads.push(input.url);
-    return request(input);
-  };
+  const { downloads, downloadBatches } = network;
   peer.vault.seedFile(path, Uint8Array.of(42));
   await expect(runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
   expect(await peer.store.getCursor()).toBe(0);
   expect(await peer.vault.readBytes(path)).toEqual(Uint8Array.of(42));
   expect(network.sent.filter(text => JSON.parse(text).type === "list_entry_states")).toHaveLength(2);
   for (const name of notes) expect(await peer.vault.readText(name)).toBe(name);
+  expect(downloadBatches.length).toBeGreaterThan(0);
   expect(downloads).toHaveLength(notes.length);
 
   await peer.vault.remove(path);
@@ -139,7 +135,7 @@ it("crosses a page boundary behind a blocked attachment and only downloads the g
   expect(await peer.store.getCursor()).toBe(101);
   expect(await peer.vault.readBytes(path)).toEqual(bytes);
   expect(downloads).toHaveLength(101);
-  expect(new Set(downloads).size).toBe(101);
+  expect(new Set(downloads.map(digest)).size).toBe(101);
   peer.expectReadOnly();
   peer.check();
 });

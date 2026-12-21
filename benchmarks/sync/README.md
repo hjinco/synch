@@ -92,3 +92,42 @@ Scan time and transfer time are separate. Note p95 is elapsed time from
 transfer start through file completion. Charged bytes include both phases.
 Planning reads include the EOF probe. Use the native cancellation and
 snapshot replacement tests to check discarded reads on interrupted passes.
+
+## Initial transfers
+
+Build both Wasm modules with `pnpm build:wasm`. Run the comparison with a commit
+from before the change. The same benchmark code runs on both revisions.
+
+```sh
+pnpm bench:sync:compare -- --suite initial-sync --base main --candidate HEAD --iterations 3 --output "$PWD/benchmark-results/initial.json"
+pnpm bench:sync:compare -- --suite initial-latency --base main --candidate HEAD --iterations 3 --output "$PWD/benchmark-results/latency.json"
+```
+
+`initial-sync` measures upload to an empty server vault and download to an
+empty filesystem on both Node/Wasm and Rust native, using 10,000 4 KiB notes.
+For individual sizes, use `--scenario push-initial-notes-1k`,
+`pull-initial-notes-50k` or `push-initial-mixed` (both directions support
+1k, 10k, 50k and mixed). The mixed fixture also includes 100 10 MiB files.
+The initial transfer suites use an indexed in-memory store on Node/Wasm.
+ID and path lookups avoid scanning the whole vault. Both revisions use
+the same indexes, including when seeding or verifying the remote.
+
+Use `--suite initial-all` for a single comparison across all four sizes in both
+directions on both clients, plus both Node/Wasm latency scenarios below.
+This runs 18 scenarios per revision and iteration, each with a fresh vault.
+
+`initial-latency` uses Node/Wasm, 1,000 notes and a 40 ms delay on each
+body request and commit or listing. During push, 20 files are withheld
+from the scan and saved through the vault event handler at fixed intervals
+by number of background files completed.
+`priorityEditP95Ms` measures save to local acknowledgement. The final
+verification includes those files on an independent device.
+
+The timing table covers the transfer in an authenticated session. Raw JSON
+includes `scanAndTransferMs` (scan plus transfer, excluding fixture ordering),
+transfer files/s and peak charged bytes. Node/Wasm also records HTTP and
+commit request counts, items per request (including singles), and sampled RSS.
+The initial sync table shows medians of these metrics. The HTTP stage count
+includes control traffic for manifests. Both clients reuse their session
+tokens across requests. Successful object and batch downloads stay binary.
+Compare commits at each stage to isolate scheduling, HTTP and commit effects.

@@ -7,9 +7,6 @@
   server advertises `socketFiles`, combine upload and commit in one request
   and download eligible files over the same connection. Compare latency
   with HTTP and check commit status before retrying after a disconnect.
-- [ ] **Evaluate small transfer batches.** Measure uploads and downloads
-  separately to see whether batching reduces HTTP requests without delaying
-  priority edits. Keep individual requests available as a fallback.
 - [ ] **Reduce disk reads on CLI uploads.** After planning, reread only the
   blocks the server needs. If the source changes, discard the plan and start
   over.

@@ -17,9 +17,12 @@ export class SyncMetrics {
   private firstNoteCommitAckMs: number | null = null;
   private readonly completed = new Map<string, number>();
   private uploadCompletedMs: number | null = null;
+  private readonly transfers: number[] = [];
+  private readonly commits: number[] = [];
+  private readonly saves = new Map<string, number>();
+  private readonly editLatencies: number[] = [];
   private uploadRequests = 0;
   private uploadedBytes = 0;
-  private commitRequests = 0;
   private initialRssBytes = 0;
   private peakSampledRssBytes = 0;
   private peakArrayBuffersBytes = 0;
@@ -97,6 +100,14 @@ export class SyncMetrics {
     }
   }
 
+  transferStarted(items: number): void {
+    this.transfers.push(items);
+  }
+
+  editStarted(path: string): void {
+    this.saves.set(path, this.elapsed());
+  }
+
   uploadStarted(bytes: number): void {
     this.uploadRequests += 1;
     this.uploadedBytes += bytes;
@@ -106,8 +117,8 @@ export class SyncMetrics {
     this.uploadCompletedMs = this.elapsed();
   }
 
-  commitStarted(): void {
-    this.commitRequests += 1;
+  commitStarted(items = 1): void {
+    this.commits.push(items);
   }
 
   commitAcknowledged(note = false): void {
@@ -115,9 +126,15 @@ export class SyncMetrics {
     this.firstCommitAckMs ??= this.elapsed();
   }
 
-  fileCompleted(path: string): void {
+  /** Returns true once for each background file completed. */
+  fileCompleted(path: string): boolean {
     // Count a file once even if an acknowledgement is replayed.
-    if (!this.completed.has(path)) this.completed.set(path, this.elapsed());
+    if (this.completed.has(path)) return false;
+    const time = this.elapsed();
+    this.completed.set(path, time);
+    const saved = this.saves.get(path);
+    if (saved !== undefined) this.editLatencies.push(time - saved);
+    return saved === undefined;
   }
 
   snapshot() {
@@ -131,8 +148,8 @@ export class SyncMetrics {
       firstNoteCommitAckMs: this.firstNoteCommitAckMs,
       firstCommitAckMs: this.firstCommitAckMs,
       firstNoteAppliedMs: notes.length ? Math.min(...notes) : null,
-      fileAppliedP95Ms: percentile95(all),
-      noteAppliedP95Ms: percentile95(notes),
+      fileAppliedP95Ms: percentile(all, 0.95),
+      noteAppliedP95Ms: percentile(notes, 0.95),
       filesApplied: all.length,
       notesAppliedBeforeAttachmentUploadCompleted: this.uploadCompletedMs === null
         ? null
@@ -140,7 +157,12 @@ export class SyncMetrics {
       uploadCompletedMs: this.uploadCompletedMs,
       uploadRequests: this.uploadRequests,
       uploadedBytes: this.uploadedBytes,
-      commitRequests: this.commitRequests,
+      commitRequests: this.commits.length,
+      transferItemsP50: percentile(this.transfers, 0.5),
+      transferItemsP95: percentile(this.transfers, 0.95),
+      commitItemsP95: percentile(this.commits, 0.95),
+      priorityEdits: this.editLatencies.length,
+      priorityEditP95Ms: percentile(this.editLatencies, 0.95),
       peakArrayBuffersBytes: this.peakArrayBuffersBytes,
       peakHeapUsedBytes: this.peakHeapUsedBytes,
       initialRssBytes: this.initialRssBytes,
@@ -158,8 +180,8 @@ export class SyncMetrics {
   }
 }
 
-function percentile95(values: number[]): number | null {
+function percentile(values: number[], fraction: number): number | null {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.ceil(sorted.length * 0.95) - 1];
+  return sorted[Math.ceil(sorted.length * fraction) - 1];
 }
