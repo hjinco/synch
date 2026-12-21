@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
+        for seed in [1_365_043_304, 2_749_459_367, 3_267_653_025, 4_124_782_545] {
+            let run = record(Scenario::generate_with_edits(seed, true));
+            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            let activity = run.trace.activity.as_ref().unwrap();
+            assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
+            assert_eq!(run.trace.replay().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn changed_activity_invalidates_an_otherwise_identical_replay() {
         let mut run = record(Scenario::generate(519));
         run.trace.activity.as_mut().unwrap().faults.clear();

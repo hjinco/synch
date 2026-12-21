@@ -178,8 +178,10 @@ impl Schedule<'_> {
                     if matches!(fault, Fault::AfterCommit | Fault::AfterWrite) {
                         actor.stop(self.activity);
                         actor.restart = true;
-                        if owner == Some(i) {
-                            foreground.take();
+                        if owner == Some(i) && foreground.take().is_some() {
+                            // The save reached the vault, but its watcher
+                            // was dropped with the interrupted session.
+                            actor.unresolved_edit = true;
                             actor.rescan = true;
                         }
                         cx.waker().wake_by_ref();
@@ -193,7 +195,9 @@ impl Schedule<'_> {
                             // A pull drain can also dispatch pending uploads.
                             // Refresh stale paths before either drain retries.
                             if e != INJECTED {
-                                actor.unresolved_edit = false;
+                                // A scan can reopen one dispatched edit and leave
+                                // another pending. Only a completed push settles
+                                // the watcher work that led to this retry.
                                 actor.scan_before_retry = true;
                             }
                             actor.rescan |= actor.scan_before_retry;
@@ -209,7 +213,7 @@ impl Schedule<'_> {
                         Ok(()) if matches!(job.operation, Operation::Scan) => {
                             actor.scan_before_retry = false;
                         }
-                        Ok(()) if matches!(job.operation, Operation::Push) => {
+                        Ok(()) if matches!(job.operation, Operation::Push) && !actor.rescan => {
                             actor.unresolved_edit = false;
                         }
                         other => other?,
