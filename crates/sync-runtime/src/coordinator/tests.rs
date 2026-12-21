@@ -226,22 +226,51 @@ fn a_deferred_move_wakes_once_after_its_owner_is_released() {
         let watch = state.watch();
         let owner = keys(&["original"], &["file.md"]);
         if timing == "before" {
-            watch.defer_move("original");
+            watch.defer_move("original", "final.md", "saved");
         }
         drop(lock(&state, &keys(&["unrelated"], &["other.md"])));
         let guard = lock(&state, &owner);
         if timing == "during" {
-            watch.defer_move("original");
+            watch.defer_move("original", "final.md", "saved");
         }
         assert!(!scan());
         drop(guard);
         if timing == "after" {
-            watch.defer_move("original");
+            watch.defer_move("original", "final.md", "saved");
         }
+        assert!(state.awaiting_scan("final.md", "saved"));
+        assert!(!state.awaiting_scan("other.md", "saved"));
+        assert!(!state.awaiting_scan("final.md", "changed"));
         assert!(scan());
+        assert!(!state.awaiting_scan("final.md", "saved"));
         drop(lock(&state, &owner));
         assert!(!scan());
     }
+}
+
+#[test]
+fn an_old_move_receipt_cannot_forget_a_newer_move_to_the_same_path() {
+    let state = Coordinator::default();
+    state.watch().defer_move("old", "final.md", "a");
+    state.rescan_path("final.md", "b");
+    drop(lock(&state, &keys(&["old"], &["old.md"])));
+    assert!(state.awaiting_scan("final.md", "b"));
+    assert!(!state.awaiting_scan("final.md", "other"));
+    assert_eq!(
+        state
+            .rescan_if_needed(async || Err::<(), _>("failed"))
+            .now_or_never(),
+        Some(Err("failed"))
+    );
+    assert!(state.awaiting_scan("final.md", "b"));
+    assert_eq!(
+        state
+            .rescan_if_needed(async || Ok::<_, ()>(()))
+            .now_or_never(),
+        Some(Ok(true))
+    );
+    assert!(!state.awaiting_scan("final.md", "a"));
+    assert!(!state.awaiting_scan("final.md", "b"));
 }
 
 #[test]

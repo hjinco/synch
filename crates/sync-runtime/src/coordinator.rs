@@ -58,9 +58,19 @@ struct State {
     // Keep the obligation across socket changes and cancelled scans.
     rescan: Option<Rc<()>>,
     // A possible move is not editable until the dispatched entry is released.
-    deferred_moves: HashSet<Key>,
+    deferred_moves: HashMap<Key, (String, String)>,
+    // Multiple moves can target the same name before the next scan.
+    // Older receipts must not replace a newer edit's digest.
+    unclaimed: HashMap<String, HashSet<String>>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
+}
+
+impl State {
+    fn rescan_path(&mut self, path: String, hash: String) {
+        self.unclaimed.entry(path).or_default().insert(hash);
+        self.rescan = Some(Rc::new(()));
+    }
 }
 
 /// Keys must identify a store without retaining it. Only attached runtimes and
@@ -106,6 +116,24 @@ impl Coordinator {
         self.0.borrow_mut().rescan = Some(Rc::new(()));
     }
 
+    pub(crate) fn rescan_path(&self, path: &str, hash: &str) {
+        self.0
+            .borrow_mut()
+            .rescan_path(path.to_owned(), hash.to_owned());
+    }
+
+    pub(crate) fn awaiting_scan(&self, path: &str, hash: &str) -> bool {
+        let state = self.0.borrow();
+        state
+            .unclaimed
+            .get(path)
+            .is_some_and(|digests| digests.contains(hash))
+            || state
+                .deferred_moves
+                .values()
+                .any(|(p, h)| p == path && h == hash)
+    }
+
     pub(crate) async fn rescan_if_needed<E>(
         &self,
         scan: impl AsyncFnOnce() -> Result<(), E>,
@@ -121,6 +149,7 @@ impl Coordinator {
             .is_some_and(|r| Rc::ptr_eq(r, &request))
         {
             state.rescan = None;
+            state.unclaimed.clear();
         }
         Ok(true)
     }
@@ -141,14 +170,16 @@ impl Watch {
         self.coordinator.recovery_pending(id)
     }
 
-    pub(crate) fn defer_move(&self, entry: &str) {
+    pub(crate) fn defer_move(&self, entry: &str, path: &str, hash: &str) {
         let key = Key::Entry(entry.to_owned());
         let mut state = self.coordinator.0.borrow_mut();
         if self.changed.borrow().contains(&key) && !state.active.contains(&key) {
             // The receipt could have arrived while the scan was hashing.
-            state.rescan = Some(Rc::new(()));
+            state.rescan_path(path.to_owned(), hash.to_owned());
         } else {
-            state.deferred_moves.insert(key);
+            state
+                .deferred_moves
+                .insert(key, (path.to_owned(), hash.to_owned()));
         }
     }
 
@@ -197,11 +228,11 @@ impl Drop for Guard {
             for key in &self.keys {
                 if self.active {
                     state.active.remove(key);
-                    if state.deferred_moves.remove(key) {
+                    if let Some((path, hash)) = state.deferred_moves.remove(key) {
                         // Recheck even when the old name reappeared and the
                         // receipt verified its bytes. A scan that still sees
                         // the journal will wait for the next release.
-                        state.rescan = Some(Rc::new(()));
+                        state.rescan_path(path, hash);
                     }
                 }
                 let queue = state.queues.get_mut(key).unwrap();

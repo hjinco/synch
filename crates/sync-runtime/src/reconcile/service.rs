@@ -590,7 +590,7 @@ pub(crate) async fn attempt<S: Scan>(
             && renamed.is_none()
             && let Some(owner) = dispatched.owner(&hash, rules, &mut exclusions).await?
         {
-            watch.defer_move(owner);
+            watch.defer_move(owner, path, &hash);
             continue;
         }
         let previous = existing.or_else(|| renamed?.local.as_ref());

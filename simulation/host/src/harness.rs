@@ -672,6 +672,62 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_of_moves_can_cross_a_missed_intermediate_rename() -> Result<()> {
+        for (interrupted, duplicate) in [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"original".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let original = world.verify_store(0)?["note.md"].clone();
+            if interrupted {
+                world.rename(0, "note.md", "first.md")?;
+                world.interrupt(0, Fault::AfterCommit)?;
+                assert_eq!(
+                    world.rename(0, "first.md", "second.md").err().as_deref(),
+                    Some("Unresolved v3 revision")
+                );
+            } else {
+                // A crash can drop the watcher after the filesystem move.
+                world
+                    .clock
+                    .run(world.devices[0].vault.rename("note.md", "second.md"))?;
+            }
+            world.rename(0, "second.md", "final.md")?;
+            if duplicate {
+                if interrupted {
+                    world.scan(0)?;
+                }
+                world.write(0, "final.md", b"original".to_vec())?;
+            }
+            world.push(0)?;
+            world.pull_all()?;
+            world.push(0)?;
+            world.pull_all()?;
+            for peer in 0..2 {
+                assert_eq!(world.files(peer).len(), 1);
+                assert_eq!(world.files(peer)["final.md"], b"original");
+                assert_eq!(world.verify_store(peer)?["final.md"], original);
+            }
+            assert_eq!(world.cursor(), 2 + u64::from(interrupted));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_brand_new_file_before_the_create_event_still_uploads_it() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.devices[0].vault.put("temp.md", b"new".to_vec());
+        world.rename(0, "temp.md", "note.md")?;
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.files(1)["note.md"], b"new");
+        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        assert_eq!(world.cursor(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result<()> {
         for deleted in [false, true] {
             let mut world = World::new(2, |ids| ids[0])?;

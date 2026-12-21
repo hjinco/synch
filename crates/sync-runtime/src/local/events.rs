@@ -1,8 +1,8 @@
 pub mod dispatch;
 mod gate;
 use super::*;
-use crate::Operation;
 use crate::mutation::Edit;
+use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
 pub use gate::EventGate;
 use sync_vault_store::{EntryRow, Op, read};
 
@@ -17,7 +17,7 @@ pub trait Events: Paths {
     /// A v3-capable device can scan while offline, before negotiation.
     /// Keep a possible v2 dispatch until its outcome has been checked.
     fn protect_legacy(&self) -> bool {
-        self.local_protocol() != Some(crate::realtime::SyncProtocol::V2)
+        self.local_protocol() != Some(SyncProtocol::V2)
     }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Self::Error>;
@@ -104,22 +104,26 @@ pub(super) async fn record<E: Events>(
     io: &E,
     path: &str,
     event: Event,
-    coordinator: &crate::coordinator::Coordinator,
+    coordinator: &Coordinator,
     check: &dyn Fn() -> Result<(), E::Error>,
 ) -> Result<bool, E::Error> {
     let protected = io.protect_legacy();
-    let mut recording = plan(io, path, &event, protected).await?;
+    let mut recording = plan(io, path, &event, protected, coordinator).await?;
     // Losing the socket cannot discard a delete event. Re-plan once under
     // the same path locks, conservatively retaining any prior dispatch.
     check()?;
     if !protected && io.protect_legacy() {
-        recording = plan(io, path, &event, true).await?;
+        recording = plan(io, path, &event, true, coordinator).await?;
         check()?;
     }
     let (op, queued) = match recording {
         Recording::Ignore => return Ok(false),
         Recording::Rescan => {
-            coordinator.request_rescan();
+            if let Event::Write { hash, .. } = event {
+                coordinator.rescan_path(path, &hash);
+            } else {
+                coordinator.request_rescan();
+            }
             return Ok(true);
         }
         Recording::Pending => return Ok(true),
@@ -179,6 +183,7 @@ async fn plan<E: Events>(
     path: &str,
     event: &Event,
     protected: bool,
+    coordinator: &Coordinator,
 ) -> Result<Recording, E::Error> {
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
@@ -244,11 +249,26 @@ async fn plan<E: Events>(
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let base = match edit_base(io, &id, None, protected).await? {
+            let result = edit_base(io, &id, None, protected).await;
+            // Another watcher event with identical bytes must wait for
+            // the owner's receipt too. A different save is still an edit.
+            if result.is_err() && old.is_some() && io.local_protocol() == Some(SyncProtocol::V3) {
+                coordinator.rescan_path(path, hash);
+            }
+            let base = match result? {
                 Base::Pending(result) => return Ok(result),
                 Base::Editable(base) => base,
             };
             (id, base)
+        }
+        // An earlier rename can be missing from the store if its watcher
+        // was interrupted or its source still awaits a receipt. With no
+        // owner for either name, let the V3 scan match the live bytes
+        // against missing files before allocating a fresh ID.
+        None if io.local_protocol() == Some(SyncProtocol::V3)
+            && (old.is_some() || coordinator.awaiting_scan(path, hash)) =>
+        {
+            return Ok(Recording::Rescan);
         }
         None => (io.uuid()?, None),
     };
