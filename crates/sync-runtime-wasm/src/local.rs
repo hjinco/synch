@@ -492,6 +492,9 @@ pub(super) struct EventSource {
 
 impl Observer for Io<EventSource> {
     type Reservation = (f64, ContentReservation);
+    fn scan_pending(&self) -> bool {
+        self.source.run.engine.scan_pending()
+    }
     async fn prepare_local(&mut self) -> Result<(), JsValue> {
         self.set_protocol(self.source.run.edit_protocol().await?);
         Ok(())

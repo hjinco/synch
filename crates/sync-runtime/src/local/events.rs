@@ -6,7 +6,9 @@ use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
 pub use gate::EventGate;
 use sync_vault_store::{EntryRow, Op, PendingRow, read};
 
-enum Source {
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Create,
     Edit,
     Pull,
     Rename,
@@ -46,7 +48,7 @@ pub(super) enum Event {
         hash: String,
         stat: Option<Stat>,
         old_path: Option<String>,
-        during_pull: bool,
+        source: Source,
     },
 }
 
@@ -89,7 +91,7 @@ async fn owner<E: Events>(
     io: &E,
     path: &str,
     old: Option<&str>,
-    pull: bool,
+    source: Source,
     hash: &str,
 ) -> Result<(Option<Row>, Source), E::Error> {
     if let Some(old) = old
@@ -97,7 +99,6 @@ async fn owner<E: Events>(
     {
         return Ok((Some(row), Source::Rename));
     }
-    let source = if pull { Source::Pull } else { Source::Edit };
     if let Some(row) = io.local_at(path).await? {
         let source = if old.is_some() {
             Source::Rename
@@ -114,10 +115,10 @@ async fn owner<E: Events>(
         return Ok((Some(row), Source::Rename));
     }
     let local = deleted(io, path, &pending).await?;
-    // On restart a duplicate save can arrive before the first scan, when
-    // the in-memory rename hints are gone. Reuse the pending lookup above.
-    // Only the scanner can tell a move from a separate identical copy.
-    if !pull
+    // After startup, a missed move can still be identified by an unsent
+    // edit or a dispatch awaiting its receipt. A separate create with the
+    // same bytes must not compete for that identity during the scan.
+    if matches!(source, Source::Edit)
         && old.is_none()
         && local.is_none()
         && io.local_protocol() == Some(SyncProtocol::V3)
@@ -168,17 +169,33 @@ enum Base {
     Editable(Option<Row>),
 }
 
+enum Intent<'a> {
+    Delete(&'a str),
+    Save,
+    Return,
+}
+
 async fn edit_base<E: Events>(
     io: &E,
     id: &str,
-    delete_path: Option<&str>,
+    intent: Intent<'_>,
     protected: bool,
 ) -> Result<Base, E::Error> {
     let state = io.query(read::state(id.into())).await?;
-    if state
-        .as_ref()
-        .is_some_and(|s| s.has_v3() && !s.editable_v3(crate::VAULT_KEY_VERSION))
+    if let Some(s) = &state
+        && s.has_v3()
+        && !s.editable_v3(crate::VAULT_KEY_VERSION)
     {
+        // A save at the intermediate name can still be unclaimed. Only
+        // defer the move back for an outstanding dispatch. An editable
+        // owner must record the observed bytes even if its stat matches.
+        if matches!(intent, Intent::Return)
+            && s.dirty
+                .as_ref()
+                .is_some_and(|p| p.v3.is_some() && !p.queued_block() && p.blocked.is_none())
+        {
+            return Ok(Base::Pending(Recording::Rescan));
+        }
         return Err(E::invalid("Unresolved v3 revision"));
     }
     if protected
@@ -190,6 +207,10 @@ async fn edit_base<E: Events>(
     {
         // Keep the exact request for echo verification. A missing file alone
         // cannot authorize a follow-up deletion after an accepted upsert.
+        let delete_path = match intent {
+            Intent::Delete(path) => Some(path),
+            Intent::Save | Intent::Return => None,
+        };
         let deleted = delete_path.is_some();
         if p.op == Operation::Upsert
             && p.deleted_after_v2() != deleted
@@ -214,7 +235,7 @@ async fn plan<E: Events>(
     protected: bool,
     coordinator: &Coordinator,
 ) -> Result<Recording, E::Error> {
-    let (hash, stat, old, pull) = match event {
+    let (hash, stat, old, source) = match event {
         Event::Delete { local_only } => {
             let id = if *local_only {
                 io.local_at(path).await?.map(|r| r.entry_id)
@@ -224,7 +245,7 @@ async fn plan<E: Events>(
             let Some(id) = id else {
                 return Ok(Recording::Ignore);
             };
-            let base = match edit_base(io, &id, Some(path), protected).await? {
+            let base = match edit_base(io, &id, Intent::Delete(path), protected).await? {
                 Base::Pending(result) => return Ok(result),
                 Base::Editable(base) => base,
             };
@@ -246,10 +267,10 @@ async fn plan<E: Events>(
             hash,
             stat,
             old_path,
-            during_pull,
-        } => (hash, *stat, old_path, *during_pull),
+            source,
+        } => (hash, *stat, old_path, *source),
     };
-    let (existing, source) = owner(io, path, old.as_deref(), pull, hash).await?;
+    let (existing, source) = owner(io, path, old.as_deref(), source, hash).await?;
     // A save following a deferred move can create a second draft. Moving
     // it back cannot replace the original journal or publish a second ID.
     // Keep both rows intact until a scan can reconcile the two live paths.
@@ -278,7 +299,18 @@ async fn plan<E: Events>(
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let result = edit_base(io, &id, None, protected).await;
+            let intent = if let Some(from) = old.as_deref()
+                && from != path
+                && existing
+                    .as_ref()
+                    .is_some_and(|r| r.v3.is_some() && r.live_path() == Some(path))
+                && coordinator.awaiting_scan(from, hash)
+            {
+                Intent::Return
+            } else {
+                Intent::Save
+            };
+            let result = edit_base(io, &id, intent, protected).await;
             // Another watcher event with identical bytes must wait for
             // the owner's receipt too. A different save is still an edit.
             if result.is_err() && old.is_some() && io.local_protocol() == Some(SyncProtocol::V3) {

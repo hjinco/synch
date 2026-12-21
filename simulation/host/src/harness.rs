@@ -714,9 +714,73 @@ mod tests {
         Ok(())
     }
 
+    fn check_move_and_copies(
+        world: &World,
+        old: &str,
+        original: &str,
+        bytes: &[u8],
+        moved: bool,
+    ) -> Result<()> {
+        // Both new copies sort before the moved file. Neither can claim
+        // its history, even when imported from an excluded folder.
+        world.write(0, "copy.md", bytes.to_vec())?;
+        let d = &world.devices[0];
+        d.vault.put("added.md", bytes.to_vec());
+        world.clock.run(d.observe(
+            "added.md",
+            Change::Rename {
+                old_path: "excluded/temp.md".into(),
+                from_included: false,
+                has_file: true,
+            },
+        ))?;
+        world.write(0, "final.md", bytes.to_vec())?;
+        for _ in 0..2 {
+            world.push(0)?;
+            world.pull_all()?;
+        }
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids, world.verify_store(1)?);
+        assert_eq!(world.files(0), world.files(1));
+        for name in ["copy.md", "added.md"] {
+            assert_eq!(world.files(0)[name], bytes);
+            assert_ne!(ids[name], original);
+        }
+        assert_eq!(world.files(0)["final.md"], bytes);
+        if moved {
+            assert_eq!(ids.len(), 3);
+            assert_eq!(ids["final.md"], original);
+        } else {
+            assert_eq!(ids.len(), 4);
+            assert_eq!(ids[old], original);
+            assert_ne!(ids["final.md"], original);
+            assert_eq!(world.files(0)[old], bytes);
+        }
+        Ok(())
+    }
+
     #[test]
-    fn a_save_before_the_restart_scan_cannot_steal_a_pending_move() -> Result<()> {
-        for edited in [false, true] {
+    fn a_save_before_the_restart_scan_can_follow_an_unobserved_move() -> Result<()> {
+        for moved in [true, false] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"first".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let original = world.verify_store(0)?["note.md"].clone();
+            if moved {
+                world
+                    .clock
+                    .run(world.devices[0].vault.rename("note.md", "final.md"))?;
+            }
+            world.reopen(0)?;
+            check_move_and_copies(&world, "note.md", &original, b"first", moved)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn copies_and_saves_cannot_steal_a_pending_move_even_after_restart() -> Result<()> {
+        for (edited, restart) in [(false, true), (false, false), (true, true), (true, false)] {
             for (committed, moved) in [(false, true), (false, false), (true, true), (true, false)] {
                 let mut world = World::new(2, |ids| ids[0])?;
                 world.write(0, "note.md", b"first".to_vec())?;
@@ -744,29 +808,34 @@ mod tests {
                         .clock
                         .run(world.devices[0].vault.rename("temp.md", "final.md"))?;
                 }
-                // Lose all in-memory watcher hints. The next notification
-                // may be a duplicate save or an independent identical copy.
-                world.reopen(0)?;
-                world.write(0, "final.md", bytes.to_vec())?;
-                world.push(0)?;
-                world.pull_all()?;
-                world.push(0)?;
-                world.pull_all()?;
-                let ids = world.verify_store(0)?;
-                assert_eq!(ids, world.verify_store(1)?);
-                assert_eq!(world.files(0), world.files(1));
-                assert_eq!(world.files(0)["final.md"], bytes);
-                if moved {
-                    assert_eq!(ids.len(), 1);
-                    assert_eq!(ids["final.md"], original);
-                } else {
-                    assert_eq!(ids.len(), 2);
-                    assert_eq!(ids["temp.md"], original);
-                    assert_ne!(ids["final.md"], original);
-                    assert_eq!(world.files(0)["temp.md"], bytes);
+                if restart {
+                    world.reopen(0)?;
                 }
+                check_move_and_copies(&world, "temp.md", &original, bytes, moved)?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_empty_file_during_startup_is_independent_of_an_offline_deletion() -> Result<()> {
+        let mut world = World::new(2, |ids| ids[0])?;
+        world.write(0, "old.md", vec![])?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?["old.md"].clone();
+        world.clock.run(world.devices[0].vault.remove("old.md"))?;
+        world.reopen(0)?;
+        let d = &world.devices[0];
+        let pages = d.stats().borrow().list_pages;
+        world.write(0, "new.md", vec![])?;
+        world.push(0)?;
+        world.pull_all()?;
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids, world.verify_store(1)?);
+        assert_eq!(ids.len(), 1);
+        assert_ne!(ids["new.md"], original);
+        assert_eq!(d.stats().borrow().list_pages, pages + 1);
         Ok(())
     }
 
@@ -780,6 +849,37 @@ mod tests {
         assert_eq!(world.files(1)["note.md"], b"new");
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
         assert_eq!(world.cursor(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn returning_an_untracked_save_with_the_same_stat_keeps_the_verified_edit() -> Result<()> {
+        for pending in [true, false] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"first".to_vec())?;
+            if pending {
+                world.interrupt(0, Fault::AfterCommit)?;
+                world.pull(1)?;
+            } else {
+                world.push(0)?;
+                world.pull_all()?;
+                world.scan(0)?;
+                world.reopen(0)?;
+            }
+            let original = world.verify_store(1)?["note.md"].clone();
+            let d = &world.devices[0];
+            world.clock.run(d.vault.rename("note.md", "temp.md"))?;
+            // A coarse filesystem clock can report the same mtime and size.
+            d.vault.files.borrow_mut().get_mut("temp.md").unwrap().bytes =
+                Rc::new(b"other".to_vec());
+            world.clock.run(d.observe("temp.md", Change::Modify))?;
+            world.rename(0, "temp.md", "note.md")?;
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(world.files(1)["note.md"], b"other", "pending={pending}");
+            assert_eq!(world.verify_store(1)?["note.md"], original);
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        }
         Ok(())
     }
 

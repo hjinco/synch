@@ -168,7 +168,11 @@ fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event 
         hash: hash.into(),
         stat: Some(Stat { mtime, size: 5. }),
         old_path: old.map(str::to_owned),
-        during_pull,
+        source: if during_pull {
+            Source::Pull
+        } else {
+            Source::Edit
+        },
     }
 }
 fn run(s: &Store, path: &str, event: Event) -> Result<bool> {

@@ -13,7 +13,7 @@
 - Fixed a sync stall when a moved note was edited during a merge. Adding text just before or after the merged content was saved now survives a restart.
 - Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
 - Fixed a sync stall after an edit, deletion, or reversed rename interrupted an upload. Sync now picks up a save made while a rename was being cancelled and keeps the original file history.
-- Fixed a loss of file history when moving a file several times before sync finished, including after more than a day offline. Repeated save notifications during startup no longer give the moved file a new identity.
+- Fixed a loss of file history when moving a file several times before sync finished, including after more than a day offline. Saving a file during startup now preserves its history even if you moved it while the app was closed.
 - Fixed a misleading integrity error when you saved a file again during upload without changing its size.
 - Fixed a stall when adding text just before or after sync created a conflict copy. Both the new text and the conflict copy are preserved even if the note was renamed or its previous name was reused.
 - Fixed a stall when “Prefer remote” could resolve an interrupted conflict without creating an excluded copy.

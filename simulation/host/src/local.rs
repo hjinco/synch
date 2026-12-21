@@ -94,6 +94,10 @@ impl Events for Local<'_> {
 
 impl Observer for Local<'_> {
     type Reservation = (u64, ContentReservation<Vec<u8>, String>);
+    #[cfg(feature = "correctness")]
+    fn scan_pending(&self) -> bool {
+        self.device.startup_scan.get()
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation> {
         let size = self
             .device
