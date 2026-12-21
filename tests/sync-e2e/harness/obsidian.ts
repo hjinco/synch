@@ -628,6 +628,51 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       });
     }
 
+    it.runIf(mobile && protocol === "v3")("resumes a declined install on mobile storage that overwrites occupied copies", async () => {
+      const sender = await setup();
+      const note = "note.md";
+      const original = encode("initial");
+      const updated = encode("remote");
+      await sender.vault.save(note, original);
+      await sender.vault.save(path, original);
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+
+      const peer = await setup(undefined, { remote: sender.remote });
+      const files = peer.vault.adapter;
+      const storage = peer.vault.plugin.app.vault.adapter;
+      storage.copy = async (from, to) => {
+        if (!to.startsWith(".synch/replacements-v1/probes/")) throw new Error("Unsafe copy");
+        await storage.writeBinary(to, await storage.readBinary(from));
+      };
+      const create = files.writeBytesIfAbsent.bind(files);
+      files.writeBytesIfAbsent = async () => false;
+      await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+      expect(await peer.store.getCursor()).toBe(0);
+      files.writeBytesIfAbsent = create;
+      await peer.runtime.pullOnlyOnce();
+      expect(await files.readBytes(note)).toEqual(original);
+      expect(await files.readBytes(path)).toEqual(original);
+      await peer.vault.refreshIndex([note, path]);
+
+      await sender.vault.save(note, updated);
+      await sender.vault.save(path, updated);
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      await peer.runtime.pullOnlyOnce();
+      expect(await files.readBytes(note)).toEqual(updated);
+      expect(await files.readBytes(path)).toEqual(updated);
+      await peer.vault.refreshIndex([note, path]);
+
+      await moveNote(sender, note, "moved.md", updated);
+      await sender.vault.remove(path);
+      await sender.device.change({ operation: "delete", path });
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      await peer.runtime.pullOnlyOnce();
+      expect(await files.exists(note)).toBe(false);
+      expect(await files.exists(path)).toBe(false);
+      expect(await files.readBytes("moved.md")).toEqual(updated);
+      expect(await peer.store.getCursor()).toBe(await sender.store.getCursor());
+    });
+
     it.runIf(protocol === "v3").each([
       ["rename", "edit", "new"], ["edit", "rename", "new"],
       ["rename", "other", "new"], ["other", "rename", "new"],
