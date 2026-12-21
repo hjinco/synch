@@ -184,6 +184,7 @@ impl World {
     pub fn reopen(&mut self, peer: usize) -> Result<()> {
         crate::admission::checked(&self.devices[peer])?;
         self.devices[peer] = self.devices[peer].restart(&self.key)?;
+        self.devices[peer].startup_scan.set(true);
         self.devices[peer].budget.enable_metrics();
         Ok(())
     }
@@ -539,6 +540,33 @@ mod tests {
             world.devices[1].vault.file("a.md")?.bytes.as_slice(),
             b"after save"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_reopened_device_scans_once_before_transfers_even_after_cancellation() -> Result<()> {
+        for upload in [false, true] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            // A save reached disk just before the old session lost its watcher.
+            world.devices[0].vault.put("note.md", b"changed".to_vec());
+            world.reopen(0)?;
+            let device = &world.devices[0];
+            let pages = device.stats().borrow().list_pages;
+            world.clock.run(async {
+                let mut first = std::pin::pin!(device.sync(upload));
+                assert!(futures_util::poll!(&mut first).is_pending());
+            });
+            world.clock.run(device.sync(upload))?;
+            assert_eq!(device.stats().borrow().list_pages, pages + 1);
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(device.stats().borrow().list_pages, pages + 1);
+            assert_eq!(world.files(1)["note.md"], b"changed");
+            assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        }
         Ok(())
     }
 

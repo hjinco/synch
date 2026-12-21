@@ -150,14 +150,18 @@ impl Device {
     }
 
     pub async fn scan(&self) -> Result<Summary> {
-        self.session
+        let summary = self
+            .session
             .scan(
                 async || Ok(self.listing()),
                 |error| error == STALE_LISTING,
                 self,
                 Options::new(true, false, false, Some(self.config.readers as f64)),
             )
-            .await
+            .await?;
+        #[cfg(feature = "correctness")]
+        self.startup_scan.set(false);
+        Ok(summary)
     }
 
     pub async fn observe(&self, path: &str, change: Change) -> Result<()> {

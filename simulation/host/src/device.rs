@@ -37,6 +37,8 @@ pub struct Device(Rc<Peer>);
 pub struct Peer {
     #[cfg(feature = "correctness")]
     pub(crate) peer: u64,
+    #[cfg(feature = "correctness")]
+    pub(crate) startup_scan: Cell<bool>,
     pub session: Session,
     pub store: Store,
     pub vault: Rc<Vault>,
@@ -120,6 +122,8 @@ impl Device {
         Ok(Self(Rc::new(Peer {
             #[cfg(feature = "correctness")]
             peer: next.get() >> 32,
+            #[cfg(feature = "correctness")]
+            startup_scan: Cell::new(false),
             stages: budget.stages(),
             budget,
             cache,
@@ -142,6 +146,12 @@ impl Device {
         self.store.metrics()
     }
     pub async fn drain(&self, upload: bool) -> Result<()> {
+        // The benchmark queue starts below the app's ensure_transfer_scan.
+        // A reopened vault needs that check before either direction drains.
+        #[cfg(feature = "correctness")]
+        if self.startup_scan.get() {
+            self.scan().await?;
+        }
         self.session
             .drain(self.clone(), &self.store, vault_id(), upload, async || {
                 self.scan().await.map(drop)
