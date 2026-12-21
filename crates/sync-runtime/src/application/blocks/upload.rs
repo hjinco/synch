@@ -1,3 +1,4 @@
+use super::attempt::EditCheck;
 use super::*;
 use crate::realtime::V3Proof;
 use manifest::Source;
@@ -90,7 +91,7 @@ pub(super) fn direct_create(draft: &StateRow, length: u64) -> bool {
         })
 }
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     /// Publish one stable edit. Never reinterpret an ambiguous v2 request as
     /// a fresh v3 upload. Both the file digest and the edit base are pinned.
     pub async fn push(
@@ -170,7 +171,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut old = match create {
             Some(draft) => Some(draft.clone()),
             None => {
-                let current = self.edit_snapshot(entry, path, verified).await?;
+                let current = self
+                    .edit_snapshot(entry, path, verified, EditCheck::Recover)
+                    .await?;
                 if verified.is_some() && current.as_ref() != verified {
                     return Err(H::invalid("Queued edit changed during authorization"));
                 }
@@ -305,12 +308,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     /// Only a confirmed change returns None. Preserve confirmed transfer
     /// progress on a transient read, scratch-space or admission failure.
-    pub(super) async fn resume_source(
-        &self,
-        target: &File,
+    pub(super) async fn resume_source<'a>(
+        &'a self,
+        target: &'a File,
+        pending: &StateRow,
         scope: Scope,
-    ) -> Result<Option<impl Source<Error = H::Error, Bytes = H::Bytes>>, H::Error> {
+    ) -> Result<Option<impl Source<Error = H::Error, Bytes = H::Bytes> + use<'h, 'a, H, T>>, H::Error>
+    {
         let path = &target.path;
+        if let Some(base) = pending.base.path.as_deref().filter(|&p| p != path) {
+            self.admit(base, true).await?;
+            if self.host.writer().exists(base).await? {
+                return Ok(None);
+            }
+        }
         let mut source = match self
             .stage(
                 ResourceStage::Disk,
@@ -365,7 +376,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if status == BlockStatus::Open && snapshot.committing() {
             return Err(H::invalid("Unexpected open transfer after commit"));
         }
-        let Some(source) = self.resume_source(target, scope).await? else {
+        let Some(source) = self.resume_source(target, snapshot, scope).await? else {
             let fresh = (status == BlockStatus::Open || snapshot.sending())
                 .then_some(Fresh { legacy: None });
             return self
@@ -394,7 +405,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         source.release_bytes();
         let resources = target.edit_resources(Some(snapshot));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.verify_plan(target, snapshot).await?;
+        self.verify_edit(target, snapshot, EditCheck::Publish)
+            .await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
         let fresh = if let BlockUpload::Resume(status) = &body {
             (*status == BlockStatus::Open || snapshot.sending()).then_some(Fresh { legacy: None })
@@ -467,7 +479,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Publish)
+            .await?;
         if let Err(e) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
             drop(guard);
             if let Some(fresh) = fresh {
@@ -526,10 +539,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         else {
             return Err(error);
         };
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Recover)
+            .await?;
         self.send(&target.path, true, transfer.cancel(), None)
             .await?;
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Recover)
+            .await?;
         if !self.receipt_valid(p.created_at) {
             return Err(error);
         }
@@ -666,7 +681,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         if self
-            .edit_snapshot(target.revision.entry_id, path, Some(pending))
+            .edit_snapshot(
+                target.revision.entry_id,
+                path,
+                Some(pending),
+                EditCheck::Recover,
+            )
             .await?
             .as_ref()
             == Some(pending)

@@ -4,6 +4,11 @@ use super::*;
 use sync_content::v3::SealedRevision;
 use sync_vault_store::{Mutation, Record, UploadPhase};
 
+pub(super) enum EditCheck {
+    Publish,
+    Recover,
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn set_edit(
         &self,
@@ -75,7 +80,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
-        if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
+        if self
+            .edit_snapshot(entry, path, old.as_ref(), EditCheck::Publish)
+            .await?
+            != old
+        {
             return Err(H::invalid("Upload edit changed before planning"));
         }
         // Cancelling an unrecoverable transfer can go directly from a
@@ -88,14 +97,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(state)
     }
 
-    pub(super) async fn verify_plan(
+    pub(super) async fn verify_edit(
         &self,
         target: &File,
         snapshot: &StateRow,
+        check: EditCheck,
     ) -> Result<(), H::Error> {
         self.admit(&target.path, true).await?;
         if self
-            .edit_snapshot(target.revision.entry_id, &target.path, Some(snapshot))
+            .edit_snapshot(
+                target.revision.entry_id,
+                &target.path,
+                Some(snapshot),
+                check,
+            )
             .await?
             .as_ref()
             != Some(snapshot)
@@ -137,6 +152,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         entry: Id,
         path: &str,
         expected: Option<&StateRow>,
+        check: EditCheck,
     ) -> Result<Option<StateRow>, H::Error> {
         let Some(base) = expected
             .and_then(|s| s.base.path.as_deref())
@@ -145,7 +161,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return self.snapshot(entry, path).await;
         };
         self.admit(base, true).await?;
-        if self.host.writer().exists(base).await? {
+        // A recreated source invalidates a plan, but must not prevent
+        // cancellation or receipt recovery for a known V3 dispatch.
+        let recovering = matches!(check, EditCheck::Recover)
+            && expected.is_some_and(|s| s.base.v3.is_some() && (s.sending() || s.committing()));
+        if !recovering && self.host.writer().exists(base).await? {
             return Err(H::invalid("Rename source reappeared"));
         }
         self.owned(entry, &[base, path]).await

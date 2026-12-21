@@ -239,6 +239,109 @@ fn changed_source_reopens_only_a_proven_precommit_transfer() {
 }
 
 #[test]
+fn undoing_an_interrupted_rename_cancels_the_transfer_before_rescanning() {
+    for bytes in [b"edited".to_vec(), manifests::sample()] {
+        let (_, first) = changes::pair();
+        let server = &first.0.server;
+        let moved = "moved.md";
+        first.change(Some((moved, &bytes)));
+        first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let dispatched = first.state();
+        assert!(dispatched.sending());
+        let next = stale::restart(&first);
+        next.writer().files.borrow_mut().remove(moved);
+        next.write(&bytes);
+        scan::scan(&next);
+        assert_eq!(next.state(), dispatched);
+        if bytes.len() <= sync_content::v3::MIN_BLOCK {
+            server.cancel_error.set(true);
+            assert_eq!(
+                block_on(next.queue().push(vec![], || false))
+                    .err()
+                    .as_deref(),
+                Some("lost cancellation")
+            );
+            assert_eq!(next.state(), dispatched);
+            assert_eq!(server.commits.borrow().len(), 1);
+            server.cancel_error.set(false);
+        }
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .err()
+                .as_deref(),
+            Some("Upload source changed")
+        );
+        assert!(server.cancelled.get());
+        assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
+        assert!(next.0.tables.uploads.borrow().is_empty());
+        assert_eq!(server.commits.borrow().len(), 1);
+        let result = block_on(next.queue().push(vec![], || false)).unwrap();
+        assert_eq!(result.mutations_pushed, 1);
+        assert_eq!(server.commits.borrow().len(), 2);
+        assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(&bytes).sha256))
+        );
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), bytes);
+        assert!(!next.writer().files.borrow().contains_key(moved));
+    }
+}
+
+#[test]
+fn an_undone_rename_in_the_commit_gap_needs_a_definitive_receipt() {
+    for accepted in [false, true] {
+        let (_, first) = changes::pair();
+        let server = &first.0.server;
+        let moved = "moved.md";
+        first.change(Some((moved, b"edited")));
+        if accepted {
+            server.lose_ack.set(true);
+        } else {
+            first.0.tables.faults.fail(Point::EntryStored, 3);
+        }
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let pending = first.state();
+        assert!(pending.committing());
+        let next = stale::restart(&first);
+        next.writer().files.borrow_mut().remove(moved);
+        next.write(b"edited");
+        scan::scan(&next);
+        assert_eq!(next.state(), pending);
+        if accepted {
+            server.receipt.replace(Some(server.commit.take()));
+        } else {
+            server.reject_once.set(Some("invalid_upload"));
+        }
+        let result = block_on(next.queue().push(vec![], || false));
+        assert!(server.cancelled.get());
+        assert!(server.receipt.borrow().is_none());
+        if accepted {
+            assert_eq!(result.unwrap().mutations_pushed, 1);
+            assert_eq!(next.state().base.path.as_deref(), Some(moved));
+            assert_eq!(next.state().base.revision, 2);
+        } else {
+            assert_eq!(result.err().as_deref(), Some("Upload source changed"));
+            assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+            assert_eq!(next.state().base.revision, 1);
+        }
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(next.state().base.revision, if accepted { 3 } else { 2 });
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), b"edited");
+        assert!(!next.writer().files.borrow().contains_key(moved));
+    }
+}
+
+#[test]
 fn a_save_skipped_during_dispatch_is_rescanned_when_the_upload_is_reopened() {
     for (bytes, committing, cancelled) in [
         (b"note".to_vec(), false, true),
