@@ -251,6 +251,9 @@ impl Host for Device {
         Ok(self.cache.clone())
     }
     fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession> {
+        self.cancellation_session()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession> {
         let batch = (self.config.batch_size > 1).then_some(BlockBatch {
             max_items: self.config.batch_size,
             max_item_cipher_bytes: BlockBatch::MAX_ITEM_CIPHER_BYTES,

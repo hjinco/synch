@@ -16,8 +16,10 @@ use super::{
 };
 use crate::Row;
 
+mod cancellations;
 mod commit_push;
 mod reconcile;
+pub use cancellations::upload_cancellations;
 pub use commit_push::PushWrite;
 pub use reconcile::{EditPolicy, Reconcile};
 
@@ -47,6 +49,11 @@ pub enum Op {
         entry: String,
         mutation: String,
         deleted: bool,
+    },
+    #[serde(skip)]
+    ConfirmUploadCancellation {
+        vault: sync_content::v3::Id,
+        transfer: sync_content::v3::Id,
     },
     /// A restore has no local upload. Keep its request outside the push queue.
     #[serde(skip)]
@@ -358,6 +365,9 @@ impl Plan {
             Op::Reconcile(updates) => {
                 Reads::for_ids("reconcile", updates.iter().map(|u| &u.entry_id))
             }
+            Op::ConfirmUploadCancellation { vault, .. } => {
+                single("cancelUpload", &cancellations::key(*vault))
+            }
             Op::RestoreIntent { observed, .. } => single("restore", &observed.entry_id),
             Op::Restore(rows) => Reads::for_ids("restore", rows.iter().map(|(key, _)| key)),
             Op::RestoreSource { observed, .. } => {
@@ -521,6 +531,9 @@ impl Plan {
                 if !commit_push::apply(writes, &mut draft, &mut blobs)? {
                     return Ok(None);
                 }
+            }
+            Op::ConfirmUploadCancellation { vault, transfer } => {
+                cancellations::update(&mut draft, *vault, *transfer, true)?;
             }
             Op::RestoreIntent { observed, request } => {
                 let key = &observed.entry_id;

@@ -7,6 +7,7 @@ use std::{
     rc::{Rc, Weak},
     task::{Poll, Waker},
 };
+use sync_content::v3::Id;
 
 /// A borrowed validity check tied to the operation that admitted the work.
 pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
@@ -20,6 +21,7 @@ pub(crate) struct Resources {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     Connection,
+    Transfer(Id, Id),
     Entry(String),
     Path(String),
 }
@@ -287,6 +289,17 @@ impl Coordinator {
     // Connection binding is independent of file locks and path watches.
     pub(crate) fn binding(&self) -> impl Future<Output = Guard> + use<> {
         self.enqueue(HashSet::from([Key::Connection]))
+    }
+
+    // A detached host request may outlive its store wrapper. Order a PUT
+    // and its cancellation by vault and transfer, independent of file locks.
+    // Acquire this before file locks so a stale retry verifies its entry
+    // only after an earlier cancellation has made the edit replaceable.
+    pub(crate) fn transfer(vault: Id, id: Id) -> impl Future<Output = Guard> + use<> {
+        thread_local! {
+            static TRANSFERS: Coordinator = Coordinator::default();
+        }
+        TRANSFERS.with(|queue| queue.enqueue(HashSet::from([Key::Transfer(vault, id)])))
     }
 
     // Called while holding the binding at the front of this queue.

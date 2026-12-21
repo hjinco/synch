@@ -1,9 +1,16 @@
 //! Conditional push acknowledgements. Only a fully matching batch can claim
 //! paths, release displaced owners or publish selected ciphertext.
-use super::{Draft, Invalid, Lookup, Reads, Record};
+use super::{Draft, Invalid, Lookup, Reads, Record, cancellations};
 use crate::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use sync_content::v3::Id;
+
+#[derive(Clone, Copy, Debug)]
+enum Retirement {
+    Draft,
+    Sending(Id),
+}
 
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +22,7 @@ pub struct PushWrite {
     #[serde(skip)]
     merge_output: Option<Value>,
     #[serde(skip)]
-    retire: bool,
+    retire: Option<Retirement>,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
     expected: Expected,
@@ -69,7 +76,7 @@ impl PushWrite {
             queue_block: false,
             upload_attempt: None,
             merge_output: None,
-            retire: false,
+            retire: None,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
@@ -97,7 +104,15 @@ impl PushWrite {
     /// path to the authenticated owner. Never release a server-backed row.
     pub fn retire_draft(draft: StateRow) -> Self {
         let mut write = Self::observed(Some(draft.clone()), draft.into(), false);
-        write.retire = true;
+        write.retire = Some(Retirement::Draft);
+        write
+    }
+
+    /// The same transaction must keep the transfer ID until the server
+    /// confirms that the staged blocks no longer have a reservation.
+    pub fn retire_sending(draft: StateRow, vault: Id) -> Self {
+        let mut write = Self::retire_draft(draft);
+        write.retire = Some(Retirement::Sending(vault));
         write
     }
 
@@ -160,7 +175,11 @@ pub(super) fn reads(writes: &[PushWrite]) -> Reads {
             let owner = write
                 .claimed_path()
                 .map(|path| Lookup::RemotePath(path.to_owned()));
-            std::iter::once(id).chain(owner)
+            let cleanup = match write.retire {
+                Some(Retirement::Sending(vault)) => Some(Lookup::Id(cancellations::key(vault))),
+                _ => None,
+            };
+            std::iter::once(id).chain(owner).chain(cleanup)
         }),
     )
 }
@@ -175,7 +194,7 @@ pub(super) fn apply(
         if !write.expected.matches(current) {
             return Ok(false);
         }
-        if write.retire {
+        if let Some(retirement) = write.retire {
             let Some(record) = current else {
                 return Ok(false);
             };
@@ -183,7 +202,7 @@ pub(super) fn apply(
                 || record.remote_known
                 || !record.has_pending()
                 || !writes.iter().any(|other| {
-                    !other.retire
+                    other.retire.is_none()
                         && other
                             .next
                             .local
@@ -192,6 +211,15 @@ pub(super) fn apply(
                 })
             {
                 return Ok(false);
+            }
+            let state = record.state();
+            match retirement {
+                Retirement::Draft if !state.sending() && !state.committing() => {}
+                Retirement::Sending(vault) if state.sending() && state.matches_upload(vault) => {
+                    let transfer = state.upload_id().map_err(|e| Invalid(e.into()))?;
+                    cancellations::update(draft, vault, transfer, false)?;
+                }
+                _ => return Ok(false),
             }
             draft.set(&write.next.entry_id, None);
             continue;

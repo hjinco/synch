@@ -98,6 +98,9 @@ impl blocks::Host for Direct {
     fn transfer_missing(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
     }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(403),code,realtime:false,..} if code=="upload_forbidden")
+    }
     fn transfer_closed(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
     }
@@ -155,6 +158,10 @@ impl blocks::Host for Direct {
     }
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.policy.host.cipher
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession> {
+        self.policy.check("push")?;
+        self.socket.negotiated()
     }
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
         self.policy.check_block(path, upload)?;

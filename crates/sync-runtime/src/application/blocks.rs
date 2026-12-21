@@ -97,6 +97,9 @@ pub trait Host: Clone + 'static {
     }
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        Self::server_code(error).as_deref() == Some("upload_forbidden")
+    }
     fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
     fn rejected(&self, error: ServerRejection) -> Self::Error;
     /// An individual HTTP error has no transport status and must not be
@@ -128,6 +131,8 @@ pub trait Host: Clone + 'static {
         Ok(true)
     }
     fn cipher(&self) -> &Cipher<Self::Crypto>;
+    /// Recheck the attached vault and socket for a transfer without a live file.
+    fn cancellation_session(&self) -> Result<NegotiatedSession, Self::Error>;
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
     /// Byte-preserving comparison is required for conditional text updates.
     fn comparison(
@@ -533,6 +538,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         request: &http::Request,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        let hold = self.http_hold(request, body)?;
+        self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
+            .await
+    }
+
+    fn http_hold(
+        &self,
+        request: &http::Request,
+        body: Option<&H::Bytes>,
+    ) -> Result<Hold, H::Error> {
         // A scheduled PUT already owns the transport copy. Give the
         // transport the permit too, including across detached retries.
         let hold = match (self.pipeline.is_some(), body, request.download_limit()) {
@@ -541,8 +556,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
             _ => Hold::current(),
         };
-        self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
-            .await
+        Ok(hold)
+    }
+
+    // Keep the reservation guard with the HTTP body, including when a
+    // cancelled Rust future leaves a browser promise running.
+    async fn begin_upload(
+        &self,
+        path: &str,
+        request: http::Request,
+        body: Option<&H::Bytes>,
+        sending: Hold,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
+        self.stage(ResourceStage::Http, async {
+            let hold = Hold::group(vec![self.http_hold(&request, body)?, sending]);
+            self.dispatch_http(vec![path.to_owned()], true, &request, body, hold)
+                .await
+        })
+        .await
+    }
+
+    fn check_http(host: &H, generation: Option<u64>) -> Result<(), H::Error> {
+        host.budget().check()?;
+        if let Some(queue) = host.stages() {
+            queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
+        }
+        Ok(())
     }
 
     async fn dispatch_http(
@@ -563,10 +602,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .then(|| self.host.now());
         let reply = request
             .send_held(self.host.http(), body, hold, move || {
-                host.budget().check()?;
-                if let Some(queue) = host.stages() {
-                    queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
-                }
+                Self::check_http(&host, generation)?;
                 let mut session = None;
                 for path in &paths {
                     let current = host.session(path, upload)?;

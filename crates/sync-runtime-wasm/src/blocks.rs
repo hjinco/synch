@@ -238,6 +238,9 @@ impl blocks::Host for Direct {
     fn transfer_missing(error: &Self::Error) -> bool {
         transfer_error(error, 404., "upload_not_found")
     }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        transfer_error(error, 403., "upload_forbidden")
+    }
     fn transfer_closed(error: &Self::Error) -> bool {
         transfer_error(error, 409., "upload_closed")
             || transfer_error(error, 409., "upload_expired")
@@ -291,6 +294,10 @@ impl blocks::Host for Direct {
     }
     fn cipher(&self) -> &Cipher<CryptoHost> {
         self.cipher.inner()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession> {
+        self.policy.check("push")?;
+        self.socket.negotiated()
     }
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
         self.policy.check_block(path, upload)?;

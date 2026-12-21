@@ -91,12 +91,50 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         Ok(result)
     }
 
+    // Do this before starting any transfers. A watcher can retire an
+    // upload offline, and the original name may now be excluded or gone.
+    async fn cancel_retired_uploads(&self) -> Result<(), H::Error> {
+        let blocks = &self.blocks;
+        let vault = blocks.vault;
+        let transfers = store::upload_cancellations(blocks.tables, vault)
+            .await
+            .map_err(Into::into)?;
+        for transfer in transfers {
+            let _guard = Coordinator::transfer(vault, transfer).await;
+            self.check()?;
+            let request = http::Upload::cancel_transfer(transfer);
+            let host = blocks.host.clone();
+            let generation = blocks.generation;
+            let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
+                Blocks::<'_, H, T>::check_http(&host, generation)?;
+                host.cancellation_session()
+            });
+            match blocks.control(ResourceStage::Http, send).await {
+                Ok(_) => {}
+                Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
+                // Another editor can open this local vault. Keep the ID for
+                // the original uploader without blocking unrelated files.
+                Err(e) if H::transfer_forbidden(&e) => continue,
+                Err(e) => return Err(e),
+            }
+            self.check()?;
+            store::run(
+                blocks.tables,
+                Op::ConfirmUploadCancellation { vault, transfer },
+            )
+            .await
+            .map_err(Into::into)?;
+        }
+        Ok(())
+    }
+
     async fn push_inner(
         &self,
         priority: Vec<String>,
         should_yield: impl Fn() -> bool,
     ) -> Result<PushResult, H::Error> {
         self.check()?;
+        self.cancel_retired_uploads().await?;
         let cursor = self.store.cursor().await?;
         let mut checkpoint = PushCheckpoint::new(cursor);
         let mut result = PushResult::default();

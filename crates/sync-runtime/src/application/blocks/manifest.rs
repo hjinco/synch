@@ -50,12 +50,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Err(error);
             }
         };
+        let sending = Coordinator::transfer(self.vault, transfer.transfer).await;
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.verify_edit(&target, &old, EditCheck::Publish).await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
         self.write_block(write).await?;
         drop(guard);
-        let result = Box::pin(upload.run(plan)).await;
+        let result = Box::pin(upload.run(plan, Hold::retain(sending))).await;
         source.release_bytes();
         if let Err(error) = result {
             if self

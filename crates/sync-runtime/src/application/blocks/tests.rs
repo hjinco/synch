@@ -309,6 +309,9 @@ impl Host for Client {
         &self.0.cipher
     }
     fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession, String> {
+        self.cancellation_session()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession, String> {
         Ok(NegotiatedSession {
             capabilities: Capabilities {
                 block_put_batch: self.0.server.batch_put.enabled.get().then_some(

@@ -1,12 +1,11 @@
-//! A missed removal can leave an unsent create at a rename destination.
+//! A missed removal can leave an unpublished create at a rename destination.
 //! An exact path match on the next scan would give that draft the moved
 //! file's contents, then delete the published owner and its history.
 use super::*;
 use crate::VAULT_KEY_VERSION;
 use sync_vault_store::{PushWrite, StateInput, StateRow};
 
-// Planning has not sent a single block. Confirm the vault binding even
-// for that phase. A later phase still needs cancellation or a receipt.
+// Confirm the vault binding even during planning, before a block is sent.
 async fn editable<E: Events>(io: &E, state: &StateRow) -> Result<bool, E::Error> {
     if !state.editable_v3(VAULT_KEY_VERSION) {
         return Ok(false);
@@ -22,6 +21,27 @@ async fn editable<E: Events>(io: &E, state: &StateRow) -> Result<bool, E::Error>
             .is_some_and(|vault| state.matches_upload(vault)));
     }
     Ok(true)
+}
+
+async fn retire<E: Events>(io: &E, draft: &StateRow) -> Result<Option<PushWrite>, E::Error> {
+    if !draft.sending() {
+        return Ok(editable(io, draft)
+            .await?
+            .then(|| PushWrite::retire_draft(draft.clone())));
+    }
+    let Some(vault) = io.upload_vault().await? else {
+        return Ok(None);
+    };
+    if !draft.matches_upload(vault) {
+        return Ok(None);
+    }
+    // Sending has not issued a commit. Check an editable projection,
+    // but compare the original attempt when retiring and scheduling DELETE.
+    let mut reopened = draft.clone();
+    reopened.dirty.as_mut().unwrap().reopen();
+    Ok(reopened
+        .editable_v3(VAULT_KEY_VERSION)
+        .then(|| PushWrite::retire_sending(draft.clone(), vault)))
 }
 
 /// The watcher holds both names and their discovered entries. Anything
@@ -65,10 +85,12 @@ pub(super) async fn over_claim<E: Events>(
         || draft.base.path.is_some()
         || draft.local.as_ref().and_then(Row::live_path) != Some(path)
         || !editable(io, published).await?
-        || !editable(io, draft).await?
     {
         return Ok(Recording::Rescan);
     }
+    let Some(retirement) = retire(io, draft).await? else {
+        return Ok(Recording::Rescan);
+    };
 
     let base = published.remote.clone().map(Into::into);
     let edit = mutation::EditIntent {
@@ -88,10 +110,10 @@ pub(super) async fn over_claim<E: Events>(
     next.local = Some(edit.local);
     next.dirty = Some(edit.dirty.into());
     // Compare both snapshots and transfer the name atomically. A stale
-    // planning task cannot dispatch after its draft has been retired.
+    // upload task cannot commit after its draft has been retired.
     // A late watcher may also have missed a new file at the old name.
     Ok(Recording::QueueAndRescan(Op::CommitPush(vec![
-        PushWrite::retire_draft(draft.clone()),
+        retirement,
         PushWrite::observed(Some(published.clone()), next, false).queue_block(),
     ])))
 }

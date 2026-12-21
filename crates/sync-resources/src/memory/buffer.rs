@@ -68,9 +68,11 @@ impl Drop for Restore {
     }
 }
 
-impl Capacity for Vec<Hold> {
+struct Retained<T>(T);
+
+impl<T> Capacity for Retained<T> {
     fn bytes(&self) -> u64 {
-        // Retain the original charges. A group never authorizes a new allocation.
+        // Extending a lifetime never authorizes a new allocation.
         0
     }
 }
@@ -78,8 +80,13 @@ impl Capacity for Vec<Hold> {
 impl Hold {
     /// Retain all contributing payloads across one detached operation.
     pub fn group(holds: Vec<Hold>) -> Self {
+        Self::retain(holds)
+    }
+
+    /// Keep an operation guard alive until even a detached host call settles.
+    pub fn retain<T: 'static>(guard: T) -> Self {
         Self {
-            owner: Some(Rc::new(holds)),
+            owner: Some(Rc::new(Retained(guard))),
         }
     }
 

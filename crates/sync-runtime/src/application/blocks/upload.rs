@@ -235,6 +235,11 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 root: *reference.root_id(),
             };
             let state = old.as_mut().unwrap();
+            if state.sending() {
+                // A detached begin may still be heading to the server.
+                // Wait before interpreting a missing upload as a lost reply.
+                drop(Coordinator::transfer(self.vault, transfer.transfer).await);
+            }
             let target = target(reference);
             let recovered = match reference {
                 ContentRef::Manifest(_) => {
@@ -416,6 +421,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<Option<u64>, H::Error> {
         let mutation = snapshot.upload_id().map_err(H::invalid)?;
         source.release_bytes();
+        let sending = Coordinator::transfer(self.vault, mutation).await;
         let resources = target.edit_resources(Some(snapshot));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.verify_edit(target, snapshot, EditCheck::Publish)
@@ -441,7 +447,9 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 .path
                 .as_ref()
                 .is_none_or(|p| p == &target.path);
-        let state = self.upload(target, transfer, &sealed, body).await?;
+        let state = self
+            .upload(target, transfer, &sealed, body, Hold::retain(sending))
+            .await?;
         if matches!(state, UploadState::Cancelled) {
             return Ok(None);
         }
@@ -675,6 +683,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         fresh: Fresh,
     ) -> Result<(), H::Error> {
         let path = &target.path;
+        let _guard = Coordinator::transfer(self.vault, transfer.transfer).await;
         match self.send(path, true, transfer.cancel(), None).await {
             Ok(_) => {}
             Err(e) if pending.sending() && (H::transfer_missing(&e) || H::transfer_closed(&e)) => {}
@@ -749,6 +758,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         transfer: http::Upload,
         sealed: &SealedRevision,
         body: BlockUpload<H::Bytes>,
+        sending: Hold,
     ) -> Result<UploadState, H::Error> {
         let path = &target.path;
         let vault = self.vault.to_string();
@@ -812,7 +822,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 )
                 .map_err(H::invalid)?;
             let reply = self
-                .send(path, true, request, retry.bytes.as_deref())
+                .begin_upload(path, request, retry.bytes.as_deref(), sending.clone())
                 .await?;
             if !confirmed(reply, transfer, length) {
                 return Err(H::invalid("Block transfer is not sealed for this edit"));
@@ -829,7 +839,8 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 base,
                 checksum,
             };
-            self.send_direct_put(path, item, retry, single).await?
+            self.send_direct_put(path, item, retry, sending.clone(), single)
+                .await?
         } else {
             single(retry).await?
         };

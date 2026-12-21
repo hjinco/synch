@@ -1,5 +1,7 @@
 //! V3 test driver. A single timeline owns the order of all peer I/O.
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
+#[cfg(test)]
+mod retirement;
 mod timeline;
 use crate::{
     Config, Device, Result,
@@ -944,7 +946,7 @@ mod tests {
             world.write(0, "b.md", b"old".to_vec())?;
             stop_upload_at(&world, phase)?;
             let d = &world.devices[0];
-            if phase == Planning {
+            if phase != Committing {
                 // A journal for another vault is never evidence of an unsent edit here.
                 let state = d.store.local_state("b.md").unwrap();
                 let foreign = "00000000-0000-4000-8000-000000000099".parse().unwrap();
@@ -998,12 +1000,14 @@ mod tests {
 
     #[test]
     fn moving_a_published_file_over_an_abandoned_create_preserves_history() -> Result<()> {
-        use sync_vault_store::UploadPhase::Planning;
+        use sync_vault_store::UploadPhase::{Planning, Sending};
         for (phase, draft, edited) in [
             (None, b"old".as_slice(), false),
             (None, b"published", false),
             (Some(Planning), b"old", false),
             (Some(Planning), b"old", true),
+            (Some(Sending), b"old", false),
+            (Some(Sending), b"old", true),
         ] {
             let mut world = World::new(2, |ids| ids[0])?;
             world.write(0, "a.md", b"published".to_vec())?;
