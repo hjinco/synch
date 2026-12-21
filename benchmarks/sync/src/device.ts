@@ -7,6 +7,8 @@ import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
 import { isContentTransfer, transferItems, SharedBandwidth } from "./bandwidth";
+import { applyChanges, movedPath, type Fixture } from "./fixtures";
+import type { InitialStore } from "./initial-store";
 import { FilesystemVault } from "./vault";
 import { SyncMetrics } from "./metrics";
 import { deviceTokens } from "./tokens";
@@ -68,7 +70,10 @@ class ScanPressure {
 
 export class Device {
   readonly vault: FilesystemVault;
-  private readonly scan = new SyncMetrics();
+  private scan = new SyncMetrics();
+  private httpRequests = 0;
+  private interruptAt?: number;
+  private interruptedAt?: number;
   readonly metrics = new SyncMetrics();
   readonly runtime: SyncRuntime;
   readonly errors: string[] = [];
@@ -90,16 +95,25 @@ export class Device {
   private async save(path: string, bytes: Uint8Array) {
     await this.vault.writeBinary(path, bytes);
     this.metrics.editStarted(path);
+    await this.observe(path, "create");
+  }
+  private async observe(path: string, operation: "modify" | "create" | "rename", oldPath?: string) {
     const currentStat = () => this.vault.statFile(path);
     const file = { stat: await currentStat(), currentStat, readBytes: () => this.vault.readBytes(path) };
-    const result = await this.changes!.handleLocalChange({ operation: "create", path, file });
-    if (result !== "queued") throw new Error("Failed to queue foreground save");
+    const result = await this.changes!.handleLocalChange(operation === "rename"
+      ? { operation, path, oldPath: oldPath!, fromIncluded: true, file }
+      : { operation, path, file });
+    if (result !== "queued") throw new Error(`Failed to queue ${operation}`);
   }
   private completedFile(path: string) {
-    if (!this.metrics.fileCompleted(path)) return;
+    if (!this.interruptAt && !this.metrics.fileCompleted(path)) return;
     // Drive edits from completed background files, independent of request
     // grouping and retries. A foreground save must never block a network slot.
     this.completed++;
+    if (this.completed === this.interruptAt) {
+      this.interruptedAt = this.completed;
+      this.runtime.stopAutoSync("all-sessions");
+    }
     if (this.edits.length && this.completed >= this.edits[0].after) {
       const edit = this.edits.shift()!;
       this.saves.push(this.save(edit.path, edit.bytes).catch(error => { this.errors.push(String(error)); }));
@@ -126,7 +140,9 @@ export class Device {
       if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
     },
     beforeRequest: input => {
-      if (!this.measuring || !isContentTransfer(input)) return;
+      if (!this.measuring) return;
+      this.httpRequests++;
+      if (!isContentTransfer(input)) return;
       this.metrics.transferStarted(transferItems(input));
       if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
         this.metrics.uploadStarted(input.body.byteLength);
@@ -267,15 +283,62 @@ export class Device {
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");
     } finally { this.deferred = true; }
   }
-  async measure(profile: Scenario) {
+  // Reach a clean checkpoint before the user edits an already-synced vault.
+  async prepareEdits(changes: Fixture, move: boolean) {
+    await this.sync();
+    const clean = await this.runtime.reconcileOnce();
+    if (clean.filesQueuedForUpsert || clean.filesQueuedForDelete) throw new Error("Dirty edit baseline");
+    this.scan = new SyncMetrics();
+    this.runtime.registerVaultEvents();
+    if (move) await this.vault.rename("source", "moved");
+    else await applyChanges(changes, this.vault.directory);
+  }
+
+  private async resume(files: number) {
+    // An interrupted session can commit an atomic install before emitting its
+    // diagnostic. Observe successful creates directly for this empty vault.
+    this.interruptAt = Math.floor(files / 3);
+    this.vault.onCreated = path => { this.metrics.fileCompleted(path); };
+    this.deferred = false;
+    try {
+      const finished = await this.runtime.syncNow();
+      if (finished || !this.interruptedAt || this.completed >= files) throw new Error("Pull did not stop mid-transfer");
+      await drain(this.runtime);
+    } finally { this.deferred = true; }
+    await this.connect();
+  }
+
+  async measure(profile: Scenario, paths?: string[], files?: number) {
     this.profile = profile;
     this.bandwidth = profile.bandwidth ? new SharedBandwidth(profile.bandwidth) : undefined;
+    const storeIO = (this.store as Partial<InitialStore>).io;
+    const io = { ...this.vault.io, ...storeIO };
     this.metrics.startTransfer(this.runtime);
     this.measuring = true;
-    try { await this.sync(); }
-    finally { this.measuring = false; this.metrics.stop(); }
+    try {
+      switch (profile.plan?.workload) {
+        case "single-push": await this.observe(paths![0], "modify"); break;
+        case "move":
+          for (const path of paths!) await this.observe(movedPath(path), "rename", path);
+          break;
+        case "offline": {
+          const scan = await this.runtime.reconcileOnce();
+          if (scan.filesQueuedForUpsert !== paths!.length || scan.filesQueuedForDelete) throw new Error("Offline changes missing");
+          break;
+        }
+        case "resume": await this.resume(files!); break;
+      }
+      await this.sync();
+    } finally {
+      this.vault.onCreated = undefined;
+      this.measuring = false;
+      this.metrics.stop();
+    }
+    const after = { ...this.vault.io, ...storeIO };
+    for (const key of Object.keys(io) as (keyof typeof io)[]) after[key] = after[key]! - io[key]!;
     const scan = this.scan.snapshot();
-    return { ...this.metrics.snapshot(),
+    return { ...this.metrics.snapshot(), ...after, httpRequests: this.httpRequests, interruptedAt: this.interruptedAt,
+      ...(this.interruptedAt ? { completionEvents: this.completed } : {}),
       ...(this.pressure ? { maxEventLoopDelayMs: this.maxEventLoopDelayMs } : {}),
       scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
       scanRssIncreaseBytes: scan.sampledRssIncreaseBytes, scanMs: scan.totalMs,

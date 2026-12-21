@@ -6,7 +6,8 @@ import { expect, it } from "bun:test";
 import { startServer } from "@synch/sync-testkit/server";
 import { Worker } from "./worker";
 import { runSample } from "./runner";
-import { root } from "./cli";
+import { createReport, options, root } from "./cli";
+import { validateReport } from "./report";
 import { scenarios, selectScenarios } from "./profiles";
 
 it("reaps a failed client worker and supports repeated disposal", async () => {
@@ -104,3 +105,53 @@ it("publishes foreground saves through the event source while draining a prepare
   expect(sample.metrics).toMatchObject({ filesApplied: 1000, priorityEdits: 3 });
   expect(sample.metrics?.priorityEditP95Ms).toBeGreaterThan(0);
 });
+
+for (const runtime of ["self-host", "cloudflare"] as const) {
+  it(`reopens independent ${runtime} clones of one encrypted seed`, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "synch-seed-test-"));
+    try {
+      const sample = () => runSample(root, runtime, scenarios[3], false, undefined, join(directory, "template"), "node-wasm", join(directory, "seeds"));
+      const first = await sample();
+      expect(first.error).toBeNull();
+      expect(first.preparationPhasesMs?.seed).toBeGreaterThan(0);
+      expect(first.preparationPhasesMs?.snapshot).toBeGreaterThan(0);
+      const second = await sample();
+      expect(second.error).toBeNull();
+      expect(second.preparationPhasesMs?.seed).toBeUndefined();
+      for (const result of [first, second]) {
+        expect(result.preparationPhasesMs?.restore).toBeGreaterThan(0);
+        expect(result.status).toBe("passed");
+        expect(result.metrics?.filesApplied).toBe(500);
+        expect(result.wallMs).toBeGreaterThan(result.metrics!.totalMs);
+        expect(result.fixture).toEqual(first.fixture);
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+}
+
+for (const [workload, dataset, expected] of [
+  ["initial-scan", "notes-10", { filesApplied: 0, readCalls: 10 }],
+  ["reopen", "notes-10", { filesApplied: 0, readCalls: 0 }],
+  ["single-push", "notes-10", { filesApplied: 1, uploadRequests: 1 }],
+  ["single-pull", "notes-10", { filesApplied: 1, downloadRequests: 1 }],
+  ["offline", "notes-1k", { filesApplied: 100 }],
+  ["move", "notes-1k", { filesApplied: 1000, uploadedBytes: 0 }],
+  ["resume", "notes-1k", { filesApplied: 1000, interruptedAt: 333 }],
+  ["priority", "mixed", { filesApplied: 241, priorityEdits: 20 }],
+] as const) {
+  it(`verifies planned ${workload} on a filesystem vault`, async () => {
+    const config = options(["--backend", "wasm", "--workload", workload, "--dataset", dataset]);
+    const report = await createReport(config);
+    const group = report.scenarios[0];
+    const sample = await runSample(root, report.runtime, group.scenario, false);
+    expect(sample.error).toBeNull();
+    expect(sample.status).toBe("passed");
+    expect(sample.metrics).toMatchObject(expected);
+    if (group.scenario.operation !== "reconcile") {
+      expect(sample.metrics!.storeTransactions).toBeGreaterThan(0);
+      expect(sample.metrics!.statCalls).toBeDefined();
+    }
+    group.samples.push(sample);
+    validateReport(report);
+  });
+}

@@ -93,6 +93,8 @@ describe("push benchmark observations", () => {
       firstNoteAppliedMs: 50,
       noteAppliedP95Ms: 50,
       fileAppliedP95Ms: 120,
+      firstAttachmentAppliedMs: 120,
+      notesBeforeFirstAttachment: 1,
       filesApplied: 2,
       notesAppliedBeforeAttachmentUploadCompleted: 1,
       uploadCompletedMs: 100,

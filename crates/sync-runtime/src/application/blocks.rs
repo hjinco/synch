@@ -3,6 +3,8 @@
 mod acknowledge;
 mod attempt;
 mod batch;
+#[cfg(feature = "test-support")]
+pub mod benchmark;
 mod dispatch;
 mod download;
 mod legacy;

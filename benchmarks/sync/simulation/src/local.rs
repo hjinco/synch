@@ -1,0 +1,243 @@
+use crate::{Device, Result, device::vault_id, digest};
+use sync_content::v3::{Metadata, Revision};
+use sync_runtime::{
+    VAULT_KEY_VERSION,
+    local::{
+        Paths,
+        events::{self, Change, Content, Events, FileRead, Observation, Observer, Outcome},
+    },
+    memory::ContentReservation,
+    mutation::{self, Writer},
+    realtime::SyncProtocol,
+    reconcile::{FileSource, Listed, Options, Scan, ScanRules, Summary},
+    rules::Exclusion,
+};
+use sync_vault_io::Writer as _;
+use sync_vault_store::{self as store, Op, Pending, Row, Stat, read};
+
+struct Local<'a> {
+    device: &'a Device,
+    path: &'a str,
+}
+
+impl Writer for Local<'_> {
+    type Error = String;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn uuid(&self) -> Result<String> {
+        Ok(self.device.next_id().to_string())
+    }
+    fn now(&self) -> f64 {
+        self.device.clock.now().floor() + 1.
+    }
+    fn local_protocol(&self) -> Option<SyncProtocol> {
+        Some(SyncProtocol::V3)
+    }
+    async fn seal_draft(&self, revision: Revision, metadata: &Metadata) -> Result<String> {
+        self.device
+            .cipher
+            .v3(vault_id(), VAULT_KEY_VERSION)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(|e| e.into_host(str::to_owned))
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        hash: Option<&str>,
+        context: mutation::Context<'_>,
+    ) -> Result<String> {
+        self.device
+            .cipher
+            .encrypt_metadata(
+                &mutation::Metadata {
+                    path: path.into(),
+                    hash: hash.map(str::to_owned),
+                },
+                &context,
+            )
+            .await
+            .map_err(|e| e.into_host(str::to_owned))
+    }
+}
+
+impl Paths for Local<'_> {
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(a == b)
+    }
+    async fn decrypt(&self, pending: &Pending) -> Result<String> {
+        self.device
+            .cipher
+            .decrypt_metadata(
+                &pending.encrypted_metadata,
+                &pending.context().ok_or("Invalid pending revision")?,
+            )
+            .await
+            .map(|metadata| metadata.path)
+            .map_err(|e| e.into_host(str::to_owned))
+    }
+}
+
+impl Events for Local<'_> {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
+        store::local_at(&self.device.store, path).await
+    }
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output> {
+        store::query(&self.device.store, query).await
+    }
+    async fn commit(&self, op: Op) -> Result<()> {
+        store::run(&self.device.store, op).await.map(drop)
+    }
+}
+
+impl Observer for Local<'_> {
+    type Reservation = ContentReservation<Vec<u8>, String>;
+    async fn reserve(&self, minimum: f64) -> Result<Self::Reservation> {
+        let size = self
+            .device
+            .vault
+            .stat(self.path)
+            .await
+            .ok_or("Missing user edit")?
+            .size;
+        self.device
+            .budget
+            .request_bounded(size.max(minimum) as u64)
+            .await
+    }
+    async fn read_file(&self, _: &Self::Reservation) -> Result<FileRead> {
+        let bytes = self.device.vault.read(self.path).await?;
+        Ok(FileRead::Ready(Content {
+            hash: digest(&bytes),
+            stat: self.device.vault.stat(self.path).await,
+        }))
+    }
+}
+
+struct Listing<'a> {
+    local: Local<'a>,
+    files: Vec<(String, Stat)>,
+}
+
+impl Device {
+    pub async fn scan(&self) -> Result<Summary> {
+        let files = self
+            .vault
+            .files
+            .borrow()
+            .iter()
+            .map(|(path, file)| (path.clone(), file.stat()))
+            .collect();
+        let listing = Listing {
+            local: Local {
+                device: self,
+                path: "",
+            },
+            files,
+        };
+        self.session
+            .scan(
+                &listing,
+                self,
+                Options::new(true, false, false, Some(self.config.readers as f64)),
+            )
+            .await
+    }
+
+    pub async fn observe(&self, path: &str, change: Change) -> Result<()> {
+        let outcome = events::observe(
+            self.session.coordinator.clone(),
+            self.store.clone(),
+            Local { device: self, path },
+            path.into(),
+            change,
+            Observation {
+                local_only: false,
+                gate: &self.session.events,
+                check: &|| Ok(()),
+            },
+        )
+        .await?;
+        if !matches!(outcome, Outcome::Queued { .. }) {
+            return Err("Local edit was ignored".into());
+        }
+        self.session.saved(path);
+        Ok(())
+    }
+}
+
+impl ScanRules<String> for Device {
+    fn included(&self, path: &str) -> Result<bool> {
+        Ok(!self.vault.protected(path)?)
+    }
+    fn device(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn excluded_alias(&self, _: &str) -> Result<Exclusion> {
+        Ok(Exclusion::Rule(false))
+    }
+}
+
+impl<'a> Scan for Listing<'a> {
+    type Error = String;
+    type Local = Local<'a>;
+    type Budget = ();
+    fn local(&self) -> &Self::Local {
+        &self.local
+    }
+    fn budget(&self) {}
+    fn stale(&self) -> String {
+        "Stale listing".into()
+    }
+    fn file_count(&self, source: FileSource) -> Result<usize> {
+        Ok(if source == FileSource::Config {
+            0
+        } else {
+            self.files.len()
+        })
+    }
+    async fn files(&self, _: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
+        // One indexed metadata page, with no file bodies.
+        self.local.device.clock.stat().await;
+        self.local.device.stats().borrow_mut().list_pages += 1;
+        Ok(self
+            .files
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(count)
+            .map(|(handle, (path, stat))| Listed {
+                handle,
+                path: path.clone(),
+                stat: *stat,
+            })
+            .collect())
+    }
+    async fn lookup(&self, path: &str) -> Result<Option<Listed>> {
+        Ok(self
+            .files
+            .binary_search_by(|(p, _)| p.as_str().cmp(path))
+            .ok()
+            .map(|handle| Listed {
+                handle,
+                path: path.into(),
+                stat: self.files[handle].1,
+            }))
+    }
+    async fn hidden(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn hash(&self, _: &(), file: &Listed) -> Result<String> {
+        let device = self.local.device;
+        let size = file.stat.size as u64;
+        let _grant = device.budget.request_hash(size).await?;
+        let start = device.clock.now();
+        let bytes = device.vault.read(&file.path).await?;
+        let end = device.clock.now();
+        device
+            .budget
+            .scan_completed(start, end, size, end - start, 0.);
+        Ok(digest(&bytes))
+    }
+}

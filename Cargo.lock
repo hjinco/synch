@@ -2073,6 +2073,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-simulation"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sync-content",
+ "sync-platform",
+ "sync-runtime",
+ "sync-vault-io",
+ "sync-vault-store",
+ "zeroize",
+]
+
+[[package]]
 name = "sync-vault-io"
 version = "0.1.0"
 dependencies = [

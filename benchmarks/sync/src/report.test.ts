@@ -336,3 +336,68 @@ it("measures initial transfers on both clients and requires completed foreground
   expect(() => validateReport(data)).not.toThrow();
   expect(renderReport(data)).toContain("| node-wasm | push-initial-priority | Run | 120.0 | 10.0 | — | 3.0 | 5.0 / 9.0 | 2.0 | 7.0 | 6.0 | 1.0 |");
 });
+
+describe("paired samples and clock separation", () => {
+  function batch(times: number[], warmup = 500) {
+    const run = report();
+    run.timings = { buildMs: 50, wallMs: 5000 };
+    run.options = { ...run.options, iterations: times.length, warmup: 1 };
+    const group = run.scenarios[0];
+    const first = group.samples[0];
+    group.samples = [warmup, ...times].map((totalMs, i) => ({
+      ...first, rehearsal: i === 0, wallMs: totalMs + 20,
+      preparationPhasesMs: i === 0 ? { seed: 5, restore: 1 } : { restore: 1 },
+      metrics: { ...first.metrics!, totalMs },
+    }));
+    return run;
+  }
+
+  it("uses the median of paired changes and includes seed cost in the loop", () => {
+    const base = batch([10, 100, 1000]);
+    const candidate = batch([20, 50, 2000], 1);
+    const comparison = { schemaVersion: 1, kind: "comparison", base, candidate, wallMs: 12345 } as const;
+    const text = renderReport(comparison);
+    expect(text).toContain("A/A comparison");
+    expect(text).toContain("100.0% | 100.0% | 1 / 0 / 2 | 3/3");
+    expect(text).toContain("Comparison total 12345.0 ms");
+    expect(text).toContain("50.0 ms for builds");
+    expect(text).toContain("| Base | 10.0 | 100.0 | 5.0 | 120.0 | 5.0 | — | 4.0 |");
+    candidate.source.dirtyHash = "3".repeat(64);
+    expect(renderReport(comparison)).not.toContain("A/A comparison");
+    candidate.scenarios[0].samples.reverse();
+    const partial = renderReport(comparison);
+    expect(partial).toContain("failed/incomplete");
+    expect(partial).not.toContain("%");
+  });
+
+  it("rejects invalid timing and snapshot fields in untrusted JSON", () => {
+    for (const patch of [
+      { timings: { wallMs: Infinity, buildMs: 3 } }, { timings: { wallMs: 9, buildMs: -1 } },
+      { options: { ...report().options, snapshots: 1 } },
+    ]) expect(() => validateReport({ ...report(), ...patch })).toThrow();
+    const data = batch([10]);
+    data.scenarios[0].samples[0].wallMs = -1;
+    expect(() => validateReport(data)).toThrow();
+  });
+
+  it("requires the frozen workload ID, compatible backend and clean reopen counters", () => {
+    const data = report();
+    const group = data.scenarios[0];
+    const definition = options(["--backend", "wasm", "--workload", "single-push", "--dataset", "notes-10"]).groups[0];
+    Object.assign(group, definition);
+    group.samples[0].fixture = { ...group.samples[0].fixture!, files: 10, bytes: 40960, changedBytes: 4096 };
+    Object.assign(group.samples[0].metrics!, { filesApplied: 1, uploadRequests: 1, firstNoteCommitAckMs: 15, noteAppliedP95Ms: 16 });
+    validateReport(data);
+    for (const patch of [
+      { id: "forged" }, { fixture: "large" }, { plan: { ...group.scenario.plan, extra: "ignored" } },
+      { plan: { ...group.scenario.plan, concurrency: 1 } }, { plan: { ...group.scenario.plan, dataset: "constructor" } },
+      { pageDelayMs: 88 }, { operation: "pull" }, { plan: null },
+    ]) {
+      const run = structuredClone(data);
+      Object.assign(run.scenarios[0].scenario, patch);
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
+    group.client = "simulation";
+    expect(() => validateReport(data)).toThrow();
+  });
+});

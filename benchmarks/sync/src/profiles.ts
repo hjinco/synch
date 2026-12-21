@@ -1,18 +1,20 @@
-export type Client = "node-wasm" | "rust-native";
+import type { Plan } from "./plans.ts";
+export type Client = "node-wasm" | "rust-native" | "simulation";
 export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
-export type Runtime = "self-host" | "cloudflare";
+export type Runtime = "self-host" | "cloudflare" | "simulation";
 export const reconcileIds = [
   "initial-notes-1k", "initial-notes-10k", "initial-notes-50k",
   "initial-attachments", "initial-mixed", "reopen-unchanged-10k",
 ] as const;
 export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
+  plan?: Plan;
   widths?: ScanWidths;
   priorityEdits?: number;
   localWork?: "cpu" | "disk" | "combined" | "read-ahead";
   id: string;
   version: 1;
-  fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
+  fixture: typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k" | "attachment" | "bulk" | "notes" | "mixed" | "large" | "large-batch";
   operation: "reconcile" | "pull" | "incremental" | "push";
   bandwidth?: import("./bandwidth").BandwidthStep[];
   pageDelayMs: number;
@@ -21,7 +23,7 @@ export type Scenario = {
   commitDelayMs: number;
   attachmentDelayMs: number;
 };
-const direct = { version: 1 as const, pageDelayMs: 0, downloadDelayMs: 0, uploadDelayMs: 0, commitDelayMs: 0, attachmentDelayMs: 0 };
+export const direct = { version: 1 as const, pageDelayMs: 0, downloadDelayMs: 0, uploadDelayMs: 0, commitDelayMs: 0, attachmentDelayMs: 0 };
 export const scenarios: Scenario[] = [
   { ...direct, id: "initial-pull-1GiB", fixture: "bulk", operation: "pull" },
   { ...direct, id: "incremental-pull-64MiB", fixture: "bulk", operation: "incremental" },
@@ -99,7 +101,7 @@ export const initialLatency: Scenario[] = [
 // A 50k transfer can exceed the default five-minute worker deadline on
 // slower disks. Apply the same ceiling to the seed and verification devices.
 export function workerTimeoutMs(scenario: Scenario) {
-  return (scenario.fixture === "initial-notes-50k" && scenario.operation !== "reconcile" ? 20 : 5) * 60_000;
+  return ((scenario.fixture === "initial-notes-50k" || scenario.fixture === "initial-notes-100k") && scenario.operation !== "reconcile" ? 20 : 5) * 60_000;
 }
 
 export function selectScenarios(suite: string, id?: string) {

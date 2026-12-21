@@ -4,12 +4,13 @@ import { Device } from "./device";
 import type { Scenario } from "./profiles";
 
 export type Command =
-  | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"] }
+  | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"]; reopen?: boolean }
   | { type: "init"; indexed?: boolean; measureHttp?: boolean; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
   | { type: "queue"; paths: string[]; priorityEdits?: number }
   | { type: "sync" }
   | { type: "change"; fixture: Fixture }
-  | { type: "measure"; scenario: Scenario }
+  | { type: "edits"; changes: Fixture; move: boolean }
+  | { type: "measure"; scenario: Scenario; paths?: string[]; files?: number }
   | { type: "verify"; targetCursor: number }
   | { type: "close" };
 let device: Device | undefined;
@@ -25,7 +26,7 @@ async function handle(command: Command) {
   }
   if (command.type === "reconcile") {
     const { measureReconcile } = await import("./reconcile");
-    return measureReconcile(command.directory, command.fixture, command.widths);
+    return measureReconcile(command.directory, command.fixture, command.widths, command.reopen);
   }
   if (command.type === "close") {
     await device?.close();
@@ -41,8 +42,9 @@ async function handle(command: Command) {
       await device.queue(command.fixture.entries.filter(e => e.changed).map(e => e.path));
       await device.sync();
       return device.cursor;
+    case "edits": return device.prepareEdits(command.changes, command.move);
     case "measure":
-      try { return { metrics: await device.measure(command.scenario), cursor: device.cursor }; }
+      try { return { metrics: await device.measure(command.scenario, command.paths, command.files), cursor: device.cursor }; }
       catch (error) { return { metrics: { ...device.metrics.snapshot(), pageRequests: device.pageRequests, downloadRequests: device.downloadRequests, downloadedBytes: device.downloadedBytes }, cursor: device.cursor, error: String(error) }; }
     case "verify": {
       if (await device.store.getCursor() !== command.targetCursor || await device.runtime.hasPendingMutations()) throw new Error("Final state mismatch");

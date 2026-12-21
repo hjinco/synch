@@ -1,0 +1,317 @@
+use crate::{Config, Metrics, Result, clock::Clock, remote::Remote, store::Store, vault::Vault};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    future::poll_fn,
+    ops::Deref,
+    rc::Rc,
+    task::Poll,
+};
+use sync_content::{
+    Operation,
+    crypto::Cipher,
+    v3::{FileDigest, Id, Page, plan::MemoryIndex},
+};
+use sync_platform::native_crypto::MappedCrypto;
+use sync_runtime::{
+    application::blocks::{self, Host, benchmark::Session, manifest},
+    memory::{ByteBudget, ContentReservation, ResourceLimits, ResourceProfile, StageQueue},
+    push::commit::{BatchReply, ServerRejection},
+    realtime::{BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation},
+    rules,
+};
+use sync_vault_io::Writer;
+use zeroize::Zeroizing;
+
+pub fn vault_id() -> Id {
+    identifier(1)
+}
+
+fn identifier(n: u64) -> Id {
+    format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap()
+}
+
+#[derive(Clone)]
+pub struct Device(Rc<Peer>);
+
+pub struct Peer {
+    pub session: Session,
+    pub store: Store,
+    pub vault: Rc<Vault>,
+    pub remote: Rc<RefCell<Remote>>,
+    pub clock: Clock,
+    pub budget: ByteBudget<Vec<u8>, String>,
+    pub cipher: Cipher<MappedCrypto>,
+    pub config: Config,
+    next: Rc<Cell<u64>>,
+    cache: blocks::Cache<Vec<u8>, String>,
+    stages: Option<StageQueue<Vec<u8>, String>>,
+}
+
+impl Deref for Device {
+    type Target = Peer;
+    fn deref(&self) -> &Peer {
+        &self.0
+    }
+}
+
+impl Device {
+    pub fn new(
+        config: &Config,
+        remote: Rc<RefCell<Remote>>,
+        key: &[u8],
+        first: u64,
+    ) -> Result<Self> {
+        let clock = Clock::new(&config.environment);
+        let store = Store::default();
+        let vault = Rc::new(Vault::new(clock.clone(), store.metrics().clone()));
+        Self::open(
+            config,
+            remote,
+            key,
+            Rc::new(Cell::new(first)),
+            clock,
+            store,
+            vault,
+        )
+    }
+
+    pub fn restart(&self, key: &[u8]) -> Result<Self> {
+        Self::open(
+            &self.config,
+            self.remote.clone(),
+            key,
+            self.next.clone(),
+            self.clock.clone(),
+            self.store.clone(),
+            self.vault.clone(),
+        )
+    }
+
+    fn open(
+        config: &Config,
+        remote: Rc<RefCell<Remote>>,
+        key: &[u8],
+        next: Rc<Cell<u64>>,
+        clock: Clock,
+        store: Store,
+        vault: Rc<Vault>,
+    ) -> Result<Self> {
+        let limits = ResourceLimits {
+            http_requests: config.concurrency,
+            bytes: config.memory_mib * 1024 * 1024,
+            disk_reads: config.readers,
+            ..Default::default()
+        };
+        let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, str::to_owned)?;
+        let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
+        Ok(Self(Rc::new(Peer {
+            stages: budget.stages(),
+            budget,
+            cache,
+            clock,
+            store,
+            vault,
+            remote,
+            next,
+            config: config.clone(),
+            session: Session::default(),
+            cipher: Cipher::new(MappedCrypto::default(), Zeroizing::new(key.to_vec())),
+        })))
+    }
+
+    pub fn next_id(&self) -> Id {
+        self.next.update(|n| n + 1);
+        identifier(self.next.get())
+    }
+    pub fn stats(&self) -> &Metrics {
+        self.store.metrics()
+    }
+    pub async fn drain(&self, upload: bool) -> Result<()> {
+        self.session
+            .drain(self.clone(), &self.store, vault_id(), upload)
+            .await
+    }
+}
+
+impl Host for Device {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    type Crypto = MappedCrypto;
+    type Http = Self;
+    type Writer = Vault;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn server_code(error: &String) -> Option<String> {
+        Some(error.clone())
+    }
+    fn transfer_missing(error: &String) -> bool {
+        error == "upload_not_found"
+    }
+    fn transfer_closed(error: &String) -> bool {
+        error == "upload_closed"
+    }
+    fn rejected(&self, error: ServerRejection) -> String {
+        error.code
+    }
+    fn batch_error(code: String) -> String {
+        code
+    }
+    fn uuid(&self) -> Result<Id> {
+        Ok(self.next_id())
+    }
+    fn now(&self) -> f64 {
+        self.clock.now() + 1.
+    }
+    fn http(&self) -> &Self {
+        self
+    }
+    fn writer(&self) -> &Vault {
+        &self.vault
+    }
+    fn budget(&self) -> &ByteBudget<Vec<u8>, String> {
+        &self.budget
+    }
+    fn stages(&self) -> Option<&StageQueue<Vec<u8>, String>> {
+        self.stages.as_ref()
+    }
+    fn cipher(&self) -> &Cipher<MappedCrypto> {
+        &self.cipher
+    }
+    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, String>> {
+        Ok(self.cache.clone())
+    }
+    fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession> {
+        let batch = (self.config.batch_size > 1).then_some(BlockBatch {
+            max_items: self.config.batch_size,
+            max_item_cipher_bytes: BlockBatch::MAX_ITEM_CIPHER_BYTES,
+        });
+        Ok(NegotiatedSession {
+            protocol: SyncProtocol::V3,
+            capabilities: Capabilities {
+                deployment: Deployment::SelfHosted,
+                api_version: None,
+                presence: false,
+                block_put_batch: batch,
+                block_get_batch: batch,
+            },
+        })
+    }
+    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
+        self.list_page(request).await
+    }
+    async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        self.commit_items(items).await
+    }
+    fn file_completed(&self, _: bool, path: &str, _: Operation, _: u64) {
+        let mut stats = self.stats().borrow_mut();
+        let now = self.clock.elapsed();
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            stats.completed.entry(path.to_owned())
+        else {
+            return;
+        };
+        entry.insert(now);
+        if path.ends_with(".md") {
+            stats.notes.push(now);
+        }
+        if let Some(start) = stats.edits.remove(path) {
+            stats.latencies.push(now - start);
+        }
+        if let Some(waker) = stats.waiter.take() {
+            waker.wake();
+        }
+    }
+    async fn batch_turn(&self) -> Result<()> {
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+        self.budget.check()
+    }
+    async fn exclusion(&self, path: &str) -> Result<rules::Exclusion> {
+        Ok(rules::Exclusion::Rule(self.vault.protected(path)?))
+    }
+    fn reader(&self) -> Option<manifest::Reader> {
+        Some(manifest::Reader::Snapshot {
+            limit: u32::MAX.into(),
+        })
+    }
+    fn writes(&self, _: &str) -> manifest::Writes {
+        manifest::Writes {
+            create: true,
+            replace_text: true,
+            replace_binary: false,
+            manifest: Some(manifest::Sink::Buffered),
+            rename: true,
+            remove: true,
+        }
+    }
+    async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        self.vault.read(path).await
+    }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self.vault.stat(path).await.map(|s| s.size as u64))
+    }
+    async fn begin_download(
+        &self,
+        grant: &ContentReservation<Vec<u8>, String>,
+        _: &str,
+        file: FileDigest,
+        _: bool,
+    ) -> Result<impl manifest::Stage<Self>> {
+        manifest::BufferedDownload::new::<Self>(grant, file)
+    }
+    async fn upload_source(
+        &self,
+        grant: &ContentReservation<Vec<u8>, String>,
+        path: &str,
+        expected: FileDigest,
+    ) -> Result<impl manifest::Source<Error = String, Bytes = Vec<u8>>> {
+        manifest::Buffered::open(self.clone(), grant, path, expected).await
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        self.clock.defer(task)
+    }
+}
+
+#[derive(Default)]
+pub struct Scratch(RefCell<BTreeMap<Id, Page>>);
+impl manifest::SnapshotHost for Device {
+    type Scratch = Scratch;
+    async fn open_scratch(&self) -> Result<Option<Scratch>> {
+        Ok(Some(Scratch::default()))
+    }
+}
+impl manifest::Scratch for Scratch {
+    type Error = String;
+    type Index = MemoryIndex;
+    fn index(&self) -> MemoryIndex {
+        MemoryIndex::default()
+    }
+    fn full(_: &String) -> bool {
+        false
+    }
+    async fn remember(&self, id: Id, page: Page) -> Result<()> {
+        self.0.borrow_mut().insert(id, page);
+        Ok(())
+    }
+    async fn load(&self, id: Id) -> Result<Page> {
+        self.0
+            .borrow()
+            .get(&id)
+            .cloned()
+            .ok_or("Missing manifest page".into())
+    }
+    async fn close(self) -> Result<()> {
+        Ok(())
+    }
+}

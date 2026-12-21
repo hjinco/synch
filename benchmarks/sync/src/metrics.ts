@@ -139,15 +139,20 @@ export class SyncMetrics {
 
   snapshot() {
     const all = [...this.completed.values()];
-    const notes = [...this.completed]
-      .filter(([path]) => path.endsWith(".md"))
-      .map(([, time]) => time);
+    const notes: number[] = [];
+    let attachment: number | undefined;
+    for (const [path, time] of this.completed) {
+      if (path.endsWith(".md")) notes.push(time);
+      else attachment ??= time;
+    }
     return {
       ...structuredClone(this.admission),
       totalMs: this.totalMs,
       firstNoteCommitAckMs: this.firstNoteCommitAckMs,
       firstCommitAckMs: this.firstCommitAckMs,
-      firstNoteAppliedMs: notes.length ? Math.min(...notes) : null,
+      firstNoteAppliedMs: notes.at(0) ?? null,
+      firstAttachmentAppliedMs: attachment ?? null,
+      notesBeforeFirstAttachment: attachment === undefined ? null : notes.filter(t => t < attachment).length,
       fileAppliedP95Ms: percentile(all, 0.95),
       noteAppliedP95Ms: percentile(notes, 0.95),
       filesApplied: all.length,

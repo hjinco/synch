@@ -6,8 +6,9 @@ import { availableParallelism, cpus, platform, arch, release, tmpdir } from "nod
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { selfHostTarget } from "@synch/sync-testkit/server";
 import { initialSync, selectScenarios, smokeIds, type Client, type Runtime } from "./profiles";
+import { plans, type PlanArgs } from "./plans";
+import { buildInputs, simulationBuildArgs } from "./simulation-build";
 import { runSample } from "./runner";
 import { renderReport, successful, type Report } from "./report";
 
@@ -20,19 +21,54 @@ interface BenchmarkOptions {
   output: string;
   base: string | undefined;
   candidate: string | undefined;
+  snapshots: boolean;
 }
-export function options(args: string[], compare = false): BenchmarkOptions {
-  if (args[0] === "--") args = args.slice(1);
-  const { values } = parseArgs({ args, options: {
-    runtime: { type: "string" }, server: { type: "string" }, client: { type: "string" }, suite: { type: "string" },
-    scenario: { type: "string" }, iterations: { type: "string", default: compare ? "3" : "1" }, warmup: { type: "string", default: "0" },
-    output: { type: "string", default: resolve(root, "benchmark-results", compare ? "comparison.json" : "run.json") },
-    ...(compare ? { base: { type: "string" as const, default: "origin/main" }, candidate: { type: "string" as const, default: "working-tree" } } : {}),
-  } });
+type Selection = PlanArgs & { backend?: string; client?: string; server?: string; runtime?: string };
+
+function selection(values: Selection): Pick<BenchmarkOptions, "groups" | "runtime"> {
   if (values.runtime && values.server && values.runtime !== values.server) throw new Error("--runtime and --server disagree");
   const server = values.server ?? values.runtime ?? "self-host";
   const runtime = server === "node" || server === "bun" ? "self-host" : server;
   if (runtime !== "self-host" && runtime !== "cloudflare") throw new Error(`Unknown server: ${runtime}`);
+  const custom = values.backend !== undefined || values.workload !== undefined || ["core", "extended", "scale"].includes(values.suite ?? "");
+  if (custom) {
+    if (values.backend && values.client) throw new Error("Choose --backend or --client");
+    const backend = values.backend ?? values.client ?? (values.server || values.runtime ? "wasm" : "simulation");
+    const client = backend === "wasm" || backend === "integration" ? "node-wasm" : backend === "native" ? "rust-native" : backend;
+    if (client !== "simulation" && client !== "node-wasm" && client !== "rust-native") throw new Error(`Unknown backend: ${backend}`);
+    if (client === "simulation" && (values.server || values.runtime)) throw new Error("Simulation uses its own remote");
+    const groups: BenchmarkOptions["groups"] = plans(values, client).map(scenario => ({ client, scenario }));
+    if (runtime === "cloudflare" && groups.every(g => g.scenario.operation === "reconcile")) throw new Error("Reconcile runs locally");
+    return { groups, runtime: client === "simulation" ? "simulation" : runtime };
+  }
+  if (["dataset", "network", "disk", "concurrency", "batch-size", "memory-mib", "readers", "sweep"].some(key => Object.hasOwn(values, key))) {
+    throw new Error("Select a --workload or a planned suite to use dataset, I/O or policy options");
+  }
+  return { groups: legacyGroups(values, runtime), runtime };
+}
+
+export function options(args: string[], compare = false): BenchmarkOptions {
+  if (args[0] === "--") args = args.slice(1);
+  const { values } = parseArgs({ args, options: {
+    runtime: { type: "string" }, server: { type: "string" }, client: { type: "string" }, suite: { type: "string" },
+    backend: { type: "string" }, workload: { type: "string" }, dataset: { type: "string" }, network: { type: "string" },
+    disk: { type: "string" }, concurrency: { type: "string" }, readers: { type: "string" }, "batch-size": { type: "string" },
+    "memory-mib": { type: "string" }, sweep: { type: "string" },
+    "no-snapshot": { type: "boolean" }, scenario: { type: "string" }, iterations: { type: "string", default: compare ? "3" : "1" }, warmup: { type: "string", default: "0" },
+    output: { type: "string", default: resolve(root, "benchmark-results", compare ? "comparison.json" : "run.json") },
+    ...(compare ? { base: { type: "string" as const, default: "origin/main" }, candidate: { type: "string" as const, default: "working-tree" } } : {}),
+  } });
+  const { runtime, groups } = selection(values);
+  const iterations = Number(values.iterations), warmup = Number(values.warmup);
+  if (!Number.isInteger(iterations) || iterations < 1 || iterations > 100 || !Number.isInteger(warmup) || warmup < 0 || warmup > 10) throw new Error("iterations must be 1..100; warmup must be 0..10");
+  const pulls = groups.filter(g => g.scenario.operation === "pull").map(g => g.scenario.fixture);
+  const repeated = iterations + warmup > 1 || new Set(pulls).size < pulls.length;
+  const snapshots = runtime !== "simulation" && !values["no-snapshot"] && repeated && pulls.length > 0;
+  return { runtime, groups, iterations, warmup, snapshots, output: resolve(values.output),
+    base: typeof values.base === "string" ? values.base : undefined, candidate: typeof values.candidate === "string" ? values.candidate : undefined };
+}
+
+function legacyGroups(values: Selection, runtime: Runtime) {
   const scenarios = selectScenarios(values.suite ?? "smoke", values.scenario);
   if (values.suite && values.scenario && (values.suite === "reconcile" || values.suite === "reconcile-tuning") !== (scenarios[0].operation === "reconcile")) {
     throw new Error("Cannot mix reconcile and transfer scenarios");
@@ -50,13 +86,11 @@ export function options(args: string[], compare = false): BenchmarkOptions {
     .filter(s => !local || (client === "rust-native") === (s.localWork === "read-ahead"))
     .map(scenario => ({ client, scenario })));
   if (groups.length === 0) throw new Error("No local scheduling scenarios for this client");
-  const iterations = Number(values.iterations), warmup = Number(values.warmup);
-  if (!Number.isInteger(iterations) || iterations < 1 || iterations > 100 || !Number.isInteger(warmup) || warmup < 0 || warmup > 10) throw new Error("iterations must be 1..100; warmup must be 0..10");
-  return { runtime, groups, iterations, warmup, output: resolve(values.output), base: typeof values.base === "string" ? values.base : undefined, candidate: typeof values.candidate === "string" ? values.candidate : undefined };
+  return groups;
 }
 // Comparison worktrees and definition hashes must contain the same measurement inputs.
 export const generatedDirectories = new Set(["node_modules", "dist", "benchmark-results"]);
-async function definitionFingerprint(checkout: string) {
+async function definitionFingerprint(checkout: string, simulation: boolean) {
   const hash = createHash("sha256");
   async function walk(directory: string) {
     for (const entry of (await readdir(join(checkout, directory), { withFileTypes: true })).sort((a,b) => a.name.localeCompare(b.name))) {
@@ -67,6 +101,7 @@ async function definitionFingerprint(checkout: string) {
     }
   }
   await walk("benchmarks/sync"); await walk("packages/sync-testkit");
+  if (simulation) hash.update(JSON.stringify(await buildInputs(checkout)));
   return hash.digest("hex");
 }
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -81,24 +116,27 @@ export async function sourceIdentity(checkout: string): Promise<Report["source"]
 export async function createReport(config: BenchmarkOptions, checkout = root, source?: Report["source"]): Promise<Report> {
   const version = async (packagePath: string) => (JSON.parse(await readFile(join(checkout, packagePath, "package.json"), "utf8")) as { version: string }).version;
   const local = config.groups.every(g => g.scenario.operation === "reconcile");
-  const hasNative = config.groups.some(g => g.client === "rust-native");
+  const simulation = config.runtime === "simulation";
+  const hasNative = simulation || config.groups.some(g => g.client === "rust-native");
   return {
-    schemaVersion: 1, kind: "run", runtime: config.runtime, definition: await definitionFingerprint(checkout),
+    schemaVersion: 1, kind: "run", runtime: config.runtime, definition: await definitionFingerprint(checkout, simulation),
     source: {
       ...(source ?? await sourceIdentity(checkout)),
       ...(!local && config.runtime === "self-host" ? {
-        server: selfHostTarget(checkout).runtime,
+        server: (await import("@synch/sync-testkit/server")).selfHostTarget(checkout).runtime,
       } : {}),
-      ...(hasNative || local ? { cargoLockfile: sha(await readFile(join(checkout, "Cargo.lock"))) } : {}),
+      ...(hasNative || local ? { cargoLockfile: source?.cargoLockfile ?? sha(await readFile(join(checkout, "Cargo.lock"))) } : {}),
     },
     environment: {
-      ...(hasNative ? { rustc: execFileSync("rustc", ["--version"], { cwd: checkout, encoding: "utf8" }).trim(), nativeProfile: "release" } : {}),
-      node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), vault: "filesystem", hashBackend: "client-selected", nativeFileAccess: "available", cache: "OS-uncontrolled", rssSampleIntervalMs: 20,
-      ...(local ? { store: "memory" } : config.runtime === "cloudflare"
+      ...(hasNative ? { rustc: execFileSync("rustc", ["--version"], { cwd: checkout, encoding: "utf8" }).trim(), nativeProfile: simulation ? "simulation" : "release" } : {}),
+      node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), ...(simulation
+        ? { vault: "memory", store: "memory", clock: "discrete-event" }
+        : { vault: "filesystem", hashBackend: "client-selected", nativeFileAccess: "available", cache: "OS-uncontrolled", rssSampleIntervalMs: 20 }),
+      ...(simulation ? {} : local ? { store: "memory" } : config.runtime === "cloudflare"
         ? { wrangler: await version("apps/api/node_modules/wrangler"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) }
         : { bun: execFileSync("bun", ["--version"], { encoding: "utf8" }).trim() }),
     },
-    options: { iterations: config.iterations, warmup: config.warmup, isolation: local ? "fresh-process/local-store" : "fresh-process/prepared-session" },
+    options: { iterations: config.iterations, warmup: config.warmup, snapshots: config.snapshots, isolation: simulation ? "fresh-process/simulation" : local ? "fresh-process/local-store" : "fresh-process/prepared-session" },
     scenarios: config.groups.map(group => ({ ...group, samples: [] })),
   };
 }
@@ -107,32 +145,35 @@ export async function save(path: string, value: unknown) {
   await writeFile(path + ".tmp", JSON.stringify(value, null, 2) + "\n");
   await rename(path + ".tmp", path);
 }
-export async function runReport(report: Report, output: string, template?: string) {
+export async function runReport(report: Report, output: string, template?: string, started = performance.now(), buildMs = 0) {
   const abort = new AbortController();
   const interrupt = () => abort.abort(new Error("Benchmark interrupted"));
   process.once("SIGINT", interrupt); process.once("SIGTERM", interrupt);
-  await save(output, report);
   let temporary: string | undefined;
   try {
-    if (!template && report.runtime === "cloudflare" && report.scenarios.length * (report.options.iterations + report.options.warmup) > 1) {
+    await save(output, report);
+    if (!template && (report.options.snapshots || report.runtime === "cloudflare" && report.scenarios.length * (report.options.iterations + report.options.warmup) > 1)) {
       temporary = await mkdtemp(join(tmpdir(), "synch-bench-run-"));
       template = join(temporary, "cloudflare-template");
     }
     for (const group of report.scenarios) for (let i = -report.options.warmup; i < report.options.iterations; i++) {
       if (abort.signal.aborted) break;
       console.log(`[${report.runtime}/${group.client}] ${group.scenario.id} ${i < 0 ? "rehearsal" : `sample ${i+1}/${report.options.iterations}`}`);
-      const sample = await runSample(root, report.runtime, group.scenario, i < 0, abort.signal, template, group.client);
+      const snapshots = template && report.options.snapshots ? template + "-seeds" : undefined;
+      const sample = await runSample(root, report.runtime, group.scenario, i < 0, abort.signal, template, group.client, snapshots);
       group.samples.push(sample);
       await save(output, report);
       if (sample.status === "failed") { console.error(sample.error); break; }
     }
-    console.log(renderReport(report));
-    console.log(`Raw results: ${output}`);
-    if (!successful(report) || abort.signal.aborted) process.exitCode = 1;
   } finally {
     process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt);
     if (temporary) await rm(temporary, { recursive: true, force: true });
   }
+  report.timings = { buildMs, wallMs: performance.now() - started };
+  await save(output, report);
+  console.log(renderReport(report));
+  console.log(`Raw results: ${output}`);
+  if (!successful(report) || abort.signal.aborted) process.exitCode = 1;
 }
 export function nativeBuildArgs(checkout: string) {
   const args = ["--release", "--locked", "--target-dir", join(checkout, "target"),
@@ -150,11 +191,16 @@ export function nativeBuildArgs(checkout: string) {
 }
 
 async function main() {
+  const started = performance.now();
   const config = options(process.argv.slice(2));
-  if (config.groups.some(g => g.client === "rust-native")) {
+  const buildStart = performance.now();
+  if (config.runtime === "simulation") {
+    execFileSync("cargo", simulationBuildArgs(root), { cwd: root, stdio: "inherit" });
+  } else if (config.groups.some(g => g.client === "rust-native")) {
     execFileSync("cargo", nativeBuildArgs(root), { cwd: root, stdio: "inherit" });
   }
-  await runReport(await createReport(config), config.output);
+  const buildMs = performance.now() - buildStart;
+  await runReport(await createReport(config), config.output, undefined, started, buildMs);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error(String(error)); process.exitCode = 1; });

@@ -1,133 +1,108 @@
-# Offline reconcile benchmark
+# Sync benchmarks
 
-Build both Wasm modules after changing Rust. Run from the repository root.
+Run from the repository root with `pnpm`. Follow [AGENTS.md](../../AGENTS.md) for when to run a benchmark. Pick one command that exercises the change.
+
+| Question | Command |
+| --- | --- |
+| Did a common workload regress? | `pnpm bench:sync -- --backend simulation --suite smoke` |
+| Does saving one note touch unrelated files? | `pnpm bench:sync -- --workload single-push --dataset notes-10k` |
+| How does the HTTP limit affect mobile downloads? | `pnpm bench:sync -- --workload initial-pull --dataset notes-10k --network mobile --sweep concurrency=2,4,8,16` |
+| How do the six main workloads behave at 10k files? | `pnpm bench:sync -- --suite core` |
+| Does the result hold on a real filesystem and API? | `pnpm bench:sync -- --backend wasm --workload single-push --dataset notes-10k` |
+| Do both integration clients still sync? | `pnpm bench:sync` |
+
+**Before running** install workspace dependencies with `pnpm install --frozen-lockfile`. Simulation builds its Rust worker automatically. Integration needs the Wasm bindings. Run `pnpm build:wasm` if they are missing or Rust changed. Native runs also build the release worker automatically.
+
+**After running** check the exit code, failed samples, file counts and work counters before comparing times. The CLI prints Markdown and writes individual samples to `benchmark-results/run.json` or `benchmark-results/comparison.json` at the repository root. Use `--output "$PWD/benchmark-results/name.json"` to keep multiple reports.
+
+## Compare two revisions
+
+Choose the relevant workload. For an optimization study, use A/A to estimate noise and A/B to measure the change under identical conditions.
 
 ```sh
-pnpm build:wasm
-pnpm bench:sync -- --suite reconcile --output "$PWD/benchmark-results/reconcile.json"
+pnpm bench:sync:compare -- --workload single-push --base HEAD --candidate HEAD --warmup 1 --iterations 5 --output "$PWD/benchmark-results/aa.json"
+pnpm bench:sync:compare -- --workload single-push --base HEAD --candidate working-tree --warmup 1 --iterations 5 --output "$PWD/benchmark-results/ab.json"
 ```
 
-For optimization work, start with the 10k scenario. Estimate run-to-run variation
-with two copies of the same commit, then compare a change against that commit.
+The driver prepares detached worktrees, pins the benchmark code and alternates base/candidate execution order. Each sample uses a fresh process. `working-tree` includes tracked changes and untracked source files. Simulation comparisons require compatible V3 runtime APIs on both sides. Compare only matching fixtures, policies, backends and environments.
 
-```sh
-pnpm bench:sync:compare -- --scenario initial-notes-10k --base HEAD --candidate HEAD --warmup 1 --iterations 11 --output "$PWD/benchmark-results/reconcile-aa.json"
-pnpm bench:sync:compare -- --scenario initial-notes-10k --base HEAD --candidate working-tree --warmup 1 --iterations 11 --output "$PWD/benchmark-results/reconcile-ab.json"
-```
+- **Paired change** is the median of each pair's `(candidate / base − 1) × 100`. Negative values are faster. Check the faster/tied/slower counts and the A/A median absolute gap. A change inside normal variation is inconclusive.
+- **Real time** measures the worker's timed section. **Virtual time** models elapsed disk and network I/O in simulation. Host CPU and real encryption costs appear in real time. Keep the two clocks separate.
+- **Loop cost** includes building, setup, measurement, verification and cleanup. Rehearsals count toward loop cost and phase sums. Only passing measured samples enter medians. Incomplete pairs and zero baselines have no speedup percentage.
+- **Work** includes file reads and writes, store transactions, body requests, transferred bytes, commits and peak charged memory. First note measures local installation or push acknowledgement. Note and foreground-save p95 are calculated within each sample. On mixed datasets also check how many notes finish before the first attachment. Simulation counts HTTP requests at dispatch and bytes for complete ciphertext bodies. A dash means unavailable or inapplicable.
 
-The comparison runner alternates the order of the two revisions. Each sample
-uses a fresh Node/Wasm process, filesystem vault and in-memory store. Rehearsals
-are excluded from medians. The OS page cache is uncontrolled and fixture writes
-may warm it. A fresh store models first use, without simulating a cold disk.
+## Choose a workload
 
-| Scenario | Local files | Initial state |
+Use `--workload NAME` with optional `--dataset`, `--network`, `--disk` and `--backend`. Defaults are simulation, `notes-10k`, `broadband` and `fast`. Offline scans use `local`. Integration defaults to `local` and the filesystem.
+
+| Workload | Timed operation | Main check |
 | --- | --- | --- |
-| `initial-notes-1k`, `initial-notes-10k`, `initial-notes-50k` | 1k, 10k or 50k Markdown files of 4 KiB | Empty |
-| `initial-attachments` | 100 binary files of 10 MiB | Empty |
-| `initial-mixed` | 10k notes and 100 attachments | Empty |
-| `reopen-unchanged-10k` | 10k notes | Clean entries seeded with matching hashes, sizes and modification times |
+| `reopen` | Reconcile a clean vault with cached size and mtime | No file bodies read, no new edits |
+| `initial-scan` | Reconcile into an empty store | Each file queues exactly once |
+| `single-push`, `single-pull` | Sync one changed note in an existing vault | One completion and one body transfer |
+| `initial-push`, `initial-pull` | Transfer the entire dataset to an empty destination | All files and contents converge |
+| `priority` | Save 20 notes at fixed points during a background push | All 20 saves acknowledged, save p95 |
+| `offline` | Rescan and push after 100 offline edits | 100 completions |
+| `move` | Process 1,000 renames from a folder move and sync | No body re-upload |
+| `resume` | Interrupt a pull about one third through, reconnect and finish | All installations and final cursor |
 
-Only the local `reconcileOnce()` call is timed. The worker has no server.
-Fixture creation, store preparation, attachment and verification are outside
-the timer. Verification checks paths, contents, local hashes, counts and
-pending mutations. Compare only complete, passing runs.
+For initial pushes the initial scan is part of setup. Single pushes include the local event, and offline batches include the rescan. Integration verifies paths and hashes on disk. Push verification uses another client. Resume counts successful filesystem creates because cancellation can interrupt delivery of completion events.
 
-- List includes directory traversal and file stats. Hashing includes file reads
-  and uses elapsed time across concurrent tasks. Prepare changes includes
-  mutation creation. Store transaction time overlaps commit. Other includes
-  host metadata conversion and work outside the timed phases.
-- Rust phase markers are compiled into the test Wasm module only. Older
-  revisions without markers show dashes. Rebuild if unexpected dashes appear.
-- Files/s and read MiB/s use the full reconcile duration. The latter can be
-  zero for an unchanged vault. RSS and JavaScript memory are sampled every
-  20 ms. The event loop measurement reports the largest delay beyond a 10 ms
-  timer interval. Short spikes may be missed.
-- Node filesystem traversal and an in-memory store differ from Obsidian's
-  indexed file listing and Dexie. Event loop delays here describe the Node
-  worker and cannot predict renderer frame times.
+| Planned suite | Coverage |
+| --- | --- |
+| `--backend simulation --suite smoke` | Reopen, single push and initial pull at 1k |
+| `--suite core` | Reopen, both single edits, both initial transfers and priority at 10k |
+| `--suite extended` | Offline edits, folder move, mixed mobile push, changing-bandwidth pull, 50k pull and restart |
+| `--suite scale` | Single push at 10, 1k, 10k, 50k and 100k files |
 
-## Profiling initial scans
+The planned suites also accept `--backend wasm`. Use `--workload` for a single dataset or sweep. `--iterations` accepts 1–100 and defaults to 1 for runs or 3 for comparisons. `--warmup` accepts 0–10 and defaults to 0.
 
-```sh
-pnpm bench:sync -- --suite reconcile-tuning --warmup 1 --iterations 3 --output "$PWD/benchmark-results/reconcile-tuning.json"
-```
+### Inputs and limits
 
-Each scenario uses the 10k notes fixture. In `tune-10k-h16-m8`, the scan can
-submit 16 read-and-hash jobs and prepare metadata in groups of eight.
-The desktop scheduler starts with eight active readers and can reduce that
-number under load. The sweep changes one limit at a time. Overrides require a test Wasm build with both
-hooks. Use the regular reconcile suite for comparisons with older builds.
+- **Datasets** `notes-10`, `notes-1k`, `notes-10k`, `notes-50k`, `notes-100k` contain 4 KiB Markdown files. `mixed` contains 240 notes and one 8 MiB attachment. `attachments` contains a single 8 MiB file. Single edits, offline batches and moves require notes. Priority, offline, move and resume need more than 10 files.
+- **Networks** use MiB/s. `local` adds no latency, with a 1 GiB/s simulated link. `broadband` uses 20 ms RTT and 20 up / 100 down. `mobile` uses 120 ms and 2 up / 10 down. `unstable` uses 40 ms and 2 → 0.5 → 4 in each direction at 0, 1 and 2.5 seconds.
+- **Simulated disks** use stat/read/write latency in ms and shared bandwidth in MiB/s. `memory` uses 0/0/0 and 4096, `fast` uses 0.05/0.2/0.5 and 500, `slow` uses 0.5/4/8 and 40.
+- **Simulation policy** accepts `--concurrency` 1–32, `--batch-size` 1–32, `--memory-mib` 32–512 and `--readers` 1–8 (up to 64 for scan and offline). Defaults are 32, 32, 512 and 8. These are ceilings. The memory limit applies to runtime admission, while fixtures and the remote consume additional process memory. The adaptive scheduler can use less. `--batch-size 1` disables direct-block batching. Sweep one option with `--sweep readers=1,2,4,8` on `--workload initial-scan`.
 
-The hash breakdown records the elapsed time of each pre-read stat, file
-read, digest and post-read stat. The report takes the median of each sum
-across runs. The sums include scheduling and queue delays. Several files
-can be in progress together, so use the **Hashing** wall time when comparing
-throughput across concurrency levels.
+## What each backend measures
 
-## Local scheduling
+### Layer 1 · Simulation
 
-```sh
-pnpm build:wasm
-pnpm bench:sync -- --suite local --iterations 3 --output "$PWD/benchmark-results/local.json"
-```
+The simulator runs the Rust V3 scheduler, reconcile, local events, admission, crypto and transfer code with indexed in-memory state. A discrete-event clock overlaps timers and fairly shares disk, upload and download bandwidth in separate pools. Keys are fresh per sample. Small-note fixtures use sealed revisions and blocks. Multi-block fixtures go through a real upload. A clean incremental replica starts at the same cursor. The model omits OS caching, server processing and CPU delays from virtual time. In JSON, `metrics.virtualMs` is the modeled duration and `metrics.totalMs` is the real time inside the worker. `sample.wallMs` includes setup and cleanup. `timings.wallMs` covers the run and `timings.buildMs` covers its builds. Comparisons also record a top-level `wallMs` across both worktrees.
 
-Each scenario scans and pushes the same 240 notes and one 8 MiB attachment.
-The measured client enables admission counters before the scan. The receiver
-uses its usual defaults and verifies every file. Compare medians across revisions.
+### Layer 2 · Integration
 
-| Scenario | Measured client | Workload |
-| --- | --- | --- |
-| CPU | Node/Wasm | Simulate overlapping digest jobs with a 10 ms main-thread stall |
-| Disk | Node/Wasm | Add 12 ms of latency to overlapping reads |
-| Combined | Node/Wasm | Apply both scan loads, then add 40 ms upload delay |
-| Read-ahead | Rust native | Vary only the sequential planning window on the local filesystem |
+The integration runner uses a real temporary filesystem and local API with `--server self-host` (default) or `--server cloudflare` (local Wrangler). `--backend wasm` runs Node with test Wasm and an in-memory store. Shaping delays apply to list, commit and content operations. `--backend native` uses Rust and SQLite for local-network initial pushes and pulls. The OS page cache is uncontrolled. Neither client measures renderer responsiveness.
 
-Each simulated load adds a 2 ms delay per operation so jobs can overlap.
-The combined scenario counts concurrent reads and digests separately. It enables all three controllers. Check the change counts to see which
-controllers adjusted concurrency. Scan pressure ends before upload.
-The 10 ms timer measures the largest event loop delay during the scan.
-This synthetic measure cannot establish responsiveness on a real device.
+Repeated initial pulls and restarts use a private encrypted server snapshot. The driver stops the seed server before copying its database and objects, then restores an isolated copy and opens a new session for **every** sample, including the first. Snapshots are scoped to one command and checkout and removed at exit. Use `--no-snapshot` to measure full seeding each time. Raw reports contain timings and fixture fingerprints, never vault keys.
 
-Scan time and transfer time are separate. Note p95 is elapsed time from
-transfer start through file completion. Charged bytes include both phases.
-Planning reads include the EOF probe. Use the native cancellation and
-snapshot replacement tests to check discarded reads on interrupted passes.
+## Existing integration suites
 
-## Initial transfers
+Run these without `--backend`. Select one preset with `--scenario ID`, or narrow a suite with `--client node-wasm`, `--client rust-native` or `--client all` where supported.
 
-Build both Wasm modules with `pnpm build:wasm`. Run the comparison with a commit
-from before the change. The same benchmark code runs on both revisions.
+| Suite | Purpose |
+| --- | --- |
+| `smoke` (default), `quick`, `full` | Cross-client smoke, broader Node/Wasm transfers, or the full set including 1 GiB |
+| `reconcile`, `reconcile-tuning` | Offline scans, phase timings, 10k hash and metadata widths |
+| `initial-sync`, `initial-latency`, `initial-all` | 10k transfers on both clients, 1k with 40 ms delays and priority edits, or all 18 groups |
+| `scheduling`, `bandwidth`, `memory` | Adaptive transfers, rate changes, or large attachments |
+| `local` | Node/Wasm CPU, disk and combined scan pressure plus native read-ahead |
 
 ```sh
-pnpm bench:sync:compare -- --suite initial-sync --base main --candidate HEAD --iterations 3 --output "$PWD/benchmark-results/initial.json"
-pnpm bench:sync:compare -- --suite initial-latency --base main --candidate HEAD --iterations 3 --output "$PWD/benchmark-results/latency.json"
+pnpm bench:sync -- --scenario reopen-unchanged-10k
+pnpm bench:sync -- --scenario tune-10k-h16-m8
+pnpm bench:sync -- --scenario pull-initial-notes-50k --client rust-native
 ```
 
-`initial-sync` measures upload to an empty server vault and download to an
-empty filesystem on both Node/Wasm and Rust native, using 10,000 4 KiB notes.
-For individual sizes, use `--scenario push-initial-notes-1k`,
-`pull-initial-notes-50k` or `push-initial-mixed` (both directions support
-1k, 10k, 50k and mixed). The mixed fixture also includes 100 10 MiB files.
-The initial transfer suites use an indexed in-memory store on Node/Wasm.
-ID and path lookups avoid scanning the whole vault. Both revisions use
-the same indexes, including when seeding or verifying the remote.
+The historical `initial-mixed` fixture includes 10k notes and 100 × 10 MiB files. Reconcile phase durations overlap store transaction time. Sums of concurrent hashing operations can exceed elapsed time. RSS is sampled every 20 ms. Loop delay measures excess beyond a 10 ms timer interval.
 
-Use `--suite initial-all` for a single comparison across all four sizes in both
-directions on both clients, plus both Node/Wasm latency scenarios below.
-This runs 18 scenarios per revision and iteration, each with a fresh vault.
+## Maintain the harness
 
-`initial-latency` uses Node/Wasm, 1,000 notes and a 40 ms delay on each
-body request and commit or listing. During push, 20 files are withheld
-from the scan and saved through the vault event handler at fixed intervals
-by number of background files completed.
-`priorityEditP95Ms` measures save to local acknowledgement. The final
-verification includes those files on an independent device.
+[Presets and dimensions](src/plans.ts) · [Integration scenarios](src/profiles.ts) · [Sample lifecycle](src/runner.ts) · [Rust scenarios](simulation/src/workload.rs) · [Report validation](src/report.ts)
 
-The timing table covers the transfer in an authenticated session. Raw JSON
-includes `scanAndTransferMs` (scan plus transfer, excluding fixture ordering),
-transfer files/s and peak charged bytes. Node/Wasm also records HTTP and
-commit request counts, items per request (including singles), and sampled RSS.
-The initial sync table shows medians of these metrics. The HTTP stage count
-includes control traffic for manifests. Both clients reuse their session
-tokens across requests. Successful object and batch downloads stay binary.
-Compare commits at each stage to isolate scheduling, HTTP and commit effects.
+```sh
+pnpm -C benchmarks/sync test
+pnpm -C benchmarks/sync test:simulation
+pnpm -C benchmarks/sync test:lifecycle
+pnpm -C benchmarks/sync test:native
+```
