@@ -18,6 +18,8 @@ pub struct Step {
 
 pub enum Event {
     Create(String, Vec<u8>),
+    // This create must stay behind the rename that freed its path.
+    Reuse(String, Vec<u8>),
     Save(String, Vec<u8>),
     Append(String, Vec<u8>),
     Delete(String),
@@ -350,7 +352,14 @@ impl Schedule<'_> {
         let actor = &mut self.actors[i];
         let d = self.world.devices[i].clone();
         let (path, change) = match event {
-            Event::Create(path, bytes) | Event::Save(path, bytes) => {
+            Event::Create(path, bytes) | Event::Reuse(path, bytes) => {
+                if d.vault.files.borrow().contains_key(&path) {
+                    return Err(format!("create would overwrite {path}"));
+                }
+                d.vault.put(&path, bytes);
+                (path, Change::Create)
+            }
+            Event::Save(path, bytes) => {
                 let exists = d.vault.files.borrow().contains_key(&path);
                 d.vault.put(&path, bytes);
                 (

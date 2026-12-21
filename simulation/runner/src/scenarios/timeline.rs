@@ -19,8 +19,10 @@ pub struct Timed {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
     Create(u8),
+    Reuse(u8),
     Save(u8),
     Move,
+    MoveBack,
     Delete,
     Append(usize, u8),
     Disconnect,
@@ -34,6 +36,9 @@ enum Action {
 pub fn generate(peers: usize, rng: &mut Random, race_edits: bool) -> Vec<Timed> {
     use Action::*;
     let mut exists = vec![false; peers];
+    // A move vacates one name. Reusing it blocks all further moves back
+    // through that name, even if the current private file is later deleted.
+    let mut vacant = vec![0usize; peers];
     let mut offline = vec![false; peers];
     let faults = [
         Fault::NetworkError,
@@ -53,13 +58,24 @@ pub fn generate(peers: usize, rng: &mut Random, race_edits: bool) -> Vec<Timed> 
                 3 | 4 => Arm(faults[rng.pick(faults.len())], rng.pick(3) as u8),
                 5 | 6 => Pull,
                 7 => Push,
-                8 if exists[peer] => Move,
+                8 if exists[peer] => {
+                    vacant[peer] += 1;
+                    Move
+                }
                 9 if exists[peer] => {
                     exists[peer] = false;
                     Delete
                 }
-                16..=19 => Create(index as u8),
                 10..=13 => Append(rng.pick(SHARED.len()), index as u8),
+                14 if exists[peer] && vacant[peer] > 0 => {
+                    vacant[peer] -= 1;
+                    MoveBack
+                }
+                15 if exists[peer] && vacant[peer] > 0 => {
+                    vacant[peer] = 0;
+                    Reuse(index as u8)
+                }
+                16..=19 => Create(index as u8),
                 _ => {
                     exists[peer] = true;
                     Save(index as u8)
@@ -99,24 +115,40 @@ impl Model {
                         }
                         Event::Append(SHARED[slot].into(), format!("{line}\n").into_bytes())
                     }
-                    Action::Create(tag) => {
-                        let path = format!("inbox/{i}-{tag}.md");
+                    Action::Create(tag) | Action::Reuse(tag) => {
+                        let reuse = matches!(step.action, Action::Reuse(_));
+                        let path = if reuse {
+                            self.private.get(name)?;
+                            name.strip_prefix("moved/")?.to_owned()
+                        } else {
+                            format!("inbox/{i}-{tag}.md")
+                        };
                         let bytes = format!("new {i} {tag}\n").into_bytes();
                         if self.private.insert(path.clone(), bytes.clone()).is_some() {
                             return None;
                         }
-                        Event::Create(path, bytes)
+                        if reuse {
+                            Event::Reuse(path, bytes)
+                        } else {
+                            Event::Create(path, bytes)
+                        }
                     }
                     Action::Save(tag) => {
                         let bytes = format!("peer {i} private {tag}\n").into_bytes();
                         self.private.insert(name.clone(), bytes.clone());
                         Event::Save(name.clone(), bytes)
                     }
-                    Action::Move => {
+                    Action::Move | Action::MoveBack => {
                         let bytes = self.private.remove(name)?;
                         let old = name.clone();
-                        *name = format!("moved/{old}");
-                        self.private.insert(name.clone(), bytes);
+                        *name = if matches!(step.action, Action::MoveBack) {
+                            old.strip_prefix("moved/")?.to_owned()
+                        } else {
+                            format!("moved/{old}")
+                        };
+                        if self.private.insert(name.clone(), bytes).is_some() {
+                            return None;
+                        }
                         Event::Rename(old, name.clone())
                     }
                     Action::Delete => {
@@ -253,6 +285,74 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step(peer: usize, delay: u8, action: Action) -> Timed {
+        Timed {
+            peer,
+            delay,
+            action,
+        }
+    }
+
+    #[test]
+    fn generated_moves_can_reverse_or_reuse_only_vacant_names() {
+        for racing in [false, true] {
+            let mut reversed = false;
+            let mut reused = false;
+            for seed in 1..=256 {
+                let events = generate(3, &mut Random(seed), racing);
+                assert!(valid(3, &events), "seed {seed}, racing {racing}");
+                reversed |= events.iter().any(|e| matches!(e.action, Action::MoveBack));
+                reused |= events.iter().any(|e| matches!(e.action, Action::Reuse(_)));
+            }
+            assert!(reversed && reused);
+        }
+    }
+
+    #[test]
+    fn an_occupied_old_path_cannot_be_reused_or_overwritten_by_a_move() {
+        use Action::*;
+        let accepts = |actions: &[Action]| {
+            let events: Vec<_> = actions.iter().map(|&a| step(0, 1, a)).collect();
+            valid(2, &events)
+        };
+        assert!(!accepts(&[Save(1), MoveBack]));
+        assert!(!accepts(&[Save(1), Reuse(2)]));
+        assert!(!accepts(&[Save(1), Move, Delete, Reuse(2)]));
+        assert!(!accepts(&[Save(1), Move, Reuse(2), Reuse(3)]));
+        assert!(!accepts(&[Save(1), Move, Reuse(2), MoveBack]));
+        assert!(accepts(&[Save(1), Move, Reuse(2), Move, MoveBack]));
+        assert!(accepts(&[Save(1), Move, Move, MoveBack, MoveBack]));
+    }
+
+    #[test]
+    fn reusing_a_dispatched_rename_source_preserves_both_files() -> Result<()> {
+        use Action::*;
+        let mut scenario = super::super::Scenario::generate_with_edits(1_630_415_598, true);
+        scenario.actions = vec![(1, super::super::Action::Save(11))];
+        scenario.timeline = Some(vec![
+            step(3, 6, Pull),
+            step(2, 1, Disconnect),
+            step(0, 8, Save(8)),
+            step(2, 1, Save(12)),
+            step(0, 6, Restart),
+            step(0, 7, Arm(Fault::AfterWrite, 1)),
+            step(0, 2, Append(1, 38)),
+            step(2, 6, Move),
+            step(0, 1, Move),
+            step(0, 2, Save(44)),
+            step(0, 8, Reuse(45)),
+        ]);
+        let run = crate::replay::record(scenario);
+        let outcome = run.result?;
+        let files = outcome.timeline.as_ref().unwrap();
+        assert_eq!(files["personal-0.md"], b"new 0 45\n");
+        assert_eq!(files["moved/personal-0.md"], b"peer 0 private 44\n");
+        let activity = run.trace.activity.as_ref().unwrap();
+        assert!(activity.retries >= 2 && activity.faults.is_empty());
+        assert_eq!(run.trace.replay()?, outcome);
+        Ok(())
+    }
 
     #[test]
     fn a_quiet_round_can_still_have_a_deferred_name_to_install() -> Result<()> {
