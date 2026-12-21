@@ -99,7 +99,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             for name in &paths {
                 attempt.admit(name, false).await?;
             }
-            if !attempt.still_owned(state, &paths).await? {
+            // A local rename installs and restores only at the moved
+            // name. The original path can already hold a separate draft.
+            let owner = attempt.ownership(entry, &paths).await?;
+            attempt.check_generation()?;
+            let moved = [destination];
+            let touched = if keep_name { moved.as_slice() } else { &paths };
+            if !owner.permits(touched) || owner.state.as_ref() != Some(state) {
                 return Ok(false);
             }
             let writer = attempt.host.writer();
@@ -122,7 +128,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 let Some(hash) = local.and_then(|r| r.hash.as_deref()) else {
                     return Ok(false);
                 };
-                if writer.exists(path).await? || !attempt.host.writes(destination).rename {
+                if !attempt.host.writes(destination).rename
+                    || !owner.recreated_source() && writer.exists(path).await?
+                {
                     return Ok(false);
                 }
                 let revision = Revision {
@@ -133,7 +141,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 };
                 let _hold = self.events.hold([destination]);
                 attempt.admit(destination, false).await?;
-                if !attempt.still_owned(state, &paths).await?
+                if !attempt.still_owns_files(state, &paths, touched).await?
                     || !attempt
                         .stage(
                             ResourceStage::ReadAndHash,
@@ -151,7 +159,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if present {
                 let Some(name) = source else { return Ok(false) };
                 return attempt
-                    .recover_source(state, old, name, exists, candidate.zip(copy_id), previous)
+                    .recover_source(owner, old, name, exists, candidate.zip(copy_id), previous)
                     .await;
             }
             if source.is_none() {
@@ -232,13 +240,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Called with the source, destination and prospective copy locked.
     async fn recover_source(
         &self,
-        state: &StateRow,
+        mut owner: ownership::Ownership,
         old: &RemoteRow,
         name: &str,
         published: bool,
         candidate: Option<(&str, Id)>,
         previous: u64,
     ) -> Result<bool, H::Error> {
+        let Some(state) = owner.state.take() else {
+            return Ok(false);
+        };
         let local = state.local.as_ref();
         if let Some((copy, id)) = candidate
             && self.host.writer().exists(copy).await?
@@ -257,7 +268,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let Some(draft) = self.copy_draft(id, copy, hash, previous, true).await? else {
                 return Ok(false);
             };
-            self.commit_move(state.clone(), installed(old.clone()), Some(draft))
+            self.commit_move(state, installed(old.clone()), Some(draft))
                 .await?;
             return Ok(true);
         }
@@ -269,7 +280,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         if published && old.hash.as_ref() == Some(&hash) {
             return Ok(matches!(
-                self.finish_moved(state.clone(), old.clone(), name).await?,
+                self.finish_moved(state, old.clone(), name).await?,
                 Action::Done
             ));
         }
@@ -285,8 +296,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         store::run(
             self.tables,
             Op::RestoreSource {
-                observed: Box::new(state.clone()),
+                observed: Box::new(state),
                 previous: Box::new(previous),
+                source_draft: owner.into_source_draft(),
             },
         )
         .await

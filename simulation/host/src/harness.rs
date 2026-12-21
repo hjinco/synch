@@ -704,6 +704,83 @@ mod tests {
     }
 
     #[test]
+    fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity() -> Result<()>
+    {
+        for (bytes, interrupt) in [
+            (b"initial".as_slice(), false),
+            (b"changed", false),
+            (b"initial", true),
+            (b"changed", true),
+        ] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let initial = world.verify_store(0)?;
+            world.rename(0, "note.md", "temp.md")?;
+            if bytes != b"initial" {
+                world.write(0, "temp.md", bytes.to_vec())?;
+            }
+            world.write(0, "note.md", b"new".to_vec())?;
+            world.scan(0)?;
+            world.write(0, "note.md", b"newer".to_vec())?;
+            if interrupt {
+                world.interrupt(0, Fault::AfterCommit)?;
+                world.pull(0)?;
+            }
+            world.push(0)?;
+            world.pull_all()?;
+            let ids = world.verify_store(0)?;
+            assert_eq!(ids["temp.md"], initial["note.md"]);
+            assert_ne!(ids["note.md"], initial["note.md"]);
+            assert_eq!(world.files(0)["temp.md"], bytes);
+            assert_eq!(world.files(0)["note.md"], b"newer");
+            assert_eq!(ids, world.verify_store(1)?);
+            assert_eq!(world.files(1), world.files(0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_remote_edit_follows_a_move_even_if_its_old_name_was_reused() -> Result<()> {
+        for fault in [None, Some(Fault::AfterCommit), Some(Fault::AfterWrite)] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let initial = world.verify_store(0)?;
+            world.rename(0, "note.md", "temp.md")?;
+            world.write(0, "note.md", b"unrelated".to_vec())?;
+            world.scan(0)?;
+            let path = if fault == Some(Fault::AfterCommit) {
+                world.interrupt(0, Fault::AfterCommit)?;
+                world.pull(1)?;
+                "temp.md"
+            } else {
+                "note.md"
+            };
+            if fault == Some(Fault::AfterWrite) {
+                world.write(1, path, b"interrupted".to_vec())?;
+                world.push(1)?;
+                world.interrupt(0, Fault::AfterWrite)?;
+            }
+            world.write(1, path, b"later".to_vec())?;
+            world.push(1)?;
+            world.pull(0)?;
+            assert_eq!(world.files(0)["note.md"], b"unrelated");
+            assert_eq!(world.files(0)["temp.md"], b"later");
+            world.push(0)?;
+            world.pull_all()?;
+            let ids = world.verify_store(0)?;
+            assert_eq!(ids["temp.md"], initial["note.md"]);
+            assert_ne!(ids["note.md"], initial["note.md"]);
+            assert_eq!(ids, world.verify_store(1)?);
+            assert_eq!(world.files(1), world.files(0));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
         for bytes in [b"initial".as_slice(), b"changed"] {
             let mut world = World::new(2, |ids| ids[0])?;

@@ -89,9 +89,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         }
         // Suppress watcher echoes until the entry write completes, including
         // the conflict copy's new identity. Cancellation drops the hold.
-        let _hold = self
-            .events
-            .hold(change.resources.paths.iter().map(String::as_str));
+        let _hold = self.events.hold(
+            [paths.source.as_str(), paths.install()].into_iter().chain(
+                change
+                    .conflict
+                    .filter(|_| draft.is_some())
+                    .map(|(_, name)| name),
+            ),
+        );
         if !self
             .move_checked(&state, &row, exists, destination, &hash)
             .await?
@@ -172,7 +177,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     blocks.admit(to, false).await?;
                 }
                 if !self.supported(row, exists, destination)
-                    || !blocks.still_owned(state, &paths.owned()).await?
+                    || !blocks
+                        .still_owns_files(
+                            state,
+                            &paths.owned(),
+                            &[
+                                &paths.source,
+                                paths.install(),
+                                destination.unwrap_or(&paths.source),
+                            ],
+                        )
+                        .await?
                 {
                     return Ok(false);
                 }

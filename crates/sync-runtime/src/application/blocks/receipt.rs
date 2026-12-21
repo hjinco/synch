@@ -114,7 +114,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             for name in &names {
                 attempt.admit(name, false).await?;
             }
-            if !attempt.still_owned(state, &names).await? {
+            if !attempt.still_owns_files(state, &names, &[path]).await? {
                 return Err(H::invalid("Receipt journal changed"));
             }
             Ok(guard)

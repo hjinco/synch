@@ -92,26 +92,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // Check the live files on both sides of the first dispatch.
             // Once dispatched, only the journal can identify the request.
             // A later save is reconciled when its receipt is acknowledged.
-            if pending.queued_block() {
-                if blocks.host.writer().exists(source).await? {
+            let appeared = pending.queued_block() && blocks.host.writer().exists(source).await?;
+            if pending.queued_block() && !deleted {
+                if !blocks.host.writer().exists(path).await? {
                     return Err(changed());
                 }
-                if !deleted {
-                    if !blocks.host.writer().exists(path).await? {
-                        return Err(changed());
-                    }
-                    let (hash, _) = blocks
-                        .stage(
-                            ResourceStage::ReadAndHash,
-                            blocks.host.upload_digest(path, length),
-                        )
-                        .await?;
-                    if pending.hash.as_ref() != Some(&hash) {
-                        return Err(changed());
-                    }
+                let (hash, _) = blocks
+                    .stage(
+                        ResourceStage::ReadAndHash,
+                        blocks.host.upload_digest(path, length),
+                    )
+                    .await?;
+                if pending.hash.as_ref() != Some(&hash) {
+                    return Err(changed());
                 }
             }
-            if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(expected) {
+            let owner = blocks.rename_snapshot(entry, source, path).await?;
+            if (appeared && !owner.recreated_source()) || owner.state.as_ref() != Some(expected) {
                 return Err(changed());
             }
             self.check()?;
@@ -172,7 +169,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         self.check()?;
         blocks.admit(source, true).await?;
         blocks.admit(path, true).await?;
-        if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(&journal) {
+        let owner = blocks.rename_snapshot(entry, source, path).await?;
+        if owner.state.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
         }
         let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());

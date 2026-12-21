@@ -48,7 +48,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         expected: FileDigest,
         old: Option<StateRow>,
         verified: bool,
-    ) -> Result<StateRow, H::Error> {
+    ) -> Result<Option<StateRow>, H::Error> {
         if old
             .as_ref()
             .is_some_and(|s| s.base.revision > 0 && s.base.v3.is_none())
@@ -80,11 +80,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
-        if self
-            .edit_snapshot(entry, path, old.as_ref(), EditCheck::Publish)
-            .await?
-            != old
+        let current = if verified
+            && old
+                .as_ref()
+                .is_some_and(|s| s.base.revision == 0 && s.editable_v3(self.version))
         {
+            let owner = self.ownership(entry, &[path]).await?;
+            // A priority save may be selected before the rename. The
+            // receipt will request another scan once the name is free.
+            if owner.waiting_for_rename() && owner.state == old {
+                return Ok(None);
+            }
+            if !owner.exclusive() {
+                return Err(H::invalid("Block path ownership changed"));
+            }
+            owner.state
+        } else {
+            self.edit_snapshot(entry, path, old.as_ref(), EditCheck::Publish)
+                .await?
+        };
+        if current != old {
             return Err(H::invalid("Upload edit changed before planning"));
         }
         // Cancelling an unrecoverable transfer can go directly from a
@@ -94,7 +109,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .then(|| self.rescan_after_dispatch());
         let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
         self.write_block(write).await?;
-        Ok(state)
+        Ok(Some(state))
     }
 
     pub(super) async fn verify_edit(
@@ -147,6 +162,19 @@ impl File {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn rename_snapshot(
+        &self,
+        entry: Id,
+        source: &str,
+        path: &str,
+    ) -> Result<ownership::Ownership, H::Error> {
+        let owner = self.ownership(entry, &[source, path]).await?;
+        if !owner.permits(&[path]) {
+            return Err(H::invalid("Block path ownership changed"));
+        }
+        Ok(owner)
+    }
+
     pub(super) async fn edit_snapshot(
         &self,
         entry: Id,
@@ -161,13 +189,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return self.snapshot(entry, path).await;
         };
         self.admit(base, true).await?;
-        // A recreated source invalidates a plan, but must not prevent
+        // An unclaimed source invalidates a plan, but must not prevent
         // cancellation or receipt recovery for a known V3 dispatch.
         let recovering = matches!(check, EditCheck::Recover)
             && expected.is_some_and(|s| s.base.v3.is_some() && (s.sending() || s.committing()));
-        if !recovering && self.host.writer().exists(base).await? {
+        let appeared = !recovering && self.host.writer().exists(base).await?;
+        let owner = self.rename_snapshot(entry, base, path).await?;
+        if appeared && !owner.recreated_source() {
             return Err(H::invalid("Rename source reappeared"));
         }
-        self.owned(entry, &[base, path]).await
+        Ok(owner.state)
     }
 }

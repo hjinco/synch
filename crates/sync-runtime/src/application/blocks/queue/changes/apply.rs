@@ -36,11 +36,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .blocks
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
-        if owner.has_other_owner {
+        if !owner.permits(&[&paths.source, paths.install()]) {
             return Ok(false);
         }
         if owner.state.as_ref() != Some(state) {
             return Err(H::invalid("Remote edit snapshot changed"));
+        }
+        if paths.keep_name
+            && !owner.recreated_source()
+            && self.blocks.host.writer().exists(&paths.base).await?
+        {
+            return Ok(false);
         }
         Ok(true)
     }
@@ -69,9 +75,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let writer = self.blocks.host.writer();
         let paths = &change.paths;
         let exists = writer.exists(&paths.source).await?;
-        if paths.keep_name && writer.exists(&paths.base).await? {
-            return Ok(Action::Defer);
-        }
         let install = paths.install();
         // An unrelated destination must remain untouched, even if it has
         // the same bytes. Only a journal can prove a previous publication.
@@ -162,9 +165,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         if paths.moved()
             && let Some(stage) = self.ready.take()
         {
-            let _hold = self
-                .events
-                .hold(self.change.resources.paths.iter().map(String::as_str));
+            let _hold = self.events.hold([path]);
             self.record_head(&mut state, &row, None).await?;
             if !blocks
                 .create_replacement(stage, &row, path, &state, &paths.owned())

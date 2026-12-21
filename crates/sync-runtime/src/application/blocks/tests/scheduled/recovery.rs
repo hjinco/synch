@@ -887,6 +887,38 @@ fn an_excluded_intermediate_move_waits_for_reinclusion() {
 }
 
 #[test]
+fn restoring_a_moved_source_requires_the_same_draft_at_its_old_name() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"initial")));
+    b.recreate_source();
+    let previous = b.state().remote.unwrap();
+    a.push(1, b"second").unwrap();
+    let b = interrupt(&b, true);
+    let observed = b.state();
+    let key = id(3).to_string();
+    let draft = b.0.tables.get(&key).unwrap();
+    let restore = |source_draft| {
+        block_on(store::run(
+            &b.0.tables,
+            Op::RestoreSource {
+                observed: Box::new(observed.clone()),
+                previous: Box::new(previous.clone()),
+                source_draft,
+            },
+        ))
+        .unwrap()
+    };
+    assert!(!restore(None));
+    let mut changed = draft.clone();
+    changed.local_mtime = Some(100.);
+    assert!(!restore(Some(Box::new(changed))));
+    assert_eq!(b.state(), observed);
+    assert!(restore(Some(Box::new(draft.clone()))));
+    assert_eq!(b.state().remote, Some(previous));
+    assert_eq!(b.0.tables.get(&key), Some(draft));
+}
+
+#[test]
 fn supersession_between_capture_and_replacement_preserves_the_local_rename() {
     let (a, b) = pair();
     b.change(Some((MOVED, b"initial")));

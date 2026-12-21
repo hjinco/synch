@@ -63,6 +63,9 @@ pub enum Op {
     RestoreSource {
         observed: Box<super::StateRow>,
         previous: Box<RemoteRow>,
+        /// A separately queued create holding the old local name. Compare
+        /// the exact row under the transaction and never modify it.
+        source_draft: Option<Box<Record>>,
     },
     Ensure(String),
     ApplyRemote(RemoteRow),
@@ -532,13 +535,23 @@ impl Plan {
                     draft.set(key, (next != Record::empty(key.clone())).then_some(next));
                 }
             }
-            Op::RestoreSource { observed, previous } => {
+            Op::RestoreSource {
+                observed,
+                previous,
+                source_draft,
+            } => {
                 let key = &observed.entry_id;
                 let Some(record) = draft.get(key) else {
                     return Ok(None);
                 };
+                let mut others = draft
+                    .before
+                    .values()
+                    .flatten()
+                    .filter(|r| &r.entry_id != key);
                 if record.state() != **observed
-                    || draft.before.values().flatten().any(|r| &r.entry_id != key)
+                    || others.next() != source_draft.as_deref()
+                    || others.next().is_some()
                 {
                     return Ok(None);
                 }

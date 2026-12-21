@@ -151,7 +151,6 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 attempt.push_reserved(entry, path, base, expected, verified),
             ))
             .await
-            .map(Some)
     }
 
     async fn push_reserved(
@@ -161,14 +160,15 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         base: u64,
         expected: FileDigest,
         verified: Option<&StateRow>,
-    ) -> Result<u64, H::Error> {
+    ) -> Result<Option<u64>, H::Error> {
         if self.coordinator.recovery_pending(&entry.to_string()) {
             return Err(H::invalid("Finish local recovery before uploading"));
         }
         // The queue authenticated this draft. start_plan checks the exact
         // entry and path ownership under lock before the first local write.
         let create = verified.filter(|draft| direct_create(draft, expected.length));
-        let mut old = match create {
+        let mut old = match verified.filter(|s| s.base.revision == 0 && s.editable_v3(self.version))
+        {
             Some(draft) => Some(draft.clone()),
             None => {
                 let current = self
@@ -245,12 +245,15 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 _ => return Err(H::invalid("Invalid dispatched root")),
             };
             if let Some(cursor) = recovered {
-                return Ok(cursor);
+                return Ok(Some(cursor));
             }
         }
-        let mut snapshot = self
+        let Some(mut snapshot) = self
             .start_plan(entry, path, expected, old, verified.is_some())
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let mut source = self
             .stage(
                 ResourceStage::Disk,
@@ -275,7 +278,8 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 } => {
                     return self
                         .push_manifest(target, snapshot, manifest, origins, source)
-                        .await;
+                        .await
+                        .map(Some);
                 }
                 Root::Block(assignment) => (target, assignment.origin),
             }
@@ -283,6 +287,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let (sealed, body) = self.prepare(&target, origin, &source).await?;
         self.push_block(&target, sealed, body, source, &mut snapshot)
             .await?
+            .map(Some)
             .ok_or_else(|| H::invalid("Unresolved fresh upload"))
     }
 
@@ -319,7 +324,15 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         if let Some(base) = pending.base.path.as_deref().filter(|&p| p != path) {
             self.admit(base, true).await?;
             if self.host.writer().exists(base).await? {
-                return Ok(None);
+                let owner = self
+                    .rename_snapshot(target.revision.entry_id, base, path)
+                    .await?;
+                if owner.state.as_ref() != Some(pending) {
+                    return Err(H::invalid("Upload edit changed"));
+                }
+                if !owner.recreated_source() {
+                    return Ok(None);
+                }
             }
         }
         let mut source = match self

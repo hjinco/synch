@@ -134,7 +134,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             attempt.admit(name, false).await?;
         }
         let owner = attempt.ownership(remote.entry_id, &paths).await?;
-        if owner.has_other_owner || owner.state.as_ref() != Some(state) {
+        if !owner.permits(&[source, path]) || owner.state.as_ref() != Some(state) {
             return Ok(Some(Action::Defer));
         }
         let source_exists = host.writer().exists(source).await?;
@@ -144,6 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if source != path && source_exists && host.writer().exists(path).await?
             || source != base_path
                 && target.path == base_path
+                && !owner.recreated_source()
                 && host.writer().exists(base_path).await?
         {
             return Ok(Some(Action::Defer));
@@ -208,7 +209,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
             attempt.write_block(write.queue_block()).await?;
         }
-        let _events = self.events.hold(paths);
+        let _events = self.events.hold([source, path]);
         if live != path {
             // Only move once both edits have a clean, admitted merge. Keep
             // the old edit base until the conditional write also succeeds.
@@ -223,7 +224,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             attempt.admit(live, false).await?;
             attempt.admit(path, false).await?;
-            if !attempt.still_owned(&journal, &paths).await?
+            if !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
                 || host.writer().exists(path).await?
                 || !attempt
                     .stage(
@@ -252,13 +255,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .await?;
             let mutation = aligned.dirty.as_ref().map(|p| p.mutation_id.clone());
             attempt.admit(path, true).await?;
-            if !attempt.still_owned(&journal, &paths).await? {
+            if !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
+            {
                 return Ok(Some(Action::Defer));
             }
             attempt
                 .write_block(PushWrite::observed(Some(journal), aligned, false).queue_block())
                 .await?;
-            let Some(moved) = attempt.owned(remote.entry_id, &paths).await? else {
+            let owner = attempt.ownership(remote.entry_id, &paths).await?;
+            if !owner.permits(&[source, path]) {
+                return Ok(Some(Action::Defer));
+            }
+            let Some(moved) = owner.state else {
                 return Ok(Some(Action::Defer));
             };
             if !moved.editable_v3(crate::VAULT_KEY_VERSION)
@@ -269,7 +279,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             journal = moved;
         }
         attempt.admit(path, true).await?;
-        if !host.writes(path).replace_text || !attempt.still_owned(&journal, &paths).await? {
+        if !host.writes(path).replace_text
+            || !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
+        {
             return Ok(Some(Action::Defer));
         }
         attempt.check(path, true)?;

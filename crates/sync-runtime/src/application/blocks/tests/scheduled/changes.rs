@@ -2,6 +2,12 @@ use super::*;
 use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
+    pub(super) fn recreate_source(&self) {
+        self.write(b"new");
+        let draft = block_on(self.blocks().new_draft(id(3), PATH, FileDigest::of(b"new"))).unwrap();
+        block_on(self.blocks().write_block(draft)).unwrap();
+    }
+
     pub(super) fn change(&self, destination: Option<(&str, &[u8])>) {
         self.change_entry(id(2), destination);
     }
@@ -254,6 +260,32 @@ fn an_authenticated_echo_resolves_lost_metadata_acknowledgements() {
         assert_eq!(a.state().base.deleted, !rename);
         assert_eq!(a.state().base.revision, 2);
         assert_eq!(server.gets.get(), 1);
+    }
+}
+
+#[test]
+fn a_priority_create_waits_for_the_rename_that_releases_its_name() {
+    for bytes in [b"initial".as_slice(), b"changed"] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, bytes)));
+        client.recreate_source();
+        let key = id(3).to_string();
+        let report = block_on(client.queue().push(vec![key.clone()], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert!(report.has_more);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(
+            client.0.server.commit.borrow()["entryId"],
+            id(2).to_string()
+        );
+        assert!(client.0.tables.get(&key).unwrap().has_pending());
+        client.0.server.page(34, false);
+        let report = block_on(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(client.0.server.commit.borrow()["entryId"], key);
+        assert_eq!(client.0.server.commit.borrow()["baseRevision"], 0);
+        assert_eq!(client.received(), b"new");
+        assert_eq!(client.writer().files.borrow()[MOVED], bytes);
     }
 }
 

@@ -297,7 +297,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .and_then(|_| self.pipeline.as_ref()?.batch_slot());
             self.ownership(remote.entry_id, &[path]).await?
         };
-        if owner.has_other_owner || owner.state != observed {
+        if !owner.exclusive() || owner.state != observed {
             return Ok(Installation::Deferred);
         }
         let old = owner.state;

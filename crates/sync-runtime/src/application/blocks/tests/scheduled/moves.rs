@@ -258,7 +258,11 @@ fn cancelling_a_conflict_after_publication_releases_every_path_and_reservation()
     b.0.tables.faults.assert_paused(Point::BeforeEntryCommit);
     assert_eq!(b.writer().files.borrow()[TO], b"theirs");
     assert_eq!(b.writer().files.borrow()[&copy], b"mine");
-    for path in [PATH, TO, &copy] {
+    // The old base is locked for ownership checks, but unrelated saves
+    // there must still reach the watcher.
+    assert!(locked(PATH));
+    assert!(!b.0.events.contains(PATH));
+    for path in [TO, &copy] {
         assert!(b.0.events.contains(path));
         assert!(locked(path));
     }
@@ -295,7 +299,8 @@ fn cancelling_a_rename_over_a_local_deletion_keeps_the_journal_and_vacancy() {
     let mut work = Box::pin(queue.pull(None));
     assert!(work.as_mut().now_or_never().is_none());
     b.0.tables.faults.assert_paused(Point::EntryStored);
-    assert!(b.0.events.contains(PATH) && b.0.events.contains(TO));
+    assert!(!b.0.events.contains(PATH));
+    assert!(b.0.events.contains(TO));
     assert!(b.budget().usage().reserved > 0.);
     assert!(b.writer().files.borrow().is_empty());
     let journal = b.state();

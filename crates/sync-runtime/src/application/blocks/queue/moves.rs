@@ -14,7 +14,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Option<PushWrite>, H::Error> {
         self.admit(name, true).await?;
         let owner = self.ownership(id, &[name]).await?;
-        if owner.has_other_owner || owner.state.is_some() {
+        if !owner.exclusive() || owner.state.is_some() {
             return Ok(None);
         }
         if published

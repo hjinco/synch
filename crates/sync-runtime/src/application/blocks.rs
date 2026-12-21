@@ -9,6 +9,7 @@ mod dispatch;
 mod download;
 mod legacy;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
+mod ownership;
 mod pricing;
 mod rescan;
 use rescan::{Installation, Rescan};
@@ -454,13 +455,6 @@ fn installed(row: RemoteRow) -> StateInput {
     }
 }
 
-// A preceding change may still hold a path that this entry will reuse.
-// Distinguish that dependency from a missing entry and a failed store read.
-struct Ownership {
-    state: Option<StateRow>,
-    has_other_owner: bool,
-}
-
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     fn grant(&self) -> Result<&Grant<H>, H::Error> {
         self.grant
@@ -579,68 +573,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         Ok(reply)
-    }
-
-    async fn snapshot(&self, id: Id, path: &str) -> Result<Option<StateRow>, H::Error> {
-        self.owned(id, &[path]).await
-    }
-
-    async fn owned(&self, id: Id, paths: &[&str]) -> Result<Option<StateRow>, H::Error> {
-        let owner = self.ownership(id, paths).await?;
-        if owner.has_other_owner {
-            return Err(H::invalid("Block path ownership changed"));
-        }
-        Ok(owner.state)
-    }
-
-    async fn ownership(&self, id: Id, paths: &[&str]) -> Result<Ownership, H::Error> {
-        let entry = id.to_string();
-        let mut lookups = vec![Lookup::Id(entry.clone())];
-        for &path in paths {
-            lookups.extend([
-                Lookup::LocalPath(path.into()),
-                Lookup::RemotePath(path.into()),
-            ]);
-        }
-        let mut rows = self.read_owners(lookups).await?.into_iter();
-        let mut matches = rows.next().unwrap();
-        let record = matches.pop();
-        if !matches.is_empty() || record.as_ref().is_some_and(|r| r.entry_id != entry) {
-            return Err(H::invalid("Mismatched block owner"));
-        }
-        if record.as_ref().is_some_and(|r| {
-            r.dirty && !r.has_pending()
-                || [
-                    r.local_path.as_deref(),
-                    r.remote_path.as_deref().filter(|_| !r.remote_deleted),
-                    // Once a move has durably detached the source, a
-                    // pending create owns only the remote destination.
-                    r.base_path.as_deref().filter(|_| {
-                        r.local_known
-                            || r.dirty
-                            || r.remote_v3.is_none()
-                            || r.remote_revision <= r.base_revision
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|p| !paths.contains(&p))
-        }) {
-            return Err(H::invalid("Block path ownership changed"));
-        }
-        Ok(Ownership {
-            state: record.map(|r| r.state()),
-            has_other_owner: rows.flatten().any(|r| r.entry_id != entry),
-        })
-    }
-
-    // A durable journal can yield to a store change. Check the identity
-    // again at publication, before the host compares the actual bytes.
-    async fn still_owned(&self, expected: &StateRow, paths: &[&str]) -> Result<bool, H::Error> {
-        let id = expected.entry_id.parse().map_err(H::invalid)?;
-        let owner = self.ownership(id, paths).await?;
-        self.check_generation()?;
-        Ok(!owner.has_other_owner && owner.state.as_ref() == Some(expected))
     }
 
     async fn persist(&self, expected: Option<StateRow>, next: StateInput) -> Result<(), H::Error> {
