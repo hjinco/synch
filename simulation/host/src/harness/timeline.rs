@@ -87,7 +87,7 @@ impl Work {
                     | "Upload edit changed"
                     | "Upload edit changed before planning"
                     | "Local metadata edit changed"
-                    | "Snapshot exceeds read limit"
+                    | crate::device::SNAPSHOT_CHANGED
                     | "Block path ownership changed"
                     | "Changed block destination"
                     | "Remote edit snapshot changed"
@@ -453,7 +453,9 @@ mod tests {
         };
         assert!(!job.invalidated(STALE_LISTING, true));
         assert!(job.invalidated("Upload source changed", true));
+        assert!(!job.invalidated(crate::device::SNAPSHOT_CHANGED, false));
         job.edited = true;
+        assert!(job.invalidated(crate::device::SNAPSHOT_CHANGED, false));
         assert!(job.invalidated(STALE_LISTING, false));
         assert!(!job.invalidated("commit failed", true));
     }

@@ -98,6 +98,7 @@ impl Vault {
         to: Option<&str>,
         hash: &str,
         revision: Revision,
+        limit: u64,
         check: impl Fn() -> Result<()>,
     ) -> Result<bool> {
         if self.protected(from)? || self.protected(to.unwrap_or(from))? {
@@ -124,6 +125,9 @@ impl Vault {
             (None, Some(saved)) => (saved, !restore),
             _ => return Ok(false),
         };
+        if file.bytes.len() as u64 > limit {
+            return Ok(false);
+        }
         // The adapters verify the captured file, restoring it on mismatch.
         // Here immutable files let us check both names at publication instead.
         self.read_snapshot(file).await;

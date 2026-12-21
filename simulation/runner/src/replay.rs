@@ -182,6 +182,8 @@ mod tests {
             99,
             74_183_299,
             1_007_229_159,
+            1_365_043_304,
+            2_749_459_367,
         ] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
@@ -189,6 +191,10 @@ mod tests {
             assert!(activity.edits_during_sync > 0);
             if seed == 99 {
                 assert!(activity.offline_edits > 0);
+            }
+            if matches!(seed, 1_365_043_304 | 2_749_459_367) {
+                // Snapshot readers detect the change before the upload completes.
+                assert!(activity.retries > 0);
             }
             if seed == 10 {
                 // Cover a stale path retry independently of injected failures.
@@ -239,11 +245,15 @@ mod tests {
 
     #[test]
     fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
-        for seed in [1_365_043_304, 2_749_459_367, 3_267_653_025, 4_124_782_545] {
+        for seed in [591_684_164, 1_457_629_037, 3_267_653_025, 4_124_782_545] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let activity = run.trace.activity.as_ref().unwrap();
             assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
+            if matches!(seed, 591_684_164 | 1_457_629_037) {
+                // Both retries follow the final save without injected I/O errors.
+                assert!(activity.faults.is_empty());
+            }
             assert_eq!(run.trace.replay().unwrap(), expected);
         }
     }

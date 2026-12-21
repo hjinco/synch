@@ -15,7 +15,7 @@ use sync_content::{
 use sync_platform::native_crypto::MappedCrypto;
 use sync_runtime::{
     application::blocks::{self, Host, benchmark::Session, manifest},
-    memory::{ByteBudget, ContentReservation, ResourceLimits, ResourceProfile, StageQueue},
+    memory::{ByteBudget, ContentReservation, Hold, ResourceLimits, ResourceProfile, StageQueue},
     push::commit::{BatchReply, ServerRejection},
     realtime::{BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation},
     rules,
@@ -31,8 +31,16 @@ fn identifier(n: u64) -> Id {
     format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap()
 }
 
+const DEFERRED_SNAPSHOT: &str = "File no longer fits snapshot";
+pub(crate) const SNAPSHOT_CHANGED: &str = "File changed during read";
+
 #[derive(Clone)]
-pub struct Device(Rc<Peer>);
+pub struct Device {
+    inner: Rc<Peer>,
+    // Concurrent attempts on the same peer can be admitted for different sizes.
+    grant: Option<ContentReservation<Vec<u8>, String>>,
+    verification_limit: u64,
+}
 
 pub struct Peer {
     #[cfg(feature = "correctness")]
@@ -55,7 +63,7 @@ pub struct Peer {
 impl Deref for Device {
     type Target = Peer;
     fn deref(&self) -> &Peer {
-        &self.0
+        &self.inner
     }
 }
 
@@ -119,7 +127,7 @@ impl Device {
         };
         let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, str::to_owned)?;
         let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
-        Ok(Self(Rc::new(Peer {
+        let inner = Rc::new(Peer {
             #[cfg(feature = "correctness")]
             peer: next.get() >> 32,
             #[cfg(feature = "correctness")]
@@ -135,7 +143,31 @@ impl Device {
             config: config.clone(),
             session: Session::default(),
             cipher: Cipher::new(MappedCrypto::default(), Zeroizing::new(key.to_vec())),
-        })))
+        });
+        Ok(Self {
+            inner,
+            grant: None,
+            verification_limit: 0,
+        })
+    }
+
+    fn verification_hold(&self, limit: u64) -> Result<Hold> {
+        self.grant
+            .as_ref()
+            .ok_or("Missing verification grant")?
+            .hold(limit)
+    }
+
+    async fn read_bounded(&self, path: &str, limit: u64, exact: bool) -> Result<Rc<Vec<u8>>> {
+        let stat = self.vault.file(path)?.stat();
+        let size = stat.size as u64;
+        if size > limit || (exact && size != limit) {
+            return Err(DEFERRED_SNAPSHOT.into());
+        }
+        self.vault
+            .read_listed(path, stat)
+            .await
+            .ok_or_else(|| SNAPSHOT_CHANGED.into())
     }
 
     pub fn next_id(&self) -> Id {
@@ -202,6 +234,12 @@ impl Host for Device {
     }
     fn budget(&self) -> &ByteBudget<Vec<u8>, String> {
         &self.budget
+    }
+    fn for_grant(&self, grant: &ContentReservation<Vec<u8>, String>) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
     }
     fn stages(&self) -> Option<&StageQueue<Vec<u8>, String>> {
         self.stages.as_ref()
@@ -308,15 +346,45 @@ impl Host for Device {
         revision: Revision,
     ) -> Result<bool> {
         self.budget.check()?;
+        let _hold = self.verification_hold(self.verification_limit)?;
         self.vault
-            .move_verified(from, to, hash, revision, || self.budget.check())
+            .move_verified(from, to, hash, revision, self.verification_limit, || {
+                self.budget.check()
+            })
             .await
     }
-    async fn source(&self, path: &str) -> Result<Vec<u8>> {
-        self.vault.read(path).await
+    fn limit_verification(&mut self, bytes: u64) {
+        self.verification_limit = bytes;
     }
     async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
         Ok(self.vault.stat(path).await.map(|s| s.size as u64))
+    }
+    async fn fits_verification(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .verification_size(path)
+            .await?
+            .is_some_and(|n| n <= self.verification_limit))
+    }
+    fn deferred_snapshot(&self, error: &String) -> bool {
+        error == DEFERRED_SNAPSHOT
+    }
+    async fn snapshot(&self, path: &str, limit: u64, _hold: Hold) -> Result<Vec<u8>> {
+        let bytes = self.read_bounded(path, limit, true).await?;
+        Ok(bytes.as_ref().clone())
+    }
+    async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        let limit = self.verification_limit;
+        let _hold = self.verification_hold(limit)?;
+        let bytes = self.read_bounded(path, limit, false).await?;
+        Ok(bytes.as_ref().clone())
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        self.upload_digest(path, self.verification_limit).await
+    }
+    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
+        let _hold = self.verification_hold(limit)?;
+        let bytes = self.read_bounded(path, limit, false).await?;
+        Ok((crate::digest(&bytes), bytes.len() as u64))
     }
     async fn begin_download(
         &self,
