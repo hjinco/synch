@@ -144,6 +144,50 @@ fn a_save_outgrowing_the_upload_receipt_budget_gets_one_follow_up_scan() {
 }
 
 #[test]
+fn a_large_recreation_during_the_first_delete_commit_is_uploaded_as_a_new_file() {
+    for size in [None, Some(4097)] {
+        let server = Rc::default();
+        let client = Client::with_budget(&server, super::super::pricing::mobile(8 << 20));
+        client.0.upload_limit.set(u32::MAX.into());
+        client.push(0, b"initial").unwrap();
+        client.change(None);
+        server.grow_on_commit.set(size);
+        let scans = std::cell::Cell::new(0);
+        let report = block_on(client.queue().push_with_scan(
+            vec![],
+            || false,
+            async || {
+                assert_eq!(client.budget().usage().reserved, 0.);
+                scans.update(|n| n + 1);
+                super::scan::rescan(&client).await
+            },
+        ))
+        .unwrap();
+        assert!(client.state().base.deleted);
+        assert_eq!(report.files_deleted, 1);
+        assert_eq!(scans.get(), usize::from(size.is_some()));
+        let local = block_on(store::local_at(&client.0.tables, PATH)).unwrap();
+        if let Some(size) = size {
+            assert!(report.has_more);
+            let local = local.unwrap();
+            assert_ne!(local.entry_id, id(2).to_string());
+            assert_eq!(
+                local.hash,
+                Some(digest(&FileDigest::of(&vec![7; size]).sha256))
+            );
+            server.page(34, false); // The new entry has no server revision yet.
+            assert_eq!(push(&client).unwrap().mutations_pushed, 1);
+            assert_eq!(server.commit.borrow()["entryId"], local.entry_id);
+            assert_eq!(server.commit.borrow()["baseRevision"], 0);
+            assert_eq!(client.received(), vec![7; size]);
+        } else {
+            assert!(local.is_none());
+        }
+        assert_eq!(push(&client).unwrap().mutations_pushed, 0);
+    }
+}
+
+#[test]
 fn an_authenticated_successor_can_settle_an_expired_dispatch_without_resending() {
     for deleted in [false, true] {
         let (_, client) = pair();

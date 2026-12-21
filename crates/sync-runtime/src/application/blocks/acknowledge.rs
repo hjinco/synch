@@ -33,7 +33,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Once the receipt releases it, let the normal scanner reconcile
         // a missing source or a save that no longer fits the read grant.
         let unverified = async |journal, row: RemoteRow| {
-            let _rescan = (!row.deleted && !metadata_replay).then(|| self.rescan_after_dispatch());
+            let _rescan = (!metadata_replay).then(|| self.rescan_after_dispatch());
             self.persist(Some(journal), installed(row)).await
         };
         let path = row
@@ -45,6 +45,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return unverified(journal, row).await;
         };
         if !self.host.writer().exists(path).await? {
+            // Only absence confirms a deletion. A file recreated during
+            // the commit still needs a new identity if it outgrew the grant.
+            if row.deleted {
+                return self.persist(Some(journal), installed(row)).await;
+            }
             return unverified(journal, row).await;
         }
         let (hash, length) = match self
