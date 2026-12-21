@@ -678,9 +678,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let restore = Op::Restore(vec![(pending.entry_id.clone(), Some(*legacy))]);
                 store::run(self.tables, restore).await.map_err(Into::into)?;
             } else {
-                let write =
-                    PushWrite::observed(Some(pending.clone()), pending.clone().into(), false);
-                self.write_block(write.queue_block()).await?;
+                self.reopen_dispatch(pending).await?;
             }
         }
         Ok(())

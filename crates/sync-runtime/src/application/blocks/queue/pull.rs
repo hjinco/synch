@@ -72,9 +72,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         ids: Option<Vec<String>>,
         scan: impl AsyncFn() -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
-        let before = self.reconcile_receipts(&scan).await?;
+        let before = self.reconcile_dispatches(&scan).await?;
         self.pull_without_scan(ids).await?;
-        let after = self.reconcile_receipts(scan).await?;
+        let after = self.reconcile_dispatches(scan).await?;
         if (before || after)
             && let Some(schedule) = self.schedule
         {

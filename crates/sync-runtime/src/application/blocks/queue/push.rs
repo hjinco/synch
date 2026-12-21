@@ -82,12 +82,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         should_yield: impl Fn() -> bool,
         scan: impl AsyncFn() -> Result<(), H::Error>,
     ) -> Result<PushResult, H::Error> {
-        self.reconcile_receipts(&scan).await?;
+        self.reconcile_dispatches(&scan).await?;
         let mut result = self
             .blocks
             .guarded(self.push_inner(priority, should_yield))
             .await?;
-        result.has_more |= self.reconcile_receipts(scan).await?;
+        result.has_more |= self.reconcile_dispatches(scan).await?;
         Ok(result)
     }
 

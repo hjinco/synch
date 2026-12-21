@@ -218,6 +218,47 @@ fn rejection_never_retries_an_old_base_during_missing_or_stale_listings() {
 }
 
 #[test]
+fn a_removal_during_a_rejected_upload_cannot_stall_or_delete_the_winning_edit() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for rejection in [true, false] {
+        let (a, b) = pair();
+        let server = &b.0.server;
+        b.edit(b"submitted");
+        b.0.tables.faults.pause(Point::EntryStored, 3);
+        {
+            let queue = b.queue();
+            let mut send = Box::pin(queue.push(vec![], || false));
+            assert!(send.as_mut().now_or_never().is_none());
+            b.0.tables.faults.assert_paused(Point::EntryStored);
+            assert!(b.state().committing());
+            b.writer().files.borrow_mut().remove(PATH);
+            super::scan::scan(&b);
+            assert_eq!(b.state().dirty.unwrap().op, Operation::Upsert);
+            if rejection {
+                server.reject_once.set(Some("stale_revision"));
+                b.0.tables.faults.resume();
+                assert!(block_on(send).unwrap().should_pull_after_push);
+            }
+        }
+        a.push(1, b"winning edit").unwrap();
+        let commits = server.commits.borrow().len();
+        // An explicit rejection can rescan before pulling. A competing
+        // head first seen on pull can only rescan after that pass.
+        for _ in 0..2 {
+            server.page(34, b.0.cursor.get() < 34);
+            block_on(b.queue().pull(None)).unwrap();
+            assert_eq!(push(&b).unwrap().mutations_pushed, 0);
+        }
+        assert_eq!(b.0.cursor.get(), 34);
+        assert!(b.0.markers.borrow().is_empty());
+        assert!(b.state().dirty.is_none());
+        assert_eq!(b.received(), b"winning edit");
+        assert_eq!(server.commits.borrow().len(), commits);
+    }
+}
+
+#[test]
 fn rejected_rename_applies_the_new_remote_bytes_before_retrying_metadata() {
     let (a, b) = pair();
     let server = &b.0.server;

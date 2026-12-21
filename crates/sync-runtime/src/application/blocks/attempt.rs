@@ -54,12 +54,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .clone()
             .unwrap_or_else(|| Record::empty(entry.to_string()).state())
             .into();
-        if verified
-            && old
-                .as_ref()
-                .and_then(|s| s.dirty.as_ref())
-                .is_some_and(|p| p.queued_block())
-        {
+        let previous = old.as_ref().and_then(|s| s.dirty.as_ref());
+        if verified && previous.is_some_and(|p| p.queued_block()) {
             // The queue already authenticated the draft against this source.
             let draft = next.dirty.as_mut().unwrap();
             draft.mutation_id = self.host.uuid()?.to_string();
@@ -82,6 +78,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
             return Err(H::invalid("Upload edit changed before planning"));
         }
+        // Cancelling an unrecoverable transfer can go directly from a
+        // dispatch to a fresh plan. A save during cancellation still counts.
+        let _rescan = previous
+            .is_some_and(|p| !p.queued_block())
+            .then(|| self.rescan_after_dispatch());
         let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
         self.write_block(write).await?;
         Ok(state)

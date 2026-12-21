@@ -151,6 +151,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     pub(super) async fn reopen_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
+        // A scan can skip edits and removals while a dispatch owns the
+        // source. Reconcile them once it becomes editable again. Rolling
+        // back an unsent manifest plan never needs this extra pass.
+        let dispatched = journal.dirty.as_ref().is_some_and(|p| !p.queued_block());
+        let _rescan = dispatched.then(|| self.rescan_after_dispatch());
         let write = PushWrite::observed(Some(journal.clone()), journal.clone().into(), false);
         self.write_block(write.queue_block()).await
     }

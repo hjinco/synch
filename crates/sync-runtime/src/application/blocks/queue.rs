@@ -224,7 +224,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 
     // Run only outside the guarded transfer and its path locks. A cancelled
     // scan must be retried before the next transfer on the same store.
-    async fn reconcile_receipts(
+    async fn reconcile_dispatches(
         &self,
         scan: impl AsyncFnOnce() -> Result<(), H::Error>,
     ) -> Result<bool, H::Error> {

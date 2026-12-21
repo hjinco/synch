@@ -239,6 +239,109 @@ fn changed_source_reopens_only_a_proven_precommit_transfer() {
 }
 
 #[test]
+fn a_save_skipped_during_dispatch_is_rescanned_when_the_upload_is_reopened() {
+    for (bytes, committing, cancelled) in [
+        (b"note".to_vec(), false, true),
+        (b"note".to_vec(), true, false),
+        (manifests::sample(), false, false),
+    ] {
+        let server = Rc::default();
+        let first = Client::new(&server);
+        draft(&first, &bytes);
+        let point = if committing {
+            Point::EntryStored
+        } else {
+            Point::BeforeEntryCommit
+        };
+        first.0.tables.faults.fail(point, 3);
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let next = stale::restart(&first);
+        let saved = b"a longer replacement";
+        next.write(saved);
+        scan::scan(&next);
+        assert_eq!(next.state(), first.state());
+        if committing {
+            server.reject_once.set(Some("upload_expired"));
+        }
+        if cancelled {
+            // Drop the task after the queue write but before it can report
+            // the changed source to the caller.
+            next.0.tables.faults.pause(Point::EntryStored, 1);
+            let queue = next.queue();
+            let mut push = Box::pin(queue.push(vec![], || false));
+            assert!(push.as_mut().now_or_never().is_none());
+            next.0.tables.faults.assert_paused(Point::EntryStored);
+        } else {
+            assert_eq!(
+                block_on(next.queue().push(vec![], || false))
+                    .err()
+                    .as_deref(),
+                Some("Upload source changed")
+            );
+        }
+        assert!(server.cancelled.get());
+        assert!(next.state().dirty.unwrap().queued_block());
+        let scans = Cell::new(0);
+        let report = block_on(next.queue().push_with_scan(
+            vec![],
+            || false,
+            async || {
+                assert_eq!(next.budget().usage().reserved, 0.);
+                scans.set(scans.get() + 1);
+                scan::rescan(&next).await
+            },
+        ))
+        .unwrap();
+        assert_eq!(scans.get(), 1);
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(saved).sha256))
+        );
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), saved);
+    }
+}
+
+#[test]
+fn a_save_while_cancelling_a_cache_miss_survives_interrupted_replanning() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    draft(&first, b"note");
+    server.open.set(true);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    let next = stale::restart(&first);
+    server.open.set(false);
+    let saved = b"saved while cancelling";
+    let faults = &next.0.tables.faults;
+    faults.pause(Point::BeforeEntryCommit, 1);
+    {
+        let queue = next.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::BeforeEntryCommit);
+        assert!(server.cancelled.get());
+        assert!(next.state().sending());
+        next.write(saved);
+        faults.resume();
+        faults.pause(Point::EntryStored, 1);
+        assert!(push.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+    }
+    assert_eq!(
+        next.state().dirty.unwrap().upload_phase(),
+        Some(store::UploadPhase::Planning)
+    );
+    let report = block_on(next.queue().push(vec![], || false)).unwrap();
+    assert_eq!(report.mutations_pushed, 1);
+    assert_eq!(
+        next.state().base.hash,
+        Some(digest(&FileDigest::of(saved).sha256))
+    );
+    assert!(next.state().dirty.is_none());
+}
+
+#[test]
 fn mismatched_partition_reference_or_vault_never_authorizes_a_retry() {
     let server = Rc::default();
     let first = Client::new(&server);

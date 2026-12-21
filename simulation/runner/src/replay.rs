@@ -244,14 +244,27 @@ mod tests {
     }
 
     #[test]
+    fn rescanning_a_reopened_upload_avoids_repeating_a_stale_read() {
+        // Refreshing this draft during rollback prevents two retries after
+        // the final save. There are no injected failures in this schedule.
+        let run = record(Scenario::generate_with_edits(591_684_164, true));
+        let expected = run.result.unwrap();
+        let activity = run.trace.activity.as_ref().unwrap();
+        assert!(activity.edits_during_sync > 0);
+        assert!(activity.faults.is_empty());
+        assert_eq!(activity.retries, 0);
+        assert_eq!(run.trace.replay().unwrap(), expected);
+    }
+
+    #[test]
     fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
-        for seed in [591_684_164, 1_457_629_037, 3_267_653_025, 4_124_782_545] {
+        for seed in [1_457_629_037, 3_267_653_025, 4_124_782_545] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let activity = run.trace.activity.as_ref().unwrap();
             assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
-            if matches!(seed, 591_684_164 | 1_457_629_037) {
-                // Both retries follow the final save without injected I/O errors.
+            if matches!(seed, 1_457_629_037 | 3_267_653_025) {
+                // Stale reads alone must exercise the retry path.
                 assert!(activity.faults.is_empty());
             }
             assert_eq!(run.trace.replay().unwrap(), expected);

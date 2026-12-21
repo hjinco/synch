@@ -8,7 +8,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Publish the request when the write finishes or is cancelled. An
     // overlapping scan can otherwise consume it while the old journal
     // still protects both names.
-    pub(super) fn rescan_after_receipt(&self) -> impl Drop + '_ {
+    pub(super) fn rescan_after_dispatch(&self) -> impl Drop + '_ {
         crate::application::OnDrop(|| self.coordinator.request_rescan())
     }
 
@@ -28,12 +28,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .as_deref()
                     .is_some_and(|v| dispatch::metadata_only(&journal, v))
             });
-        let _rescan = metadata_replay.then(|| self.rescan_after_receipt());
+        let _rescan = metadata_replay.then(|| self.rescan_after_dispatch());
         // A scan while the upload was dispatched had to skip this path.
         // Once the receipt releases it, let the normal scanner reconcile
         // a missing source or a save that no longer fits the read grant.
         let unverified = async |journal, row: RemoteRow| {
-            let _rescan = (!row.deleted && !metadata_replay).then(|| self.rescan_after_receipt());
+            let _rescan = (!row.deleted && !metadata_replay).then(|| self.rescan_after_dispatch());
             self.persist(Some(journal), installed(row)).await
         };
         let path = row

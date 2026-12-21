@@ -175,7 +175,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
         }
-        let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_receipt());
+        let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());
         blocks
             .acknowledge(
                 journal,
