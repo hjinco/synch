@@ -268,6 +268,7 @@ async fn protect_transfers<S: Scan>(
     changes: &mut Changes,
 ) -> Result<(Entries, owners::DispatchedMoves, bool), S::Error> {
     let mut missing = owners::DispatchedMoves::default();
+    let mut held = HashSet::new();
     let mut possible_rename = false;
     let mut vault = None;
     let mut kept = 0;
@@ -412,6 +413,12 @@ async fn protect_transfers<S: Scan>(
                     }
                     Rc::make_mut(&mut entries)[i].dirty = None;
                 } else {
+                    if let Some(path) = e.local.as_ref().and_then(Row::live_path)
+                        && files.contains(path)
+                        && let Some(source) = watch.wait_for_occupant(&e.entry_id, path)
+                    {
+                        held.insert(source);
+                    }
                     let displacing = pending.and_then(StateRow::pending_displacement_path);
                     if let Some(path) = &displacing {
                         // A hidden destination may be someone else's move.
@@ -465,6 +472,31 @@ async fn protect_transfers<S: Scan>(
         keep(&mut entries, i, &mut kept);
     }
     trim(&mut entries, kept);
+    if !held.is_empty() {
+        // An earlier name of a held move can already belong to another
+        // live file. Keep that file visible even on hosts without lookup.
+        let mut hidden = HashSet::new();
+        Rc::make_mut(&mut entries).retain(|e| {
+            if !held.contains(&e.entry_id) {
+                return true;
+            }
+            hidden.extend(
+                e.local
+                    .iter()
+                    .chain(&e.remote)
+                    .filter_map(|r| r.live_path().map(str::to_owned)),
+            );
+            false
+        });
+        for entry in entries.iter() {
+            if let Some(path) = entry.local.as_ref().and_then(Row::live_path) {
+                hidden.remove(path);
+            }
+        }
+        for path in hidden {
+            files.remove(&path);
+        }
+    }
     Ok((entries, missing, possible_rename))
 }
 
@@ -545,7 +577,7 @@ pub(crate) async fn attempt<S: Scan>(
         }
         summary.files_scanned += 1;
         let (existing, current) = owners.rows(&entries, &file.path);
-        if !owners.move_source(&file.path)
+        if !owners.move_path(&file.path)
             && !owners.pending_delete(&entries, &file.path)
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
@@ -555,7 +587,7 @@ pub(crate) async fn attempt<S: Scan>(
         }
         if !io.can_hash(&file) {
             // A new, unreadable path could be a rename of a missing owner.
-            if existing.is_none() && current.is_none() {
+            if existing.is_none() && current.is_none() || owners.move_path(&file.path) {
                 possible_rename = true;
             }
             continue;
@@ -566,7 +598,7 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
-    let reserved = owners.recover_moves(&entries, &requested, &hashes);
+    let reserved = owners.recover_moves(&entries, &requested, &hashes, possible_rename, &watch);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;
     let now = io.local().now();
@@ -574,7 +606,13 @@ pub(crate) async fn attempt<S: Scan>(
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
     let mut reused: HashSet<_> = reserved.values().copied().collect();
     for &i in &owners.missing {
-        if reused.contains(&i) {
+        if reused.contains(&i)
+            || entries[i]
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .is_some_and(|p| owners.deferred(p))
+        {
             continue;
         }
         if let Some(hash) = entries[i]
@@ -600,6 +638,9 @@ pub(crate) async fn attempt<S: Scan>(
             check()?;
         }
         let path = &file.path;
+        if owners.deferred(path) {
+            continue;
+        }
         let (existing, current) = owners.rows(&entries, path);
         if let Some(row) = existing
             && !owners.pending_delete(&entries, path)

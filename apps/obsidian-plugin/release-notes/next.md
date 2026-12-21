@@ -14,7 +14,7 @@
 - Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
 - Fixed a sync stall after an edit, deletion, or reversed rename interrupted an upload. Sync now picks up a save made while a rename was being cancelled and keeps the original file history.
 - Fixed a loss of file history when moving a file several times before sync finished, including after more than a day offline. The original history follows the moved file when you save it again during upload or reuse its old name, even across large scans. Sync also uses delayed rename notifications to distinguish identical copies. Sync releases the abandoned upload’s storage reservation on reconnect.
-- Fixed a loss of file history when moving a file to a name whose deletion was still syncing. If another device edited the deleted file, sync keeps both files.
+- Fixed a loss of file history when moving a file to a name whose previous owner was still syncing a move or deletion. If another device edited the deleted file, sync keeps both files.
 - Fixed a misleading integrity error when you saved a file again during upload without changing its size.
 - Fixed a stall when adding text just before or after sync created a conflict copy. Both the new text and the conflict copy are preserved even if the note was renamed or its previous name was reused.
 - Fixed a stall when “Prefer remote” could resolve an interrupted conflict without creating an excluded copy.

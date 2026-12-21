@@ -64,6 +64,8 @@ pub(super) struct Owners {
     visible: HashMap<String, usize>,
     deletes: HashMap<String, usize>,
     targets: BTreeMap<usize, MoveTarget>,
+    occupied: HashSet<String>,
+    deferred: HashSet<String>,
     pub missing: Vec<usize>,
 }
 impl Owners {
@@ -78,17 +80,25 @@ impl Owners {
                 && self.local.get(path) == Some(&i)
                 && let Some(target) = watch.move_target(&entry.entry_id, path, hash)
             {
+                if target.occupant.is_some() {
+                    self.occupied.insert(target.path.clone());
+                }
                 self.targets.insert(i, target);
             }
         }
     }
 
-    pub fn move_source(&self, path: &str) -> bool {
-        !self.targets.is_empty()
-            && self
-                .local
-                .get(path)
-                .is_some_and(|i| self.targets.contains_key(i))
+    pub fn move_path(&self, path: &str) -> bool {
+        self.occupied.contains(path)
+            || !self.targets.is_empty()
+                && self
+                    .local
+                    .get(path)
+                    .is_some_and(|i| self.targets.contains_key(i))
+    }
+
+    pub fn deferred(&self, path: &str) -> bool {
+        self.deferred.contains(path)
     }
 
     // A destination observed during dispatch can be saved again before
@@ -98,6 +108,8 @@ impl Owners {
         entries: &[Entry],
         files: &[Listed],
         hashes: &[String],
+        possible_rename: bool,
+        watch: &Watch,
     ) -> HashMap<String, usize> {
         let mut reserved = HashMap::new();
         if self.targets.is_empty() {
@@ -124,8 +136,52 @@ impl Owners {
         for (i, target) in std::mem::take(&mut self.targets) {
             let path = target.path.as_str();
             let hash = target.hash.as_str();
-            if by_path.get(path) != Some(&hash) || self.rows(entries, path) != (None, None) {
+            // Never assign a destination before its occupant can either
+            // move or be deleted. A deferred file could belong to either.
+            if possible_rename
+                && let Some(id) = &target.occupant
+                && let Some(&previous) = self.local.get(path)
+                && entries[previous].entry_id == *id
+            {
+                watch.wait_for_occupant(id, path);
+                self.deferred.insert(target.path.clone());
+                for entry in [&entries[i], &entries[previous]] {
+                    if let Some(row) = &entry.local {
+                        if let Some(from) = row.live_path() {
+                            self.deferred.insert(from.to_owned());
+                        }
+                        if let Some(hash) = &row.hash
+                            && let Some(Some(name)) = unclaimed.get(hash.as_str())
+                        {
+                            self.deferred.insert((*name).to_owned());
+                        }
+                    }
+                }
                 continue;
+            }
+            if by_path.get(path) != Some(&hash) {
+                continue;
+            }
+            if self.rows(entries, path) != (None, None) {
+                let Some(&previous) = self.local.get(path) else {
+                    continue;
+                };
+                let prior = &entries[previous];
+                if target.occupant.as_ref() != Some(&prior.entry_id)
+                    || live(prior.local.as_ref()) != Some(path)
+                    || !prior.base_is_v3
+                    || self
+                        .visible
+                        .get(path)
+                        .is_some_and(|&owner| owner != previous)
+                {
+                    continue;
+                }
+                // Resolve the former occupant like any other missing
+                // file. It might itself have moved without a watcher.
+                self.local.remove(path);
+                self.visible.remove(path);
+                self.missing.push(previous);
             }
             let original =
                 live(entries[i].remote.as_ref()).filter(|&p| self.visible.get(p) == Some(&i));
@@ -223,7 +279,7 @@ impl DispatchedMoves {
             && (files.contains(&target.path) || dispatch.base.as_ref() == Some(&target.path))
         {
             self.observed.insert(target.path, (target.hash, dispatch));
-        } else if !files.contains(local) {
+        } else if !files.contains(local) || watch.is_replaced(&state.entry_id, local) {
             self.inferred
                 .entry(hash.clone())
                 .and_modify(|v| *v = None)

@@ -137,6 +137,8 @@ impl Observer for Local<'_> {
 pub(crate) const STALE_LISTING: &str = "Stale listing";
 
 struct Listing<'a> {
+    #[cfg(test)]
+    deferred: Option<String>,
     local: Local<'a>,
     files: Vec<(String, Stat)>,
 }
@@ -151,12 +153,30 @@ impl Device {
             .map(|(path, file)| (path.clone(), file.stat()))
             .collect();
         Listing {
+            #[cfg(test)]
+            deferred: None,
             local: Local {
                 device: self,
                 path: "",
             },
             files,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn scan_deferring(&self, path: &str) -> Result<Summary> {
+        self.session
+            .scan(
+                async || {
+                    let mut listing = self.listing();
+                    listing.deferred = Some(path.to_owned());
+                    Ok(listing)
+                },
+                |error| error == STALE_LISTING,
+                self,
+                Options::new(true, false, false, None),
+            )
+            .await
     }
 
     pub async fn scan(&self) -> Result<Summary> {
@@ -222,6 +242,10 @@ impl<'a> Scan for Listing<'a> {
     type Budget = ();
     fn local(&self) -> &Self::Local {
         &self.local
+    }
+    #[cfg(test)]
+    fn can_hash(&self, file: &Listed) -> bool {
+        self.deferred.as_deref() != Some(&file.path)
     }
     fn budget(&self) {}
     fn stale(&self) -> String {

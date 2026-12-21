@@ -54,10 +54,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // A watcher saw these exact bytes leave the upload source. The
         // file there now may be a replacement. Let one scan reconcile
         // both names against the confirmed revision.
-        if row
-            .hash
-            .as_deref()
-            .is_some_and(|hash| self.coordinator.moved_from(&journal.entry_id, path, hash))
+        if self.coordinator.is_replaced(&journal.entry_id, path)
+            || row
+                .hash
+                .as_deref()
+                .is_some_and(|hash| self.coordinator.moved_from(&journal.entry_id, path, hash))
         {
             return unverified(journal, row).await;
         }

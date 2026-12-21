@@ -44,6 +44,34 @@ async fn retire<E: Events>(io: &E, draft: &StateRow) -> Result<Option<PushWrite>
         .then(|| PushWrite::retire_sending(draft.clone(), vault)))
 }
 
+fn occupying(previous: &StateRow, path: &str, owners: &read::PathOwners) -> bool {
+    owners.visible.as_ref() == Some(&previous.entry_id)
+        && previous.local.as_ref().and_then(Row::live_path) == Some(path)
+        && previous.remote_matches_live_v3_base()
+        && owners
+            .remote
+            .as_ref()
+            .is_none_or(|r| previous.remote.as_ref() == Some(r))
+}
+
+// The incoming file may move several times before any scan. Confirm
+// the last occupant independently at each destination.
+pub(super) async fn occupant<E: Events>(
+    io: &E,
+    coordinator: &Coordinator,
+    path: &str,
+) -> Result<Option<String>, E::Error> {
+    let owners = io.query(read::OwnersAt(path)).await?;
+    if let Some(id) = &owners.visible
+        && !coordinator.recovery_pending(id)
+        && let Some(previous) = io.query(read::state(id.clone())).await?
+        && occupying(&previous, path, &owners)
+    {
+        return Ok(Some(id.clone()));
+    }
+    Ok(None)
+}
+
 /// The watcher holds both names. A deleted destination can retain its
 /// remote claim until its receipt arrives, without owning the moved file.
 pub(super) async fn over_claim<E: Events>(
@@ -64,6 +92,7 @@ pub(super) async fn over_claim<E: Events>(
     };
     let id = match (&owners.visible, &owners.remote) {
         (Some(id), None) => id,
+        (Some(id), Some(remote)) if id == &remote.entry_id => id,
         (None, Some(remote)) => &remote.entry_id,
         _ => return Ok(Recording::Rescan),
     };
@@ -83,6 +112,13 @@ pub(super) async fn over_claim<E: Events>(
         || !published.remote_matches_live_v3_base()
         || !editable(io, published).await?
     {
+        return Ok(Recording::Rescan);
+    }
+    // A missed removal (or another missed rename) can leave a published
+    // occupant here. Let the scan find it at another name or queue its
+    // deletion. Never retire an in-flight edit on the watcher's word.
+    if occupying(previous, path, &owners) {
+        coordinator.rescan_move(&source.entry_id, from, path, hash, Some(id));
         return Ok(Recording::Rescan);
     }
     let destination = if owners.remote.is_some() {

@@ -271,6 +271,10 @@ async fn plan<E: Events>(
                 }
                 return Ok(Recording::Ignore);
             };
+            if coordinator.is_replaced(&id, path) {
+                coordinator.forget_destination(path);
+                return Ok(Recording::Rescan);
+            }
             if coordinator.is_move_source(&id, path) {
                 return Ok(Recording::Rescan);
             }
@@ -300,6 +304,29 @@ async fn plan<E: Events>(
         } => (hash, *stat, old_path, *source),
     };
     let (existing, source) = owner(io, path, old.as_deref(), source, hash).await?;
+    // The last occupied path may be the only one still indexed. A
+    // second rename can also pass through an unclaimed intermediate.
+    if let Some(row) = &existing
+        && let Some(at) = row.live_path()
+    {
+        let replaced = coordinator.is_replaced(&row.entry_id, at);
+        if let Some(from) = old.as_deref()
+            && from != path
+            && ((replaced && from == at)
+                || (at == path && coordinator.moving_other(from, hash, &row.entry_id)))
+        {
+            let occupant = rename::occupant(io, coordinator, path).await?;
+            coordinator.follow_move(from, path, hash, occupant);
+            return Ok(Recording::Rescan);
+        }
+        if replaced
+            && old.is_none()
+            && matches!(source, Source::Edit | Source::PossibleMove)
+            && coordinator.save_moved(path, hash)
+        {
+            return Ok(Recording::Rescan);
+        }
+    }
     // A save or another move *from* a vacated name belongs to the
     // replacement. Preserve the original snapshot until the scan can
     // assign both identities, even if the upload has just been reopened.
@@ -334,7 +361,7 @@ async fn plan<E: Events>(
             let owners = io.query(read::OwnersAt(path)).await?;
             if owners.visible.is_none() && io.local_protocol() == Some(SyncProtocol::V3) {
                 if let Some(from) = old.as_deref() {
-                    coordinator.follow_move(from, path, hash);
+                    coordinator.follow_move(from, path, hash, None);
                 } else if matches!(source, Source::Edit | Source::PossibleMove)
                     && coordinator.save_moved(path, hash)
                 {
@@ -375,7 +402,7 @@ async fn plan<E: Events>(
                         .as_ref()
                         .is_some_and(|r| r.live_hash(from) == Some(hash))
                 {
-                    coordinator.rescan_move(&id, from, path, hash);
+                    coordinator.rescan_move(&id, from, path, hash, None);
                 } else {
                     coordinator.rescan_path(path, hash);
                 }

@@ -5,6 +5,8 @@ mod delayed_rename;
 #[cfg(test)]
 mod interrupted_moves;
 #[cfg(test)]
+mod occupied_move;
+#[cfg(test)]
 mod replacement;
 #[cfg(test)]
 mod retirement;
