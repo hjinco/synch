@@ -86,9 +86,14 @@ fn newer_revision_can_replace_either_verified_side_of_publication() {
 #[test]
 fn never_replace_a_prefix_or_later_save_during_omitted_replay() {
     for newer in [false, true] {
-        for save in [b"sec".as_slice(), b"edited"] {
+        for save in [
+            b"sec".as_slice(),
+            b"edited",
+            b"unrelated edit",
+            b"second v2\n\xff",
+        ] {
             let (a, b) = pair();
-            a.push(1, b"second").unwrap();
+            a.push(1, b"second v2").unwrap();
             let b = interrupt(&b, false);
             b.write(save);
             if newer {
@@ -103,6 +108,89 @@ fn never_replace_a_prefix_or_later_save_during_omitted_replay() {
             assert_eq!(a.0.server.gets.get(), gets);
         }
     }
+}
+
+#[test]
+fn interrupted_note_with_a_verified_append_queues_one_follow_up() {
+    for limit in [u64::MAX, u32::MAX.into()] {
+        let (a, b) = pair();
+        a.push(1, b"second v2").unwrap();
+        let b = interrupt(&b, false);
+        b.0.upload_limit.set(limit);
+        let save = "second v2\n추가 내용\n".as_bytes();
+        b.write(save);
+        let server = &a.0.server;
+        let gets = server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 2);
+        let edit = b.state().dirty.unwrap();
+        assert!(edit.queued_block());
+        assert_eq!(edit.base_revision, 2);
+        server.page(35, true);
+        block_on(b.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
+        assert_eq!(b.state().dirty.unwrap().mutation_id, edit.mutation_id);
+        assert_eq!(b.received(), save);
+        assert_eq!(server.gets.get(), gets);
+        for count in [1, 0] {
+            assert_eq!(
+                block_on(b.queue().push(vec![], || false))
+                    .unwrap()
+                    .mutations_pushed,
+                count
+            );
+        }
+        assert_eq!(b.state().base.revision, 3);
+        assert!(b.state().dirty.is_none());
+        assert_eq!(b.received(), save);
+    }
+}
+
+#[test]
+fn an_append_to_the_old_note_cannot_undo_a_remote_truncation() {
+    let (a, b) = pair();
+    a.push(1, b"ini").unwrap();
+    let b = interrupt(&b, true);
+    b.write(b"initiaL plus local");
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 1);
+    assert_eq!(b.state().remote.unwrap().revision, 2);
+    assert!(b.state().dirty.is_none());
+    assert_eq!(b.received(), b"initiaL plus local");
+}
+
+#[test]
+fn another_save_during_append_verification_leaves_the_journal_intact() {
+    let (a, b) = pair();
+    a.push(1, b"second v2").unwrap();
+    let b = interrupt(&b, false);
+    b.0.upload_limit.set(u32::MAX.into());
+    b.write(b"second v2 plus");
+    b.0.grow_after_stat.set(true);
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 1);
+    assert_eq!(b.state().remote.unwrap().revision, 2);
+    assert!(b.state().dirty.is_none());
+    assert_eq!(b.received(), b"an even longer save");
+}
+
+#[test]
+fn read_only_replay_does_not_publish_an_append() {
+    let (a, b) = pair();
+    a.push(1, b"second v2").unwrap();
+    let b = interrupt(&b, false);
+    b.write(b"second v2 plus local");
+    a.0.server.page(35, true);
+    let mut queue = b.queue();
+    queue.read_only = true;
+    assert!(
+        block_on(queue.pull(None))
+            .unwrap_err()
+            .contains("Pull incomplete")
+    );
+    assert_eq!(b.state().base.revision, 1);
+    assert!(b.state().dirty.is_none());
+    assert_eq!(b.received(), b"second v2 plus local");
 }
 
 #[test]

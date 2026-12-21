@@ -1,4 +1,5 @@
 use super::*;
+mod append;
 use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 
 pub(super) enum Payload {
@@ -253,7 +254,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .grant()?
             .hold(0)?
             .scope(Box::pin(
-                attempt.install_reserved(remote, target, observed, cost),
+                attempt.install_reserved(remote, target, observed, cost, read_only),
             ))
             .await
     }
@@ -279,6 +280,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         target: Target,
         observed: Option<StateRow>,
         cost: pricing::DownloadCost,
+        read_only: bool,
     ) -> Result<Installation, H::Error> {
         let path = &target.path;
         let row = target.row.clone();
@@ -349,8 +351,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Ok(Installation::Applied);
             }
         }
-        // An interrupted copy can leave the complete file, a short prefix
-        // or an unrelated edit. Only an exact match can finish the journal.
+        // An interrupted copy can leave a short prefix or an unrelated edit.
+        // Only a verified revision can finish the journal.
         let previous = old.as_ref().and_then(|state| state.local.as_ref());
         if cost.snapshot != matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) {
             return Ok(Installation::Deferred);
@@ -371,18 +373,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 // Replay may see either side of an interrupted replacement.
                 let mut live = self.host.clone();
                 live.limit_verification(target.length().max(cost.verification_limit));
-                if !live.fits_verification(path).await? {
-                    return Ok(Installation::Deferred);
-                }
-                let hash = self
-                    .stage(ResourceStage::ReadAndHash, live.local_hash(path))
-                    .await?;
-                if row.hash.as_ref() == Some(&hash) {
-                    self.admit(path, false).await?;
-                    self.persist(old, installed(row)).await?;
-                    return Ok(Installation::Applied);
-                }
-                if previous.and_then(|r| r.hash.as_ref()) != Some(&hash) {
+                let unchanged = if live.fits_verification(path).await? {
+                    let hash = self
+                        .stage(ResourceStage::ReadAndHash, live.local_hash(path))
+                        .await?;
+                    if row.hash.as_ref() == Some(&hash) {
+                        self.admit(path, false).await?;
+                        self.persist(old, installed(row)).await?;
+                        return Ok(Installation::Applied);
+                    }
+                    previous.and_then(|r| r.hash.as_ref()) == Some(&hash)
+                } else {
+                    false
+                };
+                if !unchanged {
+                    if !read_only && let Some(journal) = old {
+                        return Box::pin(self.recover_append(journal, target, cost)).await;
+                    }
                     return Ok(Installation::Deferred);
                 }
             } else if previous.is_none() {
