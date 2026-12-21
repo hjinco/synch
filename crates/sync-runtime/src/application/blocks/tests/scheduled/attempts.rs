@@ -46,7 +46,12 @@ fn a_same_length_replacement_cannot_be_sent_under_the_scanned_digest() {
     let client = Client::new(&server);
     draft(&client, b"note");
     client.write(b"save");
-    assert!(block_on(client.queue().push(vec![], || false)).is_err());
+    assert_eq!(
+        block_on(client.queue().push(vec![], || false))
+            .err()
+            .as_deref(),
+        Some("Upload source changed")
+    );
     assert_eq!(server.puts.get(), 0);
     assert!(server.commits.borrow().is_empty());
     assert_eq!(client.received(), b"save");
