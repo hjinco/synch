@@ -360,7 +360,7 @@ impl SessionStore for Store {
         self
     }
     fn deferred(&self) -> bool {
-        !self.0.db.borrow().markers.is_empty()
+        true
     }
     async fn has_write_journals(&self) -> Result<bool> {
         Ok(!self.0.db.borrow().installing.is_empty())
@@ -424,5 +424,35 @@ impl coordinator::Store for Store {
     }
     fn changed(&self, error: &String) -> bool {
         error == "Stale file"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_storage_is_available_before_the_first_marker_and_after_the_last() -> Result<()> {
+        use futures_util::FutureExt;
+        async {
+            let store = Store::default();
+            assert!(store.deferred());
+            let marker = Marker {
+                entry_id: "00000000-0000-4000-8000-000000000002".into(),
+                path: "note.md".into(),
+                revision: 2,
+            };
+            let ids = [marker.entry_id.clone()];
+            store.save_selection(&[marker]).await?;
+            let reopened = Store::default();
+            reopened.copy_from(&store);
+            assert_eq!(reopened.marked(&ids).await?, [true]);
+            reopened.remove(&ids).await?;
+            assert!(reopened.deferred());
+            assert_eq!(reopened.marked(&ids).await?, [false]);
+            Ok(())
+        }
+        .now_or_never()
+        .expect("in-memory store is synchronous")
     }
 }
