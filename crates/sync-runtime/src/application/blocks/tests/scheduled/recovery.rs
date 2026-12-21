@@ -1209,3 +1209,58 @@ fn a_missing_draft_does_not_strand_a_captured_conflict_rollback() {
             .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"local")
     );
 }
+#[test]
+fn a_superseded_move_can_finish_while_the_old_name_belongs_to_another_draft() {
+    for before in [true, false] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"initial")));
+        b.recreate_source();
+        let draft = b.0.tables.get(&id(3).to_string()).unwrap();
+        a.change(Some(("remote.md", b"initial")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        let b = interrupt(&b, before);
+        a.change(Some(("remote.md", b"latest")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert_eq!(b.state().base.path.as_deref(), Some("remote.md"));
+        assert_eq!(b.writer().files.borrow()["remote.md"], b"latest");
+        assert!(!b.writer().files.borrow().contains_key(MOVED));
+        assert_eq!(b.received(), b"new");
+        assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), draft);
+    }
+}
+
+#[test]
+fn a_superseded_delete_only_moves_the_local_edit_to_its_conflict_copy() {
+    for before in [true, false] {
+        let (a, b) = pair();
+        b.change(Some((MOVED, b"local")));
+        b.recreate_source();
+        let draft = b.0.tables.get(&id(3).to_string()).unwrap();
+        super::restore::delete_with_history(&a);
+        let b = interrupt(&b, before);
+        a.0.server.page(34, true);
+        assert_eq!(super::restore::restore_deleted(&a).1.len(), 1);
+        a.0.server.restore_source.set(None);
+        a.0.server.page(35, true);
+        block_on(a.queue().pull(None)).unwrap();
+        assert_eq!(a.state().base.revision, 3);
+        a.change(None);
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        omitted(&b, 36);
+        assert_eq!(b.0.cursor.get(), 36);
+        assert_eq!(b.state().base.revision, 4);
+        assert!(b.state().base.deleted);
+        assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), draft);
+        let files = b.writer().files.borrow();
+        assert_eq!(files[PATH], b"new");
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|(path, bytes)| path.contains("(conflict ") && bytes == b"local")
+        );
+    }
+}

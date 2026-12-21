@@ -27,7 +27,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let base = state.base.path.as_deref();
         let keep_name = matches!(plan, Plan::ReplaceMoved) && base == Some(path) && source != base
             || blocks.conflict_keeps_move(state, old, &plan).await?;
-        let destination = if keep_name {
+        let destination = if keep_name || old.deleted {
             source.unwrap_or(path)
         } else {
             path
@@ -109,13 +109,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             for name in &paths {
                 attempt.admit(name, false).await?;
             }
-            // A local rename installs and restores only at the moved
-            // name. The original path can already hold a separate draft.
+            // Lock the base and the next head too, but only the source,
+            // destination and possible copy participate in this replay.
+            // Two independent moves can leave a new draft at the old name.
             let owner = attempt.ownership(entry, &paths).await?;
             attempt.check_generation()?;
-            let moved = [destination, candidate.unwrap_or(destination)];
-            let touched = if keep_name { moved.as_slice() } else { &paths };
-            if !owner.permits(touched) || owner.state.as_ref() != Some(state) {
+            let touched = [
+                source.unwrap_or(destination),
+                destination,
+                candidate.unwrap_or(destination),
+            ];
+            if !owner.permits(&touched) || owner.state.as_ref() != Some(state) {
                 return Ok(false);
             }
             let writer = attempt.host.writer();
