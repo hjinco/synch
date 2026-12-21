@@ -54,6 +54,7 @@ struct Server {
     lose_ack: Cell<bool>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
+    save_on_get: Cell<Option<&'static [u8]>>,
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
@@ -678,6 +679,9 @@ impl http::Host for Client {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
+                if let Some(save) = s.save_on_get.take() {
+                    self.write(save);
+                }
                 if let Some(bytes) = s.retained.take() {
                     return Ok((200, Reply::Ciphertext(bytes)));
                 }

@@ -63,6 +63,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         state: &StateRow,
         head: &RemoteRow,
+        download: Option<(&Remote, &Target)>,
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let Some(Source {
@@ -106,44 +107,67 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(size) = blocks.append_size(path, digest.length).await? else {
             return Ok(true);
         };
-        // Shorter files may be only a prefix of the replacement.
-        if incoming.is_some_and(|file| size < file.length) {
-            return Ok(true);
-        }
         let Some(bytes) = blocks.move_cost(size) else {
             return Ok(true);
         };
-        let mut attempt = blocks
-            .reserved(
-                path,
-                bytes,
-                Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
-            )
-            .await?;
-        attempt.host.limit_verification(size);
         let resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: paths.iter().map(|s| s.to_string()).collect(),
         };
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.check()?;
-        for name in &paths {
-            attempt.admit(name, false).await?;
-        }
-        if !attempt.still_owned(state, &paths).await? || !attempt.host.writer().exists(path).await?
-        {
-            return Ok(true);
-        }
-        if let Publication::Conflict(copy) = &publication
-            && attempt.host.writer().exists(copy).await?
-        {
-            return Ok(true);
-        }
-        let Some(file) = attempt
-            .read_append(path, size, digest, bytes, incoming)
-            .await?
-        else {
+        // Keep the verified source locked through the conditional write.
+        // A short save may require two snapshots, one on each side of a GET.
+        let snapshot = async |exclude: Option<FileDigest>| {
+            let mut attempt = blocks
+                .reserved(
+                    path,
+                    bytes,
+                    Purpose::Other,
+                    stages::OperationKind::Metadata { upload: false },
+                )
+                .await?;
+            attempt.host.limit_verification(size);
+            let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+            self.check()?;
+            for name in &paths {
+                attempt.admit(name, false).await?;
+            }
+            if !attempt.still_owned(state, &paths).await?
+                || !attempt.host.writer().exists(path).await?
+            {
+                return Ok::<_, H::Error>(None);
+            }
+            if let Publication::Conflict(copy) = &publication
+                && attempt.host.writer().exists(copy).await?
+            {
+                return Ok(None);
+            }
+            let Some(file) = attempt
+                .read_append(path, size, digest, bytes, exclude)
+                .await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some((file, attempt, guard)))
+        };
+
+        let exclude = if incoming.is_some_and(|file| size < file.length) {
+            // Never request history for unrelated local bytes. Release
+            // both the path lock and the grant before fetching anything.
+            let Some((before, _, _)) = snapshot(None).await? else {
+                return Ok(true);
+            };
+            let old = state.remote.as_ref().unwrap();
+            let Some(prefix) = self.incoming_prefix(entry, old, download, size).await? else {
+                return Ok(true);
+            };
+            if before == prefix {
+                return Ok(true);
+            }
+            Some(prefix)
+        } else {
+            incoming
+        };
+        let Some((file, attempt, _guard)) = snapshot(exclude).await? else {
             return Ok(true);
         };
         let mut next: StateInput = state.clone().into();
@@ -160,5 +184,78 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .write_block(PushWrite::observed(Some(state.clone()), next, false).queue_block())
             .await?;
         Ok(true)
+    }
+
+    async fn incoming_prefix(
+        &self,
+        entry: Id,
+        old: &RemoteRow,
+        download: Option<(&Remote, &Target)>,
+        size: u64,
+    ) -> Result<Option<FileDigest>, H::Error> {
+        let blocks = &self.blocks;
+        let retained;
+        let original;
+        let (remote, target) =
+            if let Some(current) = download.filter(|(r, _)| r.revision == old.revision) {
+                current
+            } else {
+                let Some(version) = blocks
+                    .find_version(
+                        entry,
+                        |v| v.source_revision == old.revision,
+                        || self.check(),
+                    )
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                if version.op != Operation::Upsert
+                    || !matches!(version.content_ref, Some(ContentRef::Block(_)))
+                {
+                    return Ok(None);
+                }
+                retained = version.retained(entry).map_err(H::invalid)?;
+                let Some(authenticated) = blocks.try_authenticate(&retained).await? else {
+                    return Ok(None);
+                };
+                original = authenticated;
+                (&retained, &original)
+            };
+        // The history timestamp may differ. The identity and the entire
+        // authenticated content descriptor must still match the journal.
+        let row = &target.row;
+        if row.entry_id != old.entry_id
+            || row.revision != old.revision
+            || row.path != old.path
+            || row.v3 != old.v3
+            || row.hash != old.hash
+            || !matches!(target.payload, Payload::Direct(_))
+            || target.length() <= size
+        {
+            return Err(H::invalid("Interrupted download revision changed"));
+        }
+        let Some(bytes) = target
+            .buffered_peak(None)
+            .map(|cost| cost + target.length())
+            .filter(|n| blocks.host.budget().fits_bulk(*n))
+        else {
+            return Ok(None);
+        };
+        let attempt = blocks
+            .reserved(
+                &target.path,
+                bytes,
+                Purpose::Other,
+                stages::OperationKind::Download {
+                    manifest: false,
+                    snapshot: false,
+                },
+            )
+            .await?;
+        self.check()?;
+        let body = attempt.verified_bytes(remote, target).await?;
+        self.check()?;
+        Ok(Some(FileDigest::of(&body[..size as usize])))
     }
 }

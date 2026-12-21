@@ -287,6 +287,106 @@ fn an_incoming_note_that_extends_the_old_one_is_recognized_before_a_local_append
 }
 
 #[test]
+fn a_shorter_verified_append_survives_if_it_differs_from_the_incoming_prefix() {
+    for superseded in [false, true] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote and more").unwrap();
+        let b = interrupt(&b, true);
+        b.write(b"initial local");
+        let server = &a.0.server;
+        if superseded {
+            let original = server.remote();
+            server.retained.replace(Some(server.body.borrow().clone()));
+            server.history.replace(Some(json!({
+                "entryId":id(2),"hasMore":false,"versions":[{
+                    "versionId":"old","op":"upsert","reason":"auto","sourceRevision":2,
+                    "contentRef":original.content_ref, "rootCipherBytes":original.root_cipher_bytes,
+                    "encryptedMetadata":original.encrypted_metadata,"capturedAt":905
+                }]
+            })));
+            a.push(2, b"newest").unwrap();
+        }
+        let gets = server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, if superseded { 3 } else { 2 });
+        assert!(b.0.markers.borrow().is_empty());
+        assert_eq!(server.gets.get(), gets + 2);
+        assert_eq!(
+            b.received(),
+            if superseded {
+                b"newest".as_slice()
+            } else {
+                b"initial remote and more"
+            }
+        );
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|(path, body)| path.contains(" (conflict ") && body == b"initial local")
+        );
+    }
+}
+
+#[test]
+fn a_short_save_is_held_if_the_journaled_version_is_gone_or_unverified() {
+    for body in [b"initial local".as_slice(), b"initial\xff", b"unrelated"] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote and more").unwrap();
+        let b = interrupt(&b, true);
+        b.write(body);
+        let journal = b.state();
+        if body == b"initial local" {
+            a.push(2, b"newest").unwrap();
+        }
+        let gets = a.0.server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(a.0.server.gets.get(), gets);
+        assert_eq!(b.state(), journal);
+        assert_eq!(b.received(), body);
+    }
+}
+
+#[test]
+fn a_damaged_reference_download_never_authorizes_an_upload_of_a_partial_file() {
+    let (a, b) = pair();
+    a.push(1, b"initial remote and more").unwrap();
+    let b = interrupt(&b, true);
+    b.write(b"initial local");
+    let journal = b.state();
+    let server = &a.0.server;
+    server.body.borrow_mut()[0] ^= 1;
+    server.page(35, true);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    assert_eq!(b.0.cursor.get(), 33);
+    assert_eq!(b.state(), journal);
+    assert_eq!(b.received(), b"initial local");
+    assert!(b.0.markers.borrow().is_empty());
+}
+
+#[test]
+fn another_save_while_checking_a_short_note_is_verified_again() {
+    for later in [
+        b"initial remot".as_slice(),
+        b"unrelated new",
+        b"initial local plus",
+    ] {
+        let (a, b) = pair();
+        a.push(1, b"initial remote and more").unwrap();
+        let b = interrupt(&b, true);
+        b.write(b"initial local");
+        let journal = b.state();
+        a.0.server.save_on_get.set(Some(later));
+        omitted(&b, 35);
+        assert_eq!(b.state(), journal);
+        assert_eq!(b.received(), later);
+        assert_eq!(b.0.cursor.get(), 34);
+    }
+}
+
+#[test]
 fn a_short_prefix_of_an_incoming_note_cannot_become_a_local_edit() {
     let (a, b) = pair();
     a.push(1, b"initial remote").unwrap();

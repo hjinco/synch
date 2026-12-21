@@ -166,7 +166,22 @@ mod tests {
     #[test]
     fn racing_edits_survive_conflict_publication_restarts_and_offline_renames() {
         for seed in [
-            1, 10, 12, 16, 23, 59, 60, 64, 71, 75, 82, 91, 96, 99, 74_183_299,
+            1,
+            10,
+            12,
+            16,
+            23,
+            59,
+            60,
+            64,
+            71,
+            75,
+            82,
+            91,
+            96,
+            99,
+            74_183_299,
+            1_007_229_159,
         ] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));

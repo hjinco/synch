@@ -36,6 +36,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         record: &store::Record,
         row: &RemoteRow,
         envelope: &str,
+        download: Option<(&Remote, &Target)>,
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let mut state = record.state();
@@ -46,7 +47,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let (entry, path, before) = match decision {
             Decision::Continue => {
                 if record.has_pending_install() && record.dirty == state.dirty.is_some() {
-                    return self.refresh_source(&state, row, replay).await;
+                    return self.refresh_source(&state, row, download, replay).await;
                 }
                 return Ok(true);
             }

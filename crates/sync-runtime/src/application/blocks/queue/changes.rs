@@ -130,8 +130,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && let Some(record) = record
                 .as_ref()
                 .filter(|r| r.dirty || r.has_pending_install())
-            && !Box::pin(self.reconcile_pending(record, &row, &item.encrypted_metadata, replay))
-                .await?
+            && !Box::pin(self.reconcile_pending(
+                record,
+                &row,
+                &item.encrypted_metadata,
+                None,
+                replay,
+            ))
+            .await?
         {
             return Ok(false);
         }

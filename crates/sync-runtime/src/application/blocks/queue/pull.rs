@@ -529,6 +529,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     row,
                     &target.row,
                     &remote.encrypted_metadata,
+                    Some((&remote, &target)),
                     &mut run.replay,
                 ))
                 .await;
