@@ -1400,3 +1400,70 @@ fn an_unreadable_replacement_cannot_repeatedly_reschedule_its_delete() {
     assert_eq!(client.state(), deletion);
     assert_eq!(client.0.tables.get(&id(3).to_string()), draft);
 }
+
+#[test]
+fn a_cancelled_metadata_dispatch_rescans_an_edit_missed_by_the_watcher() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for (saved, cancel) in [
+        (b"a longer save while renaming".as_slice(), false),
+        (b"a longer save while renaming", true),
+        (b"changed", false),
+    ] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        let before = client.0.server.commits.borrow().len();
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::EntryStored, 1);
+        let queue = client.queue();
+        let scans = Cell::new(0);
+        let scan = async || {
+            assert_eq!(client.budget().usage().reserved, 0.);
+            scans.update(|n| n + 1);
+            super::scan::rescan(&client).await
+        };
+        let mut attempt = Box::pin(queue.push_with_scan(vec![], || false, &scan));
+        assert!(attempt.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+        client.write_at(MOVED, saved);
+        // A concurrent scan cannot alter the already dispatched mutation.
+        super::scan::scan(&client);
+        assert!(!client.state().dirty.unwrap().queued_block());
+        faults.resume();
+        if cancel {
+            faults.pause(Point::EntryStored, 1);
+            assert!(attempt.as_mut().now_or_never().is_none());
+            faults.assert_paused(Point::EntryStored);
+            drop(attempt);
+            faults.resume();
+        } else if saved.len() > b"initial".len() {
+            let deferred = block_on(attempt).unwrap();
+            assert_eq!(deferred.mutations_pushed, 0);
+            assert!(deferred.has_more);
+        } else {
+            assert_eq!(
+                block_on(attempt).err().as_deref(),
+                Some("Local metadata edit changed")
+            );
+        }
+        assert!(client.state().dirty.unwrap().queued_block());
+        assert_eq!(client.0.server.commits.borrow().len(), before);
+        let result = block_on(queue.push_with_scan(vec![], || false, &scan));
+        assert_eq!(scans.get(), 1);
+        assert_eq!(result.unwrap().mutations_pushed, 1);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(
+            client.state().base.hash,
+            Some(digest(&FileDigest::of(saved).sha256))
+        );
+        assert!(client.state().dirty.is_none());
+        assert_eq!(client.writer().files.borrow()[MOVED], saved);
+        assert_eq!(
+            block_on(queue.push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        assert_eq!(client.0.server.commits.borrow().len(), before + 1);
+    }
+}

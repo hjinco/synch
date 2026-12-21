@@ -147,6 +147,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if let Err(error) = verified {
                 // Nothing has been sent yet. Restore editability if the file
                 // changed while the dispatch record was being persisted.
+                // A watcher scan may have skipped the dispatched row.
+                let _rescan = blocks.rescan_after_dispatch();
                 blocks
                     .write_block(
                         PushWrite::observed(Some(journal), state.clone().into(), false)
