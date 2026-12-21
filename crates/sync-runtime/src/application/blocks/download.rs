@@ -236,9 +236,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(Installation::Deferred);
         }
-        let Some(cost) = self.install_cost(&target, observed.as_ref()).await? else {
+        let Some(mut cost) = self.install_cost(&target, observed.as_ref()).await? else {
             return Ok(Installation::Deferred);
         };
+        // A save after publication may be larger than either version
+        // used to price the download. Grow only the snapshot grant. The
+        // installed length still bounds verification of the original file.
+        if cost.snapshot
+            && !read_only
+            && let Some(journal) = &observed
+            && let Some(append) = self.pending_append(journal, &target.row).await?
+        {
+            let Some(bytes) = self.move_cost(append.size) else {
+                return Ok(Installation::Deferred);
+            };
+            cost.bytes = cost.bytes.max(bytes);
+        }
         let mut attempt = self
             .reserved(
                 path,

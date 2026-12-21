@@ -1448,3 +1448,42 @@ fn a_superseding_extension_change_preserves_the_original_markdown_append() {
             .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
     );
 }
+
+#[test]
+fn an_interrupted_small_download_can_recover_one_large_save_within_the_snapshot_limit() {
+    for size in [3 * 1024 * 1024, sync_content::v3::MAX_BLOCK] {
+        let (a, b) = pair();
+        a.push(1, b"installed").unwrap();
+        let b = interrupt(&b, false);
+        let mut save = b"installed\n".to_vec();
+        save.resize(size, b'x');
+        b.write(&save);
+        let before = b.state();
+        let gets = a.0.server.gets.get();
+        b.0.upload_limit.set(size as u64 - 1);
+        omitted(&b, 35);
+        assert_eq!(b.state(), before);
+        assert_eq!(b.received(), save);
+
+        b.0.upload_limit.set(size as u64);
+        omitted(&b, 35);
+        let state = b.state();
+        assert_eq!(state.base.revision, 2, "save length {size}");
+        assert_eq!(
+            state.local.unwrap().hash,
+            Some(digest(&FileDigest::of(&save).sha256))
+        );
+        assert!(state.dirty.unwrap().queued_block());
+        assert_eq!(b.received(), save);
+        assert_eq!(a.0.server.gets.get(), gets);
+        for count in [1, 0] {
+            assert_eq!(
+                block_on(b.queue().push(vec![], || false))
+                    .unwrap()
+                    .mutations_pushed,
+                count
+            );
+        }
+        assert_eq!(b.received(), save);
+    }
+}
