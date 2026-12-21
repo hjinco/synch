@@ -153,7 +153,7 @@ it("recovers a mobile conflict rollback after the copy entered trash", async () 
   expect(await vault.moveVerifiedFile(path, copy, hash, base.length, id)).toBe(true);
   await storage.mkdir(dir);
   await storage.rename(copy, dir + "/" + crypto.randomUUID());
-  expect(await vault.moveVerifiedFile(path, path, hash, base.length, undo)).toBe(true);
+  expect(await vault.moveVerifiedFile(path, path, hash, base.length, id)).toBe(true);
   expect(await vault.readBytes(path)).toEqual(base);
   expect(await vault.exists(copy)).toBe(false);
   expect((await storage.list(dir)).files).toEqual([]);

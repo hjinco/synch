@@ -23,21 +23,30 @@ export async function moveVerified(
       return !await storage.exists(source);
     };
     const starting = await storage.exists(from);
+    let rollback = false;
     if (starting) {
       if (to !== null && await storage.exists(to)) return false;
       await ensureDirectory(storage, dir);
-    } else if (!await storage.exists(dir)) {
-      // Older clients used the original capture for a conflict at the
-      // new name. Never fall back when a separate capture already exists.
-      if (!/-[0-9]+-f$/.test(operation)) return false;
-      dir = dir.slice(0, -2);
-      if (!await storage.exists(dir)) return false;
+    } else {
+      // An older client may have used the forward capture for a conflict
+      // after a merge. A separate capture, even an empty one, takes priority.
+      if (/-[0-9]+-f$/.test(operation) && !await storage.exists(dir)) dir = dir.slice(0, -2);
+      // Once a rollback has started, the forward copy may be out of date.
+      // Only an equal-path restore can consume the rollback capture.
+      if (!dir.endsWith("-c") && !dir.endsWith("-f") && await storage.exists(dir + "-c")) {
+        rollback = true;
+        dir += "-c";
+      } else if (!await storage.exists(dir)) return false;
     }
 
-    const { files } = await storage.list(dir);
-    // A successful direct rename can outlive the entry commit.
-    if (direct && !starting && !files.length && to !== null && to !== from) {
-      return allowed() && await matches(to) && !await storage.exists(from) && !signal?.aborted;
+    const { files, folders } = await storage.list(dir);
+    // An empty rollback directory can precede capture. A direct rename
+    // can also consume its capture before the entry commit. In both
+    // cases verify an existing destination without publishing anything.
+    if (!starting && to !== from && (rollback || direct && !files.length)) {
+      return !files.length && !folders.length && to !== null && allowed()
+        && await storage.exists(to) && await matches(to)
+        && !await storage.exists(from) && !signal?.aborted && allowed();
     }
     let capture: string;
     if (starting) {

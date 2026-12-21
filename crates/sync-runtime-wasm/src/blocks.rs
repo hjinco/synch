@@ -449,22 +449,6 @@ impl blocks::Host for Direct {
         self.move_verified(copy, Some(destination), hash, &undo_operation(revision))
             .await
     }
-    async fn restore_capture(
-        &self,
-        path: &str,
-        hash: &str,
-        revision: sync_content::v3::Revision,
-    ) -> Result<bool> {
-        // A rollback can itself be interrupted after capturing the copy.
-        // Only restore the verified bytes to the still-vacant source.
-        if self
-            .move_verified(path, Some(path), hash, &undo_operation(revision))
-            .await?
-        {
-            return Ok(true);
-        }
-        self.move_checked(path, Some(path), hash, revision).await
-    }
     async fn begin_download(
         &self,
         grant: &ContentReservation<Self::Bytes, Self::Error>,
