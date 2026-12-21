@@ -600,7 +600,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(result)
     }
 
-    async fn record_rejection(
+    pub(super) async fn record_rejection(
         &self,
         journal: &StateRow,
         result: &Result<u64, ServerRejection>,

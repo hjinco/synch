@@ -3,7 +3,15 @@ use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
     pub(super) fn change(&self, destination: Option<(&str, &[u8])>) {
-        let old = self.state();
+        self.change_entry(id(2), destination);
+    }
+
+    pub(in crate::application::blocks::tests) fn change_entry(
+        &self,
+        entry: Id,
+        destination: Option<(&str, &[u8])>,
+    ) {
+        let old = self.0.tables.get(&entry.to_string()).unwrap().state();
         let previous = old.local.unwrap();
         let base = old.remote.map(Row::from).unwrap();
         let path = previous.path.as_deref().unwrap();

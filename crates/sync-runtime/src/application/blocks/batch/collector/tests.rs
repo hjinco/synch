@@ -5,6 +5,7 @@ use futures_util::{FutureExt, future::join_all};
 type Pool = Collector<usize, usize, String>;
 const LIMIT: Limit = Limit {
     coalesce_in_flight: true,
+    max_active: usize::MAX,
     items: 3,
     bytes: 8,
 };
@@ -134,5 +135,45 @@ fn a_checked_commit_does_not_wait_for_earlier_responses() {
     );
     assert_eq!(run_ready(last), Ok(3));
     drop((first, second));
+    assert_eq!(pool.active.get(), 0);
+}
+
+#[test]
+fn cancelling_a_full_socket_request_unblocks_the_next_group() {
+    let pool = Pool::default();
+    let limit = Limit {
+        max_active: 1,
+        ..LIMIT
+    };
+    let mut first = Box::pin(pool.run(
+        1,
+        1,
+        limit,
+        str::to_owned,
+        std::future::ready(Ok(())),
+        async |_| std::future::pending().await,
+    ));
+    for _ in 0..2 {
+        assert!(first.as_mut().now_or_never().is_none());
+    }
+    let mut tail = Box::pin(join_all((2..=4).map(|id| {
+        pool.run(
+            id,
+            1,
+            limit,
+            str::to_owned,
+            std::future::ready(Ok(())),
+            async |items| {
+                assert_eq!(items, [2, 3, 4]);
+                Ok(items.into_iter().map(Ok).collect())
+            },
+        )
+    })));
+    for _ in 0..3 {
+        assert!(tail.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(pool.active.get(), 1);
+    drop(first);
+    assert_eq!(run_ready(tail), [Ok(2), Ok(3), Ok(4)]);
     assert_eq!(pool.active.get(), 0);
 }

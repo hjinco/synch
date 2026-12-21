@@ -23,6 +23,50 @@ fn independent_path(state: &StateRow) -> Option<&str> {
     .then_some(path)
 }
 
+// Only gather extra local pages when they describe a run of bodyless
+// changes. Do not enlarge protocol pages, file admission or legacy lookups.
+const MAX_METADATA_PAGES: usize = 5;
+
+fn pending_page(skip: &HashSet<String>) -> Lookup {
+    Lookup::Pending {
+        limit: Some(PAGE as u32),
+        exclude: skip.iter().cloned().collect(),
+    }
+}
+
+fn fresh_metadata(state: &StateRow) -> bool {
+    state.dirty.as_ref().is_some_and(|p| {
+        p.queued_block()
+            && p.v3
+                .as_deref()
+                .is_some_and(|v| dispatch::metadata_only(state, v))
+    })
+}
+
+impl WindowPaths {
+    fn claim(&mut self, state: &StateRow, allow_metadata: bool) -> bool {
+        if let Some(name) = independent_path(state) {
+            return self.claimed.add(name);
+        }
+        if !allow_metadata || !fresh_metadata(state) {
+            return false;
+        }
+        let Some(source) = state.base.path.as_deref() else {
+            return false;
+        };
+        if !self.claimed.add(source) {
+            return false;
+        }
+        if let Some(to) = state.local.as_ref().and_then(|l| l.path.as_deref())
+            && !self.claimed.add(to)
+        {
+            self.claimed.0.remove(&rules::path_alias_key(source));
+            return false;
+        }
+        true
+    }
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(in crate::application::blocks) async fn push(
         &self,
@@ -75,11 +119,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     result.has_more = true;
                     break;
                 }
-                let exclude = skip.iter().cloned().collect();
-                lookups.push(Lookup::Pending {
-                    limit: Some(PAGE as u32),
-                    exclude,
-                });
+                lookups.push(pending_page(&skip));
             }
             let Some(mut edits) = self.pending(&lookups, &mut skip, &mut claims).await? else {
                 if regular {
@@ -87,10 +127,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 continue;
             };
-            if should_yield() {
-                result.has_more = true;
-                break;
-            }
             if paused {
                 // Encrypted paths on later pages can still own a new name.
                 // Only update the installed owner at its existing path.
@@ -109,8 +145,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             .is_some_and(|l| l.path.is_some() && l.path == state.base.path)
                 });
             }
+            let metadata = self.blocks.metadata_commits().is_some();
+            if regular && metadata {
+                // The file grants exclude queued journal snapshots. Keep just
+                // one local page for small budgets and scale up with memory.
+                let bytes = self.blocks.host.budget().resource_limits().unwrap().bytes;
+                let pages = (bytes / (96 << 20)).clamp(1, MAX_METADATA_PAGES as u64);
+                for page in 1..pages as usize {
+                    if edits.len() != page * PAGE
+                        || !edits[(page - 1) * PAGE..].iter().all(fresh_metadata)
+                        || should_yield()
+                        || self.schedule.is_some_and(|s| s.borrow().has_saves())
+                    {
+                        break;
+                    }
+                    self.check()?;
+                    let lookup = pending_page(&skip);
+                    let Some(more) = self.pending(&[lookup], &mut skip, &mut claims).await? else {
+                        break;
+                    };
+                    edits.extend(more);
+                }
+            }
+            if should_yield() {
+                result.has_more = true;
+                break;
+            }
             let mut heads = self.legacy_heads(&edits, cursor).await?;
-            let limit = self.group_limit();
+            let limit = if metadata {
+                self.group_limit().max(edits.len())
+            } else {
+                self.group_limit()
+            };
             let parallel = limit > 1;
             let mut remaining = VecDeque::from(edits);
             let stop = std::cell::Cell::new(false);
@@ -121,8 +187,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 while jobs.len() < limit
                     && let Some(state) = remaining.front()
                 {
-                    let independent =
-                        independent_path(state).is_some_and(|name| paths.claimed.add(name));
+                    let independent = paths.claim(state, metadata);
                     if !independent && !jobs.is_empty() {
                         break;
                     }

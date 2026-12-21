@@ -32,6 +32,7 @@ impl<H: Host> Default for Lane<H> {
 
 pub(super) struct Batches<H: Host> {
     quota: std::cell::Cell<bool>,
+    metadata: commit::Commits<H::Error>,
     notes: Lane<H>,
     bulk_notes: Lane<H>,
     attachments: Lane<H>,
@@ -41,6 +42,7 @@ impl<H: Host> Default for Batches<H> {
     fn default() -> Self {
         Self {
             quota: Default::default(),
+            metadata: Default::default(),
             notes: Default::default(),
             bulk_notes: Default::default(),
             attachments: Default::default(),
@@ -54,6 +56,7 @@ impl From<Limits> for Limit {
             items: limits.max_items(),
             bytes: limits.payload_limit(),
             coalesce_in_flight: true,
+            max_active: usize::MAX,
         }
     }
 }

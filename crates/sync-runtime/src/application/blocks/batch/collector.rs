@@ -35,9 +35,10 @@ impl<J, T, E> Default for Collector<J, T, E> {
 #[derive(Clone, Copy)]
 pub(super) struct Limit {
     pub items: usize,
+    pub max_active: usize,
     pub bytes: usize,
-    // Only ciphertext requests may wait for an earlier response. A checked
-    // commit must leave as soon as the runnable peers have had a turn.
+    // Coalesce short ciphertext groups. Commit requests only wait if the
+    // socket has reached the explicit in-flight cap.
     pub coalesce_in_flight: bool,
 }
 
@@ -108,7 +109,7 @@ impl<J, T, E> Collector<J, T, E> {
     where
         E: Clone,
     {
-        if cost > limit.bytes || limit.items == 0 {
+        if cost > limit.bytes || limit.items == 0 || limit.max_active == 0 {
             return Err(invalid("Invalid batch item"));
         }
         let waiting = Waiting {
@@ -142,6 +143,10 @@ impl<J, T, E> Collector<J, T, E> {
             if !yielded {
                 yielded = true;
                 cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            if self.active.get() >= limit.max_active {
+                slot.waiter.set(Some(cx.waker().clone()));
                 return Poll::Pending;
             }
             let mut left = limit.bytes;
