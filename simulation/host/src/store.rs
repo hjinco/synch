@@ -196,6 +196,24 @@ impl Store {
         }
         Ok(())
     }
+    // A watcher may request a rescan without replacing the live upload
+    // journal. A later drain must first cancel that exact upload.
+    #[cfg(feature = "correctness")]
+    pub(crate) fn dispatched_move_from(&self, path: &str) -> bool {
+        let db = self.0.db.borrow();
+        let Some(record) = db.remote.get(path).and_then(|id| db.entries.get(id)) else {
+            return false;
+        };
+        let state = record.state();
+        state.base.path.as_deref() == Some(path)
+            && state
+                .local
+                .as_ref()
+                .and_then(|l| l.live_path())
+                .is_some_and(|name| name != path)
+            && (state.sending() || state.committing())
+    }
+
     #[cfg(feature = "correctness")]
     pub(crate) fn identities(&self) -> BTreeMap<String, String> {
         self.0

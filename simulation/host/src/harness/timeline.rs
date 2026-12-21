@@ -356,6 +356,7 @@ impl Schedule<'_> {
                 if d.vault.files.borrow().contains_key(&path) {
                     return Err(format!("create would overwrite {path}"));
                 }
+                actor.rename_recovery |= d.store.dispatched_move_from(&path);
                 d.vault.put(&path, bytes);
                 (path, Change::Create)
             }

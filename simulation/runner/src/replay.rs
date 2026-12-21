@@ -215,6 +215,18 @@ mod tests {
     }
 
     #[test]
+    fn reusing_a_name_offline_can_cancel_a_dispatched_move_after_restart() {
+        let run = record(Scenario::generate_with_edits(2_006_736_385, true));
+        let expected = run.result.unwrap();
+        let activity = run.trace.activity.as_ref().unwrap();
+        assert!(activity.offline_edits > 0 && activity.cancelled > 0);
+        let files = expected.timeline.as_ref().unwrap();
+        assert_eq!(files["personal-2.md"], b"new 2 34\n");
+        assert_eq!(files["moved/personal-2.md"], b"peer 2 private 21\n");
+        assert_eq!(run.trace.replay().unwrap(), expected);
+    }
+
+    #[test]
     fn a_restart_after_a_receipt_does_not_lose_a_pending_rename_or_delete() {
         for seed in [1_517_645_894, 1_676_092_577, 3_320_992_503, 3_953_469_940] {
             let run = record(Scenario::generate_with_edits(seed, true));
