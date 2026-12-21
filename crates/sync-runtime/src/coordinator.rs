@@ -41,10 +41,15 @@ impl Resources {
     }
 }
 
-type Waiter = Rc<RefCell<Option<Waker>>>;
+struct Waiter {
+    order: u64,
+    waker: RefCell<Option<Waker>>,
+}
+
 #[derive(Default)]
 struct State {
-    queues: HashMap<Key, VecDeque<Waiter>>,
+    next_order: u64,
+    queues: HashMap<Key, VecDeque<Rc<Waiter>>>,
     active: HashSet<Key>,
     // The last completed journal pass can leave an excluded install or
     // merge in place even when the entry's other path is included.
@@ -167,7 +172,7 @@ impl Watch {
 pub(crate) struct Guard {
     coordinator: Coordinator,
     keys: HashSet<Key>,
-    ticket: Waiter,
+    ticket: Rc<Waiter>,
     active: bool,
 }
 
@@ -184,8 +189,8 @@ impl Drop for Guard {
                 if Rc::ptr_eq(&queue[0], &self.ticket) {
                     queue.pop_front();
                     if let Some(next) = queue.front() {
-                        if let Some(waker) = next.borrow_mut().take() {
-                            wake.push(waker);
+                        if let Some(waker) = next.waker.borrow_mut().take() {
+                            wake.push((next.order, waker));
                         }
                     } else {
                         state.queues.remove(key);
@@ -195,7 +200,10 @@ impl Drop for Guard {
                 }
             }
         }
-        for waker in wake {
+        // A rename can release several independent queues together. Keep
+        // the order of their wakeups independent of the randomized key set.
+        wake.sort_unstable_by_key(|(order, _)| *order);
+        for (_, waker) in wake {
             waker.wake();
         }
     }
@@ -229,14 +237,18 @@ impl Coordinator {
     }
 
     fn enqueue(&self, keys: HashSet<Key>) -> impl Future<Output = Guard> + use<> {
-        let guard = Guard {
-            coordinator: self.clone(),
-            keys,
-            ticket: Default::default(),
-            active: false,
-        };
-        {
+        let guard = {
             let mut state = self.0.borrow_mut();
+            let guard = Guard {
+                coordinator: self.clone(),
+                keys,
+                ticket: Rc::new(Waiter {
+                    order: state.next_order,
+                    waker: RefCell::default(),
+                }),
+                active: false,
+            };
+            state.next_order = state.next_order.wrapping_add(1);
             for key in &guard.keys {
                 state
                     .queues
@@ -244,7 +256,8 @@ impl Coordinator {
                     .or_default()
                     .push_back(guard.ticket.clone());
             }
-        }
+            guard
+        };
         async move {
             poll_fn(|cx| {
                 let state = guard.coordinator.0.borrow();
@@ -255,7 +268,7 @@ impl Coordinator {
                 {
                     Poll::Ready(())
                 } else {
-                    *guard.ticket.borrow_mut() = Some(cx.waker().clone());
+                    *guard.ticket.waker.borrow_mut() = Some(cx.waker().clone());
                     Poll::Pending
                 }
             })

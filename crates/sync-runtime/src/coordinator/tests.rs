@@ -50,6 +50,35 @@ fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
 }
 
 #[test]
+fn releasing_both_names_wakes_independent_waiters_in_request_order() {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+
+    let c = Coordinator::default();
+    let rename = keys(&["a", "b"], &["old", "new"]);
+    let before = keys(&["b"], &["new"]);
+    let after = keys(&["a"], &["old"]);
+    for requests in [[&before, &after], [&after, &before]] {
+        let guard = lock(&c, &rename);
+        let mut waiting = FuturesUnordered::new();
+        for request in requests {
+            let store = &c;
+            waiting.push(async move {
+                let _lock = store.acquire(request, &[]).await.unwrap();
+                &request.entries[0]
+            });
+        }
+        assert!(waiting.next().now_or_never().is_none());
+        drop(guard);
+        for request in requests {
+            assert_eq!(
+                waiting.next().now_or_never(),
+                Some(Some(&request.entries[0]))
+            );
+        }
+    }
+}
+
+#[test]
 fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
     let c = Coordinator::default();
     let a = keys(&["a"], &[]);
