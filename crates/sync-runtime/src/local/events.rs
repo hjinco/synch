@@ -4,12 +4,13 @@ use super::*;
 use crate::mutation::Edit;
 use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
 pub use gate::EventGate;
-use sync_vault_store::{EntryRow, Op, read};
+use sync_vault_store::{EntryRow, Op, PendingRow, read};
 
 enum Source {
     Edit,
     Pull,
     Rename,
+    PossibleMove,
 }
 
 #[allow(async_fn_in_trait)]
@@ -49,15 +50,14 @@ pub(super) enum Event {
     },
 }
 
-async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error> {
-    let pending = io.query(read::pending()).await?;
-    for pending in pending
-        .into_iter()
-        .map(Pending::from)
-        .filter(|p| p.op == Operation::Delete)
-    {
-        if pending.v3.is_some() {
-            if let Some(state) = io.query(read::state(pending.entry_id)).await?
+async fn deleted<E: Events>(
+    io: &E,
+    path: &str,
+    pending: &[PendingRow],
+) -> Result<Option<Row>, E::Error> {
+    for edit in pending.iter().filter(|p| p.op == Operation::Delete) {
+        if edit.v3.is_some() {
+            if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
                 && state.base.path.as_deref() == Some(path)
             {
                 if !state.editable_v3(crate::VAULT_KEY_VERSION) {
@@ -67,6 +67,7 @@ async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error>
             }
             continue;
         }
+        let pending = Pending::from(edit.clone());
         if io.decrypt(&pending).await? == path {
             return io.query(read::local(pending.entry_id)).await;
         }
@@ -74,29 +75,57 @@ async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error>
     Ok(None)
 }
 
+// A dispatched create may already have a server ID. For an unsent
+// edit, only an existing base has published history to preserve.
+fn possible_move(pending: &PendingRow, hash: &str) -> bool {
+    pending.v3.is_some()
+        && pending.op == Operation::Upsert
+        && (pending.base_revision > 0 || !pending.queued_block())
+        && pending.blocked.is_none()
+        && pending.hash.as_deref() == Some(hash)
+}
+
 async fn owner<E: Events>(
     io: &E,
     path: &str,
     old: Option<&str>,
     pull: bool,
+    hash: &str,
 ) -> Result<(Option<Row>, Source), E::Error> {
-    if let Some(old) = old {
-        // A scan can queue a deletion before the rename event arrives.
-        if let Some(row) = io.local_at(old).await? {
-            return Ok((Some(row), Source::Rename));
-        }
-        if let Some(row) = io.local_at(path).await? {
-            return Ok((Some(row), Source::Rename));
-        }
-        if let Some(row) = deleted(io, old).await? {
-            return Ok((Some(row), Source::Rename));
-        }
+    if let Some(old) = old
+        && let Some(row) = io.local_at(old).await?
+    {
+        return Ok((Some(row), Source::Rename));
     }
-    let local = match io.local_at(path).await? {
-        Some(row) => Some(row),
-        None => deleted(io, path).await?,
-    };
-    Ok((local, if pull { Source::Pull } else { Source::Edit }))
+    let source = if pull { Source::Pull } else { Source::Edit };
+    if let Some(row) = io.local_at(path).await? {
+        let source = if old.is_some() {
+            Source::Rename
+        } else {
+            source
+        };
+        return Ok((Some(row), source));
+    }
+    let pending = io.query(read::pending()).await?;
+    // A scan can queue a deletion before the rename event arrives.
+    if let Some(old) = old
+        && let Some(row) = deleted(io, old, &pending).await?
+    {
+        return Ok((Some(row), Source::Rename));
+    }
+    let local = deleted(io, path, &pending).await?;
+    // On restart a duplicate save can arrive before the first scan, when
+    // the in-memory rename hints are gone. Reuse the pending lookup above.
+    // Only the scanner can tell a move from a separate identical copy.
+    if !pull
+        && old.is_none()
+        && local.is_none()
+        && io.local_protocol() == Some(SyncProtocol::V3)
+        && pending.iter().any(|p| possible_move(p, hash))
+    {
+        return Ok((None, Source::PossibleMove));
+    }
+    Ok((local, source))
 }
 
 /// The caller holds both event paths through the read and the final store write.
@@ -220,7 +249,7 @@ async fn plan<E: Events>(
             during_pull,
         } => (hash, *stat, old_path, *during_pull),
     };
-    let (existing, source) = owner(io, path, old.as_deref(), pull).await?;
+    let (existing, source) = owner(io, path, old.as_deref(), pull, hash).await?;
     // A save following a deferred move can create a second draft. Moving
     // it back cannot replace the original journal or publish a second ID.
     // Keep both rows intact until a scan can reconcile the two live paths.
@@ -266,7 +295,9 @@ async fn plan<E: Events>(
         // owner for either name, let the V3 scan match the live bytes
         // against missing files before allocating a fresh ID.
         None if io.local_protocol() == Some(SyncProtocol::V3)
-            && (old.is_some() || coordinator.awaiting_scan(path, hash)) =>
+            && (old.is_some()
+                || matches!(source, Source::PossibleMove)
+                || coordinator.awaiting_scan(path, hash)) =>
         {
             return Ok(Recording::Rescan);
         }

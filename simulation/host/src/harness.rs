@@ -715,6 +715,62 @@ mod tests {
     }
 
     #[test]
+    fn a_save_before_the_restart_scan_cannot_steal_a_pending_move() -> Result<()> {
+        for edited in [false, true] {
+            for (committed, moved) in [(false, true), (false, false), (true, true), (true, false)] {
+                let mut world = World::new(2, |ids| ids[0])?;
+                world.write(0, "note.md", b"first".to_vec())?;
+                world.push(0)?;
+                world.pull_all()?;
+                let original = world.verify_store(0)?["note.md"].clone();
+                world.rename(0, "note.md", "temp.md")?;
+                let bytes = if edited {
+                    world.write(0, "temp.md", b"modified".to_vec())?;
+                    b"modified".as_slice()
+                } else {
+                    b"first".as_slice()
+                };
+                if committed {
+                    world.interrupt(0, Fault::AfterCommit)?;
+                }
+                if moved && committed {
+                    assert_eq!(
+                        world.rename(0, "temp.md", "final.md").err().as_deref(),
+                        Some("Unresolved v3 revision")
+                    );
+                } else if moved {
+                    // A queued move can also survive a missed notification.
+                    world
+                        .clock
+                        .run(world.devices[0].vault.rename("temp.md", "final.md"))?;
+                }
+                // Lose all in-memory watcher hints. The next notification
+                // may be a duplicate save or an independent identical copy.
+                world.reopen(0)?;
+                world.write(0, "final.md", bytes.to_vec())?;
+                world.push(0)?;
+                world.pull_all()?;
+                world.push(0)?;
+                world.pull_all()?;
+                let ids = world.verify_store(0)?;
+                assert_eq!(ids, world.verify_store(1)?);
+                assert_eq!(world.files(0), world.files(1));
+                assert_eq!(world.files(0)["final.md"], bytes);
+                if moved {
+                    assert_eq!(ids.len(), 1);
+                    assert_eq!(ids["final.md"], original);
+                } else {
+                    assert_eq!(ids.len(), 2);
+                    assert_eq!(ids["temp.md"], original);
+                    assert_ne!(ids["final.md"], original);
+                    assert_eq!(world.files(0)["temp.md"], bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn moving_a_brand_new_file_before_the_create_event_still_uploads_it() -> Result<()> {
         let world = World::new(2, |ids| ids[0])?;
         world.devices[0].vault.put("temp.md", b"new".to_vec());
