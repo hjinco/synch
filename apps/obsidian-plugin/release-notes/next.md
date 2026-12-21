@@ -10,7 +10,7 @@
 - Fixed missed edits when a file was recreated under its old name during a rename or deletion, including large files.
 - Fixed an issue where restarting during a rename from another device could upload a second file under the same name.
 - Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
-- Fixed a sync stall when you edited, deleted, or undid a rename of a file during an interrupted upload.
+- Fixed a sync stall after an edit, deletion, or reversed rename interrupted an upload. Saving again after undoing a rename keeps the original file history.
 - Fixed a misleading integrity error when you saved a file again during upload without changing its size.
 - Fixed a stall when adding text to a local note while sync was interrupted before creating a conflict copy.
 - Fixed a stall when “Prefer remote” could resolve an interrupted conflict without creating an excluded copy.

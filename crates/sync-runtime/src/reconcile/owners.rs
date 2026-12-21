@@ -217,6 +217,13 @@ pub(super) async fn index<S: Scan>(
         match scan.resolve(e, path).await? {
             Resolution::Excluded => continue,
             Resolution::Found(actual) if actual == path => continue,
+            // A case-insensitive lookup can find the original spelling
+            // after a case-only rename was reversed. Reconcile it below.
+            Resolution::Found(actual)
+                if e.base_is_v3 && live(e.remote.as_ref()) == Some(actual.as_str()) =>
+            {
+                scan.owners.missing.push(i);
+            }
             Resolution::Found(actual) if !scan.owners.local.contains_key(&actual) => {
                 scan.owners.local.insert(actual, i);
                 continue;
@@ -247,5 +254,23 @@ pub(super) async fn index<S: Scan>(
             scan.owners.visible.entry(actual).or_insert(i);
         }
     }
+    // A queued V3 move can be undone and edited before the next scan.
+    // Prefer its now-visible base name to a hash-only rename guess. A
+    // live destination or another local owner still owns its own spelling.
+    scan.owners.missing.retain(|&i| {
+        let e = &entries[i];
+        if e.base_is_v3
+            && let Some(original) = live(e.remote.as_ref())
+            && live(e.local.as_ref()) != Some(original)
+            && scan.files.contains(original)
+            && !scan.owners.local.contains_key(original)
+            && !scan.owners.deletes.contains_key(original)
+            && !scan.owners.visible.contains_key(original)
+        {
+            scan.owners.visible.insert(original.to_owned(), i);
+            return false;
+        }
+        true
+    });
     Ok(scan.owners)
 }
