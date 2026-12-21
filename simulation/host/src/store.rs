@@ -196,6 +196,41 @@ impl Store {
         }
         Ok(())
     }
+    // Use only an already published file as a history reference. A
+    // pending delete, unpublished draft or stale watcher snapshot is not
+    // enough to identify a new file that now occupies the same name.
+    #[cfg(feature = "correctness")]
+    pub(crate) fn published_id(&self, path: &str, bytes: &[u8]) -> Option<String> {
+        let db = self.0.db.borrow();
+        let id = db.local.get(path)?;
+        let record = db.entries.get(id)?;
+        (record.base_revision > 0
+            && !record.dirty
+            && !record.has_pending()
+            && record.local_path.as_deref() == Some(path)
+            && record.remote_path.as_deref() == Some(path)
+            && record.state().remote_matches_live_v3_base()
+            && record.base_hash.as_ref() == Some(&crate::digest(bytes)))
+        .then(|| id.clone())
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn tracked(&self, path: &str) -> bool {
+        self.0.db.borrow().local.contains_key(path)
+    }
+
+    // A scan can still follow a missed move when its bytes identify the
+    // file. The timeline gives each private save distinct contents.
+    #[cfg(feature = "correctness")]
+    pub(crate) fn matching_source(&self, id: &str, bytes: &[u8]) -> Option<String> {
+        let db = self.0.db.borrow();
+        let record = db.entries.get(id)?;
+        if record.local_hash.as_ref() != Some(&crate::digest(bytes)) {
+            return None;
+        }
+        record.local_path.clone()
+    }
+
     // A watcher may request a rescan without replacing the live upload
     // journal. A later drain must first cancel that exact upload.
     #[cfg(feature = "correctness")]

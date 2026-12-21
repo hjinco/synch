@@ -227,6 +227,15 @@ mod tests {
     }
 
     #[test]
+    fn offline_moves_across_a_lost_watcher_keep_the_published_history() {
+        for seed in [2_058_511_959, 3_808_786_915, 4_010_469_676] {
+            let run = record(Scenario::generate_with_edits(seed, true));
+            let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            assert_eq!(run.trace.replay().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn a_restart_after_a_receipt_does_not_lose_a_pending_rename_or_delete() {
         for seed in [1_517_645_894, 1_676_092_577, 3_320_992_503, 3_953_469_940] {
             let run = record(Scenario::generate_with_edits(seed, true));
@@ -269,15 +278,31 @@ mod tests {
     }
 
     #[test]
+    fn rescanning_an_offline_rename_avoids_a_second_retry() {
+        let run = record(Scenario::generate_with_edits(1_457_629_037, true));
+        let expected = run.result.unwrap();
+        let activity = run.trace.activity.as_ref().unwrap();
+        assert!(activity.edits_during_sync > 0 && activity.offline_edits > 0);
+        assert!(activity.faults.is_empty());
+        assert_eq!(activity.retries, 1);
+        let files = expected.timeline.as_ref().unwrap();
+        assert_eq!(files["moved/personal-0.md"], b"peer 0 private 2\n");
+        assert_eq!(files["moved/personal-1.md"], b"peer 1 private 14\n");
+        assert_eq!(run.trace.replay().unwrap(), expected);
+    }
+
+    #[test]
     fn one_rescan_can_expose_another_deferred_edit_on_the_same_device() {
-        for seed in [1_457_629_037, 3_267_653_025, 4_124_782_545] {
+        for seed in [2_762_002_507, 3_267_653_025, 4_124_782_545] {
             let run = record(Scenario::generate_with_edits(seed, true));
             let expected = run.result.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let activity = run.trace.activity.as_ref().unwrap();
             assert!(activity.edits_during_sync > 0 && activity.retries >= 2);
-            if matches!(seed, 1_457_629_037 | 3_267_653_025) {
-                // Stale reads alone must exercise the retry path.
+            if matches!(seed, 2_762_002_507 | 3_267_653_025) {
+                // With more retries than peers and no injected faults,
+                // at least one device had to handle two stale reads.
                 assert!(activity.faults.is_empty());
+                assert!(activity.retries > run.trace.scenario.peers);
             }
             assert_eq!(run.trace.replay().unwrap(), expected);
         }

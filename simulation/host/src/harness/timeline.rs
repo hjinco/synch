@@ -3,6 +3,7 @@
 use super::{Fault, INJECTED, World};
 use crate::{Device, Result, clock::Lane, local::STALE_LISTING};
 use std::{
+    collections::BTreeMap,
     future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
@@ -194,10 +195,79 @@ impl Actor {
     }
 }
 
+struct Moved {
+    id: String,
+    // A missed watcher leaves only a content match. Editing the target
+    // or reusing the source before the scan makes the move ambiguous.
+    unrecorded_from: Option<String>,
+}
+
+#[derive(Default)]
+struct History {
+    moved: BTreeMap<String, Moved>,
+}
+
+impl History {
+    fn before(&mut self, d: &Device, event: &Event) -> Result<Option<Moved>> {
+        match event {
+            Event::Rename(old, _) => {
+                // Capture the ID before the watcher sees the move. Follow
+                // the original through later moves, even across restarts.
+                let bytes = d.vault.file(old)?.bytes;
+                let id = self
+                    .moved
+                    .remove(old)
+                    .map(|m| m.id)
+                    .or_else(|| d.store.published_id(old, &bytes));
+                return Ok(id.map(|id| Moved {
+                    unrecorded_from: d.store.matching_source(&id, &bytes),
+                    id,
+                }));
+            }
+            Event::Delete(path) => {
+                self.moved.remove(path);
+            }
+            Event::Create(name, _)
+            | Event::Reuse(name, _)
+            | Event::Save(name, _)
+            | Event::Append(name, _) => {
+                self.moved.retain(|target, moved| {
+                    let Some(source) = &moved.unrecorded_from else {
+                        return true;
+                    };
+                    if name != source && name != target {
+                        return true;
+                    }
+                    if !d.store.tracked(target) {
+                        return false;
+                    }
+                    moved.unrecorded_from = None;
+                    true
+                });
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn after(&mut self, d: &Device, path: String, mut moved: Moved) {
+        // A crash can drop the watcher. A deferred rename may also
+        // succeed without recording the destination. Never use the
+        // resulting store to choose the expected ID.
+        if d.store.tracked(&path) {
+            moved.unrecorded_from = None;
+        } else if moved.unrecorded_from.is_none() {
+            return;
+        }
+        self.moved.insert(path, moved);
+    }
+}
+
 struct Schedule<'a> {
     world: &'a mut World,
     actors: Vec<Actor>,
     activity: &'a mut Activity,
+    history: History,
     step: usize,
     race_edits: bool,
 }
@@ -351,6 +421,7 @@ impl Schedule<'_> {
         }
         let actor = &mut self.actors[i];
         let d = self.world.devices[i].clone();
+        let original = self.history.before(&d, &event)?;
         let (path, change) = match event {
             Event::Create(path, bytes) | Event::Reuse(path, bytes) => {
                 if d.vault.files.borrow().contains_key(&path) {
@@ -416,23 +487,29 @@ impl Schedule<'_> {
             }
             other => other?,
         }
+        if let Some(moved) = original {
+            self.history.after(&self.world.devices[i], path, moved);
+        }
         self.actors[i].push = true;
         Ok(())
     }
 }
 
 impl World {
+    /// Return expected IDs for moves that were recorded or can still
+    /// be recovered unambiguously from the private file's contents.
     pub fn play(
         &mut self,
         steps: Vec<Step>,
         activity: &mut Activity,
         race_edits: bool,
-    ) -> Result<()> {
+    ) -> Result<BTreeMap<String, String>> {
         let clock = self.clock.clone();
         let mut schedule = Schedule {
             actors: (0..self.devices.len()).map(|_| Actor::default()).collect(),
             world: self,
             step: 0,
+            history: History::default(),
             race_edits,
             activity,
         };
@@ -462,7 +539,12 @@ impl World {
                     })
                     .await?;
             }
-            Ok(())
+            Ok(schedule
+                .history
+                .moved
+                .into_iter()
+                .map(|(path, moved)| (path, moved.id))
+                .collect())
         })
     }
 }
@@ -470,6 +552,27 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missed_move_has_a_history_check_until_the_match_becomes_ambiguous() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "a.md", b"published".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?["a.md"].clone();
+        let d = &world.devices[0];
+        let mut history = History::default();
+        let rename = Event::Rename("a.md".into(), "b.md".into());
+        let moved = history.before(d, &rename)?.unwrap();
+        world.clock.run(d.vault.rename("a.md", "b.md"))?;
+        // No watcher and no scan have run yet.
+        history.after(d, "b.md".into(), moved);
+        history.before(d, &Event::Create("other.md".into(), vec![]))?;
+        assert_eq!(history.moved["b.md"].id, original);
+        history.before(d, &Event::Reuse("a.md".into(), b"replacement".to_vec()))?;
+        assert!(history.moved.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_racing_rename_can_invalidate_one_more_drain_after_the_scan() {

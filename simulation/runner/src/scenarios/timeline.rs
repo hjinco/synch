@@ -2,7 +2,7 @@
 //! rename/delete checks. Unique lines survive either a merge or a conflict.
 use super::{Files, Random, Result, World};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use sync_simulation_host::harness::{Activity, Event, Fault, Step};
 
 const SHARED: [&str; 2] = ["team.md", "ideas.md"];
@@ -231,6 +231,15 @@ fn settle(world: &World, peers: usize) -> Result<()> {
     Err("sync did not settle after healing".into())
 }
 
+fn verify_moves(expected: &BTreeMap<String, String>, ids: &BTreeMap<String, String>) -> Result<()> {
+    for (path, original) in expected {
+        if ids.get(path) != Some(original) {
+            return Err(format!("moved file lost its history: {path}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(
     mut world: World,
     peers: usize,
@@ -246,10 +255,11 @@ pub fn execute(
     world.push(0)?;
     world.pull_all()?;
     let initial = world.verify_store(0)?;
-    world.play(steps, activity, race_edits)?;
+    let moved = world.play(steps, activity, race_edits)?;
     settle(&world, peers)?;
     let files = world.files(0);
     let ids = world.verify_store(0)?;
+    verify_moves(&moved, &ids)?;
     for path in SHARED {
         if !files.contains_key(path) || ids.get(path) != initial.get(path) {
             return Err(format!("shared note identity lost: {path}"));
@@ -351,6 +361,51 @@ mod tests {
         let activity = run.trace.activity.as_ref().unwrap();
         assert!(activity.retries >= 2 && activity.faults.is_empty());
         assert_eq!(run.trace.replay()?, outcome);
+        Ok(())
+    }
+
+    #[test]
+    fn reusing_a_published_name_keeps_history_on_the_moved_file() -> Result<()> {
+        let mut world = World::new(2, |ready| ready[0])?;
+        let from = "personal-0.md";
+        let to = "moved/personal-0.md";
+        world.write(0, from, b"existing".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?[from].clone();
+        let event = |event| Step {
+            peer: 0,
+            delay: 2,
+            event,
+        };
+        let mut activity = Activity::default();
+        let moved = world.play(
+            vec![
+                event(Event::Rename(from.into(), to.into())),
+                event(Event::Arm(Fault::AfterCommit, 0)),
+                event(Event::Push),
+                event(Event::Reuse(from.into(), b"replacement".to_vec())),
+                event(Event::Push),
+            ],
+            &mut activity,
+            true,
+        )?;
+        assert_eq!(activity.faults.len(), 1);
+        settle(&world, 2)?;
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids, world.verify_store(1)?);
+        assert_eq!(ids[to], original);
+        assert_ne!(ids[from], original);
+        assert_eq!(world.files(0)[to], b"existing");
+        assert_eq!(world.files(0)[from], b"replacement");
+        verify_moves(&moved, &ids)?;
+        // Matching contents and agreement between all replicas would
+        // not detect a swap of the original and the new file's history.
+        let swapped = BTreeMap::from([
+            (from.into(), ids[to].clone()),
+            (to.into(), ids[from].clone()),
+        ]);
+        assert!(verify_moves(&moved, &swapped).is_err());
         Ok(())
     }
 
