@@ -237,6 +237,35 @@ impl Store {
         db.entries.get(db.local.get(path)?).map(|r| r.state())
     }
 
+    #[cfg(feature = "correctness")]
+    pub(crate) fn sending_upload(&self, path: &str) -> Option<(String, String)> {
+        let db = self.0.db.borrow();
+        let id = db.local.get(path)?;
+        let state = db.entries.get(id)?.state();
+        state
+            .sending()
+            .then_some((id.clone(), state.dirty?.mutation_id))
+    }
+
+    // Remember only the exact sending mutations that a move interrupted.
+    // A receipt, a different save or a missing entry cannot authorize a retry.
+    #[cfg(feature = "correctness")]
+    pub(crate) fn take_reopened(&self, moved: &mut BTreeMap<String, String>) -> bool {
+        let db = self.0.db.borrow();
+        let mut reopened = false;
+        moved.retain(|id, mutation| {
+            let Some(edit) = db.entries.get(id).and_then(Record::pending) else {
+                return false;
+            };
+            if edit.mutation_id != *mutation {
+                return false;
+            }
+            reopened |= edit.queued_block() && edit.upload_attempt().is_none();
+            edit.upload_phase() == Some(sync_vault_store::UploadPhase::Sending)
+        });
+        reopened
+    }
+
     // A watcher may request a rescan without replacing the live upload
     // journal. A later drain must first cancel that exact upload.
     #[cfg(feature = "correctness")]

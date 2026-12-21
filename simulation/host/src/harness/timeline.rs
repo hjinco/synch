@@ -110,6 +110,7 @@ struct Actor {
     scan_before_retry: bool,
     unresolved_edit: bool,
     rename_recovery: bool,
+    moved_uploads: BTreeMap<String, String>,
     restart: bool,
     recovering: bool,
     queued: Vec<Event>,
@@ -117,8 +118,13 @@ struct Actor {
 }
 
 impl Actor {
-    fn retry(&mut self, job: &Work, error: &str) -> bool {
-        if error != INJECTED {
+    fn retry(&mut self, job: &Work, error: &str, reopened: bool) -> bool {
+        if reopened && !matches!(job.operation, Operation::Scan) && error == "Upload source changed"
+        {
+            // A network error can split the move and its cancellation over
+            // two drains. Let the runtime consume its own rescan request.
+            self.rename_recovery = false;
+        } else if error != INJECTED {
             // The first scan cannot replace a dispatched rename. Cancelling
             // it in the next drain can expose the same edit a second time.
             let cancelled = self.rename_recovery
@@ -186,6 +192,9 @@ impl Actor {
             } else {
                 return Poll::Pending;
             };
+            // A cancelled job may already have reopened an upload. Only a
+            // transition during this job can explain its own stale source.
+            d.store.take_reopened(&mut self.moved_uploads);
             self.job = Some(Work::new(d.clone(), operation));
         }
         // A new job can start while the watcher is still recording a save.
@@ -307,8 +316,9 @@ impl Schedule<'_> {
                 }
                 if let Poll::Ready(result) = poll {
                     let job = actor.job.take().unwrap();
+                    let reopened = d.store.take_reopened(&mut actor.moved_uploads);
                     match result {
-                        Err(e) if actor.retry(&job, &e) => self.activity.retries += 1,
+                        Err(e) if actor.retry(&job, &e, reopened) => self.activity.retries += 1,
                         Err(e) => return Poll::Ready(Err(e)),
                         Ok(()) => actor.completed(job.operation),
                     }
@@ -451,6 +461,9 @@ impl Schedule<'_> {
             }
             Event::Rename(old_path, path) => {
                 d.vault.rename(&old_path, &path).await?;
+                if let Some((id, mutation)) = d.store.sending_upload(&old_path) {
+                    actor.moved_uploads.insert(id, mutation);
+                }
                 (
                     path,
                     Change::Rename {
@@ -575,6 +588,23 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_cancellation_retries_the_drain_without_injecting_a_scan() {
+        let mut actor = Actor::default();
+        let job = Work {
+            operation: Operation::Push,
+            task: Box::pin(async { Ok(()) }),
+            edited: false,
+        };
+        let changed = "Upload source changed";
+        assert!(!actor.retry(&job, "Missing file", true));
+        assert!(actor.retry(&job, changed, true));
+        assert!(actor.push && actor.pull);
+        assert!(!actor.rescan && !actor.scan_before_retry);
+        assert!(!actor.retry(&job, changed, false));
+        assert_eq!(actor.retries, 1);
+    }
+
+    #[test]
     fn a_racing_rename_can_invalidate_one_more_drain_after_the_scan() {
         let mut actor = Actor::default();
         let rename = Work {
@@ -588,21 +618,21 @@ mod tests {
             edited: false,
         };
         let changed = "Upload source changed";
-        assert!(!actor.retry(&pull, changed));
-        assert!(actor.retry(&rename, "Rename source reappeared"));
+        assert!(!actor.retry(&pull, changed, false));
+        assert!(actor.retry(&rename, "Rename source reappeared", false));
         assert!(std::mem::take(&mut actor.rescan));
         actor.completed(Operation::Scan);
-        assert!(!actor.retry(&pull, "Missing file"));
-        assert!(actor.retry(&pull, INJECTED));
-        assert!(actor.retry(&pull, changed));
+        assert!(!actor.retry(&pull, "Missing file", false));
+        assert!(actor.retry(&pull, INJECTED, false));
+        assert!(actor.retry(&pull, changed, false));
         assert!(actor.scan_before_retry);
-        assert!(!actor.retry(&pull, changed));
+        assert!(!actor.retry(&pull, changed, false));
 
-        assert!(actor.retry(&rename, "Rename source reappeared"));
+        assert!(actor.retry(&rename, "Rename source reappeared", false));
         assert!(std::mem::take(&mut actor.rescan));
         actor.completed(Operation::Scan);
         actor.completed(Operation::Push);
-        assert!(!actor.retry(&pull, changed));
+        assert!(!actor.retry(&pull, changed, false));
     }
 
     #[test]

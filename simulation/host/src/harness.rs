@@ -904,6 +904,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "b.md", b"original".to_vec())?;
+        stop_upload_at(&world, sync_vault_store::UploadPhase::Sending)?;
+        let d = &world.devices[0];
+        let (id, mutation) = d.store.sending_upload("b.md").unwrap();
+        let mut moved = BTreeMap::from([(id.clone(), mutation)]);
+        assert!(!d.store.take_reopened(&mut moved));
+        assert_eq!(moved.len(), 1);
+        world.clock.run(d.vault.rename("b.md", "c.md"))?;
+        assert_eq!(
+            world.push(0).err().as_deref(),
+            Some("Upload source changed")
+        );
+        let mut unrelated = BTreeMap::from([(id, "unrelated".into())]);
+        assert!(!d.store.take_reopened(&mut unrelated));
+        assert!(unrelated.is_empty());
+        assert!(d.store.take_reopened(&mut moved));
+        assert!(!d.store.take_reopened(&mut moved));
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.files(1)["c.md"], b"original");
+        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        Ok(())
+    }
+
+    #[test]
     fn a_move_never_retires_an_unresolved_upload() -> Result<()> {
         use sync_vault_store::{
             Op, PushWrite,
