@@ -106,6 +106,7 @@ struct Actor {
     rescan: bool,
     scan_before_retry: bool,
     unresolved_edit: bool,
+    rename_recovery: bool,
     restart: bool,
     recovering: bool,
     queued: Vec<Event>,
@@ -113,6 +114,44 @@ struct Actor {
 }
 
 impl Actor {
+    fn retry(&mut self, job: &Work, error: &str) -> bool {
+        if error != INJECTED {
+            // The first scan cannot replace a dispatched rename. Cancelling
+            // it in the next drain can expose the same edit a second time.
+            let cancelled = self.rename_recovery
+                && !matches!(job.operation, Operation::Scan)
+                && error == "Upload source changed";
+            if !cancelled && !job.invalidated(error, self.unresolved_edit) {
+                return false;
+            }
+            if cancelled {
+                self.rename_recovery = false;
+            } else if job.edited && error == "Rename source reappeared" {
+                self.rename_recovery = true;
+            }
+            self.scan_before_retry = true;
+        }
+        self.rescan |= self.scan_before_retry;
+        self.recovering = true;
+        self.pull = true;
+        self.push = true;
+        self.retries += 1;
+        self.retries <= 32
+    }
+
+    fn completed(&mut self, operation: Operation) {
+        match operation {
+            Operation::Scan => self.scan_before_retry = false,
+            // A scan can reopen one dispatched edit and leave another
+            // pending. Only a completed push settles the watcher work.
+            Operation::Push if !self.rescan => {
+                self.unresolved_edit = false;
+                self.rename_recovery = false;
+            }
+            _ => {}
+        }
+    }
+
     fn busy(&self) -> bool {
         self.job.is_some() || self.push || self.pull || self.rescan || self.restart
     }
@@ -197,32 +236,9 @@ impl Schedule<'_> {
                 if let Poll::Ready(result) = poll {
                     let job = actor.job.take().unwrap();
                     match result {
-                        Err(e) if e == INJECTED || job.invalidated(&e, actor.unresolved_edit) => {
-                            // A pull drain can also dispatch pending uploads.
-                            // Refresh stale paths before either drain retries.
-                            if e != INJECTED {
-                                // A scan can reopen one dispatched edit and leave
-                                // another pending. Only a completed push settles
-                                // the watcher work that led to this retry.
-                                actor.scan_before_retry = true;
-                            }
-                            actor.rescan |= actor.scan_before_retry;
-                            self.activity.retries += 1;
-                            actor.recovering = true;
-                            actor.retries += 1;
-                            if actor.retries > 32 {
-                                return Poll::Ready(Err(e));
-                            }
-                            actor.pull = true;
-                            actor.push = true;
-                        }
-                        Ok(()) if matches!(job.operation, Operation::Scan) => {
-                            actor.scan_before_retry = false;
-                        }
-                        Ok(()) if matches!(job.operation, Operation::Push) && !actor.rescan => {
-                            actor.unresolved_edit = false;
-                        }
-                        other => other?,
+                        Err(e) if actor.retry(&job, &e) => self.activity.retries += 1,
+                        Err(e) => return Poll::Ready(Err(e)),
+                        Ok(()) => actor.completed(job.operation),
                     }
                     cx.waker().wake_by_ref();
                 }
@@ -444,6 +460,37 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_racing_rename_can_invalidate_one_more_drain_after_the_scan() {
+        let mut actor = Actor::default();
+        let rename = Work {
+            operation: Operation::Push,
+            task: Box::pin(async { Ok(()) }),
+            edited: true,
+        };
+        let pull = Work {
+            operation: Operation::Pull,
+            task: Box::pin(async { Ok(()) }),
+            edited: false,
+        };
+        let changed = "Upload source changed";
+        assert!(!actor.retry(&pull, changed));
+        assert!(actor.retry(&rename, "Rename source reappeared"));
+        assert!(std::mem::take(&mut actor.rescan));
+        actor.completed(Operation::Scan);
+        assert!(!actor.retry(&pull, "Missing file"));
+        assert!(actor.retry(&pull, INJECTED));
+        assert!(actor.retry(&pull, changed));
+        assert!(actor.scan_before_retry);
+        assert!(!actor.retry(&pull, changed));
+
+        assert!(actor.retry(&rename, "Rename source reappeared"));
+        assert!(std::mem::take(&mut actor.rescan));
+        actor.completed(Operation::Scan);
+        actor.completed(Operation::Push);
+        assert!(!actor.retry(&pull, changed));
+    }
 
     #[test]
     fn a_rename_reversal_only_invalidates_a_transfer_with_a_pending_edit() {
