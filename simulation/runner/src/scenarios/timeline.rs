@@ -355,6 +355,68 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
+        use super::super::NOTE;
+
+        // A restart interrupts conflict publication. The next save lands
+        // before the installation and the conflict copy have durable IDs.
+        const MOVED: &str = "new/one.md";
+        const MINE: &[u8] = b"mine\nmiddle\nlast\n";
+        let mut order = Random(0x4d4a_e09f);
+        let mut world = World::new(4, move |ready| ready[order.pick(ready.len())])?;
+        world.write(0, NOTE, b"first\nmiddle\nlast\n".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let original = world.verify_store(0)?[NOTE].clone();
+        world.write(0, NOTE, b"remote\nmiddle\nlast\n".to_vec())?;
+        world.write(1, NOTE, MINE.to_vec())?;
+        for peer in 0..2 {
+            world.rename(peer, NOTE, MOVED)?;
+        }
+        world.reopen(1)?;
+        world.push(0)?;
+
+        let at = |delay, event| Step {
+            peer: 1,
+            delay,
+            event,
+        };
+        let mut activity = Activity::default();
+        world.play(
+            vec![
+                at(1, Event::Pull),
+                at(7, Event::Restart),
+                at(6, Event::Pull),
+                at(7, Event::Pull),
+                at(6, Event::Append(MOVED.into(), b"third save\n".to_vec())),
+                at(5, Event::Push),
+                at(7, Event::Pull),
+            ],
+            &mut activity,
+            true,
+        )?;
+        assert_eq!(activity.cancelled, 1);
+        assert_eq!(activity.edits_during_sync, 1);
+        settle(&world, 4)?;
+        let files = world.files(0);
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids[MOVED], original);
+        assert_eq!(files[MOVED], b"remote\nmiddle\nlast\nthird save\n");
+        assert_eq!(files.len(), 2);
+        let (name, bytes) = files.iter().find(|(p, _)| p.as_str() != MOVED).unwrap();
+        assert!(name.starts_with("new/one (conflict "));
+        assert_ne!(ids[name], original);
+        assert_eq!(bytes, MINE);
+        let fresh = world.join()?;
+        world.pull(fresh)?;
+        for peer in 0..=fresh {
+            assert_eq!(world.files(peer), files);
+            assert_eq!(world.verify_store(peer)?, ids);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_quiet_round_can_still_have_a_deferred_name_to_install() -> Result<()> {
         let world = World::new(2, |ready| ready[0])?;
         world.write(0, "note.md", b"old".to_vec())?;
