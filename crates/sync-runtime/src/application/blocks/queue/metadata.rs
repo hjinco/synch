@@ -107,16 +107,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     return Err(changed());
                 }
             }
-            let owner = blocks.rename_snapshot(entry, source, path).await?;
-            if (appeared && !owner.recreated_source()) || owner.state.as_ref() != Some(expected) {
+            let owner = blocks.ownership(entry, &[source, path]).await?;
+            if owner.state.as_ref() != Some(expected) {
+                return Err(changed());
+            }
+            // A missed removal can leave the new draft in place. Wait
+            // for it to reconcile both rows, even when the path is empty.
+            if deleted && owner.replacement().is_some() {
+                return Ok(false);
+            }
+            if !owner.permits(&[path]) || appeared && !owner.recreated_source() {
                 return Err(changed());
             }
             self.check()?;
             blocks.check(source, true)?;
-            blocks.check(path, true)
+            blocks.check(path, true)?;
+            Ok(true)
         };
         let mut journal = state.clone();
-        verify(state).await?;
+        if !verify(state).await? {
+            // A draft over the device limit may not be ready this turn.
+            // Only a changed journal warrants an immediate follow-up scan.
+            return Ok(None);
+        }
         // Never let an offline edit supersede a request that might have reached
         // the server. A retry reuses the dispatched ID and the exact envelope.
         let mutation = if pending.queued_block() {
@@ -126,7 +139,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             blocks
                 .persist(Some(state.clone()), journal.clone().into())
                 .await?;
-            if let Err(error) = verify(&journal).await {
+            let verified = verify(&journal).await.and_then(|ready| {
+                ready
+                    .then_some(())
+                    .ok_or_else(|| H::invalid("Metadata journal changed"))
+            });
+            if let Err(error) = verified {
                 // Nothing has been sent yet. Restore editability if the file
                 // changed while the dispatch record was being persisted.
                 blocks

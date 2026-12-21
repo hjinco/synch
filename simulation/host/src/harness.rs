@@ -781,6 +781,65 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_moved_file_does_not_block_a_new_file_at_the_old_name() -> Result<()> {
+        for rescan in [false, true] {
+            let mut world = World::new(2, |ids| ids[0])?;
+            world.write(0, "note.md", b"initial".to_vec())?;
+            world.push(0)?;
+            world.pull_all()?;
+            let initial = world.verify_store(0)?;
+            world.rename(0, "note.md", "moved.md")?;
+            world.write(0, "note.md", b"replacement".to_vec())?;
+            world.scan(0)?;
+            world.delete(0, "moved.md")?;
+            if rescan {
+                world.reopen(0)?;
+                world.scan(0)?;
+            }
+            world.push(0)?;
+            world.pull_all()?;
+            let files = world.files(0);
+            assert_eq!(files.len(), 1);
+            assert_eq!(files["note.md"], b"replacement");
+            assert_eq!(world.files(1), files);
+            assert_eq!(world.verify_store(0)?, initial);
+            assert_eq!(world.verify_store(1)?, initial);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_remote_save_conflicts_with_the_replacement_of_an_unsent_deletion() -> Result<()> {
+        let world = World::new(2, |ids| ids[0])?;
+        world.write(0, "note.md", b"initial\n".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let initial = world.verify_store(0)?;
+        world.rename(0, "note.md", "moved.md")?;
+        world.write(0, "note.md", b"replacement\n".to_vec())?;
+        world.scan(0)?;
+        world.delete(0, "moved.md")?;
+        world.write(1, "note.md", b"remote\n".to_vec())?;
+        world.push(1)?;
+        world.pull(0)?;
+        world.push(0)?;
+        world.pull_all()?;
+        let files = world.files(0);
+        assert_eq!(files["note.md"], b"remote\n");
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"replacement\n")
+        );
+        assert_eq!(world.files(1), files);
+        let ids = world.verify_store(0)?;
+        assert_eq!(ids["note.md"], initial["note.md"]);
+        assert_eq!(world.verify_store(1)?, ids);
+        Ok(())
+    }
+
+    #[test]
     fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
         for bytes in [b"initial".as_slice(), b"changed"] {
             let mut world = World::new(2, |ids| ids[0])?;

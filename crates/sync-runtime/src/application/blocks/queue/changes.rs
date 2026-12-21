@@ -328,6 +328,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(Action::Defer);
             }
         }
+        if row.revision > state.base.revision
+            && state
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.op == Operation::Delete)
+            && state.editable_v3(blocks.version)
+            && let Some(edit) = self.replacement_before_pull(&state).await?
+        {
+            state = edit;
+        }
         let pending =
             (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
         let action = match self

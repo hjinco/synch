@@ -73,9 +73,9 @@ impl PushWrite {
         }
     }
 
-    /// Retire an offline setting only in the same transaction that installs
-    /// its authenticated remote owner. Never release a server-backed row.
-    pub fn retire_config_draft(draft: StateRow) -> Self {
+    /// Retire a local draft only in the transaction that transfers its
+    /// path to the authenticated owner. Never release a server-backed row.
+    pub fn retire_draft(draft: StateRow) -> Self {
         let mut write = Self::observed(Some(draft.clone()), draft.into(), false);
         write.retire = true;
         write

@@ -78,7 +78,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Some(base) = next.base.path.as_ref().filter(|b| *b != path) {
             resources.paths.push(base.clone());
         }
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         let current = if verified
             && old
@@ -88,8 +88,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let owner = self.ownership(entry, &[path]).await?;
             // A priority save may be selected before the rename. The
             // receipt will request another scan once the name is free.
-            if owner.waiting_for_rename() && owner.state == old {
-                return Ok(None);
+            if owner.state == old {
+                if owner.waiting_for_rename() {
+                    return Ok(None);
+                }
+                if let Some((draft, deletion)) = owner.replacement() {
+                    drop(guard);
+                    self.replace_queued_delete(draft, deletion, path, expected)
+                        .await?;
+                    return Ok(None);
+                }
             }
             if !owner.exclusive() {
                 return Err(H::invalid("Block path ownership changed"));
@@ -110,6 +118,46 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
         self.write_block(write).await?;
         Ok(Some(state))
+    }
+
+    // The local move was deleted before dispatch. Its authenticated
+    // original name is still live on the server. As on a normal rescan
+    // of a recreated file, keep that history and cancel the unsent delete.
+    pub(super) async fn replace_queued_delete(
+        &self,
+        draft: &StateRow,
+        deletion: &StateRow,
+        path: &str,
+        expected: FileDigest,
+    ) -> Result<StateRow, H::Error> {
+        let resources = Resources {
+            entries: vec![draft.entry_id.clone(), deletion.entry_id.clone()],
+            paths: vec![path.to_owned()],
+        };
+        let id = deletion.entry_id.parse().map_err(H::invalid)?;
+        let mut next = deletion.clone().into();
+        self.draft_edit(&mut next, id, path, expected).await?;
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, true).await?;
+        if resources
+            .entries
+            .iter()
+            .any(|id| self.coordinator.recovery_pending(id))
+        {
+            return Err(H::invalid("Finish local recovery before uploading"));
+        }
+        // Both snapshots must still match. No bytes are published here.
+        // A fresh scan checks any later save, growth or disappearance.
+        let (edit, queued) = PushWrite::queued_edit(deletion.clone(), next);
+        let writes = vec![PushWrite::retire_draft(draft.clone()), edit];
+        let _rescan = self.rescan_after_dispatch();
+        if !store::run(self.tables, Op::CommitPush(writes))
+            .await
+            .map_err(Into::into)?
+        {
+            return Err(H::invalid("Replacement changed before planning"));
+        }
+        Ok(queued)
     }
 
     pub(super) async fn verify_edit(

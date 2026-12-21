@@ -1239,3 +1239,93 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     assert!(reader.state().dirty.is_none());
     assert_eq!(reader.0.cursor.get(), 33);
 }
+
+#[test]
+fn replacing_a_queued_delete_transfers_the_name_atomically_across_restarts() {
+    use crate::test_support::faults::Point;
+    for point in [Point::BeforeEntryCommit, Point::EntryStored] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        client.recreate_source();
+        client.change(None);
+        let draft = id(3).to_string();
+        let original = client.state();
+        let other = client.0.tables.get(&draft).unwrap();
+        let commits = client.0.server.commits.borrow().len();
+        client.0.tables.faults.fail(point, 1);
+        assert!(block_on(client.queue().push(vec![draft.clone()], || false)).is_err());
+        assert_eq!(client.0.server.commits.borrow().len(), commits);
+        let next = super::stale::restart(&client);
+        if matches!(point, Point::BeforeEntryCommit) {
+            assert_eq!(next.state(), original);
+            assert_eq!(next.0.tables.get(&draft).unwrap(), other);
+        } else {
+            assert!(next.0.tables.get(&draft).is_none());
+            assert_eq!(next.state().dirty.unwrap().op, Operation::Upsert);
+        }
+        next.write(b"latest");
+        scan::scan(&next);
+        for _ in 0..2 {
+            let result = block_on(next.queue().push(vec![], || false)).unwrap();
+            if result.mutations_pushed == 1 {
+                break;
+            }
+            assert!(result.has_more);
+        }
+        assert!(next.0.tables.get(&draft).is_none());
+        assert_eq!(next.0.server.commits.borrow().len(), commits + 1);
+        assert_eq!(next.state().base.revision, 2);
+        assert!(!next.state().base.deleted);
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(b"latest").sha256))
+        );
+    }
+}
+
+#[test]
+fn losing_the_replacement_before_a_delete_dispatch_never_uploads_old_bytes() {
+    let (_, client) = pair();
+    client.change(Some((MOVED, b"initial")));
+    client.recreate_source();
+    client.change(None);
+    client.writer().files.borrow_mut().remove(PATH);
+    let commits = client.0.server.commits.borrow().len();
+    let first = block_on(client.queue().push(vec![id(2).to_string()], || false)).unwrap();
+    if first.mutations_pushed == 0 {
+        assert!(first.has_more);
+        block_on(client.queue().push(vec![], || false)).unwrap();
+    }
+    assert!(client.state().base.deleted);
+    assert_eq!(client.0.server.commits.borrow().len(), commits + 1);
+    assert!(client.0.tables.get(&id(3).to_string()).is_none());
+}
+
+#[test]
+fn an_unreadable_replacement_cannot_repeatedly_reschedule_its_delete() {
+    let (_, client) = pair();
+    client.change(Some((MOVED, b"initial")));
+    client.recreate_source();
+    client.change(None);
+    client.writer().files.borrow_mut().remove(PATH);
+    // This device can no longer read the draft. A large, untracked
+    // file may be a rename, so a successful scan can leave it pending.
+    client.0.upload_limit.set(1);
+    let deletion = client.state();
+    let draft = client.0.tables.get(&id(3).to_string());
+    let scans = Cell::new(0);
+    let result = block_on(client.queue().push_with_scan(
+        vec![],
+        || false,
+        async || {
+            scans.set(scans.get() + 1);
+            Ok(())
+        },
+    ))
+    .unwrap();
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(!result.has_more);
+    assert_eq!(scans.get(), 0);
+    assert_eq!(client.state(), deletion);
+    assert_eq!(client.0.tables.get(&id(3).to_string()), draft);
+}

@@ -7,6 +7,7 @@ enum Overlap {
     None,
     RecreatedSource(Box<Record>),
     WaitingForRename,
+    QueuedReplacement(Box<StateRow>),
     Other,
 }
 
@@ -22,6 +23,20 @@ impl Ownership {
 
     pub(super) fn waiting_for_rename(&self) -> bool {
         matches!(self.overlap, Overlap::WaitingForRename)
+    }
+
+    /// Return the new draft and the unsent deletion, in that order,
+    /// regardless of which side was selected first.
+    pub(super) fn replacement(&self) -> Option<(&StateRow, &StateRow)> {
+        let Overlap::QueuedReplacement(other) = &self.overlap else {
+            return None;
+        };
+        let current = self.state.as_ref()?;
+        Some(if current.base.revision == 0 {
+            (current, other)
+        } else {
+            (other, current)
+        })
     }
 
     pub(super) fn recreated_source(&self) -> bool {
@@ -76,12 +91,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .as_ref()
                 .and_then(|l| l.path.as_deref())
                 .is_some_and(|path| rules::path_alias_key(path) != rules::path_alias_key(base))
-            && draft.base.revision == 0
+            && self.queued_create(draft, base)
+    }
+
+    fn queued_create(&self, draft: &StateRow, path: &str) -> bool {
+        draft.base.revision == 0
             && draft.base.path.is_none()
-            && draft.local.as_ref().and_then(|l| l.path.as_deref()) == Some(base)
+            && draft.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path)
             && draft.dirty.as_ref().is_some_and(|p| p.queued_block())
             && draft.editable_v3(self.version)
             && draft.matches_upload(self.vault)
+    }
+
+    fn replaces_delete(&self, draft: &StateRow, deletion: &StateRow) -> bool {
+        deletion
+            .dirty
+            .as_ref()
+            .is_some_and(|p| p.op == Operation::Delete)
+            && deletion.editable_v3(self.version)
+            && deletion.matches_upload(self.vault)
+            && deletion
+                .base
+                .path
+                .as_deref()
+                .is_some_and(|p| self.queued_create(draft, p))
     }
 
     fn overlap(
@@ -102,6 +135,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Overlap::RecreatedSource(Box::new(other))
         } else if self.shares_source(&competing, state) {
             Overlap::WaitingForRename
+        } else if self.replaces_delete(state, &competing) || self.replaces_delete(&competing, state)
+        {
+            Overlap::QueuedReplacement(Box::new(competing))
         } else {
             Overlap::Other
         }
