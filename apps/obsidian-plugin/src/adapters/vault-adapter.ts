@@ -13,9 +13,9 @@ import {
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
-import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
+import { createDirect, finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { writeMode } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
@@ -294,7 +294,13 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
-    if (!await supportsProtectedCopy(adapter)) return false;
+    const signal = this.connection?.();
+    const mode = await writeMode(adapter);
+    if (mode === "unsupported") return false;
+    if (mode === "direct") {
+      return createDirect(this.plugin.app, path, bytes,
+        () => !signal?.aborted && !this.isProtectedVaultPath(path) && this.allowed(path));
+    }
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;

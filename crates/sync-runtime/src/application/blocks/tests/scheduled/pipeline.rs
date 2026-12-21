@@ -270,3 +270,127 @@ fn stalled_manifest_put_pins_its_grant_and_journal_until_reconciliation() {
     assert!(client.state().dirty.is_some());
     assert_eq!(client.0.tables.uploads.borrow().len(), 2);
 }
+
+#[test]
+fn push_uses_live_lookahead_during_assembly_and_between_batches() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    let ids = (2..=6)
+        .map(|n| {
+            client.edit_at(id(n), &format!("notes/{n}.md"), &[n as u8]);
+            id(n).to_string()
+        })
+        .collect();
+    server.page(0, false);
+    let budget = client.budget();
+    let mut targets = budget.scheduling_targets().unwrap();
+    targets.lookahead = 1;
+    // Shrink while assembling the first batch. Restore the fixed width of
+    // three on the first acknowledgement, before the next batch starts.
+    let totals = RefCell::new(Vec::new());
+    let report = |progress: crate::Progress| {
+        if progress.total_entries == 1 {
+            budget.set_scheduling_targets(targets)?;
+        } else if progress.completed_entries == 1 {
+            budget.set_scheduling_targets(budget.fixed_limits().unwrap().fixed_targets())?;
+        }
+        totals
+            .borrow_mut()
+            .push((progress.total_entries, progress.completed_entries));
+        Ok(())
+    };
+    let mut queue = client.queue();
+    queue.report = &report;
+    let result = run_ready(queue.push(ids, || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 5);
+    let totals = totals.into_inner();
+    assert!(totals.contains(&(2, 1)));
+    assert!(totals.contains(&(5, 2)));
+    idle(&client);
+}
+
+#[test]
+fn pull_splits_already_buffered_entries_when_the_window_shrinks() {
+    use crate::memory::FixedProfile;
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    sender.push(0, b"ok").unwrap();
+    // All five revisions reference the same block at independent paths.
+    let remote = server.remote();
+    let entries: Vec<_> = (2..=6)
+        .map(|n| {
+            let revision = Revision {
+                entry_id: id(n),
+                revision: 1,
+                op: Operation::Upsert,
+                content_ref: Some(remote.content_ref),
+            };
+            let meta = Metadata {
+                path: format!("notes/{n}.md"),
+                content_key_version: Some(KeyVersion::MIN),
+                length: Some(2),
+                sha256: Some(FileDigest::of(b"ok").sha256),
+            };
+            let cipher = sender.cipher().v3(id(1), KeyVersion::MIN);
+            let mut item = json!(&remote);
+            item["entryId"] = json!(id(n));
+            item["updatedSeq"] = json!(n);
+            item["encryptedMetadata"] =
+                json!(block_on(cipher.seal_revision(revision, &meta)).unwrap());
+            item
+        })
+        .collect();
+    server.page(6, false);
+    server.pages.borrow_mut()[0]["entries"] = json!(entries);
+    let budget = ByteBudget::fixed(
+        FixedProfile::ObsidianDesktop,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let reader = Client::with_budget(&server, budget.clone());
+    let stages = reader.stages().unwrap();
+    let mut targets = budget.scheduling_targets().unwrap();
+    let busy: Vec<_> = (0..targets.http_requests)
+        .map(|_| {
+            block_on(stages.request(
+                0,
+                Work {
+                    purpose: Purpose::Control,
+                    ..work(Stage::Http)
+                },
+            ))
+            .unwrap()
+        })
+        .collect();
+    targets.blocks = 1;
+    targets.lookahead = 1;
+    budget.enable_metrics();
+    // The fifth metadata check happens with four files buffered but no
+    // installs started. Hold HTTP to see exactly how many enter the pipeline.
+    let check = || {
+        if budget
+            .metrics()
+            .unwrap()
+            .stage_timings
+            .is_some_and(|t| t.cpu.calls == 5)
+        {
+            budget.set_scheduling_targets(targets)?;
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.check = &check;
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    assert_eq!(budget.scheduling_targets(), Some(targets));
+    assert_eq!(stages.pipeline_usage().protected, 2);
+    assert_eq!(reader.0.cursor.get(), 0);
+    drop(busy);
+    run_ready(pull).unwrap();
+    assert_eq!(reader.0.cursor.get(), 6);
+    assert_eq!(reader.writer().files.borrow().len(), 5);
+    idle(&reader);
+}

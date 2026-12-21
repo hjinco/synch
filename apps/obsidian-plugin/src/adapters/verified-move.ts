@@ -1,9 +1,9 @@
 import type { DataAdapter } from "obsidian";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { writeMode } from "./replacements/host-files";
 import { copyIfAbsent, digest, ensureDirectory, StorageCheckError } from "./replacements/files";
 
-// DataAdapter.rename can overwrite its destination. Use it only for a fresh
-// trash name. A write through an open handle remains recoverable there.
+// Both strategies verify the source in trash before publishing. Mobile direct
+// moves consume that capture, while protected copies retain it for open handles.
 export async function moveVerified(
   storage: DataAdapter, from: string, to: string | null, hash: string,
   limit: number, operation: string, signal?: AbortSignal | null, allowed: () => boolean = () => true,
@@ -12,7 +12,16 @@ export async function moveVerified(
   const dir = ".trash/synch-" + operation;
   const matches = async (path: string) => await digest(storage, path, limit) === hash;
   try {
-    if (signal?.aborted || !await supportsProtectedCopy(storage)) return false;
+    if (signal?.aborted) return false;
+    const mode = await writeMode(storage);
+    if (mode === "unsupported") return false;
+    const direct = mode === "direct";
+    const publish = async (source: string, destination: string) => {
+      if (!direct) return copyIfAbsent(storage, source, destination);
+      if (await storage.exists(destination) || signal?.aborted || !allowed()) return false;
+      await storage.rename(source, destination);
+      return !await storage.exists(source);
+    };
     const starting = await storage.exists(from);
     if (starting) {
       if (to !== null && await storage.exists(to)) return false;
@@ -20,6 +29,10 @@ export async function moveVerified(
     } else if (!await storage.exists(dir)) return false;
 
     const { files } = await storage.list(dir);
+    // A successful direct rename can outlive the entry commit.
+    if (direct && !starting && !files.length && to !== null && to !== from) {
+      return allowed() && await matches(to) && !await storage.exists(from) && !signal?.aborted;
+    }
     let capture: string;
     if (starting) {
       if (files.length || !await matches(from)) return false;
@@ -35,11 +48,10 @@ export async function moveVerified(
     }
 
     // A superseded replacement may need the locally chosen name back.
-    // Keep the original for writes through handles opened before capture.
     if (to === from) {
       return !starting && allowed() && !signal?.aborted
-        && await copyIfAbsent(storage, capture, from)
-        && await matches(from) && await matches(capture);
+        && await publish(capture, from)
+        && await matches(from) && (direct || await matches(capture));
     }
 
     let restore = starting;
@@ -60,9 +72,9 @@ export async function moveVerified(
             restore = false;
             return false;
           }
-          if (!allowed() || !await copyIfAbsent(storage, capture, to)) return false;
+          if (!allowed() || !await publish(capture, to)) return false;
         }
-        if (!await matches(to) || !await matches(capture)) return false;
+        if (!await matches(to) || (!direct && !await matches(capture))) return false;
       }
       // Cancellation after publication leaves only the entry commit to retry.
       if (await storage.exists(from)) return false;
@@ -76,8 +88,11 @@ export async function moveVerified(
       throw error;
     } finally {
       if (restore && await storage.exists(capture)) {
-        if (!await storage.exists(from)) await copyIfAbsent(storage, capture, from);
-        if (captured && await storage.exists(from)) {
+        if (!await storage.exists(from)) {
+          if (direct) await storage.rename(capture, from);
+          else await copyIfAbsent(storage, capture, from);
+        }
+        if (captured && (!direct || await storage.exists(capture)) && await storage.exists(from)) {
           // This capture no longer represents a pending move. Preserve it
           // for open handles without blocking a retry of the same revision.
           const saved = ".trash/synch-restored-" + crypto.randomUUID();

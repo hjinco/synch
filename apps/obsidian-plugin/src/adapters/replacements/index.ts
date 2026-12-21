@@ -1,10 +1,12 @@
-import type { App } from "obsidian";
+import type { App, DataAdapter } from "obsidian";
 import {
   DEFAULT_VAULT_CONFIG_SYNC_RULES, isForbiddenVaultPath, isPortableVaultPath, isReservedSyncPath,
   shouldSyncVaultConfigPath, vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
-import { ensureDirectory } from "./files";
-import { operationId, requireCopy, ROOT, supportsProtectedCopy } from "./host-files";
+import { hashBytes } from "@synch/sync-runtime/content";
+import { toArrayBuffer } from "@synch/vault-crypto";
+import { digest, ensureDirectory, StorageCheckError } from "./files";
+import { operationId, ROOT, writeMode } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
 
 // Local to this installation of this vault, independent of login and the
@@ -156,6 +158,27 @@ export function finishReplacement(app: App, id: string, limit?: number): Promise
   });
 }
 
+async function writeDirect(adapter: DataAdapter, path: string, bytes: Uint8Array, target: string): Promise<boolean> {
+  await adapter.writeBinary(path, toArrayBuffer(bytes));
+  return await digest(adapter, path, bytes.length) === target;
+}
+
+// Serialize mobile creates with replacements, including across plugin reloads.
+// Other apps can still write between the final check and the native write.
+export function createDirect(
+  app: App, path: string, bytes: Uint8Array, allowed: () => boolean,
+): Promise<boolean> {
+  return exclusive(app, async () => {
+    const { adapter } = app.vault;
+    if (!isPortableVaultPath(path) || !allowed()) return false;
+    const key = vaultPathAliasKey(path);
+    if (pending(app).some(record => vaultPathAliasKey(record.path) === key)) return false;
+    const target = await hashBytes(bytes);
+    if (await adapter.exists(path) || !allowed()) return false;
+    return writeDirect(adapter, path, bytes, target);
+  });
+}
+
 export function replaceAttachment(
   app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal, sourceLimit?: number,
   policy?: { config: boolean; allowed(): boolean },
@@ -182,11 +205,21 @@ export function replaceAttachment(
       throw new Error("Invalid or pending attachment replacement");
     }
     const { adapter } = app.vault;
-    if (policy) {
-      // Conditional installs can defer this file before any live bytes move.
-      if (!await supportsProtectedCopy(adapter)) return false;
-    } else {
-      await requireCopy(adapter);
+    const mode = await writeMode(adapter);
+    if (mode === "unsupported") {
+      if (policy) return false;
+      throw new Error("Storage cannot safely copy a file");
+    }
+    if (mode === "direct") {
+      if (await hashBytes(bytes) !== target) throw new Error("Invalid attachment content");
+      try {
+        if (await digest(adapter, path, sourceLimit) !== expected || !allowed()) return false;
+      } catch (error) {
+        if (error instanceof StorageCheckError && error.code === "FILE_CHANGED") return false;
+        throw error;
+      }
+      remember(app, path);
+      return writeDirect(adapter, path, bytes, target);
     }
     await ensureDirectory(adapter, ROOT);
     const files = new ReplacementFiles(adapter, record, next => update(app, id, next));

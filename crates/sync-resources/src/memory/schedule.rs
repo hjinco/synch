@@ -1,6 +1,8 @@
-//! Fixed profiles select descriptors on the byte ledger itself. No work
+//! Shared budgets select descriptors on the byte ledger itself. No work
 //! holds one resource while waiting for the rest of its stage.
-use super::{FixedProfile, Policy, ResourceLimits, admission::Slot, pipeline::Flow};
+use super::{
+    FixedProfile, Policy, ResourceLimits, SchedulingTargets, admission::Slot, pipeline::Flow,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -33,12 +35,6 @@ pub struct Work {
     pub stage: Stage,
     /// Incremental cost. Use zero for a stage carrying an existing grant.
     pub bytes: u64,
-}
-
-impl Work {
-    pub(super) fn policy(self, limits: ResourceLimits) -> Policy {
-        self.purpose.policy(self.bytes, limits)
-    }
 }
 
 impl Purpose {
@@ -77,21 +73,22 @@ impl Descriptor {
         self.work.map_or(Priority::Attachment, |work| work.priority) as usize
     }
 
-    fn cost(&self) -> Permits {
-        Permits::for_stage(self.work.map(|w| w.stage), self.policy)
+    pub(super) fn cost(&self) -> ResourceUsage {
+        ResourceUsage::for_stage(self.work.map(|w| w.stage), self.policy)
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Permits {
-    cpu: u64,
-    disk: u64,
-    http: u64,
-    bulk_http: u64,
+/// Stage permits held or requested. Bulk HTTP is a subset of HTTP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceUsage {
+    pub cpu: u64,
+    pub disk: u64,
+    pub http: u64,
+    pub bulk_http: u64,
 }
 
-impl Permits {
-    pub fn for_stage(stage: Option<Stage>, policy: Policy) -> Self {
+impl ResourceUsage {
+    pub(super) fn for_stage(stage: Option<Stage>, policy: Policy) -> Self {
         let http = matches!(stage, Some(Stage::Http));
         Self {
             cpu: matches!(stage, Some(Stage::Cpu | Stage::ReadAndHash)) as u64,
@@ -101,21 +98,22 @@ impl Permits {
         }
     }
 
-    fn fits(self, used: Self, limits: ResourceLimits) -> bool {
-        used.cpu + self.cpu <= limits.cpu_jobs
-            && used.disk + self.disk <= limits.disk_reads
-            && used.http + self.http <= limits.http_requests
-            && used.bulk_http + self.bulk_http <= (limits.http_requests - 1).max(1)
+    fn fits(self, used: Self, targets: SchedulingTargets) -> bool {
+        // A resource draining above target must not stall unrelated stages.
+        (self.cpu == 0 || used.cpu < targets.cpu_jobs)
+            && (self.disk == 0 || used.disk < targets.disk_reads)
+            && (self.http == 0 || used.http < targets.http_requests)
+            && (self.bulk_http == 0 || used.bulk_http < (targets.http_requests - 1).max(1))
     }
 
-    pub fn acquire(&mut self, cost: Self) {
+    pub(super) fn acquire(&mut self, cost: Self) {
         self.cpu += cost.cpu;
         self.disk += cost.disk;
         self.http += cost.http;
         self.bulk_http += cost.bulk_http;
     }
 
-    pub fn release(&mut self, cost: Self) {
+    pub(super) fn release(&mut self, cost: Self) {
         self.cpu -= cost.cpu;
         self.disk -= cost.disk;
         self.http -= cost.http;
@@ -129,7 +127,8 @@ const ROUND: u64 = 15;
 pub(super) struct Schedule {
     pub profile: FixedProfile,
     pub limits: ResourceLimits,
-    pub used: Permits,
+    pub targets: SchedulingTargets,
+    pub used: ResourceUsage,
     pub flow: Flow,
     pub grants: u64,
     credits: [u8; 5],
@@ -140,7 +139,8 @@ impl Schedule {
         Self {
             profile,
             limits,
-            used: Permits::default(),
+            targets: limits.fixed_targets(),
+            used: ResourceUsage::default(),
             flow: Flow::default(),
             grants: 0,
             credits: WEIGHTS,
@@ -198,7 +198,7 @@ impl Schedule {
             } else {
                 &mut keep_protected
             };
-            let slots = self.flow.remaining(waiter.policy, self.limits);
+            let slots = self.flow.remaining(waiter.policy, self.targets);
             if waiter.kind == Kind::Payload && slots <= u64::from(*preserve) {
                 continue;
             }
@@ -207,7 +207,7 @@ impl Schedule {
                 continue;
             }
             let bytes_fit = waiter.kind == Kind::Continuation || fits(waiter);
-            if !bytes_fit || !cost.fits(self.used, self.limits) {
+            if !bytes_fit || !cost.fits(self.used, self.targets) {
                 if self.aged(waiter) {
                     // Preserve one payload slot against alternating stage
                     // and payload pressure, without blocking continuations.

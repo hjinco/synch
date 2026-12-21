@@ -140,8 +140,12 @@ export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
         && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
       throw error;
     }
-    if (await files.read(live) !== second) return "overwritten";
+    // Only a complete overwrite qualifies for the mobile fallback. Missing
+    // or corrupted bytes are a storage failure, not a copy policy.
+    const destination = await files.read(live);
     if (await files.read(stage) !== first) return "unexpected";
+    if (copied && destination === first) return "overwritten";
+    if (destination !== second) return "unexpected";
     return copied ? "accepted" : "protected";
   });
 }

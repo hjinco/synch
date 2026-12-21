@@ -170,12 +170,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 {
     // Only fan out bounded, independent content work. A rename, deletion
     // or conflict can affect multiple paths and remains an ordering barrier.
-    fn width(&self) -> usize {
+    fn batch_width(&self) -> impl Fn() -> usize + '_ {
+        // Cache the host capability check for an unscheduled page.
+        let snapshot = self
+            .blocks
+            .host
+            .budget()
+            .fixed_limits()
+            .is_none()
+            .then(|| self.snapshot_width());
+        move || snapshot.unwrap_or_else(|| self.scheduled_width().unwrap())
+    }
+
+    fn scheduled_width(&self) -> Option<usize> {
+        let targets = self.blocks.host.budget().scheduling_targets()?;
+        Some((targets.blocks + targets.lookahead).min(PAGE as u64) as usize)
+    }
+
+    fn snapshot_width(&self) -> usize {
         let host = &self.blocks.host;
         let budget = host.budget();
-        if let Some(limits) = budget.fixed_limits() {
-            return (limits.initial_blocks + limits.lookahead).min(PAGE as u64) as usize;
-        }
         // An Obsidian snapshot holds a whole file and its bridge copy. Size
         // the window for full direct blocks. Each attempt still reserves its
         // actual cost, including exclusive admission for oversized files.
@@ -199,17 +213,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     async fn join_batch<F: Future>(
         &self,
         stop: &std::cell::Cell<bool>,
-        mut active: FuturesUnordered<F>,
+        mut pending: impl ExactSizeIterator<Item = F>,
         mut complete: impl AsyncFnMut(F::Output) -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
-        while let Some(item) = active.next().await {
-            if let Err(error) = complete(item).await {
-                stop.set(true);
-                while !active.is_empty() {
-                    self.check()?;
-                    active.next().await;
+        let mut active = FuturesUnordered::new();
+        while pending.len() != 0 {
+            // Metadata awaits and progress callbacks can reduce the width
+            // after this batch was assembled but before any work started.
+            let width = self.scheduled_width().unwrap_or(pending.len());
+            for job in pending.by_ref().take(width) {
+                active.push(job);
+            }
+            while let Some(item) = active.next().await {
+                if let Err(error) = complete(item).await {
+                    stop.set(true);
+                    while !active.is_empty() {
+                        self.check()?;
+                        active.next().await;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
+            }
+            if pending.len() != 0 {
+                self.check()?;
             }
         }
         Ok(())

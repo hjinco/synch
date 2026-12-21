@@ -42,7 +42,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         self.fits_for(bytes, Purpose::Other)
     }
 
-    fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
+    pub(super) fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
         self.fixed_limits()
             .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
     }
@@ -125,6 +125,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
                 ..Default::default()
             }));
             budget.record_charge();
+            budget.record_schedule();
         }
     }
 

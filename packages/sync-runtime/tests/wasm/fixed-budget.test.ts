@@ -95,6 +95,10 @@ it("shares one fixed queue across engines, including a consumer created at full 
     expect(read).toHaveBeenCalledTimes(2);
     expect(peer.admissionMetrics()).toMatchObject({
       peakChargedBytes: 10, admissionGrants: 3, admissionWaits: 1,
+      scheduling: {
+        peakCpuJobs: 1, peakDiskReads: 1, peakHttpRequests: 0, peakBulkHttpRequests: 0,
+        peakBulkPayloads: 0, peakProtectedPayloads: 0, peakWaitingPayloads: 0, targetChanges: 0,
+      },
     });
   } finally {
     await release();

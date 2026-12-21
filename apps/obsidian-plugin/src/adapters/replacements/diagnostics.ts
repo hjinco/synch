@@ -1,4 +1,5 @@
 import type { DataAdapter } from "obsidian";
+import { useDirectWrites } from "./host-files";
 import type { DiagnosticSuite } from "../../app/diagnostics";
 import {
   checkCopy, copyIfAbsent, withProbes, ProbeCleanupError, StorageCheckError, type CopyObservation,
@@ -132,7 +133,9 @@ export const replacementDiagnostics: DiagnosticSuite = {
       name: names[check],
       expected: observations[expected],
       actual: observations[actual],
-      detail: expected === actual ? undefined : [step, code].filter(Boolean).join(" · "),
+      detail: check === "collision" && actual === "overwritten" && useDirectWrites(actual)
+        ? "Mobile sync writes directly without a backup. An interruption or concurrent edit can cause data loss."
+        : expected === actual ? undefined : [step, code].filter(Boolean).join(" · "),
     }));
   },
 };

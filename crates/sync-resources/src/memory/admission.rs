@@ -1,7 +1,7 @@
 //! Queue before the first poll. Only fixed profiles select work out of order.
 use super::{
     Budget, Hold, Kind, Mode, Policy, Stage, Waiter, Work,
-    schedule::{Descriptor, Permits},
+    schedule::{Descriptor, ResourceUsage},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -44,7 +44,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     // eligibility and priority rules for a parked producer and an offer.
     pub(super) fn can_enqueue(&self, candidate: &Descriptor) -> bool {
         let schedule = self.fixed.as_ref().unwrap();
-        schedule.flow.room(schedule.limits)
+        schedule.flow.room(schedule.targets)
             || self.select(Some(candidate)) == Some(self.waiting.len())
     }
 
@@ -100,6 +100,9 @@ impl<K: PartialEq, V> Budget<K, V> {
             if let Some(metrics) = &mut ledger.metrics {
                 metrics.waits = metrics.waits.saturating_add(1);
                 metrics.peak_pending = metrics.peak_pending.max(pending);
+            }
+            if payload {
+                ledger.record_schedule();
             }
         }
         drop(ledger);
@@ -191,6 +194,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             let Waiter { request, slot } = self.waiting.remove(index).unwrap();
             if let Some(schedule) = &mut self.fixed {
                 schedule.admit(&request);
+                self.record_schedule();
             }
             let bytes = request.bytes;
             if let State::Waiting(Some(waker)) = slot.replace(State::Active {
@@ -345,7 +349,7 @@ impl<K: PartialEq, V> Lease<K, V> {
 
     fn return_permits(&self, budget: &mut Budget<K, V>) {
         if let Some(stage) = self.stage.take() {
-            let cost = Permits::for_stage(Some(stage), self.policy);
+            let cost = ResourceUsage::for_stage(Some(stage), self.policy);
             budget.fixed.as_mut().unwrap().used.release(cost);
         }
     }

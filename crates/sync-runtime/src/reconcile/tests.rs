@@ -25,6 +25,8 @@ struct Vault {
     lookup: HashMap<String, String>,
     reads: RefCell<Vec<usize>>,
     listing: std::rc::Rc<crate::test_support::Gate>,
+    hash_limit: Cell<Option<usize>>,
+    hash_gates: Vec<crate::test_support::Gate>,
     defer_first: Cell<bool>,
     fail_second: bool,
     fail_commit: bool,
@@ -93,12 +95,18 @@ impl Scan for Vault {
     }
     type Budget = ();
     fn budget(&self) {}
+    fn hash_concurrency(&self, requested: usize) -> usize {
+        self.hash_limit.get().unwrap_or(requested)
+    }
     fn can_hash(&self, file: &Listed) -> bool {
         !self.deferred.contains(&file.path)
     }
     async fn hash(&self, _: &(), file: &Listed) -> Result<String> {
         let handle = file.handle;
         self.reads.borrow_mut().push(handle);
+        if let Some(gate) = self.hash_gates.get(handle) {
+            gate.wait().await;
+        }
         if handle == 0 && self.defer_first.get() {
             poll_fn(|cx| {
                 if self.finish.get() {
@@ -829,4 +837,42 @@ fn typed_scan_matches_the_host_projection() {
         .map(Entry::from)
         .collect();
     assert_eq!(json!(entries), json!(expected));
+}
+
+#[test]
+fn hash_refills_follow_live_targets_and_keep_the_host_cap() {
+    let mut v = vault(&["a", "b", "c", "d", "e", "f", "g", "h"], vec![]);
+    v.hash_gates.resize_with(v.files.len(), Default::default);
+    for gate in &v.hash_gates {
+        gate.close();
+    }
+    let mut scan = Box::pin(attempt(
+        &v,
+        &v,
+        Options {
+            concurrency: 3,
+            ..options(&v)
+        },
+        crate::coordinator::Coordinator::default().watch(),
+        || Ok(()),
+        || {},
+    ));
+    let mut pending = |started| {
+        assert!(scan.as_mut().now_or_never().is_none());
+        assert_eq!(v.reads.borrow().len(), started);
+    };
+    pending(3);
+    v.hash_limit.set(Some(1));
+    v.hash_gates[0].open();
+    pending(3);
+    v.hash_gates[1].open();
+    v.hash_gates[2].open();
+    pending(4);
+    v.hash_limit.set(Some(10));
+    v.hash_gates[3].open();
+    pending(7);
+    for gate in &v.hash_gates[4..] {
+        gate.open();
+    }
+    assert_eq!(scan.now_or_never().unwrap().unwrap().files_scanned, 8);
 }

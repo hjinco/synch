@@ -1,7 +1,7 @@
-# Synch 0.8.2
+# Synch 0.8.3
 
-Released 2026-12-20.
+Released 2026-12-21.
 
-## Changed
+## Fixed
 
-- [`b51235b`](https://github.com/hjinco/synch/commit/b51235b784dd27d2a1c343a140ea53c3383fc1c7) - Adjusted how Synch packages WebAssembly for Obsidian’s automated review.
+- [`f1fa1d8`](https://github.com/hjinco/synch/commit/f1fa1d85faad285c01a53034211ffcc1c04eea93) - Mobile sync can now create files, update attachments, rename files and apply deletions on storage that overwrites existing files during a copy. On these devices Synch writes directly without a replacement backup. An interruption or concurrent edit can cause data loss.

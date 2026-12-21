@@ -50,7 +50,7 @@ impl sync_runtime::operations::ScanHost for Run {
         let width = scan.workers();
         #[cfg(feature = "test-support")]
         let width = store.scan_hash_concurrency().or(width);
-        let mut options = sync_runtime::reconcile::Options::new(
+        let options = sync_runtime::reconcile::Options::new(
             scan.lookup(),
             scan.aliases(),
             scan.check_hidden(),
@@ -58,7 +58,6 @@ impl sync_runtime::operations::ScanHost for Run {
         );
         let stages =
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
-        options.concurrency = stages.scan_width(options.concurrency);
         Ok((options, async move || {
             let protocol = self.edit_protocol().await?;
             let listing = stages

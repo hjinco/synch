@@ -154,6 +154,10 @@ pub struct Listing {
     files: Vec<(String, sync_vault_store::Stat)>,
 }
 impl Scan for Listing {
+    fn hash_concurrency(&self, requested: usize) -> usize {
+        self.io.stages.scan_width(requested)
+    }
+
     type Error = Error;
     type Local = LocalIo;
     type Budget = ();
@@ -312,8 +316,7 @@ impl operations::ScanHost for Run {
         impl AsyncFn() -> Result<Listing>,
     )> {
         let stages = LocalStages::new(self.live.stages.as_ref(), now);
-        let mut options = sync_runtime::reconcile::Options::new(true, true, true, None);
-        options.concurrency = stages.scan_width(options.concurrency);
+        let options = sync_runtime::reconcile::Options::new(true, true, true, None);
         Ok((options, async move || {
             let vault = self.vault.clone();
             Ok(Listing {

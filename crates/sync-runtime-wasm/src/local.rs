@@ -291,6 +291,10 @@ impl<P> Events for Io<P> {
 
 type Scanner = Io<Listing>;
 impl Scan for Scanner {
+    fn hash_concurrency(&self, requested: usize) -> usize {
+        self.stages.scan_width(requested)
+    }
+
     type Error = JsValue;
     type Local = Self;
     fn metadata_concurrency(&self) -> usize {
