@@ -467,3 +467,113 @@ fn batched_attachments_keep_their_bytes_and_cannot_admit_an_extra_large_file() {
     drop((first, second));
     drained(&memory, &queue);
 }
+
+#[test]
+fn http_stage_allows_bounded_concurrent_bulk_requests_and_preserves_protected_slot() {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+
+    let desktop = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        desktop_caps(),
+        ResourceLimits::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let mobile_budget = mobile(2);
+    let desktop_queue = desktop.stages().unwrap();
+    let mobile_queue = mobile_budget.stages().unwrap();
+
+    let desktop_job = run_immediate(desktop_queue.start(0, upload(), 3)).unwrap();
+    let mobile_job = run_immediate(mobile_queue.start(0, upload(), 3)).unwrap();
+    assert_eq!(desktop_job.http_window(), 2);
+    assert_eq!(mobile_job.http_window(), 1);
+
+    // Raising targets.blocks to 3 raises http_window to (4 - 1).min(3) = 3.
+    let mut targets = desktop.scheduling_targets().unwrap();
+    targets.blocks = 3;
+    desktop.set_scheduling_targets(targets).unwrap();
+    assert_eq!(desktop_job.http_window(), 3);
+
+    // Consume initial Disk stage.
+    run_immediate(desktop_job.stage(Stage::Disk, async |_, _| Ok(()))).unwrap();
+
+    // Launch 3 concurrent bulk HTTP continuations without hitting the single-stage guard.
+    let gate = Reply::<()>::default();
+    let started = Cell::new(0usize);
+    let mut in_flight = FuturesUnordered::new();
+    for _ in 0..3 {
+        let job = &desktop_job;
+        let gate = &gate;
+        let started = &started;
+        in_flight.push(async move {
+            job.http_stage(3, async |_, _| {
+                started.set(started.get() + 1);
+                gate.wait().await;
+                Ok(())
+            })
+            .await
+        });
+    }
+    assert!(in_flight.next().now_or_never().is_none());
+    assert_eq!(started.get(), 3);
+
+    // A 4th concurrent call on the same pipeline exceeds max_concurrent = 3.
+    assert_eq!(
+        run_immediate(desktop_job.http_stage(3, async |_, _| Ok(()))).unwrap_err(),
+        "Concurrent HTTP stage limit exceeded."
+    );
+
+    // Sequential Cpu stage still works while HTTP continuations are in flight.
+    run_immediate(desktop_job.stage(Stage::Cpu, async |_, _| Ok(()))).unwrap();
+
+    // Protected HTTP slot (4th HTTP permit) remains available for control/notes!
+    let control_permit = run_immediate(desktop_job.control(Stage::Http)).unwrap();
+    drop(control_permit);
+
+    // Dropping in_flight cancels pending HTTP continuations and releases all permits.
+    drop(in_flight);
+    drop(desktop_job);
+    drop(mobile_job);
+    drained(&desktop, &desktop_queue);
+    drained(&mobile_budget, &mobile_queue);
+}
+
+#[test]
+fn try_request_bulk_respects_headroom_and_waiters() {
+    let memory = Memory::adaptive(
+        ResourceProfile::Cli,
+        None,
+        ResourceLimits {
+            bytes: 32,
+            protected_bytes: 8,
+            ..Default::default()
+        },
+        ResourceLimits::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    memory.enable_metrics();
+
+    // Bulk capacity is 32 - 8 = 24 bytes.
+    let first = memory.try_request_bulk(16).unwrap().unwrap();
+    // Only 8 bulk bytes remain, so 9 fails gracefully with None.
+    assert!(memory.try_request_bulk(9).unwrap().is_none());
+    let second = memory.try_request_bulk(8).unwrap().unwrap();
+    assert_eq!(memory.usage().reserved, 24.);
+    assert_eq!(memory.metrics().unwrap().peak_charged, 24.);
+
+    // Dropping frees capacity immediately.
+    drop(second);
+    assert_eq!(memory.usage().reserved, 16.);
+
+    // A queued byte waiter prevents try_request_bulk from jumping ahead.
+    let mut waiter = Box::pin(memory.request_bulk(16));
+    assert!(waiter.as_mut().now_or_never().is_none());
+    assert!(memory.try_request_bulk(1).unwrap().is_none());
+
+    drop(first);
+    let granted = waiter.now_or_never().unwrap().unwrap();
+    drop(granted);
+    idle(&memory);
+}

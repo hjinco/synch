@@ -32,6 +32,7 @@
 - Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
 - Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 - Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
+- Pipeline large v3 manifest block uploads and downloads with a bounded concurrency window on desktop to reduce high-RTT transfer latency while keeping mobile sequential and preserving memory ceilings.
 
 ## Fixed
 

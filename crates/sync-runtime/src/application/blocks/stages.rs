@@ -155,6 +155,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         result
     }
 
+    pub(super) fn http_window(&self) -> usize {
+        self.pipeline
+            .as_ref()
+            .map_or(1, sync_resources::memory::Pipeline::http_window)
+    }
+
+    pub(super) async fn http_stage<R>(
+        &self,
+        max_concurrent: usize,
+        task: impl Future<Output = Result<R, H::Error>>,
+    ) -> Result<R, H::Error> {
+        let task = std::pin::pin!(task);
+        if let Some(pipeline) = &self.pipeline {
+            let queued = self.host.now();
+            pipeline
+                .http_stage(max_concurrent, async |_, _| {
+                    self.timed(ResourceStage::Http, queued, task).await
+                })
+                .await
+        } else {
+            self.control(ResourceStage::Http, task).await
+        }
+    }
+
     pub(super) async fn stage<R>(
         &self,
         stage: ResourceStage,
