@@ -16,8 +16,6 @@ pub(crate) use faults::Faults;
 #[cfg(test)]
 mod occupied_move;
 #[cfg(test)]
-mod path_reuse;
-#[cfg(test)]
 mod receipts;
 #[cfg(test)]
 mod recovery;

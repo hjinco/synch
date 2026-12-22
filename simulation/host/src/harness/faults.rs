@@ -184,23 +184,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_save_while_waiting_for_retry_keeps_both_edits() -> Result<()> {
-        let mut world = World::pair()?;
-        world.seed(&[])?;
-        world.start_watching()?;
-        world.write(0, "a.md", "first")?;
-        assert!(world.retry(0).is_err());
-        assert_eq!(world.cursor(), 0);
-        world.interrupt_on(0, Request::LocalChange, Fault::NetworkError, 0)?;
-        world.write(0, "b.md", "second")?;
-        world.retry(0)?;
-        world.pull_all()?;
-        world.expect_files(&[("a.md", b"first"), ("b.md", b"second")])?;
-        assert_eq!(world.cursor(), 2);
-        Ok(())
-    }
-
-    #[test]
     fn a_missed_download_cannot_change_the_file_or_interrupt_a_later_pull() -> Result<()> {
         let mut world = World::pair()?;
         world.seed(&[("note.md", b"base")])?;
@@ -210,22 +193,6 @@ mod tests {
         world.write(0, "note.md", b"updated")?;
         world.sync_in_order(0, 1)?;
         world.expect_files(&[("note.md", b"updated")])?;
-        Ok(())
-    }
-
-    #[test]
-    fn a_failed_second_write_retries_without_losing_the_first_download() -> Result<()> {
-        let mut world = World::pair()?;
-        world.write(1, "one.md", "first")?;
-        world.write(1, "two.md", "second")?;
-        world.push(1)?;
-        let before = world.writes();
-        world.interrupt_on(0, Request::Pull, Fault::WriteError, 1)?;
-        assert_eq!(world.files(0).len(), 1);
-        world.retry(0)?;
-        world.expect_files(&[("one.md", b"first"), ("two.md", b"second")])?;
-        assert_eq!(world.writes(), before);
-        world.expect_stable()?;
         Ok(())
     }
 

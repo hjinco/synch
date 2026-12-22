@@ -1,4 +1,7 @@
-use super::*;
+use sync_simulation_host::{
+    Result,
+    harness::{Fault, World},
+};
 
 #[test]
 fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity() -> Result<()> {
@@ -23,13 +26,10 @@ fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity(
         }
         world.push(0)?;
         world.pull_all()?;
-        let ids = world.verify_store(0)?;
+        let ids = world.expect_files(&[("temp.md", bytes), ("note.md", b"newer")])?;
         assert_eq!(ids["temp.md"], initial["note.md"]);
         assert_ne!(ids["note.md"], initial["note.md"]);
-        assert_eq!(world.files(0)["temp.md"], bytes);
-        assert_eq!(world.files(0)["note.md"], b"newer");
-        assert_eq!(ids, world.verify_store(1)?);
-        assert_eq!(world.files(1), world.files(0));
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -37,7 +37,7 @@ fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity(
 #[test]
 fn a_remote_rename_round_trip_does_not_undo_a_local_move_with_edits() -> Result<()> {
     for reuse in [true, false] {
-        let world = World::pair()?;
+        let mut world = World::pair()?;
         let initial = world.seed(&[("note.md", b"initial")])?;
         world.rename(0, "note.md", "moved.md")?;
         world.write(0, "moved.md", b"local")?;
@@ -52,19 +52,13 @@ fn a_remote_rename_round_trip_does_not_undo_a_local_move_with_edits() -> Result<
         world.pull(0)?;
         world.push(0)?;
         world.pull_all()?;
-        let files = world.files(0);
-        assert_eq!(
-            files.get("moved.md").map(Vec::as_slice),
-            Some(b"local".as_slice())
-        );
-        assert_eq!(
-            files.get("note.md").map(Vec::as_slice),
-            reuse.then_some(b"unrelated".as_slice())
-        );
-        let ids = world.verify_store(0)?;
+        let mut expected = vec![("moved.md", b"local".as_slice())];
+        if reuse {
+            expected.push(("note.md", b"unrelated"));
+        }
+        let ids = world.expect_files(&expected)?;
         assert_eq!(ids["moved.md"], initial["note.md"]);
-        assert_eq!(ids, world.verify_store(1)?);
-        assert_eq!(files, world.files(1));
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -96,11 +90,10 @@ fn a_later_remote_edit_follows_a_move_even_if_its_old_name_was_reused() -> Resul
         assert_eq!(world.files(0)["temp.md"], b"later");
         world.push(0)?;
         world.pull_all()?;
-        let ids = world.verify_store(0)?;
+        let ids = world.expect_files(&[("temp.md", b"later"), ("note.md", b"unrelated")])?;
         assert_eq!(ids["temp.md"], initial["note.md"]);
         assert_ne!(ids["note.md"], initial["note.md"]);
-        assert_eq!(ids, world.verify_store(1)?);
-        assert_eq!(world.files(1), world.files(0));
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -120,19 +113,27 @@ fn deleting_a_moved_file_does_not_block_a_new_file_at_the_old_name() -> Result<(
         }
         world.push(0)?;
         world.pull_all()?;
-        let files = world.files(0);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files["note.md"], b"replacement");
-        assert_eq!(world.files(1), files);
-        assert_eq!(world.verify_store(0)?, initial);
-        assert_eq!(world.verify_store(1)?, initial);
+        // The move never reached the server. Deleting its destination
+        // leaves the replacement as an edit to the original note.
+        assert_eq!(world.expect_files(&[("note.md", b"replacement")])?, initial);
+        world.expect_stable()?;
     }
     Ok(())
 }
 
+// Only the generated conflict name comes from disk. Each test supplies
+// the expected bytes and every other path independently.
+fn conflict_path(world: &World) -> Result<String> {
+    world
+        .files(0)
+        .into_keys()
+        .find(|path| path.contains("(conflict "))
+        .ok_or_else(|| "missing conflict copy".into())
+}
+
 #[test]
 fn a_remote_save_conflicts_with_the_replacement_of_an_unsent_deletion() -> Result<()> {
-    let world = World::pair()?;
+    let mut world = World::pair()?;
     let initial = world.seed(&[("note.md", b"initial\n")])?;
     world.rename(0, "note.md", "moved.md")?;
     world.write(0, "note.md", b"replacement\n")?;
@@ -143,18 +144,10 @@ fn a_remote_save_conflicts_with_the_replacement_of_an_unsent_deletion() -> Resul
     world.pull(0)?;
     world.push(0)?;
     world.pull_all()?;
-    let files = world.files(0);
-    assert_eq!(files["note.md"], b"remote\n");
-    assert_eq!(files.len(), 2);
-    assert!(
-        files
-            .iter()
-            .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"replacement\n")
-    );
-    assert_eq!(world.files(1), files);
-    let ids = world.verify_store(0)?;
+    let conflict = conflict_path(&world)?;
+    let ids = world.expect_files(&[("note.md", b"remote\n"), (&conflict, b"replacement\n")])?;
     assert_eq!(ids["note.md"], initial["note.md"]);
-    assert_eq!(world.verify_store(1)?, ids);
+    world.expect_stable()?;
     Ok(())
 }
 
@@ -179,22 +172,14 @@ fn a_conflicting_edit_cannot_overwrite_a_new_file_at_the_original_name() -> Resu
         world.pull(0)?;
         world.push(0)?;
         world.pull_all()?;
-        let files = world.files(0);
-        assert_eq!(files["note.md"], b"unrelated\n");
-        assert_eq!(
-            files["temp.md"],
-            if newer { b"latest\n" } else { b"remote\n" }
-        );
-        assert_eq!(files.len(), 3);
-        assert!(
-            files
-                .iter()
-                .any(|(name, bytes)| name.contains("(conflict ") && bytes == b"local\n")
-        );
-        let ids = world.verify_store(0)?;
+        let conflict = conflict_path(&world)?;
+        let ids = world.expect_files(&[
+            ("note.md", b"unrelated\n"),
+            ("temp.md", if newer { b"latest\n" } else { b"remote\n" }),
+            (&conflict, b"local\n"),
+        ])?;
         assert_eq!(ids["temp.md"], initial["note.md"]);
-        assert_eq!(ids, world.verify_store(1)?);
-        assert_eq!(files, world.files(1));
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -215,11 +200,8 @@ fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Resul
         assert_eq!(world.cursor(), committed);
         world.push(0)?;
         world.pull_all()?;
-        for peer in 0..2 {
-            assert_eq!(world.files(peer).len(), 1);
-            assert_eq!(world.files(peer)["note.md"], b"last save");
-        }
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        world.expect_files(&[("note.md", b"last save")])?;
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -235,13 +217,7 @@ fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
     world.push(0)?;
     assert_eq!(world.cursor(), committed);
     world.pull_all()?;
-    assert_eq!(
-        world.files(0),
-        BTreeMap::from([
-            ("first.md".into(), b"first".to_vec()),
-            ("second.md".into(), b"second".to_vec()),
-        ])
-    );
-    assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+    world.expect_files(&[("first.md", b"first"), ("second.md", b"second")])?;
+    world.expect_stable()?;
     Ok(())
 }

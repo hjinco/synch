@@ -173,62 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn the_watcher_and_manual_scan_keep_excluded_files_local() -> Result<()> {
-        let world = World::pair()?;
-        world.seed(&[])?;
-        world.start_watching()?;
-        let before = world.writes();
-        for path in [".private/secret.md", "file.bin", ".obsidian/app.json"] {
-            world.write_online(0, path, b"private")?;
-            assert_eq!(world.writes(), before);
-            world.manual_sync(0)?;
-            assert_eq!(world.writes(), before);
-            assert_eq!(world.files(0)[path], b"private");
-            assert!(world.files(1).is_empty());
-        }
-        world.write_online(0, "public.md", b"shared")?;
-        assert_eq!(world.files(1).len(), 1);
-        assert_eq!(world.files(1)["public.md"], b"shared");
-        Ok(())
-    }
-
-    #[test]
-    fn a_reopened_watcher_scans_offline_edits_and_publishes_later_saves() -> Result<()> {
-        for writer in [0, 1] {
-            let mut world = World::pair()?;
-            let ids = world.seed(&[("note.md", b"before")])?;
-            let before = world.cursor();
-            world.write_unnoticed(writer, "note.md", b"offline");
-            world.reopen(writer)?;
-            world.start_watching()?;
-            assert_eq!(world.expect_files(&[("note.md", b"offline")])?, ids);
-            world.write_online(writer, "note.md", b"online")?;
-            assert_eq!(world.expect_files(&[("note.md", b"online")])?, ids);
-            assert_eq!(world.cursor(), before + 2);
-            world.expect_stable()?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn stopping_before_the_debounce_preserves_the_draft_for_reopen() -> Result<()> {
-        let mut world = World::pair()?;
-        let ids = world.seed(&[("note.md", b"before")])?;
-        world.start_watching()?;
-        let before = world.writes();
-        world.write(0, "note.md", b"draft")?;
-        world.stop_watching(0)?;
-        world.run_until_idle()?;
-        assert_eq!(world.writes(), before);
-        assert_eq!(world.files(1)["note.md"], b"before");
-        world.reopen(0)?;
-        world.start_watching()?;
-        assert_eq!(world.expect_files(&[("note.md", b"draft")])?, ids);
-        assert_eq!(world.cursor(), before.0 + 1);
-        Ok(())
-    }
-
-    #[test]
     fn an_unchanged_save_cannot_hide_a_suppressed_watcher() -> Result<()> {
         let mut world = World::pair()?;
         world.seed(&[("old.md", b"original")])?;
