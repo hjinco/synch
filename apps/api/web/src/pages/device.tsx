@@ -1,16 +1,23 @@
-import { ArrowUpRight, Check, CheckCircle } from "@untitledui/icons";
+import { ArrowUpRight, Check, CheckCircle, LogOut01 } from "@untitledui/icons";
+import { AppLink } from "@/components/app-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
+import { AuthFlowHeader } from "../components/auth-flow-header";
 import {
   BusyButton,
-  PageHeader,
   Spinner,
   Status,
   type StatusValue,
 } from "../components/common";
-import { ApiError, errorMessage, getSession, request } from "../lib/api";
-import { signIn, supportedReturnUri } from "../lib/navigation";
+import {
+  ApiError,
+  errorMessage,
+  getSession,
+  request,
+  signOut,
+} from "../lib/api";
+import { localUrl, signIn, supportedReturnUri } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { useShape } from "@/lib/shape-context";
 import { Elevated } from "@/lib/elevated";
@@ -27,6 +34,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
   const displayCode =
     code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
   const returnUri = supportedReturnUri(params.get("return_uri"));
+  const vaultsUrl = localUrl("/vaults", locale);
   const [identity, setIdentity] = useState("");
   const [deviceStatus, setDeviceStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -109,11 +117,34 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
     }
   }
 
+  async function switchAccount() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await signOut(t("unableToSignOut"));
+      setIdentity("");
+      setDeviceStatus("");
+      signIn(locale);
+    } catch (error) {
+      setStatus({
+        message: errorMessage(error, t("unableToSignOut")),
+        tone: "error",
+      });
+      setBusy(false);
+    }
+  }
+
   const checking = !deviceStatus && !status.tone && Boolean(!identity || code);
+  const showRecovery =
+    !checking && deviceStatus !== "pending" && (!code || status.tone === "error");
 
   return (
     <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[432px] justify-center py-8 sm:py-12">
-      <PageHeader title={t("title")} />
+      <AuthFlowHeader
+        title={t("title")}
+        vaultsHref={vaultsUrl}
+        vaultsLabel={t("goToVaults")}
+      />
       <div className="grid gap-3">
         {identity && (
           <Elevated
@@ -140,9 +171,19 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
               />
               <span>{identity}</span>
             </p>
-            {displayCode && (
-              <Badge>{displayCode}</Badge>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {displayCode && <Badge>{displayCode}</Badge>}
+              <Button
+                type="button"
+                variant="ghost"
+                size="compact"
+                trailingIcon={LogOut01}
+                disabled={busy}
+                onClick={() => void switchAccount()}
+              >
+                {t("switchAccount")}
+              </Button>
+            </div>
           </Elevated>
         )}
 
@@ -152,6 +193,12 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
           <div className="flex items-center justify-center py-1" aria-hidden="true">
             <Spinner />
           </div>
+        )}
+
+        {showRecovery && (
+          <Button variant="tertiary" asChild className="w-full">
+            <AppLink href={vaultsUrl}>{t("goToVaults")}</AppLink>
+          </Button>
         )}
 
         {deviceStatus === "pending" && (

@@ -126,6 +126,95 @@ describe("device approval", () => {
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("ko"));
     expect(screen.queryByRole("button")).toBeNull();
   });
+  it("shows account switching and Go to vaults recovery when user_code is missing", async () => {
+    history.replaceState(null, "", "/device");
+    fetchMock.mockImplementation(async (input) =>
+      requestUrl(input).includes("get-session")
+        ? json(session)
+        : json({ ok: true }),
+    );
+    render(<DevicePage t={await translator("device", "en")} locale="en" />);
+    await screen.findByText("Logged in as owner@example.com");
+    expect(
+      screen.getByRole("button", { name: "Switch account" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Start sign-in from Synch inside Obsidian, then use the page it opens.",
+      ),
+    ).toBeTruthy();
+    const vaultsLinks = screen.getAllByRole("link", { name: "Go to vaults" });
+    expect(vaultsLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of vaultsLinks) {
+      expect(link.getAttribute("href")).toContain("/vaults?lang=en");
+    }
+  });
+  it("switches accounts on device page while preserving query parameters and disables during approval", async () => {
+    history.replaceState(
+      null,
+      "",
+      "/device?user_code=abcd-efgh&return_uri=obsidian%3A%2F%2Fsynch-device-login",
+    );
+    const redirect = vi
+      .spyOn(navigation, "signIn")
+      .mockImplementation(() => {});
+    let resolveApprove!: (response: Response) => void;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url.includes("/v1/auth/device/approve")) {
+        return await new Promise<Response>((resolve) => {
+          resolveApprove = resolve;
+        });
+      }
+      if (url.includes("/v1/auth/sign-out") && init?.method === "POST") {
+        return json({ ok: true });
+      }
+      return json({ status: "pending" });
+    });
+    render(<DevicePage t={await translator("device", "en")} locale="en" />);
+    const approve = await screen.findByRole("button", {
+      name: "Allow Obsidian sign-in",
+    });
+    const switchButton = screen.getByRole("button", {
+      name: "Switch account",
+    }) as HTMLButtonElement;
+    expect(switchButton.disabled).toBe(false);
+
+    const clickPromise = userEvent.click(approve);
+    await waitFor(() => expect(switchButton.disabled).toBe(true));
+    resolveApprove(json({ ok: true }));
+    await clickPromise;
+    await waitFor(() => expect(switchButton.disabled).toBe(false));
+
+    await userEvent.click(switchButton);
+    await waitFor(() => expect(redirect).toHaveBeenCalledWith("en"));
+    expect(location.search).toBe(
+      "?user_code=abcd-efgh&return_uri=obsidian%3A%2F%2Fsynch-device-login",
+    );
+  });
+  it("recovers from a failed sign-out on device page without trapping Switch account", async () => {
+    history.replaceState(null, "", "/device?user_code=abcd-efgh");
+    const redirect = vi
+      .spyOn(navigation, "signIn")
+      .mockImplementation(() => {});
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url.includes("/v1/auth/sign-out") && init?.method === "POST") {
+        return json({ message: "Sign-out failed" }, 500);
+      }
+      return json({ status: "pending" });
+    });
+    render(<DevicePage t={await translator("device", "en")} locale="en" />);
+    const switchButton = (await screen.findByRole("button", {
+      name: "Switch account",
+    })) as HTMLButtonElement;
+    await userEvent.click(switchButton);
+    await screen.findByText("Sign-out failed");
+    expect(switchButton.disabled).toBe(false);
+    expect(redirect).not.toHaveBeenCalled();
+  });
 });
 
 describe("organization management", () => {
@@ -190,7 +279,7 @@ describe("organization management", () => {
     const ownerRow = screen.getByText("owner@example.com").closest("[data-fluid-hover-index]")!;
     expect(within(ownerRow as HTMLElement).queryByRole("button")).toBeNull();
   });
-  it("accepts invitations and points to the accepted organization", async () => {
+  it("accepts member invitations and links to Open vaults", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-1");
     fetchMock.mockImplementation(async (input, init) =>
       requestUrl(input).includes("get-session")
@@ -215,13 +304,68 @@ describe("organization management", () => {
       "Invitation accepted. Continue key setup in Obsidian.",
     );
     expect(
+      screen.getByRole("link", { name: "Open vaults" }).getAttribute("href"),
+    ).toContain("/vaults?lang=en");
+    expect(
+      screen.queryByRole("link", { name: "Manage organization" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Reject invitation" }),
+    ).toBeNull();
+  });
+  it("accepts manager invitations and points to Manage organization", async () => {
+    history.replaceState(null, "", "/invitations?invitationId=invite-2");
+    fetchMock.mockImplementation(async (input, init) =>
+      requestUrl(input).includes("get-session")
+        ? json(session)
+        : init?.method === "POST"
+          ? json({ organizationId: "org-1" })
+          : json({
+              organizationId: "org-1",
+              organizationName: "Team",
+              role: "admin",
+              status: "pending",
+              vaults: [],
+            }),
+    );
+    render(
+      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Accept invitation" }),
+    );
+    await screen.findByText(
+      "Invitation accepted. Continue key setup in Obsidian.",
+    );
+    expect(
       screen
         .getByRole("link", { name: "Manage organization" })
         .getAttribute("href"),
     ).toContain("organizationId=org-1");
+    expect(screen.queryByRole("link", { name: "Open vaults" })).toBeNull();
+  });
+  it("keeps signed-in controls and Go to vaults recovery when invitationId is missing", async () => {
+    history.replaceState(null, "", "/invitations");
+    fetchMock.mockImplementation(async (input) =>
+      requestUrl(input).includes("get-session")
+        ? json(session)
+        : json({ message: "Not found" }, 404),
+    );
+    render(
+      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
+    );
+    await screen.findByText(
+      "Open the invitation link provided by your administrator.",
+    );
+    expect(screen.getByText("owner@example.com")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Reject invitation" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Switch account" }),
+    ).toBeTruthy();
+    const vaultsLinks = screen.getAllByRole("link", { name: "Go to vaults" });
+    expect(vaultsLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of vaultsLinks) {
+      expect(link.getAttribute("href")).toContain("/vaults?lang=en");
+    }
   });
   it("allows switching accounts when an invitation is unavailable", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-1");

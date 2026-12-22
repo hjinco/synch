@@ -115,7 +115,10 @@
     "approving": "Allowing Obsidian sign-in...",
     "denying": "Canceling sign-in request...",
     "unableToUpdate": "Unable to update the Obsidian sign-in request.",
-    "apiUnavailableWithHint": "Unable to reach the API. Check the server URL and try again."
+    "apiUnavailableWithHint": "Unable to reach the API. Check the server URL and try again.",
+    "switchAccount": "Switch account",
+    "unableToSignOut": "Unable to sign out.",
+    "goToVaults": "Go to vaults"
   },
   "vaults": {
     "setupTitle": "Start syncing your Obsidian vault",
@@ -258,6 +261,8 @@
     "accept": "Accept invitation",
     "reject": "Reject invitation",
     "next": "Invitation accepted. Continue key setup in Obsidian.",
-    "organizations": "Manage organization"
+    "organizations": "Manage organization",
+    "openVaults": "Open vaults",
+    "goToVaults": "Go to vaults"
   }
 }
