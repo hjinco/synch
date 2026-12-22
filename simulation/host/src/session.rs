@@ -172,7 +172,7 @@ impl connection::Socket for Socket {
         if self.0.closed.get() {
             return Err("Socket closed".into());
         }
-        Ok(self.0.policy.clone())
+        Ok(self.0.policy)
     }
     fn protocol_error() -> Error {
         "Expected a V3 connection".into()

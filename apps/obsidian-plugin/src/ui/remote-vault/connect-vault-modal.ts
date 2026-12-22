@@ -57,8 +57,9 @@ export class ConnectVaultModal extends Modal {
     this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.bodyEl = this.contentEl.createDiv();
     this.errorRegion = createFormErrorRegion(this.contentEl, { cls: "synch-modal-error" });
-    this.renderList([], true);
-    void this.run(() => this.refresh());
+    this.title(t("vault.choose"));
+    const loading = this.bodyEl.createEl("p", { text: t("loading"), cls: "synch-connect-hint" });
+    void this.run(() => this.refresh()).finally(() => loading.remove());
   }
 
   close(): void {
@@ -190,16 +191,25 @@ export class ConnectVaultModal extends Modal {
     this.resetScreen();
     this.title(t("vault.choose"));
     for (const owned of [true, false]) {
-      const group = items.filter((item) => (item.vault.personal) === owned);
+      const group = items.filter((item) => item.vault.personal === owned);
       if (!group.length) continue;
-      this.bodyEl.createEl("h3", { text: t(owned ? "vault.yourVaults" : "vault.sharedWithYou"), cls: "synch-connect-group" });
+      this.bodyEl.createEl("h3", {
+        text: t(owned ? "vault.yourVaults" : "vault.sharedWithYou"),
+        cls: "synch-connect-group",
+      });
       // A previous connection affects ordering only; the user always chooses.
-      group.sort((a, b) => Number(b.vault.id === this.preferredId) - Number(a.vault.id === this.preferredId));
+      group.sort(
+        (a, b) => Number(b.vault.id === this.preferredId) - Number(a.vault.id === this.preferredId),
+      );
       for (const item of group) {
-        const button = this.addButton(this.row("synch-connect-choice"), item.vault.name, async () => {
-          this.selectedId = item.vault.id;
-          await this.refresh();
-        });
+        const button = this.addButton(
+          this.row("synch-connect-choice"),
+          item.vault.name,
+          async () => {
+            this.selectedId = item.vault.id;
+            await this.refresh();
+          },
+        );
         const el = button.buttonEl;
         el.empty();
         const icon = el.createSpan({ cls: "synch-connect-vault-icon" });
@@ -207,15 +217,16 @@ export class ConnectVaultModal extends Modal {
         icon.setAttribute("aria-hidden", "true");
         const text = el.createSpan({ cls: "synch-connect-choice-text" });
         text.createSpan({ text: item.vault.name });
-        if (item.organizationName) text.createSpan({ text: item.organizationName, cls: "synch-connect-choice-meta" });
+        if (item.organizationName)
+          text.createSpan({ text: item.organizationName, cls: "synch-connect-choice-meta" });
         const arrow = el.createSpan({ cls: "synch-connect-chevron" });
         setIcon(arrow, "chevron-right");
         arrow.setAttribute("aria-hidden", "true");
       }
     }
     if (!items.length) {
-      this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
-      if (!loading) {
+      this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
+      if (this.onCreateVault) {
         this.primary(t("vault.create"), () => {
           this.createRequested = true;
         });
@@ -233,7 +244,8 @@ export class ConnectVaultModal extends Modal {
         this.selectedId = null;
         await this.refresh();
       });
-      if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
+      if (item.organizationName)
+        this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
       this.title(item.vault.name);
       const blocked = await this.flow.blockingReason(item);
       this.flow.assertCurrentAccount();
@@ -307,7 +319,11 @@ export class ConnectVaultModal extends Modal {
     });
   }
 
-  private passwordForm(vaultId: string, enrollment: boolean, requireMergeConfirmation = false): void {
+  private passwordForm(
+    vaultId: string,
+    enrollment: boolean,
+    requireMergeConfirmation = false,
+  ): void {
     let password = "";
     let confirmation = "";
     let mergeConfirmed = !requireMergeConfirmation;
@@ -322,7 +338,10 @@ export class ConnectVaultModal extends Modal {
       const warningIcon = warning.createSpan({ cls: "synch-connect-warning-icon" });
       setIcon(warningIcon, "triangle-alert");
       warningIcon.setAttribute("aria-hidden", "true");
-      warning.createEl("p", { text: t("vault.nonEmptyPersonalWarning"), cls: "synch-connect-warning-text" });
+      warning.createEl("p", {
+        text: t("vault.nonEmptyPersonalWarning"),
+        cls: "synch-connect-warning-text",
+      });
 
       this.row("synch-connect-confirm")
         .setName(t("vault.nonEmptyPersonalConfirm"))
@@ -334,29 +353,33 @@ export class ConnectVaultModal extends Modal {
         });
     }
     let passwordInputEl!: HTMLInputElement;
-    const passwordRow = this.row("synch-connect-field")
-      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
+    const passwordRow = this.row("synch-connect-field").setName(
+      t(enrollment ? "sharing.setPassword" : "vault.password"),
+    );
     passwordRow.addText((text) => {
       passwordInputEl = text.inputEl;
       text.inputEl.type = "password";
       text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
       labelSettingControl(passwordRow, text.inputEl);
       this.errorRegion.linkControl(text.inputEl);
-      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
+        password = value;
+      });
       submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
     });
     addPasswordRevealToggle(passwordRow, passwordInputEl);
     if (enrollment) {
       let confirmInputEl!: HTMLInputElement;
-      const confirmRow = this.row("synch-connect-field")
-        .setName(t("vault.confirmPassword"));
+      const confirmRow = this.row("synch-connect-field").setName(t("vault.confirmPassword"));
       confirmRow.addText((text) => {
         confirmInputEl = text.inputEl;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
         labelSettingControl(confirmRow, text.inputEl);
         this.errorRegion.linkControl(text.inputEl);
-        text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
+        text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => {
+          confirmation = value;
+        });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
       addPasswordRevealToggle(confirmRow, confirmInputEl);

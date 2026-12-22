@@ -2,8 +2,19 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { Command } from "obsidian";
 
 import { t } from "../i18n";
-import { createMockPlugin, findLatestButton, getCreatedElementTexts, getOpenModals, getNotices, resetObsidianMocks } from "../test-stubs/obsidian";
-import { registerSynchAccountCommands, registerSynchCommands, type SynchCommandController } from "./commands";
+import {
+  createMockPlugin,
+  findLatestButton,
+  getCreatedElementTexts,
+  getOpenModals,
+  getNotices,
+  resetObsidianMocks,
+} from "../test-stubs/obsidian";
+import {
+  registerSynchAccountCommands,
+  registerSynchCommands,
+  type SynchCommandController,
+} from "./commands";
 
 function createCommandController(
   overrides: Partial<SynchCommandController> = {},
@@ -16,6 +27,8 @@ function createCommandController(
     createRemoteVaultFromPrompt: vi.fn(async () => {}),
     connectRemoteVaultFromPrompt: vi.fn(async () => {}),
     disconnectRemoteVault: vi.fn(async () => {}),
+    hasConnectedRemoteVault: () => true,
+    openExportDeviceSetup: vi.fn(async () => {}),
     openVersionHistoryPane: vi.fn(async () => {}),
     openConflictPane: vi.fn(async () => {}),
     openSyncLogs: vi.fn(),

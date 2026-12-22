@@ -70,7 +70,9 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
       adapter: { list: async () => ({ files: [], folders: [] }) },
     },
   });
-  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate(); });
+  const bootstrap = vi.fn(async (_input, beforeActivate) => {
+    await beforeActivate();
+  });
   const createRemoteVault = vi.fn(async () => {});
   const listCreatableOrganizations = vi.fn(async () => []);
   const deps: SynchRemoteVaultControllerDeps = {
@@ -81,13 +83,30 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
       listCreatableOrganizations,
     } as unknown as RemoteVaultPort,
     syncController: {} as RemoteVaultSyncPort,
-    clearSyncTokenState: vi.fn(), getApiBaseUrl: () => "https://api.synch.run",
+    clearSyncTokenState: vi.fn(),
+    getApiBaseUrl: () => "https://api.synch.run",
     getStoredRemoteVaultId: () => null,
     createVaultAccessContext: vi.fn(async () => ({
-      manager: { client: { organizations: async () => [{
-        name: "Team", sharing: { enabled: true },
-        vaults: [{ id: "vault", name: "Notes", personal: role === "owner", canManage: role === "owner", status: "active", shared: role !== "owner" }],
-      }] } } as unknown as SharingManager,
+      manager: {
+        client: {
+          organizations: async () => [
+            {
+              name: "Team",
+              sharing: { enabled: true },
+              vaults: [
+                {
+                  id: "vault",
+                  name: "Notes",
+                  personal: role === "owner",
+                  canManage: role === "owner",
+                  status: "active",
+                  shared: role !== "owner",
+                },
+              ],
+            },
+          ],
+        },
+      } as unknown as SharingManager,
       isCurrentAccount: () => true,
     })),
     hasConnectedRemoteVault: () => false,
@@ -233,7 +252,13 @@ describe("pre-flight vault limit checks", () => {
 
   function creationFixture(
     organizations: Awaited<ReturnType<RemoteVaultPort["listCreatableOrganizations"]>>,
-    vaults: { id: string; organizationId: string; name: string; activeKeyVersion: number; createdAt: string }[],
+    vaults: {
+      id: string;
+      organizationId: string;
+      name: string;
+      activeKeyVersion: number;
+      createdAt: string;
+    }[],
   ) {
     const createRemoteVault = vi.fn();
     const deps: SynchRemoteVaultControllerDeps = {
@@ -250,7 +275,7 @@ describe("pre-flight vault limit checks", () => {
       createVaultAccessContext: vi.fn(),
       hasConnectedRemoteVault: () => false,
       initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-      ensureAutoSyncState: vi.fn(async () => {}),
+      pauseSyncForInitialSetup: vi.fn(async () => {}),
       resetSyncConnection: vi.fn(async () => {}),
       notifyError: vi.fn(),
     };

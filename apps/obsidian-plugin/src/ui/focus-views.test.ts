@@ -1,17 +1,13 @@
 /** @jest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
-import type {
-  App,
-  WorkspaceLeaf,
-} from "obsidian";
+import type { App, WorkspaceLeaf } from "obsidian";
 import type { VaultKeyRequest } from "@synch/sync-client/remote";
-import type {
-  SynchConflictFile,
-  SynchDeletedFile,
-  SynchEntryVersion,
-} from "./contracts";
+import type { SynchConflictFile, SynchDeletedFile, SynchEntryVersion } from "./contracts";
+import { installObsidianDom } from "../test-support/obsidian-dom";
 import { FOCUS_KEY_ATTR } from "./focus";
+
+installObsidianDom();
 
 // Real jsdom-backed Obsidian UI stubs so we can verify actual DOM focus restoration
 // across all five views without relying on MockElement.
@@ -106,6 +102,11 @@ class DomTextComponent {
     return this;
   }
 
+  setValue(value: string): this {
+    this.inputEl.value = value;
+    return this;
+  }
+
   onChange(handler: (value: string) => void | Promise<void>): this {
     this.changeHandler = handler;
     return this;
@@ -162,6 +163,35 @@ class DomSetting {
 
   addText(cb: (text: DomTextComponent) => void): this {
     cb(new DomTextComponent(this.controlEl));
+    return this;
+  }
+
+  addExtraButton(
+    cb: (button: {
+      extraSettingsEl: HTMLButtonElement;
+      setIcon: (icon: string) => unknown;
+      setTooltip: (tip: string) => unknown;
+      onClick: (fn: () => void) => unknown;
+    }) => void,
+  ): this {
+    const el = this.controlEl.ownerDocument.createElement("button");
+    this.controlEl.append(el);
+    const btn = {
+      extraSettingsEl: el,
+      setIcon(icon: string) {
+        el.setAttribute("data-icon", icon);
+        return btn;
+      },
+      setTooltip(tip: string) {
+        el.setAttribute("aria-label", tip);
+        return btn;
+      },
+      onClick(fn: () => void) {
+        el.addEventListener("click", fn);
+        return btn;
+      },
+    };
+    cb(btn);
     return this;
   }
 }
@@ -251,7 +281,12 @@ afterEach(() => {
 describe("FolderSelectionModal focus restoration", () => {
   it("keeps focus on the toggled folder control across rerender", () => {
     const modal = new FolderSelectionModal({} as App, {
-      labels: { header: "Folders", selectHint: "Select", availableEmpty: "Empty", inherited: (parent) => parent },
+      labels: {
+        header: "Folders",
+        selectHint: "Select",
+        availableEmpty: "Empty",
+        inherited: (parent) => parent,
+      },
       availableFolders: ["Alpha", "Alpha/Child", "Beta"],
       initialSelection: [],
       onSubmit: async () => {},
@@ -333,9 +368,9 @@ describe("DeletedFilesModal focus restoration", () => {
       `[${FOCUS_KEY_ATTR}="deleted:toggle:e2"] input`,
     )!;
     expect(document.activeElement).toBe(nextItemToggle);
-    expect(
-      modal.contentEl.querySelector<HTMLElement>(".synch-deleted-files-list")!.scrollTop,
-    ).toBe(140);
+    expect(modal.contentEl.querySelector<HTMLElement>(".synch-deleted-files-list")!.scrollTop).toBe(
+      140,
+    );
 
     // Toggle Select all.
     const selectAll = modal.contentEl.querySelector<HTMLInputElement>(

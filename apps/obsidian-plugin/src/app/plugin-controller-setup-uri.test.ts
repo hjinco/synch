@@ -49,10 +49,15 @@ describe("SynchPluginController Setup URI & health checks", () => {
     await controller.waitForStartup();
 
     setRequestUrlMock(async () => ({ status: 200, json: { ok: true, service: "wrong-service" } }));
-    await expect(controller.updateApiBaseUrl("https://bad.example.com")).rejects.toThrow("synch-api");
+    await expect(controller.updateApiBaseUrl("https://bad.example.com")).rejects.toThrow(
+      "synch-api",
+    );
     expect(controller.getApiBaseUrl()).toBe("https://existing.example.com");
 
-    setRequestUrlMock(async () => ({ status: 200, json: { ok: true, service: "synch-api", version: "0.8.2" } }));
+    setRequestUrlMock(async () => ({
+      status: 200,
+      json: { ok: true, service: "synch-api", version: "0.8.2" },
+    }));
     await controller.updateApiBaseUrl("https://good.example.com/");
     expect(controller.getApiBaseUrl()).toBe("https://good.example.com");
     await controller.stop();
@@ -60,11 +65,13 @@ describe("SynchPluginController Setup URI & health checks", () => {
 
   it("imports a Setup URI, verifies /health, saves server URL, and auto-connects the vault after login", async () => {
     const plugin = createMockPlugin();
-    Object.assign(plugin.app, { vault: {
-      configDir: ".test-config",
-      getFiles: () => [],
-      adapter: { list: async () => ({ files: [], folders: [] }) },
-    } });
+    Object.assign(plugin.app, {
+      vault: {
+        configDir: ".test-config",
+        getFiles: () => [],
+        adapter: { list: async () => ({ files: [], folders: [] }) },
+      },
+    });
     let storedData: Record<string, unknown> = {
       [SYNCH_SETTINGS_KEY]: { apiBaseUrl: "https://api.synch.run" },
     };
@@ -165,6 +172,10 @@ describe("SynchPluginController Setup URI & health checks", () => {
       openExportDeviceSetup,
       openVersionHistoryPane: vi.fn(async () => {}),
       openConflictPane: vi.fn(async () => {}),
+      openSyncLogs: vi.fn(),
+      openDeletedFiles: vi.fn(),
+      isSyncEnabled: () => true,
+      setSyncEnabled: vi.fn(async () => {}),
       syncNow: vi.fn(async () => {}),
     });
 
