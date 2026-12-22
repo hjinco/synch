@@ -7,6 +7,7 @@
 - After each implementation, refactor the affected code for clarity and thoroughly test the changes, including edge cases and regressions.
 - Skip [sync benchmarks](benchmarks/sync/README.md) for routine refactoring, including cleanup during feature work. For general development, run them once at task end only if you can identify a concrete change to sync workload or scheduling likely to affect performance, such as extra requests, file reads, or reduced concurrency. Skip when uncertain.
 - Follow Conventional Commits for commit messages (e.g., `feat(api): add sync endpoint`).
+- When fixing bugs found through simulation, write regression tests that reproduce user actions and verify observable outcomes without relying on random seeds or implementation details.
 
 ## Obsidian release notes
 
