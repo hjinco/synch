@@ -60,6 +60,8 @@ extern "C" {
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
     fn can_snapshot(this: &Listing) -> bool;
+    #[wasm_bindgen(method, js_name=deferHash)]
+    fn defer_hash(this: &Listing, error: &JsValue, retrying: bool) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
     async fn yield_if_needed(this: &Listing) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -325,6 +327,7 @@ impl<P> Events for Io<P> {
 
 pub(crate) struct ScanSource {
     pub(crate) listing: Listing,
+    pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
 }
 
@@ -392,6 +395,9 @@ impl Scan for Scanner {
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget {
         self.budget.clone()
+    }
+    fn defer_hash(&self, error: &JsValue) -> bool {
+        self.source.listing.defer_hash(error, self.source.retrying)
     }
     fn can_hash(&self, file: &Listed) -> bool {
         (self.snapshot.is_none() || self.source.listing.can_snapshot())

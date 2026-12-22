@@ -6,6 +6,8 @@ use crate::{reconcile::Summary, scheduler::lifecycle::Changes};
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub files_scanned: usize,
+    #[serde(skip)]
+    pub(crate) deferred_reads: bool,
     pub files_queued_for_upsert: usize,
     pub files_queued_for_delete: usize,
 }
@@ -131,6 +133,7 @@ pub(super) fn queue_scan_with<H: LocalHost>(
             let summary = scan(host, attachment).await?;
             let result = ScanResult {
                 files_scanned: summary.files_scanned,
+                deferred_reads: summary.deferred_reads,
                 files_queued_for_upsert: summary.files_queued_for_upsert,
                 files_queued_for_delete: summary.queued_deletes.len(),
             };
