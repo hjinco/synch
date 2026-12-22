@@ -229,7 +229,7 @@
     },
     "@synch/sync-tests#e2e:cli": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:fixtures", "vault-crypto#build", "synch-cli#build"],
-      "inputs": ["e2e/**"],
+      "inputs": ["e2e/cli/**"],
       "cache": false
     },
     "@synch/sync-tests#integration:adaptive": {

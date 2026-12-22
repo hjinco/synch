@@ -77,6 +77,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["tests/harness/new/helper.ts", [...shared, "lint"]],
     ["tests/integration/sync/sync.test.ts", ["wasm", "lint"], ["integration:sync"]],
     ["tests/e2e/cli/native-cli.test.ts", ["wasm", "lint"], ["e2e:cli"]],
+    ["tests/e2e/obsidian/desktop.e2e.ts", ["lint"], []],
     ["tests/integration/native/shared.test.ts", ["adaptive", "lint"], ["integration:native"]],
     ["tests/integration/adaptive/platform.test.ts", ["adaptive", "lint"], ["integration:adaptive"]],
     ["tests/integration/adaptive/new-helper.ts", ["adaptive", "lint"], ["integration:adaptive", "integration:native"]],
