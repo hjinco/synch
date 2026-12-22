@@ -53,7 +53,15 @@
     "accountLoginFailed": "无法重新开始登录，请重试。",
     "accountLoadFailed": "无法检查注销条件，请重试。",
     "accountDeleteFailed": "无法确认账户是否已注销。请检查网络连接并重试。",
-    "accountChanged": "账户状态已更改，请重新检查注销条件。"
+    "accountChanged": "账户状态已更改，请重新检查注销条件。",
+    "signedIn": "已登录",
+    "signOut": "退出登录",
+    "unableToSignOut": "无法退出登录。",
+    "organization": "组织",
+    "navPrimary": "主导航",
+    "navVaults": "远程 Vault",
+    "navOrganization": "组织",
+    "navBilling": "账单"
   },
   "signin": {
     "accountDeleted": "账户已注销。",

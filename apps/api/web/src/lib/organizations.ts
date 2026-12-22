@@ -6,6 +6,8 @@ export interface OrganizationSummary {
   id: string;
   name: string;
   role: Role;
+  sharing?: { enabled: boolean };
+  billingUrl?: string | null;
 }
 export interface Member {
   id: string;
@@ -50,6 +52,18 @@ export function localizedBillingUrl(billingUrl: string, locale: string) {
   const url = new URL(billingUrl);
   if (locale !== "en") url.pathname = `/${locale}/billing`;
   return url.toString();
+}
+
+export function safeLocalizedBillingUrl(
+  billingUrl: string | null | undefined,
+  locale: string,
+): string | null {
+  if (!billingUrl) return null;
+  try {
+    return localizedBillingUrl(billingUrl, locale);
+  } catch {
+    return null;
+  }
 }
 
 // Memberships arrive oldest first, matching the API's default for vault creation.

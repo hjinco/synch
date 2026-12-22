@@ -53,7 +53,15 @@
     "accountLoginFailed": "Die Anmeldung konnte nicht neu gestartet werden. Versuchen Sie es erneut.",
     "accountLoadFailed": "Ihr Konto konnte nicht geprüft werden. Versuchen Sie es erneut.",
     "accountDeleteFailed": "Das Löschen konnte nicht bestätigt werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
-    "accountChanged": "Der Kontostatus hat sich geändert. Prüfen Sie die Voraussetzungen erneut."
+    "accountChanged": "Der Kontostatus hat sich geändert. Prüfen Sie die Voraussetzungen erneut.",
+    "signedIn": "Angemeldet",
+    "signOut": "Abmelden",
+    "unableToSignOut": "Abmelden fehlgeschlagen.",
+    "organization": "Organisation",
+    "navPrimary": "Hauptnavigation",
+    "navVaults": "Remote-Vaults",
+    "navOrganization": "Organisation",
+    "navBilling": "Abrechnung"
   },
   "signin": {
     "accountDeleted": "Ihr Konto wurde gelöscht.",

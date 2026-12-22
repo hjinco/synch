@@ -113,6 +113,7 @@ function createBenchmarkHarness() {
 			accessVersion: 1,
 		}),
 		grants: async () => [],
+		organizationGrants: async () => [],
 		keyRequest: async (id: string) => ({
 			id,
 			vaultId: "org-a-vault-0",
