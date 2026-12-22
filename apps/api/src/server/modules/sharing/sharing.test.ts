@@ -366,7 +366,7 @@ describe("organization vault sharing", () => {
 		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 
 		const clock = vi.spyOn(Date, "now").mockReturnValue(request.expiresAt);
-		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		expect(await store.completeKeyRequest(request, envelope)).toBeNull();
 		expect(await store.refreshes()).toEqual([]);
 		clock.mockRestore();
 
@@ -379,11 +379,11 @@ describe("organization vault sharing", () => {
 		await db.run(sql`DROP TRIGGER fail_refresh`);
 
 		await db.insert(s.sharingRefresh).values({ vaultId: "vault-a", revision: "older", createdAt: 0 });
-		expect(await store.completeKeyRequest(request, envelope)).toBe(true);
+		expect(await store.completeKeyRequest(request, envelope)).toMatchObject([{ vaultId: "vault-a" }]);
 		await store.finishRefresh("vault-a", "older");
 		const pending = await store.refreshes();
 		expect(pending).toMatchObject([{ vaultId: "vault-a" }]);
-		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		expect(await store.completeKeyRequest(request, envelope)).toBeNull();
 		await service.completeKeyRequest("alice", "vault-a", request.id, envelope);
 		expect(await store.refreshes()).toEqual(pending);
 		expect(await service.flushRefreshes()).toBe(true);
