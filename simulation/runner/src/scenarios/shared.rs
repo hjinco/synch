@@ -398,6 +398,10 @@ mod tests {
     #[test]
     fn shared_sync_scenarios() {
         run("all").unwrap();
+    }
+
+    #[test]
+    fn rejects_an_unknown_shared_scenario() {
         assert!(run("missing-scenario").is_err());
     }
 

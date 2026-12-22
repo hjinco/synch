@@ -9,6 +9,7 @@ wasm-bindgen, and cargo-nextest. The upgrade suite also needs Docker.
 | Scope | Where to add it | What runs |
 | --- | --- | --- |
 | Unit | Beside the implementation | One decision or component in isolation |
+| Engine regression | [Rust regressions](../simulation/runner/tests/regressions/) | Deterministic edits, interruptions, conflicts and recovery through the public simulation host |
 | Integration | [Shared cases](../simulation/runner/scenarios.json) | Rust simulation with virtual time and a Bun/SQLite worker, plus native and Wasm clients against local self-host and Cloudflare servers |
 | Integration | [CLI](integration/cli/) | Rust clients with temporary vaults and persistent state using the adaptive CLI test build |
 | Integration | [Wasm](integration/wasm/) | Transport faults, encrypted content, conflicts and recovery, including the legacy protocol |
@@ -126,7 +127,9 @@ pnpm test:integration:cli --max-concurrency 1
 
 ## Write a regression
 
-For shared cases, follow the [scenario format](../simulation/README.md#reproduce-a-user-report).
+For an engine regression, follow the [Rust workflow](../simulation/README.md#reproduce-a-user-report).
+Use the [shared format](../simulation/README.md#share-a-case-across-clients)
+when the same actions and outcomes matter across multiple implementations.
 The [execution contract](../simulation/runner/scenario-contract.json) is read by
 Rust, Wasm, native and plugin tests. The [action runner](harness/scenarios.ts)
 executes edits on a `TestDevice` for each participant. The
@@ -190,7 +193,8 @@ Run `pnpm ci:automation` to check these rules locally.
 
 [CI selection](../scripts/ci-plan.mjs) runs on pull requests and pushes to
 main. An unavailable comparison runs every suite. `CI Success` requires
-every selected job to pass. Shared case changes select both the Rust
+every selected job to pass. Editing only a Rust regression selects Rust and
+simulation checks without expanding the platform matrix. Shared case changes select both the Rust
 simulation and sync workflows. The simulation workflow explores more
 schedules nightly and saves failing traces. The plugin release and API
 deployment workflows reuse the sync integration and CLI checks.

@@ -5,7 +5,34 @@ the pinned Bun version and running `pnpm install --frozen-lockfile`.
 
 ## Reproduce a user report
 
-Add one case to [scenarios.json](runner/scenarios.json). The Rust runner uses
+Start in [regressions](runner/tests/regressions/) for engine behavior. Add a
+test to the matching module or register a new module in `main.rs`. This single
+Cargo integration target can only reach the public [World](host/src/harness.rs)
+API. For example, [moves.rs](runner/tests/regressions/moves.rs) checks which
+note owns a reused name after restart. Run one case by name or omit the filter
+to run all regressions.
+
+```sh
+cargo nextest run --locked -p sync-simulation-runner --cargo-profile simulation --test regressions edited_move_keeps_history
+```
+
+Use `World::pair()` or `World::replicas(count)` and save the IDs returned by
+`seed`. Reproduce the actions, including any explicit restart or recovery.
+Check files on the interrupted device before resuming. Once the original
+devices should agree, call `expect_files` or `expect_snapshot` with independent
+expectations and compare IDs. Then call `expect_stable` to join a fresh device
+and check another sync without extra writes.
+
+Keep checks of event delivery and fault injection in the [host](host/src/harness/).
+Keep precise storage and protocol invariants beside the component that owns
+them. For example, the [block tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/moves.rs)
+inspect the base revision during an interrupted entry commit and verify the
+next transfer. A plugin load or unload belongs in the [plugin suite](../tests/integration/obsidian/).
+
+## Share a case across clients
+
+When the same behavior needs coverage on multiple clients or servers, add
+one case to [scenarios.json](runner/scenarios.json). The Rust runner uses
 the same [SyncRuntime](../crates/sync-runtime/src/application/runtime.rs) as
 native and Wasm. Its [host](host/src/session.rs) supplies an in-memory vault
 and store, a virtual clock and a Bun/SQLite server worker. The
@@ -97,6 +124,11 @@ explicitly when a test should let devices catch up.
   even when the writer loses the reply.
 - Rust [interruptions](host/src/harness/faults.rs) target one device and
   operation. After an I/O error, `retry` drives the failed batch.
+- Use `write_unnoticed`, `rename_unnoticed` or `delete_unnoticed` to change
+  disk without a watcher event. `notify_rename` delivers a delayed event.
+  Use [cancel_upload or cancel_after_install](host/src/harness/boundaries.rs)
+  to stop at a specific operation and keep the vault open. Both fail if
+  the requested operation never occurs.
 - Wasm [network controls](../tests/harness/controls.ts) can hold an
   upload, commit or download while a user action runs. Use `during` to
   release the request even when the action fails.

@@ -103,6 +103,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/drizzle-do/0001.sql", [...api, ...hosts, "bindings", "simulation"]],
     ["crates/sync-native/src/lib.rs", ["cli", ...hosts, ...rust, "simulation"], allTests.slice(1)],
     ["crates/sync-runtime/src/lib.rs", ["cli", ...shared, ...rust, "plugin", "simulation"]],
+    ["simulation/runner/tests/regressions/moves.rs", [...rust, "simulation"]],
     ["simulation/runner/src/scenarios/shared/actions.rs", [...hosts, ...rust, "simulation"]],
     ["simulation/runner/scenario-contract.json", [...hosts, ...rust, "simulation"]],
     ["simulation/runner/scenarios.json", [...hosts, ...rust, "simulation"]],
