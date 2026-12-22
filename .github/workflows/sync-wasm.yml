@@ -21,3 +21,6 @@ jobs:
           tool: nextest@0.9.152
       - run: pnpm test:turbo
       - run: pnpm test:rust
+        env:
+          # Unoptimized async recovery tests exceed libtest's default thread stack on Linux.
+          RUST_MIN_STACK: "8388608" # 8 MiB
