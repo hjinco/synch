@@ -5,9 +5,9 @@ import { recordPass } from "../../harness/coverage";
 import { executeActions, expectIdentities, fileBytes, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
 import type { Scenario } from "../../harness/scenario-schema";
 import { suiteAccount, testRuntimes } from "../../harness/server";
-import { cli } from "../adaptive/cli";
+import { cli } from "../../harness/clients/cli";
 import { expectReplicas } from "../../harness/observations";
-import { catchUp, nativeDevice, observeNative, quiet, save, type NativeState, type Peer } from "../adaptive/native-device";
+import { catchUp, nativeDevice, observeNative, quiet, save, type NativeState, type Peer } from "../../harness/clients/native-device";
 
 async function run(s: Scenario, connect: () => Promise<Peer>) {
   const peers = new Map<string, Peer>();

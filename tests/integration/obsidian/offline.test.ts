@@ -1,7 +1,7 @@
 import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { offlinePeer } from "./offline-peer";
+import { offlinePeer } from "../../harness/clients/offline-peer";
 import { digest } from "../../harness/wasm";
 
 let server: TestServer;

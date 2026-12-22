@@ -34,10 +34,11 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
     .filter(test => build || names.has("@synch/api#" + test));
   const api = apiTests.length > 0 || names.has("@synch/api#typecheck");
 
-  const tests = ["integration:sync", "e2e:cli", "integration:adaptive", "integration:native"]
+  const adaptiveTests = ["integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
+  const tests = ["integration:wasm", "e2e:cli", ...adaptiveTests]
     .filter(test => all || names.has("@synch/sync-tests#" + test));
-  const wasm = tests.includes("integration:sync") || tests.includes("e2e:cli");
-  const adaptive = tests.includes("integration:adaptive") || tests.includes("integration:native");
+  const wasm = tests.includes("integration:wasm") || tests.includes("e2e:cli");
+  const adaptive = adaptiveTests.some(test => tests.includes(test));
   const docker = build || names.has("@synch/sync-tests#integration:upgrade");
 
   // Wasm and shared tooling changes cover every client. Otherwise let Turbo

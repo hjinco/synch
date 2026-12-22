@@ -35,7 +35,7 @@ jobs:
     env:
       SHARED: ${{ inputs.shared && !inputs.fresh && matrix.runner == 'wasm' }}
       CLI: ${{ matrix.runner == 'wasm' && (!inputs.tests || contains(fromJSON(inputs.tests), 'e2e:cli')) }}
-      SUITE: ${{ matrix.runner == 'wasm' && 'integration:sync' || 'integration:adaptive' }}
+      SUITE: ${{ matrix.runner == 'wasm' && 'wasm' || 'obsidian' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -60,31 +60,49 @@ jobs:
       - run: pnpm -C tests typecheck
         if: >-
           matrix.runner == 'wasm' || (inputs.tests &&
-          !contains(fromJSON(inputs.tests), 'integration:sync') && !contains(fromJSON(inputs.tests), 'e2e:cli'))
-      - name: Run ${{ matrix.runner }} integration tests
+          !contains(fromJSON(inputs.tests), 'integration:wasm') && !contains(fromJSON(inputs.tests), 'e2e:cli'))
+      - name: Run ${{ env.SUITE }} integration tests
         id: integration
-        if: "!inputs.tests || contains(fromJSON(inputs.tests), env.SUITE)"
+        if: "!inputs.tests || contains(fromJSON(inputs.tests), format('integration:{0}', env.SUITE))"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm -C tests "$SUITE"
+        run: pnpm -C tests "integration:$SUITE"
       - name: Require shared scenarios on every supported host
         if: "!cancelled() && (steps.integration.outcome == 'success' || steps.integration.outcome == 'failure')"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm ci:sync-coverage "${{ matrix.runner }}"
-      - name: Run native integration against both API servers
-        id: native
+        run: pnpm ci:sync-coverage "$SUITE"
+      - name: Run cross-client integration tests
+        id: interop
         if: >-
           !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
-          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:native'))
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:interop'))
         env:
-          SYNCH_CASE_REPORT: ${{ runner.temp }}/native.jsonl
-        run: pnpm -C tests integration:native
-      - name: Require every native scenario on both API servers
-        if: "!cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure')"
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/interop.jsonl
+        run: pnpm -C tests integration:interop
+      - name: Require the CLI and plugin scenario
+        if: "!cancelled() && (steps.interop.outcome == 'success' || steps.interop.outcome == 'failure')"
         env:
-          SYNCH_CASE_REPORT: ${{ runner.temp }}/native.jsonl
-        run: pnpm ci:sync-coverage native
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/interop.jsonl
+        run: pnpm ci:sync-coverage interop
+      - name: Run transfer integration tests
+        if: >-
+          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:transfer'))
+        run: pnpm -C tests integration:transfer
+      - name: Run CLI integration against both API servers
+        id: cli
+        if: >-
+          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:cli'))
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/cli.jsonl
+        run: pnpm -C tests integration:cli
+      - name: Require every CLI scenario on both API servers
+        if: "!cancelled() && (steps.cli.outcome == 'success' || steps.cli.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/cli.jsonl
+        run: pnpm ci:sync-coverage cli
       - name: Verify CLI end to end
         if: "!cancelled() && env.CLI == 'true' && steps.build.outcome == 'success'"
         env:

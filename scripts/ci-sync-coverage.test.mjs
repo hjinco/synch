@@ -15,19 +15,20 @@ test("a skipped shared case fails only its required hosts", () => {
   assert.deepEqual(missing, ["cloudflare/" + name]);
   assert.match(table, /unsupported/);
   assert.deepEqual(coverage("wasm", cases, [...results, { name, host: "cloudflare" }]).missing, []);
-  assert.deepEqual(coverage("rust", cases, []).missing, ["rust/" + name, "rust/automatic-save"]);
+  assert.deepEqual(coverage("runtime", cases, []).missing, ["rust/" + name, "rust/automatic-save"]);
 });
 
 test("plugin coverage requires the mixed pair and every supported application scenario", () => {
   const userActions = new Set(["write", "writeUnnoticed", "manualSync", "delete", "rename", "reopen"]);
   const results = scenarios.filter(s => s.actions.every(a => userActions.has(a.op)))
     .map(({ name }) => ({ name, host: "plugin" }));
-  results.push({ name, host: "native-plugin" });
-  assert.throws(() => coverage("adaptive", cases, []), /Missing required/);
-  assert.deepEqual(coverage("adaptive", scenarios, results).missing, []);
+  assert.deepEqual(coverage("interop", scenarios, []).missing, ["native-plugin/" + name]);
+  assert.deepEqual(coverage("interop", scenarios, [{ name, host: "native-plugin" }]).missing, []);
+  assert.throws(() => coverage("obsidian", cases, []), /Missing required/);
+  assert.deepEqual(coverage("obsidian", scenarios, results).missing, []);
   for (const omitted of results) {
     const remaining = results.filter(result => result !== omitted);
-    assert.deepEqual(coverage("adaptive", scenarios, remaining).missing, [omitted.host + "/" + omitted.name]);
+    assert.deepEqual(coverage("obsidian", scenarios, remaining).missing, [omitted.host + "/" + omitted.name]);
   }
 });
 
@@ -35,13 +36,13 @@ test("both native API targets require every case, independently of Wasm and plug
   const results = cases.flatMap(({ name }) => [
     { name, host: "native-self-host" }, { name, host: "native-cloudflare" },
   ]);
-  assert.deepEqual(coverage("native", cases, results).missing, []);
+  assert.deepEqual(coverage("cli", cases, results).missing, []);
   for (const omitted of results) {
     const remaining = results.filter(result => result !== omitted);
-    assert.deepEqual(coverage("native", cases, remaining).missing, [omitted.host + "/" + omitted.name]);
+    assert.deepEqual(coverage("cli", cases, remaining).missing, [omitted.host + "/" + omitted.name]);
   }
   for (const host of ["self-host", "native-plugin"]) {
-    assert.throws(() => coverage("native", cases, [{ name, host }]), /Unknown run/);
+    assert.throws(() => coverage("cli", cases, [{ name, host }]), /Unknown run/);
   }
 });
 
@@ -49,6 +50,6 @@ test("rejects invalid or duplicate reports and removal of the platform sample", 
   const result = { name, host: "rust" };
   assert.throws(() => coverage("unknown", cases, []), /Unknown suite/);
   assert.throws(() => coverage("wasm", cases, [result]), /Unknown run/);
-  assert.throws(() => coverage("rust", cases, [result, result]), /Duplicate/);
-  assert.throws(() => coverage("adaptive", cases.slice(1), []), /Missing required/);
+  assert.throws(() => coverage("runtime", cases, [result, result]), /Duplicate/);
+  assert.throws(() => coverage("interop", cases.slice(1), []), /Missing required/);
 });

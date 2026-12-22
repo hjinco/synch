@@ -5,8 +5,8 @@ import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished, vi } from "bun:test";
 import { createDexieSyncStore } from "../../../apps/obsidian-plugin/src/adapters/dexie-store";
 import { ObsidianSyncApplication } from "../../../apps/obsidian-plugin/src/app/sync-application";
-import { CONFIG_DIR } from "../../harness/device";
-import { DeviceNetwork } from "../../harness/network";
+import { CONFIG_DIR } from "../device";
+import { DeviceNetwork } from "../network";
 
 type Launch = { offline?: boolean; layout?: Promise<void> };
 

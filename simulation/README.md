@@ -11,7 +11,7 @@ native and Wasm. Its [host](host/src/session.rs) supplies an in-memory vault
 and store, a virtual clock and a Bun/SQLite server worker. The
 Wasm tests start independent sessions with in-memory vaults and stores against
 local self-host and Cloudflare servers. Native CLI tests use temporary
-on-disk vaults. The [headless plugin](../tests/integration/adaptive/platform.test.ts)
+on-disk vaults. The [headless plugin](../tests/integration/obsidian/platform.test.ts)
 also reads the same file for cases without transport interruptions. In
 `edit-after-offline-restart`, all four hosts check that moving a note,
 reopening the vault, editing the moved note and reusing the original
@@ -21,12 +21,13 @@ path preserves the correct history.
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case reuse-moved-name
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case all
 
-pnpm test:integration:native -t "shared sync"
-pnpm test:integration:sync -t "shared sync"
-pnpm test:integration:adaptive -t "shared sync"
+pnpm test:integration:cli -t "shared sync"
+pnpm test:integration:wasm -t "shared sync"
+pnpm test:integration:obsidian -t "shared sync"
+pnpm test:integration:interop -t "shared sync / independent-offline-restarts"
 ```
 
-Append ` / reuse-moved-name` to a test filter to run that case alone.
+Append ` / reuse-moved-name` to the CLI, Wasm or Obsidian filter to run that case alone.
 
 1. Give the case a unique `name`. Reserve `all` for the runner. Use `legacy: true`
    to also check a behavior supported by the legacy server.

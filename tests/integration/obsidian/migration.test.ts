@@ -4,7 +4,7 @@ import { suiteAccount } from "../../harness/server";
 import { seedPlugin070Store } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
 import { seedLegacy } from "../../harness/legacy";
 import rows from "./obsidian-0.7.0.json";
-import { offlinePeer } from "./offline-peer";
+import { offlinePeer } from "../../harness/clients/offline-peer";
 
 // Raw Dexie entries from 0.7.0 (6cc4947d), using a public all-zero test key.
 // Sync four notes once, disconnect, edit two, rename one and delete the last.

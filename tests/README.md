@@ -10,21 +10,23 @@ wasm-bindgen, and cargo-nextest. The upgrade suite also needs Docker.
 | --- | --- | --- |
 | Unit | Beside the implementation | One decision or component in isolation |
 | Integration | [Shared cases](../simulation/runner/scenarios.json) | Rust simulation with virtual time and a Bun/SQLite worker, plus native and Wasm clients against local self-host and Cloudflare servers |
-| Integration | [Native](integration/native/) | Rust clients with temporary vaults and persistent state using the adaptive CLI test build |
-| Integration | [Sync](integration/sync/) | Transport faults, encrypted content, conflicts and recovery, including the legacy protocol |
-| Integration | [Adaptive](integration/adaptive/) | Resource limits, migrations, offline drafts and native CLI interoperability using test builds |
+| Integration | [CLI](integration/cli/) | Rust clients with temporary vaults and persistent state using the adaptive CLI test build |
+| Integration | [Wasm](integration/wasm/) | Transport faults, encrypted content, conflicts and recovery, including the legacy protocol |
+| Integration | [Obsidian](integration/obsidian/) | Headless plugin lifecycle, migrations, offline drafts and snapshots |
+| Integration | [Interop](integration/interop/) | CLI, Wasm and plugin interoperability across clients and server versions |
+| Integration | [Transfer](integration/transfer/) | Upload and download batches, resource limits, cancellation and retries |
 | Integration | [Upgrade](integration/upgrade/) | Packaged API upgrades, disk and S3 storage, and recovery from a killed container |
 | End to end | [CLI](e2e/cli/) | Real commands, a temporary vault, SQLite, file watching, process termination and restart |
 | End to end | [Obsidian](e2e/obsidian/) | Synchrun in desktop Obsidian and the Android app, using a fresh profile and vault |
 | Simulation | [Rust host and runner](../simulation/README.md) | Fixed cases, generated schedules, fault injection, reduction and replay |
 
-The [plugin cases](integration/adaptive/platform.test.ts) run the same
+The [plugin cases](integration/obsidian/platform.test.ts) run the same
 [sync application](../apps/obsidian-plugin/src/app/sync-application.ts) as
 the installed plugin. A [test vault](../apps/obsidian-plugin/src/test-support/plugin-vault.ts)
 provides files, the Obsidian index, events and device-local settings and secrets.
 Each load verifies its saved session against a local server, opens Dexie over
 fake-indexeddb and runs the production Wasm client. A reload retains the
-vault and database. Use `pnpm test:integration:adaptive -t "plugin lifecycle"`
+vault and database. Use `pnpm test:integration:obsidian -t "plugin lifecycle"`
 to exercise startup, offline edits, path changes and unload. Event delivery
 by the installed Obsidian application and OS-level durability require E2E tests.
 
@@ -32,11 +34,13 @@ by the installed Obsidian application and OS-level durability require E2E tests.
 
 | Command | Coverage |
 | --- | --- |
-| `pnpm test:integration` | All five integration commands below, including Docker |
-| `pnpm test:integration:rust` | Shared cases on the Rust simulation host |
-| `pnpm test:integration:native` | Every shared case with Rust native clients against Bun and the local Cloudflare Worker |
-| `pnpm test:integration:sync` | Wasm integration, including shared cases |
-| `pnpm test:integration:adaptive` | Adaptive and plugin integration |
+| `pnpm test:integration` | All seven integration commands below, including Docker |
+| `pnpm test:integration:runtime` | Shared cases on the Rust simulation host |
+| `pnpm test:integration:cli` | Every shared case with Rust native clients against Bun and the local Cloudflare Worker |
+| `pnpm test:integration:wasm` | Wasm integration, including shared cases |
+| `pnpm test:integration:obsidian` | Headless plugin integration, including supported shared cases |
+| `pnpm test:integration:interop` | Cross-client recovery, replica pulls and server transitions |
+| `pnpm test:integration:transfer` | Batching, transfer limits and recovery |
 | `pnpm test:integration:upgrade` | Upgrade from the cached latest API image, fetching it if absent |
 | `pnpm test:e2e` or `pnpm test:e2e:cli` | CLI end to end |
 | `pnpm test:e2e:obsidian` | Build once and run both settings checks and the cross-device test |
@@ -104,7 +108,9 @@ selection and coverage reporting.
 The native and Wasm sync suites run up to three independent cases at once.
 Each case creates its own encrypted vault and devices. A suite can share its
 local server and login. A case that changes server versions owns its server.
-The aggregate command builds each set of test bindings once.
+The aggregate command builds each set of test bindings once. CLI, Obsidian,
+interop and transfer share the `build:adaptive` build and
+[client helpers](harness/clients/).
 
 Use `--max-concurrency 1` to run cases serially. This leaves each scenario's
 own synchronization order intact. To investigate one case, use the same name
@@ -112,10 +118,10 @@ across hosts.
 
 ```sh
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case automatic-save
-pnpm test:integration:native -t "shared sync / automatic-save"
-pnpm test:integration:sync -t "shared sync / automatic-save"
-pnpm test:integration:adaptive -t "shared sync / automatic-save"
-pnpm test:integration:native --max-concurrency 1
+pnpm test:integration:cli -t "shared sync / automatic-save"
+pnpm test:integration:wasm -t "shared sync / automatic-save"
+pnpm test:integration:obsidian -t "shared sync / automatic-save"
+pnpm test:integration:cli --max-concurrency 1
 ```
 
 ## Write a regression
@@ -124,9 +130,9 @@ For shared cases, follow the [scenario format](../simulation/README.md#reproduce
 The [execution contract](../simulation/runner/scenario-contract.json) is read by
 Rust, Wasm, native and plugin tests. The [action runner](harness/scenarios.ts)
 executes edits on a `TestDevice` for each participant. The
-[Wasm](integration/sync/wasm-scenario.ts),
-[native](integration/adaptive/native-device.ts) and
-[plugin](integration/adaptive/plugin-device.ts) implementations own their
+[Wasm](integration/wasm/wasm-scenario.ts),
+[native](harness/clients/native-device.ts) and
+[plugin](harness/clients/plugin-device.ts) implementations own their
 sessions across restarts. The plugin runs every case using only ordinary
 edits, reloads, missed events and manual sync. Transport interruptions
 require the native or Wasm adapter. The runner checks all participants

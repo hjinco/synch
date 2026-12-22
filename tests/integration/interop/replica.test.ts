@@ -3,7 +3,7 @@ import { createVault, signUpSession, type TestVault } from "@synch/sync-testkit/
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, expect, it, vi } from "bun:test";
 import { sample } from "../../harness/sample";
-import { cli } from "./cli";
+import { cli } from "../../harness/clients/cli";
 import { seedLegacy } from "../../harness/legacy";
 import { digest, wasm } from "../../harness/wasm";
 

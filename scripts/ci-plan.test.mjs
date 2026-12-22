@@ -45,7 +45,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
   const shared = [...hosts, "docker", "bindings"];
   const all = [...api, ...rust, ...hosts, "bindings", "cli", "lint", "plugin", "rehearsal", "simulation", "vault"];
   const suites = result => new Set(Object.keys(result).filter(key => result[key] === true));
-  const allTests = ["integration:sync", "e2e:cli", "integration:adaptive", "integration:native"];
+  const allTests = ["integration:wasm", "e2e:cli", "integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
 
   test("missing and unchanged bases", () => {
     const fallback = plan("0".repeat(40));
@@ -67,7 +67,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/test/self-host/new.test.ts", ["api", "lint"], [], ["test:e2e:bun"]],
     ["apps/api/test/helpers/shared.ts", ["api", "simulation", "lint"], [], serverTests],
     ["apps/obsidian-plugin/src/main.ts", ["lint", "plugin"]],
-    ["apps/obsidian-plugin/src/app/sync-application.ts", ["adaptive", "lint", "plugin"], ["integration:adaptive"]],
+    ["apps/obsidian-plugin/src/app/sync-application.ts", ["adaptive", "lint", "plugin"], ["integration:obsidian", "integration:interop"]],
     ["apps/obsidian-plugin/src/app/sync-controller.test.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/adapters/http.test.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/adapters/replacements/files.test.ts", ["lint", "plugin"]],
@@ -77,12 +77,14 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["tests/harness/controls.ts", [...shared, "lint"]],
     ["tests/integration/shared/new.ts", [...shared, "lint"]],
     ["tests/harness/new/helper.ts", [...shared, "lint"]],
-    ["tests/integration/sync/sync.test.ts", ["wasm", "lint"], ["integration:sync"]],
+    ["tests/integration/wasm/sync.test.ts", ["wasm", "lint"], ["integration:wasm"]],
     ["tests/e2e/cli/native-cli.test.ts", ["wasm", "lint"], ["e2e:cli"]],
     ["tests/e2e/obsidian/desktop.e2e.ts", ["lint"], []],
-    ["tests/integration/native/shared.test.ts", ["adaptive", "lint"], ["integration:native"]],
-    ["tests/integration/adaptive/platform.test.ts", ["adaptive", "lint"], ["integration:adaptive"]],
-    ["tests/integration/adaptive/new-helper.ts", ["adaptive", "lint"], ["integration:adaptive", "integration:native"]],
+    ["tests/integration/cli/shared.test.ts", ["adaptive", "lint"], ["integration:cli"]],
+    ["tests/integration/interop/cli-plugin.test.ts", ["adaptive", "lint"], ["integration:interop"]],
+    ["tests/integration/transfer/batches.test.ts", ["adaptive", "lint"], ["integration:transfer"]],
+    ["tests/integration/obsidian/platform.test.ts", ["adaptive", "lint"], ["integration:obsidian"]],
+    ["tests/harness/clients/new-helper.ts", ["adaptive", "lint"], ["integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"]],
     ["tests/integration/upgrade/images.json", ["docker"]],
     ["tests/integration/upgrade/new.test.ts", ["docker", "lint"]],
     ["tests/package.json", [...shared, "lint"]],
@@ -131,7 +133,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
       if (file === "tests/integration/upgrade/images.json") {
         git("update-ref", "refs/remotes/origin/main", "HEAD^");
         const output = run(process.execPath, ["--no-env-file", resolve("scripts/ci-affected.mjs"), "test"]);
-        assert.doesNotMatch(output, /pnpm test:integration:native/);
+        assert.doesNotMatch(output, /pnpm test:integration:cli/);
         assert.match(output, /SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade/);
       }
       if (file === "apps/api/metadata.json") assert.deepEqual(result.packages, ["@synch/sync-tests"]);
@@ -147,16 +149,16 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
   }
 
   test("moving and deleting a test checks each affected suite", () => {
-    const before = "tests/integration/sync/moving.test.ts";
-    const after = "tests/integration/native/moving.test.ts";
+    const before = "tests/integration/wasm/moving.test.ts";
+    const after = "tests/integration/cli/moving.test.ts";
     for (const dir of [dirname(before), dirname(after)]) mkdirSync(join(cwd, dir), { recursive: true });
     appendFileSync(join(cwd, before), "test('move', () => {});\n");
     commit();
     git("mv", before, after);
     commit();
-    assert.deepEqual(plan("HEAD^").tests, ["integration:sync", "integration:native"]);
+    assert.deepEqual(plan("HEAD^").tests, ["integration:wasm", "integration:cli"]);
     git("rm", "-q", after);
     commit();
-    assert.deepEqual(plan("HEAD^").tests, ["integration:native"]);
+    assert.deepEqual(plan("HEAD^").tests, ["integration:cli"]);
   });
 });

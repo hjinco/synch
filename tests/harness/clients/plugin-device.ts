@@ -1,8 +1,8 @@
 import { expect } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
-import { CONFIG_DIR } from "../../harness/device";
-import { observeStore } from "../../harness/observations";
-import type { TestDevice } from "../../harness/scenarios";
+import { CONFIG_DIR } from "../device";
+import { observeStore } from "../observations";
+import type { TestDevice } from "../scenarios";
 import type { pluginPeer } from "./plugin-peer";
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;

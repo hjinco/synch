@@ -1,9 +1,9 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { expect } from "bun:test";
-import { checkedReplica } from "../../harness/observations";
-import type { Scenario } from "../../harness/scenario-schema";
-import { fixtureFiles, type TestDevice } from "../../harness/scenarios";
+import { checkedReplica } from "../observations";
+import type { Scenario } from "../scenario-schema";
+import { fixtureFiles, type TestDevice } from "../scenarios";
 import type { cli } from "./cli";
 
 export type Peer = Awaited<ReturnType<typeof cli>>;

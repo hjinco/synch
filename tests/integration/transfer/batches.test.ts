@@ -2,7 +2,7 @@ import { signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { snapshotSetup } from "../../harness/snapshot";
-import { cli } from "./cli";
+import { cli } from "../../harness/clients/cli";
 
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;

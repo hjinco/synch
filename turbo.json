@@ -71,13 +71,13 @@
       ]
     },
     "synch-cli#build:adaptive": {
-      "command": ["bun", "--no-env-file", "../../tests/integration/adaptive/build-cli.mjs"],
+      "command": ["bun", "--no-env-file", "../../tests/harness/clients/build-cli.mjs"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/crates/**",
         "!$TURBO_ROOT$/crates/sync-runtime-wasm/**",
         "!$TURBO_ROOT$/crates/*/.turbo/**",
-        "$TURBO_ROOT$/tests/integration/adaptive/build-cli.mjs"
+        "$TURBO_ROOT$/tests/harness/clients/build-cli.mjs"
       ],
       "outputs": [
         "$TURBO_ROOT$/target/adaptive-e2e/release/synch",
@@ -201,7 +201,7 @@
     "@synch/sync-tests#source": {
       "dependsOn": ["^source"],
       "inputs": [
-        "$TURBO_DEFAULT$", "!**/*.md", "!integration/{sync,adaptive,native,upgrade}/**", "!e2e/**",
+        "$TURBO_DEFAULT$", "!**/*.md", "!integration/{wasm,cli,obsidian,interop,transfer,upgrade}/**", "!harness/clients/**", "!e2e/**",
         "$TURBO_ROOT$/scripts/test-setup.mjs",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/{adapters,test-support,test-stubs}/**",
         "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*"
@@ -222,9 +222,9 @@
       "inputs": ["integration/upgrade/**", "$TURBO_ROOT$/.dockerignore", "$TURBO_ROOT$/.github/workflows/sync-docker-upgrade.yml"],
       "cache": false
     },
-    "@synch/sync-tests#integration:sync": {
+    "@synch/sync-tests#integration:wasm": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:fixtures", "vault-crypto#build"],
-      "inputs": ["integration/sync/**"],
+      "inputs": ["integration/wasm/**"],
       "cache": false
     },
     "@synch/sync-tests#e2e:cli": {
@@ -232,10 +232,10 @@
       "inputs": ["e2e/cli/**"],
       "cache": false
     },
-    "@synch/sync-tests#integration:adaptive": {
+    "@synch/sync-tests#integration:obsidian": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
       "inputs": [
-        "integration/adaptive/**",
+        "integration/obsidian/**", "harness/clients/**",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/{app,settings,i18n}/**",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/config.ts",
         "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*",
@@ -243,9 +243,25 @@
       ],
       "cache": false
     },
-    "@synch/sync-tests#integration:native": {
+    "@synch/sync-tests#integration:interop": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
-      "inputs": ["integration/native/**", "integration/adaptive/**", "!integration/adaptive/**/*.test.ts"],
+      "inputs": [
+        "integration/interop/**", "harness/clients/**",
+        "$TURBO_ROOT$/apps/obsidian-plugin/src/{app,settings,i18n}/**",
+        "$TURBO_ROOT$/apps/obsidian-plugin/src/config.ts",
+        "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*",
+        "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/__tests__/**"
+      ],
+      "cache": false
+    },
+    "@synch/sync-tests#integration:transfer": {
+      "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
+      "inputs": ["integration/transfer/**", "harness/clients/**"],
+      "cache": false
+    },
+    "@synch/sync-tests#integration:cli": {
+      "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
+      "inputs": ["integration/cli/**", "harness/clients/**"],
       "cache": false
     }
   }

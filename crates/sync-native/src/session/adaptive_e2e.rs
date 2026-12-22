@@ -1,4 +1,4 @@
-//! Only built by tests/integration/adaptive. Observe the real CLI command through
+//! Only built by tests/harness/clients/build-cli.mjs. Observe the real CLI command through
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;

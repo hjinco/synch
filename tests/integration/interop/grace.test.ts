@@ -1,9 +1,9 @@
 import { createVault, signUp, signUpSession } from "@synch/sync-testkit/account";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { expect, it, onTestFinished } from "bun:test";
-import { cli } from "./cli";
+import { cli } from "../../harness/clients/cli";
 import { seedLegacy } from "../../harness/legacy";
-import { offlinePeer } from "./offline-peer";
+import { offlinePeer } from "../../harness/clients/offline-peer";
 import { digest } from "../../harness/wasm";
 
 const encode = (text: string) => new TextEncoder().encode(text);

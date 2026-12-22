@@ -2,8 +2,8 @@ import { serverUpgradeDeadline } from "@synch/sync-runtime";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { expect, it, onTestFinished } from "bun:test";
-import { cli } from "./cli";
-import { offlinePeer } from "./offline-peer";
+import { cli } from "../../harness/clients/cli";
+import { offlinePeer } from "../../harness/clients/offline-peer";
 
 const guide = "https://github.com/hjinco/synch/blob/main/docs/server-upgrade.md";
 

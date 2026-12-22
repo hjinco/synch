@@ -13,10 +13,11 @@ const samples = new Map([
   ]],
 ]);
 const suites = {
-  rust: ["rust"],
+  runtime: ["rust"],
   wasm: ["self-host", "cloudflare", "legacy"],
-  native: ["native-self-host", "native-cloudflare"],
-  adaptive: [...samples.keys()],
+  cli: ["native-self-host", "native-cloudflare"],
+  obsidian: ["plugin"],
+  interop: ["native-plugin"],
 };
 
 export function coverage(suite, cases, results) {

@@ -2,7 +2,7 @@ import { seedLegacy } from "../../harness/legacy";
 import { afterAll, beforeAll, expect, it, vi } from "bun:test";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
-import { cli } from "./cli";
+import { cli } from "../../harness/clients/cli";
 import { sample } from "../../harness/sample";
 import { digest, SnapshotVault, wasm } from "../../harness/wasm";
 

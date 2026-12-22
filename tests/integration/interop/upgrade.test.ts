@@ -3,8 +3,8 @@ import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { expect, it, onTestFinished } from "bun:test";
 import metadata from "../../../apps/api/metadata.json";
 import { sample } from "../../harness/sample";
-import { cli } from "./cli";
-import { offlinePeer } from "./offline-peer";
+import { cli } from "../../harness/clients/cli";
+import { offlinePeer } from "../../harness/clients/offline-peer";
 import { digest } from "../../harness/wasm";
 
 const encode = (text: string) => new TextEncoder().encode(text);

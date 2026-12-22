@@ -60,12 +60,12 @@ jobs:
         if: "!cancelled() && matrix.shard == 0 && steps.dependencies.outcome == 'success'"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm test:integration:rust
+        run: pnpm test:integration:runtime
       - name: Require all shared scenarios on Rust
         if: "!cancelled() && (steps.shared.outcome == 'success' || steps.shared.outcome == 'failure')"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm ci:sync-coverage rust
+        run: pnpm ci:sync-coverage runtime
       - name: Run V3 sync simulations
         id: simulation
         shell: bash
