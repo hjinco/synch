@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "generate:actions": "bun --no-env-file ./generate-actions.ts",
     "integration:sync": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./integration/sync",
     "integration:native": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs --preload ./integration/adaptive/setup.mjs ./integration/native",
     "integration:adaptive": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./integration/adaptive/setup.mjs ./integration/adaptive",

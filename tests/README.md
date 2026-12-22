@@ -69,6 +69,15 @@ Rust, Wasm and native tests. See `three-offline-editors` for a third device and
    simulation failure into a [behavioral regression](../simulation/README.md#reproduce-a-user-report)
    that still applies if the scheduler changes.
 
+### Add an action
+
+Define the action and its required fields once in the [Zod schema](harness/scenario-schema.ts).
+TypeScript infers the action union. Run `pnpm -C tests generate:actions` to
+refresh the checked-in Rust enum, then implement the action on each host,
+update the execution contract and add an example to the shared catalog.
+Editing a scenario alone requires no generation. The sync suite rejects stale
+Rust output, unknown fields and actions without a shared example.
+
 ## CI coverage
 
 Run `pnpm -s ci:plan origin/main HEAD` to preview the checks for a branch.

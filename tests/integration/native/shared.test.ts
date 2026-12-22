@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { recordPass } from "../../harness/coverage";
-import { executeActions, expectIdentities, sharedScenarios, syncOrder, type Scenario } from "../../harness/scenarios";
+import { executeActions, expectIdentities, sharedScenarios } from "../../harness/scenarios";
+import { syncOrder, type Scenario } from "../../harness/scenario-schema";
 import { testRuntimes } from "../../harness/server";
 import { cli } from "../adaptive/cli";
 
@@ -108,6 +109,7 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
       }
       case "manualSync": await peer.sync(); break;
       case "loseCommitReply": await peer.command(["sync"], { loseCommit: true }); break;
+      default: throw new Error("Unhandled action: " + JSON.stringify(action satisfies never));
     }
   }, async (sender, save) => {
     const peer = peers[sender];

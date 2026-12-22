@@ -1,5 +1,29 @@
 import { expect, it } from "bun:test";
-import { parseScenarios } from "../../harness/scenarios";
+import { readFileSync } from "node:fs";
+import contract from "../../../simulation/runner/scenario-contract.json";
+import { action, device, parseScenarios } from "../../harness/scenario-schema";
+import { generatedFile, rustActions } from "../../generate-actions";
+import { sharedScenarios } from "../../harness/scenarios";
+
+it("keeps Rust actions in sync with the scenario schema", () => {
+  expect(contract.devices).toEqual(device.options);
+  const allowed = [...contract.offline, ...contract.togetherOnly, ...contract.automatic.flat()];
+  expect([...new Set(allowed)].sort()).toEqual(action.options.map(o => o.shape.op.value).sort());
+  expect(readFileSync(generatedFile, "utf8"), "Run pnpm -C tests generate:actions").toBe(rustActions());
+});
+
+it("checks every shared action for missing and unexpected fields", () => {
+  const examples = new Map(sharedScenarios.flatMap(s => s.actions.map(a => [a.op, a] as const)));
+  expect([...examples.keys()].sort()).toEqual(action.options.map(o => o.shape.op.value).sort());
+  for (const example of examples.values()) {
+    expect(action.safeParse({ ...example, typo: true }).success).toBe(false);
+    for (const key of Object.keys(example)) {
+      const incomplete = { ...example };
+      Reflect.deleteProperty(incomplete, key);
+      expect(action.safeParse(incomplete).success).toBe(false);
+    }
+  }
+});
 
 it("shared sync rejects ambiguous names, paths, identities and invalid actions", () => {
   const file = { path: "note.md", content: "before" };
@@ -29,7 +53,10 @@ it("shared sync rejects ambiguous names, paths, identities and invalid actions",
     { sync: "automatic", actions: [write, { op: "manualSync", device: "b" }] },
     { sync: "automatic", actions: [{ ...write, op: "writeUnnoticed" }, { op: "manualSync", device: "a" }] },
     { actions: [{ ...write, device: "c" }] },
+    { actions: [{ ...write, device: { a: null } }] },
     { actions: [{ ...write, path: "" }] },
+    { actions: [{ ...write, content: [-1] }] },
+    { actions: [{ ...write, content: [0.5] }] },
     { actions: [{ ...write, content: [256] }] },
     { actions: [{ ...write, to: "typo.md" }] },
   ]) {

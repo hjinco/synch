@@ -211,6 +211,7 @@
       "dependsOn": ["//#sync-server", "@synch/sync-tests#source"],
       "inputs": [
         ".github/workflows/sync-tests.yml", "simulation/runner/scenarios.json", "simulation/runner/scenario-contract.json",
+        "simulation/runner/src/scenarios/shared/actions.rs",
         "apps/api/src/deploy/**", "!apps/api/src/deploy/targets/*-managed/**", "!**/*.test.*",
         "apps/api/drizzle/**", "apps/api/wrangler.jsonc", "apps/api/scripts/build-public*",
         "apps/api/vite.config.mts", "apps/api/metadata.json"

@@ -1,5 +1,8 @@
 //! Execute the same user actions and check the same outcomes as Wasm integration.
+mod actions;
+
 use super::{Result, World};
+use actions::{Action, Device};
 use serde::Deserialize;
 use std::{collections::HashSet, fs::OpenOptions, io::Write};
 use sync_simulation_host::{Error, Unresolved, harness::Fault};
@@ -25,6 +28,7 @@ impl Content {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(deserialize_with = "path")]
     path: String,
     content: Content,
 }
@@ -32,83 +36,23 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Expected {
+    #[serde(deserialize_with = "path")]
     path: String,
     content: Content,
     from: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Device {
-    A = 0,
-    B = 1,
-    C = 2,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
-enum Action {
-    Write {
-        device: Device,
-        path: String,
-        content: Content,
-    },
-    WriteDuringCommit {
-        device: Device,
-        sender: Device,
-        path: String,
-        content: Content,
-    },
-    WriteUnnoticed {
-        device: Device,
-        path: String,
-        content: Content,
-    },
-    ManualSync {
-        device: Device,
-    },
-    Rename {
-        device: Device,
-        from: String,
-        to: String,
-    },
-    Delete {
-        device: Device,
-        path: String,
-    },
-    Reopen {
-        device: Device,
-    },
-    LoseCommitReply {
-        device: Device,
-    },
+fn path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("empty path"));
+    }
+    Ok(value)
 }
 
 impl Action {
-    fn device(&self) -> Device {
-        match *self {
-            Self::Write { device, .. }
-            | Self::WriteDuringCommit { device, .. }
-            | Self::WriteUnnoticed { device, .. }
-            | Self::ManualSync { device }
-            | Self::Rename { device, .. }
-            | Self::Delete { device, .. }
-            | Self::Reopen { device }
-            | Self::LoseCommitReply { device } => device,
-        }
-    }
-
-    fn valid_paths(&self) -> bool {
-        match self {
-            Self::Write { path, .. }
-            | Self::WriteDuringCommit { path, .. }
-            | Self::WriteUnnoticed { path, .. }
-            | Self::Delete { path, .. } => !path.is_empty(),
-            Self::Rename { from, to, .. } => !from.is_empty() && !to.is_empty(),
-            Self::Reopen { .. } | Self::LoseCommitReply { .. } | Self::ManualSync { .. } => true,
-        }
-    }
-
     fn apply(
         &self,
         world: &mut World,
@@ -203,21 +147,6 @@ static CONTRACT: std::sync::LazyLock<Contract> = std::sync::LazyLock::new(|| {
         .expect("invalid scenario contract")
 });
 
-impl Action {
-    fn op(&self) -> &'static str {
-        match self {
-            Self::Write { .. } => "write",
-            Self::WriteDuringCommit { .. } => "writeDuringCommit",
-            Self::WriteUnnoticed { .. } => "writeUnnoticed",
-            Self::ManualSync { .. } => "manualSync",
-            Self::Rename { .. } => "rename",
-            Self::Delete { .. } => "delete",
-            Self::Reopen { .. } => "reopen",
-            Self::LoseCommitReply { .. } => "loseCommitReply",
-        }
-    }
-}
-
 impl Order {
     fn supports(&self, actions: &[Action]) -> bool {
         if matches!(self, Self::Automatic) {
@@ -275,22 +204,19 @@ impl Case {
         if self.actions.is_empty() {
             return Err("missing actions".into());
         }
-        if self.actions.iter().any(|action| !action.valid_paths()) {
-            return Err("empty action path".into());
-        }
         if !self.sync.supports(&self.actions) {
             return Err("action sequence unsupported in this sync mode".into());
         }
         let mut initial = HashSet::new();
         for file in &self.initial {
-            if file.path.is_empty() || !initial.insert(&file.path) {
-                return Err(format!("empty or duplicate initial path: {}", file.path).into());
+            if !initial.insert(&file.path) {
+                return Err(format!("duplicate initial path: {}", file.path).into());
             }
         }
         let mut expected = HashSet::new();
         for file in &self.expected {
-            if file.path.is_empty() || !expected.insert(&file.path) {
-                return Err(format!("empty or duplicate expected path: {}", file.path).into());
+            if !expected.insert(&file.path) {
+                return Err(format!("duplicate expected path: {}", file.path).into());
             }
             if let Some(from) = &file.from
                 && !initial.remove(from)
@@ -421,6 +347,27 @@ mod tests {
     }
 
     #[test]
+    fn strict_fields_for_every_shared_action() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(CASES).unwrap();
+        for example in cases.iter().flat_map(|s| s["actions"].as_array().unwrap()) {
+            let mut extra = example.clone();
+            extra["typo"] = json!(true);
+            assert!(
+                serde_json::from_value::<Action>(extra).is_err(),
+                "{example}"
+            );
+            for key in example.as_object().unwrap().keys() {
+                let mut missing = example.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                assert!(
+                    serde_json::from_value::<Action>(missing).is_err(),
+                    "{key} in {example}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn shared_cases_reject_ambiguous_or_malformed_data() {
         let case = json!({
             "name": "save",
@@ -439,6 +386,9 @@ mod tests {
             ("/actions", json!([])),
             ("/actions/0/op", json!("misspelled")),
             ("/actions/0/device", json!("c")),
+            ("/actions/0/device", json!({"a":null})),
+            ("/actions/0/content", json!([-1])),
+            ("/actions/0/content", json!([0.5])),
             ("/actions/0/path", json!("")),
             ("/actions/0/op", json!("writeUnnoticed")),
             ("/actions/0", json!({"device": "a", "op": "manualSync"})),
