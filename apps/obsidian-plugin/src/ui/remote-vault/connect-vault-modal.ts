@@ -1,5 +1,10 @@
 import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
+import {
+  createFormErrorRegion,
+  labelSettingControl,
+  type FormErrorRegion,
+} from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
 import { focusScreenEntry, isFocusInside } from "../focus";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
@@ -18,7 +23,7 @@ export class ConnectVaultModal extends Modal {
   private busy = false;
   private closed = false;
   private controls: Array<{ button: ButtonComponent; isDisabled?: () => boolean }> = [];
-  private errorEl!: HTMLElement;
+  private errorRegion!: FormErrorRegion;
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
   private recovering = false;
@@ -40,8 +45,7 @@ export class ConnectVaultModal extends Modal {
     this.modalEl.addClass("synch-connect-modal");
     this.contentEl.addClass("synch-connect");
     this.bodyEl = this.contentEl.createDiv();
-    this.errorEl = this.contentEl.createEl("p", { cls: "synch-modal-error" });
-    this.errorEl.setAttribute("role", "alert");
+    this.errorRegion = createFormErrorRegion(this.contentEl, { cls: "synch-modal-error" });
     this.renderList([], true);
     void this.run(() => this.refresh());
   }
@@ -132,13 +136,13 @@ export class ConnectVaultModal extends Modal {
     this.screenTransitionPending = false;
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
-    this.errorEl.setText("");
+    this.errorRegion.setError(null);
     this.syncControlDisabledState();
     try {
       this.flow.assertCurrentAccount();
       await action();
     } catch (error) {
-      this.errorEl.setText(error instanceof Error ? error.message : String(error));
+      this.errorRegion.setError(error instanceof Error ? error.message : String(error));
     } finally {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
@@ -315,24 +319,28 @@ export class ConnectVaultModal extends Modal {
           });
         });
     }
-    this.row("synch-connect-field")
-      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
-        text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
-        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
-        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
-      });
-    if (enrollment) this.row("synch-connect-field")
-      .setName(t("vault.confirmPassword"))
-      .addText((text) => {
+    const passwordRow = this.row("synch-connect-field")
+      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
+    passwordRow.addText((text) => {
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
+      labelSettingControl(passwordRow, text.inputEl);
+      this.errorRegion.linkControl(text.inputEl);
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
+      submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+    });
+    if (enrollment) {
+      const confirmRow = this.row("synch-connect-field")
+        .setName(t("vault.confirmPassword"));
+      confirmRow.addText((text) => {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
-        text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
+        labelSettingControl(confirmRow, text.inputEl);
+        this.errorRegion.linkControl(text.inputEl);
         text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
+    }
     submitButton = this.primary(
       t(enrollment ? "vault.saveAndConnect" : "vault.connect"),
       submit,

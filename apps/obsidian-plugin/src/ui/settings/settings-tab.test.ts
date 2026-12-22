@@ -12,6 +12,7 @@ import {
   getProgressBarComponents,
   getSettingDescriptions,
   getSettingNames,
+  getSettings,
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
@@ -214,8 +215,11 @@ describe("SynchSettingTab", () => {
 
     expect(getToggleComponents()[0]?.value).toBe(true);
     const apiBaseUrlInput = getTextComponents()[0];
+    const serverUrlSetting = getSettings().find((s) => s.nameEl.text === t("server.url"))!;
     expect(apiBaseUrlInput?.value).toBe("https://api.synch.test");
     expect(apiBaseUrlInput?.disabled).toBe(false);
+    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-labelledby")).toBe(serverUrlSetting.nameEl.id);
+    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-describedby")).toBe(serverUrlSetting.descEl.id);
 
     const saveButton = getButtonComponents()[1];
     expect(saveButton?.text).toBe(t("save"));

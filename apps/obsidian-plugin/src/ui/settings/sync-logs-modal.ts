@@ -52,7 +52,7 @@ export class SyncLogsModal extends Modal {
         text: t("diagnostics.empty"),
       });
     } else {
-      textArea = addReportArea(contentEl, snapshot.text);
+      textArea = addReportArea(contentEl, snapshot.text, t("diagnostics.title"));
       this.textArea = textArea;
     }
 

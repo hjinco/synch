@@ -8,6 +8,7 @@ import {
   getCreatedElementTexts,
   getCreatedElements,
   getOpenModals,
+  getSettings,
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
@@ -253,5 +254,24 @@ describe("connect vault onboarding", () => {
     await button(t("vault.connect")).click();
     expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
     await expect(result).resolves.toBe(true);
+  });
+
+
+  it("links password inputs to their Setting labels and renders an alert error region", async () => {
+    const { selectTeamVault, flow } = setup("pending_key");
+    flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    await selectTeamVault();
+
+    const [passwordInput, confirmInput] = getTextComponents().slice(-2);
+    const settings = getSettings();
+    const passwordSetting = settings.find((s) => s.nameEl.text === t("sharing.setPassword"))!;
+    const confirmSetting = settings.find((s) => s.nameEl.text === t("vault.confirmPassword"))!;
+
+    expect(passwordInput!.inputEl.getAttribute("aria-labelledby")).toBe(passwordSetting.nameEl.id);
+    expect(confirmInput!.inputEl.getAttribute("aria-labelledby")).toBe(confirmSetting.nameEl.id);
+
+    const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))!;
+    expect(errorEl.attributes.role).toBe("alert");
+    expect(errorEl.attributes["aria-atomic"]).toBe("true");
   });
 });
