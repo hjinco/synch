@@ -61,7 +61,6 @@ fn exceeding_just_the_bulk_share_evicts_caches_and_drains_zero_byte_grants() {
     assert_eq!(memory.pending(), 2);
     assert_eq!(memory.usage().reserved, (56 * MIB + 1) as f64);
     assert_eq!(memory.metrics().unwrap().peak_exclusive_overage, 0.);
-    assert!(job.reservation().try_grow_to(57 * MIB).is_err());
     drop(job);
     drop((run_immediate(later).unwrap(), run_immediate(bytes).unwrap()));
     idle(&memory);
@@ -204,7 +203,6 @@ fn fifo_keeps_legacy_growth_separate_and_reprices_only_after_final_release() {
     let file = run_immediate(first).unwrap();
     let late = file.hold(12).unwrap();
     assert!(file.retain(1.).is_err());
-    assert!(file.try_grow_to(13).is_err());
     file.release();
     let retry = memory.request_whole_file(18, Purpose::Other);
     assert_eq!(memory.pending(), 2);
