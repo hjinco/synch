@@ -33,6 +33,8 @@ export function registerVaultRoutes(
 				deletedAt: vault.deletedAt?.toISOString() ?? null,
 				deletionStatus: vault.purgeStatus,
 				deletionError: vault.purgeError,
+				storageUsedBytes: vault.storageUsedBytes ?? 0,
+				storageLimitBytes: vault.storageLimitBytes ?? 0,
 			})),
 		});
 	});

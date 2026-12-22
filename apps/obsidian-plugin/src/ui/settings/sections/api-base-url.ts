@@ -1,6 +1,7 @@
 import { Notice, Setting } from "obsidian";
 import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
+import { labelSettingControl } from "../../accessible-form";
 import { submitOnEnter } from "../../keyboard";
 import type { SynchSettingsController } from "../controller";
 
@@ -57,7 +58,12 @@ export function populateServerUrlSetting(
   const visibleApiBaseUrl =
     getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
   let apiBaseUrlInput = visibleApiBaseUrl;
+  let saving = false;
+  let saveButton: { setDisabled(disabled: boolean): unknown } | null = null;
   const saveApiBaseUrl = async (): Promise<void> => {
+    if (saving || !options.canChangeApiBaseUrl) return;
+    saving = true;
+    saveButton?.setDisabled(true);
     try {
       await controller.updateApiBaseUrl(apiBaseUrlInput);
       new Notice(t("server.saved"));
@@ -67,6 +73,9 @@ export function populateServerUrlSetting(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       new Notice(t("server.saveFailed", { message }));
+    } finally {
+      saving = false;
+      saveButton?.setDisabled(!options.canChangeApiBaseUrl);
     }
   };
 
@@ -74,6 +83,7 @@ export function populateServerUrlSetting(
     .setName(t("server.url"))
     .setDesc(t("server.urlDesc"))
     .addText((text) => {
+      labelSettingControl(setting, text.inputEl);
       text
         .setPlaceholder(t("server.placeholder"))
         .setValue(visibleApiBaseUrl)
@@ -83,10 +93,27 @@ export function populateServerUrlSetting(
         });
       submitOnEnter(text.inputEl, saveApiBaseUrl);
     })
-    .addButton((button) =>
+    .addButton((button) => {
+      saveButton = button;
       button
         .setButtonText(t("save"))
         .setDisabled(!options.canChangeApiBaseUrl)
-        .onClick(saveApiBaseUrl),
+        .onClick(saveApiBaseUrl);
+    });
+}
+
+export function populateImportSetupUriSetting(
+  setting: Setting,
+  controller: SynchSettingsController,
+  canImport: boolean,
+): void {
+  setting
+    .setName(t("setupUri.import"))
+    .setDesc(t("setupUri.importDesc"))
+    .addButton((button) =>
+      button
+        .setButtonText(t("setupUri.import"))
+        .setDisabled(!canImport)
+        .onClick(() => controller.openImportSetupUri()),
     );
 }

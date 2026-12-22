@@ -7,17 +7,20 @@ Sync a vault directory from a terminal using the same encryption and sync engine
 ```sh
 cargo install --locked --path apps/cli
 synch login --api-url https://api.synch.run
-synch --vault ~/Notes vault connect --vault-id <id>
+synch vault list
+synch --vault ~/Notes vault connect
 synch --vault ~/Notes sync
 ```
 
-`login` prints a browser verification URL and device code. `vault connect` prompts for the vault password and accepts a line from standard input when used in a pipeline. Commands default to the current directory. The API origin is selected from `--api-url`, `SYNCH_API_URL`, the saved login, then `http://127.0.0.1:8787`. Each saved session belongs to its API origin.
+`login` prints a browser verification URL and device code. `vault connect` accepts `--vault-id <id>`, a vault name or ID, or prompts interactively when run in a terminal. It prompts for the vault password and accepts a line from standard input when used in a pipeline with `--vault-id <id>`. Commands default to the current directory. The API origin is selected from `--api-url`, `SYNCH_API_URL`, the saved login, the build-time `SYNCH_API_BASE_URL`, then `http://127.0.0.1:8787`. Each saved session belongs to its API origin.
 
 | Command | Behavior |
 | --- | --- |
 | `login` | Authorize this CLI using a browser. |
 | `logout` | Sign out and clear saved vault keys. |
-| `vault connect --vault-id <id>` | Unlock the remote vault for the selected directory. |
+| `vault list` | List remote vaults available to the signed-in account. |
+| `vault connect [--vault-id <id> \| <vault>]` | Unlock the remote vault for the selected directory. |
+| `vault disconnect` | Remove the saved remote vault connection for the selected directory. |
 | `sync` | Scan the directory, reconcile edits with the server and exit. |
 | `pull` | Download remote changes. Use a replica or backup staging directory because remote versions can overwrite local edits. |
 | `watch` | Synchronize until interrupted or stopped by a terminal sync error. |
@@ -47,7 +50,7 @@ The vault holds temporary files for atomic installation and interrupted merges. 
 
 ## Development
 
-Install [cargo-nextest](../../CONTRIBUTING.md#run-rust-tests) for the test suite.
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) for the test suite.
 
 ```sh
 cargo run --locked -p synch-cli -- --help

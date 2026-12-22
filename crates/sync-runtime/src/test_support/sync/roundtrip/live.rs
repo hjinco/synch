@@ -248,7 +248,7 @@ impl activity::Host<Rc<Vault>> for Device {
 impl crate::application::TransferHost for Device {
     type Store = Rc<Vault>;
     type Files<'a> = &'a Device;
-    type Workspace = Vault;
+
     fn runtime(&self) -> &Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>> {
         &self.engine
     }
@@ -271,6 +271,16 @@ impl crate::application::TransferHost for Device {
         }
         Ok(())
     }
+    async fn quota_exceeded(&self) -> Result<()> {
+        self.live.events.borrow_mut().push("quota".into());
+        Ok(())
+    }
+    fn stale_revision(&self) -> String {
+        "unresolved stale revision".into()
+    }
+}
+impl crate::application::LegacyHost for Device {
+    type Workspace = Vault;
     fn pull_workspace(
         &self,
         store: Rc<Vault>,
@@ -305,13 +315,6 @@ impl crate::application::TransferHost for Device {
             live: Some(socket.clone()),
             writer: self.disk(),
         })
-    }
-    async fn quota_exceeded(&self) -> Result<()> {
-        self.live.events.borrow_mut().push("quota".into());
-        Ok(())
-    }
-    fn stale_revision(&self) -> String {
-        "unresolved stale revision".into()
     }
 }
 impl scheduler::Runtime for Device {

@@ -2,8 +2,22 @@ use super::*;
 use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
+    pub(super) fn recreate_source(&self) {
+        self.write(b"new");
+        let draft = block_on(self.blocks().new_draft(id(3), PATH, FileDigest::of(b"new"))).unwrap();
+        block_on(self.blocks().write_block(draft)).unwrap();
+    }
+
     pub(super) fn change(&self, destination: Option<(&str, &[u8])>) {
-        let old = self.state();
+        self.change_entry(id(2), destination);
+    }
+
+    pub(in crate::application::blocks::tests) fn change_entry(
+        &self,
+        entry: Id,
+        destination: Option<(&str, &[u8])>,
+    ) {
+        let old = self.0.tables.get(&entry.to_string()).unwrap().state();
         let previous = old.local.unwrap();
         let base = old.remote.map(Row::from).unwrap();
         let path = previous.path.as_deref().unwrap();
@@ -250,6 +264,103 @@ fn an_authenticated_echo_resolves_lost_metadata_acknowledgements() {
 }
 
 #[test]
+fn a_priority_create_waits_for_the_rename_that_releases_its_name() {
+    for bytes in [b"initial".as_slice(), b"changed"] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, bytes)));
+        client.recreate_source();
+        let key = id(3).to_string();
+        let report = block_on(client.queue().push(vec![key.clone()], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert!(report.has_more);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(
+            client.0.server.commit.borrow()["entryId"],
+            id(2).to_string()
+        );
+        assert!(client.0.tables.get(&key).unwrap().has_pending());
+        client.0.server.page(34, false);
+        let report = block_on(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(client.0.server.commit.borrow()["entryId"], key);
+        assert_eq!(client.0.server.commit.borrow()["baseRevision"], 0);
+        assert_eq!(client.received(), b"new");
+        assert_eq!(client.writer().files.borrow()[MOVED], bytes);
+    }
+}
+
+fn round_trip(reuse: bool) -> (Client, Client) {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"local")));
+    if reuse {
+        b.recreate_source();
+    }
+    for name in ["temp.md", PATH] {
+        a.change(Some((name, b"initial")));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+    }
+    (a, b)
+}
+
+#[test]
+fn a_round_trip_journal_from_an_older_client_checks_the_completed_move() {
+    for bytes in [b"local".as_slice(), b"other"] {
+        let (a, b) = round_trip(false);
+        // Older clients moved the edit back to the authenticated remote
+        // name before recording the rebased upload.
+        let previous = b.state();
+        let mut journal = previous.clone();
+        journal.remote = a.state().remote;
+        journal.remote.as_mut().unwrap().updated_at = a.0.server.remote().updated_at;
+        block_on(b.blocks().persist(Some(previous), journal.clone().into())).unwrap();
+        b.writer().files.borrow_mut().remove(MOVED);
+        b.write(bytes);
+        let b = super::stale::restart(&b);
+        a.0.server.page(35, true);
+        block_on(b.queue().pull(None)).unwrap();
+        assert_eq!(b.received(), bytes);
+        if bytes == b"local" {
+            assert_eq!(b.state().base.revision, 3);
+            assert_eq!(b.state().local.unwrap().path.as_deref(), Some(PATH));
+            assert!(b.state().dirty.unwrap().queued_block());
+        } else {
+            assert_eq!(b.state(), journal);
+            assert!(b.0.cursor.get() < 35);
+        }
+    }
+}
+
+#[test]
+fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() {
+    for reuse in [true, false] {
+        let (a, b) = round_trip(reuse);
+        let server = &a.0.server;
+        server.page(35, true);
+        block_on(b.queue().pull(None)).unwrap();
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert_eq!(b.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(b.state().local.unwrap().path.as_deref(), Some(MOVED));
+        assert_eq!(b.writer().files.borrow()[MOVED], b"local");
+        assert_eq!(b.writer().files.borrow().contains_key(PATH), reuse);
+        assert_eq!(server.gets.get(), 1);
+        block_on(b.queue().push(vec![id(2).to_string()], || false)).unwrap();
+        assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(b.state().base.revision, 4);
+        assert_eq!(
+            b.state().base.hash,
+            Some(digest(&FileDigest::of(b"local").sha256))
+        );
+        if reuse {
+            server.page(36, false);
+            block_on(b.queue().push(vec![], || false)).unwrap();
+            assert_eq!(b.received(), b"new");
+            assert_eq!(server.commit.borrow()["entryId"], id(3).to_string());
+        }
+    }
+}
+
+#[test]
 fn a_rename_cannot_publish_a_changed_destination_or_recreated_source() {
     for path in [PATH, MOVED] {
         let (a, _) = pair();
@@ -281,6 +392,77 @@ fn a_manifest_rename_does_not_open_another_transfer() {
     assert_eq!(server.commit.borrow()["contentRef"], root);
     assert!(server.commit.borrow().get("transferId").is_none());
     assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
+}
+
+#[test]
+fn a_save_at_the_old_name_during_a_successful_rename_gets_a_new_identity() {
+    for bytes in [b"initial".as_slice(), b"edited"] {
+        let (_, client) = pair();
+        let server = &client.0.server;
+        client.change(Some((MOVED, bytes)));
+        server.save_on_commit.set(Some(PATH));
+        let report = block_on(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(client.received(), b"saved");
+        assert_eq!(client.writer().files.borrow()[MOVED], bytes);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert!(report.has_more);
+        let local = block_on(store::local_at(&client.0.tables, PATH))
+            .unwrap()
+            .unwrap();
+        assert_ne!(local.entry_id, client.state().entry_id);
+        server.page(34, false);
+        assert_eq!(
+            block_on(client.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(server.commit.borrow()["entryId"], local.entry_id);
+        assert_eq!(server.commit.borrow()["baseRevision"], 0);
+    }
+}
+
+#[test]
+fn a_completed_rename_checks_the_old_name_after_the_journal_write() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for recreated in [false, true] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::BeforeEntryCommit, 2);
+        let scans = Cell::new(0);
+        let queue = client.queue();
+        let mut send = Box::pin(queue.push_with_scan(
+            vec![],
+            || false,
+            async || {
+                scans.update(|n| n + 1);
+                super::scan::rescan(&client).await
+            },
+        ));
+        assert!(send.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::BeforeEntryCommit);
+        if recreated {
+            client.write(b"new");
+            super::scan::scan(&client);
+            assert!(
+                block_on(store::local_at(&client.0.tables, PATH))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        faults.resume();
+        assert_eq!(block_on(send).unwrap().mutations_pushed, 1);
+        assert_eq!(scans.get(), usize::from(recreated));
+        assert_eq!(
+            block_on(store::local_at(&client.0.tables, PATH))
+                .unwrap()
+                .is_some(),
+            recreated
+        );
+    }
 }
 
 #[test]
@@ -575,6 +757,32 @@ fn deferred_local_verification_keeps_the_cursor_and_installs_a_later_note() {
 }
 
 #[test]
+fn losing_create_permission_during_a_storage_probe_keeps_the_download_retryable() {
+    use futures_util::FutureExt;
+
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    let reader = Client::new(&server);
+    sender.push(0, b"first").unwrap();
+    reader.0.upload_limit.set(1024);
+    reader.writer().pause_create_probe.set(true);
+    server.page(33, true);
+    let queue = reader.queue();
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    let writes = reader.0.writes.replace(manifest::Writes::default());
+    block_on(pull).unwrap();
+    assert!(!reader.writer().files.borrow().contains_key(PATH));
+    assert!(reader.0.cursor.get() < 33);
+
+    reader.0.writes.set(writes);
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"first");
+    assert_eq!(reader.0.cursor.get(), 33);
+}
+
+#[test]
 fn missing_create_or_replace_defers_before_download_without_blocking_other_operations() {
     let server = Rc::default();
     let sender = Client::new(&server);
@@ -737,6 +945,12 @@ fn markdown_pair() -> (Client, Client, Vec<u8>) {
 }
 
 pub(super) fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, Vec<u8>) {
+    let (sender, first, body) = markdown_base(original);
+    first.edit(local);
+    (sender, first, body)
+}
+
+pub(super) fn markdown_base(original: &[u8]) -> (Client, Client, Vec<u8>) {
     let server = Rc::<Server>::default();
     let sender = Client::new(&server);
     sender.push(0, original).unwrap();
@@ -754,7 +968,6 @@ pub(super) fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, 
     first.0.next.set(300);
     server.page(33, true);
     block_on(first.queue().pull(None)).unwrap();
-    first.edit(local);
     (sender, first, body)
 }
 
@@ -805,10 +1018,19 @@ fn assert_held(peer: &Client, before: &StateRow) {
 fn unavailable_writer_or_merge_capacity_is_not_a_conflict() {
     for prefer in [false, true] {
         for large in [false, true] {
-            let middle = "same\n".repeat(if large { 1500 } else { 1 });
-            let base = format!("a\n{middle}c\n");
-            let local = format!("mine\n{middle}c\n");
-            let remote = format!("a\n{middle}theirs\n");
+            let (base, local, remote) = if large {
+                (
+                    "a\n".repeat(2_500),
+                    "b\n".repeat(2_500),
+                    format!("{}theirs\n", "a\n".repeat(2_499)),
+                )
+            } else {
+                (
+                    "a\nsame\nc\n".to_string(),
+                    "mine\nsame\nc\n".to_string(),
+                    "a\nsame\ntheirs\n".to_string(),
+                )
+            };
             let (sender, peer, body) = markdown_edits(base.as_bytes(), local.as_bytes());
             let server = &sender.0.server;
             peer.0.prefer_remote.set(prefer);
@@ -1108,7 +1330,13 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     let blocks = reader.blocks();
     let target = block_on(blocks.authenticate(&remote)).unwrap();
     assert_eq!(
-        block_on(blocks.install_authenticated(&remote, target, true)).unwrap_err(),
+        block_on(blocks.install_authenticated(
+            &remote,
+            target,
+            true,
+            download::InstallBase::Lookup
+        ))
+        .unwrap_err(),
         crate::application::runtime::PENDING_CHANGES
     );
     assert_eq!(reader.state(), before);
@@ -1116,4 +1344,161 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     block_on(reader.queue().pull(None)).unwrap();
     assert!(reader.state().dirty.is_none());
     assert_eq!(reader.0.cursor.get(), 33);
+}
+
+#[test]
+fn replacing_a_queued_delete_transfers_the_name_atomically_across_restarts() {
+    use crate::test_support::faults::Point;
+    for point in [Point::BeforeEntryCommit, Point::EntryStored] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        client.recreate_source();
+        client.change(None);
+        let draft = id(3).to_string();
+        let original = client.state();
+        let other = client.0.tables.get(&draft).unwrap();
+        let commits = client.0.server.commits.borrow().len();
+        client.0.tables.faults.fail(point, 1);
+        assert!(block_on(client.queue().push(vec![draft.clone()], || false)).is_err());
+        assert_eq!(client.0.server.commits.borrow().len(), commits);
+        let next = super::stale::restart(&client);
+        if matches!(point, Point::BeforeEntryCommit) {
+            assert_eq!(next.state(), original);
+            assert_eq!(next.0.tables.get(&draft).unwrap(), other);
+        } else {
+            assert!(next.0.tables.get(&draft).is_none());
+            assert_eq!(next.state().dirty.unwrap().op, Operation::Upsert);
+        }
+        next.write(b"latest");
+        scan::scan(&next);
+        for _ in 0..2 {
+            let result = block_on(next.queue().push(vec![], || false)).unwrap();
+            if result.mutations_pushed == 1 {
+                break;
+            }
+            assert!(result.has_more);
+        }
+        assert!(next.0.tables.get(&draft).is_none());
+        assert_eq!(next.0.server.commits.borrow().len(), commits + 1);
+        assert_eq!(next.state().base.revision, 2);
+        assert!(!next.state().base.deleted);
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(b"latest").sha256))
+        );
+    }
+}
+
+#[test]
+fn losing_the_replacement_before_a_delete_dispatch_never_uploads_old_bytes() {
+    let (_, client) = pair();
+    client.change(Some((MOVED, b"initial")));
+    client.recreate_source();
+    client.change(None);
+    client.writer().files.borrow_mut().remove(PATH);
+    let commits = client.0.server.commits.borrow().len();
+    let first = block_on(client.queue().push(vec![id(2).to_string()], || false)).unwrap();
+    if first.mutations_pushed == 0 {
+        assert!(first.has_more);
+        block_on(client.queue().push(vec![], || false)).unwrap();
+    }
+    assert!(client.state().base.deleted);
+    assert_eq!(client.0.server.commits.borrow().len(), commits + 1);
+    assert!(client.0.tables.get(&id(3).to_string()).is_none());
+}
+
+#[test]
+fn an_unreadable_replacement_cannot_repeatedly_reschedule_its_delete() {
+    let (_, client) = pair();
+    client.change(Some((MOVED, b"initial")));
+    client.recreate_source();
+    client.change(None);
+    client.writer().files.borrow_mut().remove(PATH);
+    // This device can no longer read the draft. A large, untracked
+    // file may be a rename, so a successful scan can leave it pending.
+    client.0.upload_limit.set(1);
+    let deletion = client.state();
+    let draft = client.0.tables.get(&id(3).to_string());
+    let scans = Cell::new(0);
+    let result = block_on(client.queue().push_with_scan(
+        vec![],
+        || false,
+        async || {
+            scans.set(scans.get() + 1);
+            Ok(())
+        },
+    ))
+    .unwrap();
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(!result.has_more);
+    assert_eq!(scans.get(), 0);
+    assert_eq!(client.state(), deletion);
+    assert_eq!(client.0.tables.get(&id(3).to_string()), draft);
+}
+
+#[test]
+fn a_cancelled_metadata_dispatch_rescans_an_edit_missed_by_the_watcher() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for (saved, cancel) in [
+        (b"a longer save while renaming".as_slice(), false),
+        (b"a longer save while renaming", true),
+        (b"changed", false),
+    ] {
+        let (_, client) = pair();
+        client.change(Some((MOVED, b"initial")));
+        let before = client.0.server.commits.borrow().len();
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::EntryStored, 1);
+        let queue = client.queue();
+        let scans = Cell::new(0);
+        let scan = async || {
+            assert_eq!(client.budget().usage().reserved, 0.);
+            scans.update(|n| n + 1);
+            super::scan::rescan(&client).await
+        };
+        let mut attempt = Box::pin(queue.push_with_scan(vec![], || false, &scan));
+        assert!(attempt.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+        client.write_at(MOVED, saved);
+        // A concurrent scan cannot alter the already dispatched mutation.
+        super::scan::scan(&client);
+        assert!(!client.state().dirty.unwrap().queued_block());
+        faults.resume();
+        if cancel {
+            faults.pause(Point::EntryStored, 1);
+            assert!(attempt.as_mut().now_or_never().is_none());
+            faults.assert_paused(Point::EntryStored);
+            drop(attempt);
+            faults.resume();
+        } else if saved.len() > b"initial".len() {
+            let deferred = block_on(attempt).unwrap();
+            assert_eq!(deferred.mutations_pushed, 0);
+            assert!(deferred.has_more);
+        } else {
+            assert_eq!(
+                block_on(attempt).err().as_deref(),
+                Some("Local metadata edit changed")
+            );
+        }
+        assert!(client.state().dirty.unwrap().queued_block());
+        assert_eq!(client.0.server.commits.borrow().len(), before);
+        let result = block_on(queue.push_with_scan(vec![], || false, &scan));
+        assert_eq!(scans.get(), 1);
+        assert_eq!(result.unwrap().mutations_pushed, 1);
+        assert_eq!(client.state().base.path.as_deref(), Some(MOVED));
+        assert_eq!(
+            client.state().base.hash,
+            Some(digest(&FileDigest::of(saved).sha256))
+        );
+        assert!(client.state().dirty.is_none());
+        assert_eq!(client.writer().files.borrow()[MOVED], saved);
+        assert_eq!(
+            block_on(queue.push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        assert_eq!(client.0.server.commits.borrow().len(), before + 1);
+    }
 }

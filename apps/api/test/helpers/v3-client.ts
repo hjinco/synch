@@ -38,9 +38,9 @@ export async function digest(block: TestObject) {
 
 export const batchHeaders = { "content-type": "application/octet-stream" };
 
-export async function batchTable(items: Plan[], version: 1 | 2) {
+export async function batchTable(items: Plan[]) {
 	const header = Buffer.alloc(6);
-	header.write(version === 2 ? "SBT2" : "SBT1");
+	header.write("SBT2");
 	header.writeUInt16BE(items.length, 4);
 	const descriptors = await Promise.all(items.map(async ({ transferId, mutationId, entryId, baseRevision, root }) => {
 		const size = Buffer.alloc(12);
@@ -54,8 +54,8 @@ export async function batchTable(items: Plan[], version: 1 | 2) {
 	return Buffer.concat([header, ...descriptors]);
 }
 
-export async function batchBody(items: Plan[], version: 1 | 2 = 1) {
-	return Buffer.concat([await batchTable(items, version), ...items.map(item => item.root.bytes)]);
+export async function batchBody(items: Plan[]) {
+	return Buffer.concat([await batchTable(items), ...items.map(item => item.root.bytes)]);
 }
 
 export async function beginHeaders(input: Plan, memberKind?: "block" | "page", count = 0, reuse = false) {
@@ -84,7 +84,7 @@ export function transferClient(request: ApiRequest, token: string) {
 			return send("transfers/batch", "PUT", await batchBody(items), batchHeaders);
 		},
 		async streamBatch(...items: Plan[]) {
-			const table = await batchTable(items, 2);
+			const table = await batchTable(items);
 			let index = 0;
 			const body = new ReadableStream<Uint8Array>({
 				start(c) { c.enqueue(table); },

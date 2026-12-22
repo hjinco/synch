@@ -147,6 +147,27 @@ it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcast
 	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ currentCursor: 1, entryCount: 1 }), due);
 });
 
+it("publishes a first commit made while the previous health summary was in flight", async () => {
+	const clock = createTestRuntime();
+	const { engine, alarm, scheduler, upload, statusWriter } = await createTestEngine({ runtime: clock });
+	await scheduler.defer("health_summary_flush", clock.now(), clock.now());
+	const blobId = testId("blob");
+	statusWriter.upsert.mockImplementationOnce(async () => {
+		await upload(blobId, 8);
+		await engine.entries.commit(author, { mutations: [{
+			entryId: testId("note"), mutationId: testId("create"), baseRevision: 0,
+			op: "upsert", blobId, encryptedMetadata: "meta",
+		}] });
+	});
+	await engine.maintenance.run();
+	expect(statusWriter.upsert.mock.calls[0][0]).toMatchObject({ currentCursor: 0, storageUsedBytes: 0 });
+	clock.advanceTo(alarm.getAlarm()!);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert).toHaveBeenLastCalledWith(
+		expect.objectContaining({ currentCursor: 1, entryCount: 1, storageUsedBytes: 8 }), clock.now(),
+	);
+});
+
 it("rolls entries and GC back together when the health job cannot be saved, then drains both jobs on retry", async () => {
 	const clock = createTestRuntime();
 	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ runtime: clock });

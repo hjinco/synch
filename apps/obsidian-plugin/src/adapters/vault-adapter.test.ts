@@ -314,4 +314,65 @@ describe("ObsidianSyncVaultAdapter", () => {
     const [listed] = await adapter.listFiles();
     await expect(listed.readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
   });
+
+  it("scans multiple included hidden folders concurrently under a shared bound while preserving indexed TFile precedence", async () => {
+    const plugin = createTestPlugin();
+    const vault = plugin.app.vault;
+    const storage = vault.adapter;
+    const hiddenRoots = [".assets", ".templates", ".scripts"];
+    for (const root of hiddenRoots) {
+      await storage.mkdir(root);
+      for (let i = 0; i < 6; i++) {
+        await storage.write(`${root}/file-${i}.md`, `${root}-${i}`);
+      }
+    }
+
+    const indexed = Object.assign(new TFile(), {
+      path: ".assets/file-0.md",
+      stat: { size: 99, mtime: 42, ctime: 1 },
+    });
+    vi.spyOn(vault, "getFiles").mockReturnValue([indexed]);
+
+    const origList = storage.list.bind(storage);
+    const origStat = storage.stat.bind(storage);
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    vi.spyOn(storage, "list").mockImplementation(async path => {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return await origList(path);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    vi.spyOn(storage, "stat").mockImplementation(async path => {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return await origStat(path);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES,
+      includedHiddenFolders: hiddenRoots,
+    }));
+
+    const files = await adapter.listFiles();
+    expect(files).toHaveLength(18);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(8);
+
+    // Indexed TFile entry must win over adapter stat for .assets/file-0.md
+    const winning = files.find(file => file.path === ".assets/file-0.md");
+    expect(winning?.size).toBe(99);
+    expect(winning?.mtime).toBe(42);
+  });
 });

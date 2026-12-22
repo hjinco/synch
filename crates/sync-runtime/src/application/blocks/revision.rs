@@ -4,6 +4,20 @@
 use sync_content::ContentRef;
 use sync_vault_store::{BaseRow, RemoteRow};
 
+/// Recover the installed identity when a verified source survived publication.
+pub(super) fn from_base(base: &BaseRow) -> RemoteRow {
+    RemoteRow {
+        entry_id: base.entry_id.clone(),
+        path: base.path.clone(),
+        revision: base.revision,
+        v3: base.v3.clone(),
+        blob_id: base.blob_id.clone(),
+        hash: base.hash.clone(),
+        deleted: base.deleted,
+        updated_at: 0.,
+    }
+}
+
 pub(super) fn same_content(base: &BaseRow, row: &RemoteRow) -> bool {
     // A replica upgraded in place may still identify this exact
     // revision by its v2 blob ID.

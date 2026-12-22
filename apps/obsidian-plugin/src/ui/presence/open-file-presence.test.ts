@@ -5,6 +5,7 @@ import {
   SynchOpenFilePresence,
   type SynchPresenceHost,
 } from "./open-file-presence";
+import { colorForPresenceId, labelTextColorForPresenceId } from "./presence-codec";
 import type { PresenceWorkspace } from "./open-paths";
 import type { PresenceUpdatedPush } from "./presence-relay";
 
@@ -247,7 +248,16 @@ describe("open file presence", () => {
 
     presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
     await flushPromises();
-    expect(lastPresenceValues(workspace.dispatch).carets).toHaveLength(1);
+    expect(lastPresenceValues(workspace.dispatch).carets).toEqual([
+      {
+        presenceId: "peer-1",
+        label: "Peer",
+        color: colorForPresenceId("peer-1"),
+        textColor: labelTextColorForPresenceId("peer-1"),
+        line: 1,
+        ch: 2,
+      },
+    ]);
 
     workspace.setPath("B.md");
     workspace.trigger("active-leaf-change");
@@ -293,20 +303,108 @@ describe("open file presence", () => {
     pendingPath.resolve("A.md");
     await flushPromises();
 
-    expect(workspace.dispatch.mock.calls.length).toBe(dispatchCountBeforeUpdate + 1);
+    expect(workspace.dispatch.mock.calls.length).toBe(dispatchCountBeforeUpdate);
     expect(lastPresenceValues(workspace.dispatch)).toEqual({
       carets: [],
       selections: [],
     });
+  });
+
+  it("does not dispatch presence effects on keystrokes, selection, focus, or publish when solo or signed out", async () => {
+    for (const connected of [true, false]) {
+      const { workspace, host, triggerEditorUpdate, triggerDomEvent } = startPresence({
+        paths: ["A.md", "B.md", "C.md", "D.md", "E.md"],
+        focused: true,
+        host: {
+          hasAuthenticatedSession: () => connected,
+          hasConnectedRemoteVault: () => connected,
+          getPresenceEntryIds: async (paths) => paths.map((p) => `entry:${p}`),
+        },
+      });
+      await flushPromises();
+      expect(workspace.dispatch).not.toHaveBeenCalled();
+
+      for (let i = 0; i < 10; i++) {
+        triggerEditorUpdate();
+        workspace.trigger("editor-change");
+      }
+      triggerDomEvent("blur");
+      triggerDomEvent("focus");
+      await vi.advanceTimersByTimeAsync(400);
+      await flushPromises();
+
+      expect(workspace.dispatch).not.toHaveBeenCalled();
+      if (connected) {
+        expect(host.updatePresence).toHaveBeenCalledOnce();
+      }
+    }
+  });
+
+  it("does not dispatch to any pane on local typing and only dispatches to affected panes on remote updates", async () => {
+    const { workspace, presence, triggerEditorUpdate, triggerDomEvent } = startPresence({
+      paths: ["A.md", "B.md", "C.md", "D.md", "E.md"],
+      focused: true,
+      host: {
+        getPresenceEntryIds: async (paths) => paths.map((p) => `entry:${p}`),
+        getPresencePath: async (entryId) => entryId.replace(/^entry:/, ""),
+      },
+    });
+    await flushPromises();
+    expect(workspace.dispatch).not.toHaveBeenCalled();
+
+    presence.onUpdated(presenceUpdate("peer-1", "entry:A.md"));
+    await flushPromises();
+    expect(workspace.leafDispatches[0]).toHaveBeenCalledTimes(1);
+    for (const dispatch of workspace.leafDispatches.slice(1)) {
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+
+    // Local typing, cursor movement, focus changes, and throttled publish must not dispatch.
+    for (let i = 0; i < 5; i++) {
+      triggerEditorUpdate();
+      workspace.trigger("editor-change");
+    }
+    triggerDomEvent("blur");
+    triggerDomEvent("focus");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+
+    expect(workspace.leafDispatches[0]).toHaveBeenCalledTimes(1);
+    for (const dispatch of workspace.leafDispatches.slice(1)) {
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+
+    // Clearing the peer dispatches once to the affected pane and never again on repeat clears.
+    presence.onCleared("peer-1");
+    expect(workspace.leafDispatches[0]).toHaveBeenCalledTimes(2);
+    expect(lastPresenceValues(workspace.leafDispatches[0]!)).toEqual({
+      carets: [],
+      selections: [],
+    });
+
+    presence.onCleared("peer-1");
+    presence.onReset();
+    presence.onAvailabilityChanged(false);
+    expect(workspace.leafDispatches[0]).toHaveBeenCalledTimes(2);
+    for (const dispatch of workspace.leafDispatches.slice(1)) {
+      expect(dispatch).not.toHaveBeenCalled();
+    }
   });
 });
 
 function startPresence(options: { paths?: string | string[]; focused?: boolean; host?: Partial<SynchPresenceHost> } = {}) {
   const workspace = createWorkspace(options.paths ?? "A.md", options.focused);
   const host = createHost(options.host);
-  const presence = new SynchOpenFilePresence(createPlugin(workspace.workspace), host);
+  const pluginHarness = createPlugin(workspace.workspace);
+  const presence = new SynchOpenFilePresence(pluginHarness.plugin, host);
   presence.initialize();
-  return { workspace, host, presence };
+  return {
+    workspace,
+    host,
+    presence,
+    triggerEditorUpdate: pluginHarness.triggerEditorUpdate,
+    triggerDomEvent: pluginHarness.triggerDomEvent,
+  };
 }
 
 function createHost(
@@ -325,36 +423,65 @@ function createHost(
   };
 }
 
-function createPlugin(workspace: PresenceWorkspace): Plugin {
-  return {
+function createPlugin(workspace: PresenceWorkspace) {
+  let onEditorUpdate: (() => void) | null = null;
+  const domListeners = new Map<string, () => void>();
+  const plugin = {
     app: { workspace },
-    registerEditorExtension: vi.fn(),
-    registerDomEvent: vi.fn(),
+    registerEditorExtension: vi.fn((extension: unknown) => {
+      if (Array.isArray(extension)) {
+        // createSynchPresenceEditorExtension returns [synchPresenceEditorExtension, updateListener]
+        const listenerFacet = extension[1] as { value?: (update: { selectionSet: boolean; focusChanged: boolean }) => void } | undefined;
+        if (listenerFacet?.value) {
+          onEditorUpdate = () => listenerFacet.value!({ selectionSet: true, focusChanged: false });
+        }
+      }
+    }),
+    registerDomEvent: vi.fn((_target: unknown, event: string, callback: () => void) => {
+      domListeners.set(event, callback);
+    }),
     registerEvent: vi.fn(),
     registerInterval: (id: number) => id,
     register: vi.fn(),
   } as unknown as Plugin;
+
+  return {
+    plugin,
+    triggerEditorUpdate() {
+      onEditorUpdate?.();
+    },
+    triggerDomEvent(event: string) {
+      domListeners.get(event)?.();
+    },
+  };
 }
 
 function createWorkspace(paths: string | string[], focused = false) {
   const listeners = new Map<string, () => void>();
   const dispatch = vi.fn();
-  const workspaceLeaves = (Array.isArray(paths) ? paths : [paths]).map((path) => ({
-    view: {
-      getMode: () => "source",
-      file: { path },
-      editor: {
-        cm: {
-          dispatch,
-          hasFocus: focused,
-          state: {
-            selection: { main: { anchor: 0, head: 0 } },
-            doc: { lineAt: () => ({ number: 1, from: 0 }) },
+  const leafDispatches: Array<ReturnType<typeof vi.fn>> = [];
+  const workspaceLeaves = (Array.isArray(paths) ? paths : [paths]).map((path) => {
+    const leafDispatch = vi.fn((...args: unknown[]) => {
+      dispatch(...args);
+    });
+    leafDispatches.push(leafDispatch);
+    return {
+      view: {
+        getMode: () => "source",
+        file: { path },
+        editor: {
+          cm: {
+            dispatch: leafDispatch,
+            hasFocus: focused,
+            state: {
+              selection: { main: { anchor: 0, head: 0 } },
+              doc: { lineAt: () => ({ number: 1, from: 0 }) },
+            },
           },
         },
       },
-    },
-  }));
+    };
+  });
   const activeLeaf = workspaceLeaves[0];
   const workspace = {
     getLeavesOfType: () => workspaceLeaves,
@@ -368,6 +495,7 @@ function createWorkspace(paths: string | string[], focused = false) {
   return {
     workspace,
     dispatch,
+    leafDispatches,
     setPath(nextPath: string) {
       if (activeLeaf) {
         activeLeaf.view.file.path = nextPath;

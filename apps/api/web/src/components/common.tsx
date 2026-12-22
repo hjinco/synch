@@ -5,6 +5,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { AppLink } from "./app-link";
 import { Banner, BannerDescription } from "./ui/banner";
 import { Dialog, DialogContent } from "./ui/dialog";
 import { Skeleton } from "./ui/skeleton";
@@ -21,16 +22,22 @@ import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
 import { useSize } from "@/lib/size-context";
 
-export function Brand({ className, showIcon = true }: { className?: string; showIcon?: boolean }) {
+export function Brand({
+  className,
+  showIcon = true,
+  href,
+}: {
+  className?: string;
+  showIcon?: boolean;
+  href?: string;
+}) {
   const size = useSize();
-  return (
-    <a
-      href="https://synch.run/"
-      className={cn(
-        "group inline-flex w-fit items-center gap-2 text-foreground transition-opacity duration-150 hover:opacity-80",
-        className,
-      )}
-    >
+  const linkClassName = cn(
+    "group inline-flex w-fit items-center gap-2 text-foreground transition-opacity duration-150 hover:opacity-80",
+    className,
+  );
+  const content = (
+    <>
       {showIcon && (
         <svg
           width="16"
@@ -72,6 +79,20 @@ export function Brand({ className, showIcon = true }: { className?: string; show
       >
         Synch
       </span>
+    </>
+  );
+
+  if (href) {
+    return (
+      <AppLink href={href} className={linkClassName}>
+        {content}
+      </AppLink>
+    );
+  }
+
+  return (
+    <a href="https://synch.run/" className={linkClassName}>
+      {content}
     </a>
   );
 }
@@ -173,23 +194,48 @@ export interface StatusValue {
   tone?: "error" | "success";
 }
 
+export const COLLAPSED_LIVE_REGION_CLASS =
+  "pointer-events-none absolute m-0 h-0 w-0 overflow-hidden p-0";
+
 export function Status({
   message,
   tone,
   id = "status",
 }: StatusValue & { id?: string }) {
-  if (!message) return null;
-  return (
+  const isError = Boolean(message) && tone === "error";
+  const isPolite = Boolean(message) && tone !== "error";
+
+  const banner = message ? (
     <Banner
       id={id}
       status={tone ?? "info"}
       contrast={tone ? "high" : "low"}
-      role="status"
-      aria-live="polite"
+      role="none"
       data-kind={tone ?? "info"}
     >
       <BannerDescription>{message}</BannerDescription>
     </Banner>
+  ) : null;
+
+  return (
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className={isPolite ? "w-full" : COLLAPSED_LIVE_REGION_CLASS}
+      >
+        {isPolite ? banner : null}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className={isError ? "w-full" : COLLAPSED_LIVE_REGION_CLASS}
+      >
+        {isError ? banner : null}
+      </div>
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
-import type { DataAdapter } from "obsidian";
-import { checkCopy, PROBES } from "./files";
+import { Platform, type DataAdapter } from "obsidian";
+import { checkCopy, PROBES, type CopyObservation } from "./files";
 
 export const ROOT = ".synch/replacements-v1/obsidian";
 export const operationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -16,12 +16,16 @@ export function isReplacementPath(path: string): boolean {
 }
 
 // Concurrent downloads on one vault share a single probe. Retry I/O failures.
-const checked = new WeakMap<DataAdapter, Promise<boolean>>();
+const checked = new WeakMap<DataAdapter, Promise<CopyObservation>>();
 
-export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+function useDirectWrites(observation: CopyObservation): boolean {
+  return Platform.isMobileApp && observation === "overwritten";
+}
+
+function observeCopy(adapter: DataAdapter): Promise<CopyObservation> {
   const existing = checked.get(adapter);
   if (existing) return existing;
-  const result = checkCopy(adapter).then(observation => observation === "protected").catch(error => {
+  const result = checkCopy(adapter).catch(error => {
     checked.delete(adapter);
     throw error;
   });
@@ -29,6 +33,19 @@ export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
   return result;
 }
 
-export async function requireCopy(adapter: DataAdapter): Promise<void> {
-  if (!await supportsProtectedCopy(adapter)) throw new Error("Storage cannot safely copy a file");
+export async function writeMode(adapter: DataAdapter): Promise<"protected" | "direct" | "unsupported"> {
+  const observation = await observeCopy(adapter);
+  if (observation === "protected") return "protected";
+  return useDirectWrites(observation) ? "direct" : "unsupported";
+}
+
+// Report genuine native protection separately from mobile fallback support.
+export async function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+  return await observeCopy(adapter) === "protected";
+}
+
+export async function requireCopy(adapter: DataAdapter): Promise<"protected" | "direct"> {
+  const mode = await writeMode(adapter);
+  if (mode === "unsupported") throw new Error("Storage cannot safely copy a file");
+  return mode;
 }

@@ -3,11 +3,12 @@ import type {
   BootstrapRemoteVaultInput,
   RemoteVaultRecord,
   RemoteVaultSessionSummary,
+  SharingOrganizationSummary,
 } from "@synch/sync-client/remote";
 
 // Minimal port of RemoteVaultManager required by the remote-vault UI flow.
 export interface RemoteVaultPort {
-  listCreatableOrganizations(): Promise<{ id: string; name: string }[]>;
+  listCreatableOrganizations(): Promise<SharingOrganizationSummary[]>;
   createRemoteVault(
     input: CreateRemoteVaultInput,
   ): Promise<RemoteVaultSessionSummary>;

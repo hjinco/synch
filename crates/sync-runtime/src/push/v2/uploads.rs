@@ -118,6 +118,7 @@ impl Uploads {
                     return self.upload(transfer, put, || Ok(())).await;
                 }
                 UploadResult::Ready(Verified::Reuse(proof)) => UploadResult::Ready(proof),
+                UploadResult::Deferred => UploadResult::Deferred,
                 UploadResult::Quota => UploadResult::Quota,
                 UploadResult::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
             },

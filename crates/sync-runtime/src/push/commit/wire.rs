@@ -115,7 +115,19 @@ impl Reply {
             return Err("Mismatched block acknowledgement");
         }
         match self.outcome.for_base(base)? {
+            // A replay may precede the local checkpoint, but every v3
+            // publication has a positive sequence number.
+            Decision::Accepted { cursor: 0, .. } => Err("Invalid accepted block cursor"),
             Decision::Accepted { cursor, .. } => Ok(Ok(cursor)),
+            // A stale v3 decision reopens the exact Committing journal. A
+            // missing or malformed base cannot authorize that transition.
+            Decision::Rejected {
+                error,
+                received: None,
+                ..
+            } if error.code == "stale_revision" => {
+                Err("Missing or invalid rejected block base revision")
+            }
             Decision::Rejected { error, .. } => Ok(Err(error)),
         }
     }

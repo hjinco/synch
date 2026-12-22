@@ -47,12 +47,31 @@ fn run_ready<T>(work: impl Future<Output = T>) -> T {
 type Memory = ByteBudget<Vec<u8>, String>;
 const MIB: u64 = 1024 * 1024;
 
+fn desktop_caps() -> ResourceLimits {
+    ResourceLimits {
+        initial_blocks: 2,
+        max_blocks: 3,
+        lookahead: 8,
+        cpu_jobs: 2,
+        disk_reads: 2,
+        http_requests: 4,
+        ..Default::default()
+    }
+}
+
 fn mobile(http_requests: u64) -> Memory {
-    let budget = Memory::fixed(
-        FixedProfile::ObsidianMobile,
+    let budget = Memory::adaptive(
+        ResourceProfile::ObsidianMobile,
         None,
         ResourceLimits {
+            // Exercise contention with 56 MiB for bulk work and 8 MiB protected.
+            bytes: 64 * MIB,
             http_requests,
+            cpu_jobs: 1,
+            disk_reads: 1,
+            initial_blocks: 1,
+            max_blocks: 1,
+            lookahead: 2,
             ..Default::default()
         },
         Default::default(),
@@ -331,10 +350,10 @@ fn dropped_futures_and_budget_shutdown_do_not_start_unclaimed_jobs() {
 
 #[test]
 fn desktop_limits_apply_across_sessions_and_return_on_last_permit_drop() {
-    let memory = Memory::fixed(
-        FixedProfile::ObsidianDesktop,
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
         None,
-        Default::default(),
+        desktop_caps(),
         Default::default(),
         str::to_owned,
     )

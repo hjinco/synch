@@ -5,7 +5,11 @@ import {
   findButton,
   getCreatedElementTexts,
   getCreatedElements,
+  getDropdownComponents,
+  getExtraButtonComponents,
   getOpenModals,
+  getSettingDescriptions,
+  getSettings,
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
@@ -52,21 +56,21 @@ describe("create vault modal", () => {
     expect(getCreatedElementTexts()).toContain(t("vault.soloPasswordWarning"));
   });
 
-  it("toggles password visibility on password fields", () => {
+  it("toggles password visibility on password fields", async () => {
     void openCreateRemoteVaultModal(new App(), "Personal");
 
     const [, passwordInput, confirmPasswordInput] = getTextComponents();
-    const toggles = getCreatedElements().filter((el) => el.classes.includes("synch-password-toggle"));
+    const toggles = getExtraButtonComponents();
 
     expect(toggles).toHaveLength(2);
     expect(passwordInput?.inputEl.type).toBe("password");
     expect(confirmPasswordInput?.inputEl.type).toBe("password");
 
-    toggles[0]?.click();
+    await toggles[0]?.click();
     expect(passwordInput?.inputEl.type).toBe("text");
     expect(confirmPasswordInput?.inputEl.type).toBe("password");
 
-    toggles[0]?.click();
+    await toggles[0]?.click();
     expect(passwordInput?.inputEl.type).toBe("password");
   });
 
@@ -152,5 +156,106 @@ describe("create vault modal", () => {
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
     });
+  });
+
+  it("prefills the vault name and shows plain unrecoverable-password guidance", () => {
+    void openCreateRemoteVaultModal(new App(), "Personal");
+
+    const [nameInput] = getTextComponents();
+    expect(nameInput?.value).toBe("Personal");
+    expect(getCreatedElementTexts()).toContain(t("vault.createHint"));
+    expect(getSettingDescriptions()).toContain(t("vault.passwordDescCreate"));
+    expect(t("vault.createHint").toLowerCase()).not.toContain("wrap");
+    expect(t("vault.passwordDescCreate").toLowerCase()).not.toContain("wrap");
+  });
+
+  it("toggles visibility and ARIA state independently for password and confirm password", async () => {
+    void openCreateRemoteVaultModal(new App(), "Personal");
+
+    const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [passwordToggle, confirmToggle] = getExtraButtonComponents();
+
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(confirmPasswordInput?.inputEl.type).toBe("password");
+    expect(passwordToggle?.icon).toBe("eye");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+    expect(confirmToggle?.icon).toBe("eye");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+
+    await passwordToggle?.click();
+    expect(passwordInput?.inputEl.type).toBe("text");
+    expect(passwordToggle?.icon).toBe("eye-off");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
+    expect(confirmPasswordInput?.inputEl.type).toBe("password");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+
+    await confirmToggle?.click();
+    expect(confirmPasswordInput?.inputEl.type).toBe("text");
+    expect(confirmToggle?.icon).toBe("eye-off");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
+
+    await passwordToggle?.click();
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(passwordToggle?.icon).toBe("eye");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+  });
+
+  it("exposes accessible names, descriptions, and live error state across controls", async () => {
+    void openCreateRemoteVaultModal(new App(), "Personal", [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Beta" },
+    ]);
+
+    const settings = getSettings();
+    const orgSetting = settings.find((s) => s.nameEl.text === t("sharing.organization"))!;
+    const nameSetting = settings.find((s) => s.nameEl.text === t("vault.name"))!;
+    const passwordSetting = settings.find((s) => s.nameEl.text === t("vault.password"))!;
+    const confirmSetting = settings.find((s) => s.nameEl.text === t("vault.confirmPassword"))!;
+
+    const orgDropdown = getDropdownComponents()[0]!;
+    const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
+
+    expect(orgDropdown.selectEl.getAttribute("aria-labelledby")).toBe(orgSetting.nameEl.id);
+    expect(orgDropdown.selectEl.getAttribute("aria-describedby")).toBeNull();
+
+    expect(nameInput!.inputEl.getAttribute("aria-labelledby")).toBe(nameSetting.nameEl.id);
+    expect(nameInput!.inputEl.getAttribute("aria-describedby")).toBe(nameSetting.descEl.id);
+
+    expect(passwordInput!.inputEl.getAttribute("aria-labelledby")).toBe(passwordSetting.nameEl.id);
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(passwordSetting.descEl.id);
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-labelledby")).toBe(confirmSetting.nameEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(confirmSetting.descEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))!;
+    expect(errorEl.attributes.role).toBe("alert");
+    expect(errorEl.attributes["aria-atomic"]).toBe("true");
+    expect(errorEl.attributes.id).toBeTruthy();
+
+    await passwordInput!.change("correct horse battery staple");
+    await confirmPasswordInput!.change("different horse battery staple");
+
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(
+      `${passwordSetting.descEl.id} ${errorEl.attributes.id}`,
+    );
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(
+      `${confirmSetting.descEl.id} ${errorEl.attributes.id}`,
+    );
+
+    await confirmPasswordInput!.change("correct horse battery staple");
+
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(passwordSetting.descEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(confirmSetting.descEl.id);
   });
 });

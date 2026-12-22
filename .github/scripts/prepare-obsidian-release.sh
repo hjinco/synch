@@ -11,7 +11,7 @@ set -euo pipefail
 plugin=apps/obsidian-plugin
 branch=release/obsidian
 previous=$(git rev-parse "refs/remotes/origin/$branch")
-version=$(node "$plugin/scripts/bump-release-version.mjs" "$1" --print)
+version=$(bun --no-env-file "$plugin/scripts/bump-release-version.mjs" "$1" --print)
 tag="refs/tags/$version"
 notes="$plugin/release-notes/latest.md"
 source="$RUNNER_TEMP/obsidian-source"
@@ -56,11 +56,11 @@ else
     fi
   fi
 
-  node "$plugin/scripts/bump-release-version.mjs" "$1"
-  node "$plugin/scripts/sync-release-metadata.mjs"
-  node "$plugin/scripts/prepare-release-notes.mjs" "$version"
+  bun --no-env-file "$plugin/scripts/bump-release-version.mjs" "$1"
+  bun --no-env-file "$plugin/scripts/sync-release-metadata.mjs"
+  bun --no-env-file "$plugin/scripts/prepare-release-notes.mjs" "$version"
   cp "$plugin/dist/release-notes.md" "$notes"
-  node "$plugin/scripts/reset-release-notes.mjs"
+  bun --no-env-file "$plugin/scripts/reset-release-notes.mjs"
   git add manifest.json versions.json "$plugin"/{package,manifest,versions}.json \
     "$plugin/release-notes/next.md" "$notes"
   git commit -m "chore: release obsidian plugin $version"
@@ -68,7 +68,13 @@ else
 fi
 
 unset GITHUB_TOKEN
-node scripts/obsidian-release/export.mjs --check --artifacts "$assets" "$source"
+bun --no-env-file scripts/obsidian-release/export.mjs --check --artifacts "$assets" "$source"
+
+if [[ ${SKIP_OBSIDIAN_REVIEW:-false} == true ]]; then
+  echo "::warning::Skipping the official Obsidian review."
+else
+  bash .github/scripts/review-obsidian-release.sh
+fi
 
 # Build a tree from exactly the exported files, including deletions since the last release.
 tree=$(
@@ -88,16 +94,11 @@ if [[ $retry == true ]]; then
 else
   release=$(git commit-tree "$tree" -p "$previous" -m "Release Obsidian plugin $version" \
     -m "$(printf 'Source-Commit: %s\nRelease-Run: %s\nArtifact-Digest: %s' "$metadata" "$GITHUB_RUN_ID" "$digest")")
-  git push --atomic origin "$metadata:refs/heads/main" "$release:refs/heads/$branch" "$release:$tag"
 fi
 
-repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-{
-  cat "$source/$notes"
-  printf '\n[Plugin source](%s/tree/%s) · [Original commit](%s/commit/%s)\n' \
-    "$repo" "$release" "$repo" "$metadata"
-} > "$RUNNER_TEMP/obsidian-notes.md"
-
-echo "version=$version" >> "$GITHUB_OUTPUT"
+# Transfer only the two verified commits and their new objects to the publishing runner.
+git update-ref refs/verified/metadata "$metadata"
+git update-ref refs/verified/release "$release"
+git bundle create "$RUNNER_TEMP/verified.bundle" refs/verified/metadata refs/verified/release \
+  "^$metadata^" "^$release^"
 echo "commit=$release" >> "$GITHUB_OUTPUT"
-echo "Release $version points to $release, built from main commit $metadata."

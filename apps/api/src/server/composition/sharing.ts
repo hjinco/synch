@@ -2,8 +2,8 @@ import type { AppDb } from "../db/client";
 import {
 	createSharingService,
 	createSharingStore,
+	drainSharingRefreshes,
 	EmailInvitationSender,
-	flushSharingRefreshes,
 	SharingAccess,
 	type SharingConfig,
 	type SharingInvalidator,
@@ -36,6 +36,6 @@ export function createSharingFeature(deps: {
 
 export async function runSharingMaintenance(db: AppDb, invalidator: SharingInvalidator) {
 	const store = createSharingStore(db);
-	await flushSharingRefreshes(store, invalidator);
+	await drainSharingRefreshes(store, invalidator);
 	await store.pruneExpiredRequests();
 }

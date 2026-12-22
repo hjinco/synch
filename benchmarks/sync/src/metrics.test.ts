@@ -15,10 +15,14 @@ describe("local admission measurements", () => {
         peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 3, peakBulkHttpRequests: 2,
         peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 4, targetChanges: 0,
       },
+      local: { scanFiles: 3, scanBytes: 100, scanReadMs: 1, scanDigestMs: 2, cpuChanges: 1, diskChanges: 0 },
+      planning: { calls: 3, bytes: 100, discardedBytes: 5, peakReadBytes: 50, windowChanges: 1 },
       stageTimings: { cpu: timing, disk: timing, readAndHash: timing, http: timing },
     };
     const live = {
       ...counters, path: "private.md", vaultId: "private", entryId: 42,
+      local: { ...counters.local, path: "private" },
+      planning: { ...counters.planning, id: "private" },
       scheduling: { ...counters.scheduling, vaultId: "private" },
       stageTimings: { ...counters.stageTimings, http: { ...timing, path: "private.md" } },
     };
@@ -63,6 +67,28 @@ describe("local admission measurements", () => {
 });
 
 describe("push benchmark observations", () => {
+  it("separates HTTP dispatch from network delays and keeps simultaneous starts", () => {
+    let clock = 1000;
+    const metrics = new SyncMetrics(() => clock);
+    metrics.start();
+    clock += 40;
+    metrics.uploadDispatched();
+    expect(metrics.snapshot()).toMatchObject({
+      firstUploadDispatchMs: 40, lastUploadDispatchMs: 40, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
+    });
+    for (let gap = 0; gap < 20; gap++) {
+      clock += gap;
+      metrics.uploadDispatched();
+    }
+    clock += 600;
+    for (let i = 0; i <= 20; i++) metrics.uploadStarted(4096);
+    metrics.stop();
+    expect(metrics.snapshot()).toMatchObject({
+      firstUploadDispatchMs: 40, lastUploadDispatchMs: 230, uploadDispatchGapP95Ms: 18, uploadDispatchGapMaxMs: 19,
+      uploadRequests: 21, totalMs: 830,
+    });
+  });
+
   it("measures from run start, separates notes, and ignores replayed completions", () => {
     vi.useFakeTimers();
     let clock = 10_000;
@@ -89,6 +115,8 @@ describe("push benchmark observations", () => {
       firstNoteAppliedMs: 50,
       noteAppliedP95Ms: 50,
       fileAppliedP95Ms: 120,
+      firstAttachmentAppliedMs: 120,
+      notesBeforeFirstAttachment: 1,
       filesApplied: 2,
       notesAppliedBeforeAttachmentUploadCompleted: 1,
       uploadCompletedMs: 100,
@@ -124,10 +152,29 @@ describe("push benchmark observations", () => {
       peakSampledRssBytes: 300,
       sampledRssIncreaseBytes: 200,
       firstCommitAckMs: null,
+      firstUploadDispatchMs: null, lastUploadDispatchMs: null, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
       firstNoteAppliedMs: null,
       fileAppliedP95Ms: null,
       notesAppliedBeforeAttachmentUploadCompleted: null,
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("measures items per request and latency from the foreground save, ignoring replays", () => {
+  let clock = 0;
+  const metrics = new SyncMetrics(() => clock);
+  metrics.start();
+  for (const size of [1, 16, 4]) metrics.transferStarted(size);
+  metrics.commitStarted(8);
+  clock = 120;
+  metrics.editStarted("saved.md");
+  clock = 150;
+  metrics.fileCompleted("saved.md");
+  clock = 400;
+  metrics.fileCompleted("saved.md");
+  metrics.stop();
+  expect(metrics.snapshot()).toMatchObject({
+    priorityEdits: 1, priorityEditP95Ms: 30, transferItemsP50: 4, transferItemsP95: 16, commitItemsP95: 8,
   });
 });

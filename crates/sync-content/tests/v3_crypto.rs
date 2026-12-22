@@ -3,7 +3,7 @@
 use futures_util::FutureExt;
 use sync_content::{
     ContentRef, Operation,
-    crypto::Cipher,
+    crypto::{Cipher, Error},
     v3::{
         Block, EncryptedRevision, FileDigest, Id, KeyVersion, MAX_BLOCK, MIN_BLOCK, Manifest,
         Members, Metadata, Page, Revision,
@@ -217,6 +217,14 @@ fn only_an_authenticated_matching_block_can_be_installed() {
         sha256: FileDigest::of(&bytes).sha256,
     };
     let sealed = run(content.seal_block(block, &bytes)).unwrap();
+    let other = Block {
+        sha256: [9; 32],
+        ..block
+    };
+    let seal_error = run(content.seal_block(other, &bytes)).unwrap_err();
+    let open_error = run(content.open_block(other, &sealed)).unwrap_err();
+    assert!(matches!(seal_error, Error::UploadSourceChanged));
+    assert!(matches!(open_error, Error::Format(e) if e == "Wrong block digest"));
     for i in 0..sealed.len() {
         let mut altered = sealed.clone();
         altered[i] ^= 1;
@@ -226,19 +234,12 @@ fn only_an_authenticated_matching_block_can_be_installed() {
     }
     assert!(run(cipher.v3(id(2), version(2)).open_block(block, &sealed)).is_err());
     assert!(run(cipher.v3(id(1), version(1)).open_block(block, &sealed)).is_err());
-    for mismatch in [
-        Block {
-            length: u32::MAX,
-            ..block
-        },
-        Block {
-            sha256: [9; 32],
-            ..block
-        },
-    ] {
-        assert!(run(content.open_block(mismatch, &sealed)).is_err());
-        assert!(run(content.seal_block(mismatch, &bytes)).is_err());
-    }
+    let oversized = Block {
+        length: u32::MAX,
+        ..block
+    };
+    assert!(run(content.open_block(oversized, &sealed)).is_err());
+    assert!(run(content.seal_block(oversized, &bytes)).is_err());
     let max = vec![0; MAX_BLOCK];
     let record = Block {
         id: id(3),

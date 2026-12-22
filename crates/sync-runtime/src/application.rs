@@ -14,7 +14,7 @@ mod events;
 mod isolated;
 pub use isolated::AuxiliaryHost;
 pub mod pull;
-pub use driver::{TransferHost, Upload};
+pub use driver::{LegacyHost, LegacyTransfers, TransferHost, Upload};
 pub use events::{Handshake, SessionFiles};
 mod resources;
 pub use resources::LiveSession;
@@ -242,6 +242,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             || scan.files_queued_for_upsert > 0
             || scan.files_queued_for_delete > 0
             || self.has_pending_mutations().await?;
-        Ok(current() && (!needed || self.core.scheduler.sync_now(host).await?) && current())
+        // A deferred read must not short-circuit transfers for other files.
+        Ok(current()
+            && (!needed || self.core.scheduler.sync_now(host).await?)
+            && current()
+            && !scan.deferred_reads)
     }
 }

@@ -1,0 +1,229 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # Start rustup while pnpm and Bun install. Turbo reads Cargo metadata.
+      - run: rustup show active-toolchain > "$RUNNER_TEMP/toolchain.log" 2>&1 &
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
+      - run: pnpm install --frozen-lockfile --filter .
+      - name: Select affected suites with Turbo
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          targets=$(pnpm -s ci:plan "$BASE" "$GITHUB_SHA")
+          jq . <<< "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).lint
+    uses: ./.github/workflows/lint.yml
+
+  automation:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).automation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check workflows, composite actions and shell scripts
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o actionlint.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz -C "$RUNNER_TEMP" actionlint
+          PATH="$RUNNER_TEMP:$PATH" bash .github/scripts/lint-actions.sh
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
+      - run: pnpm install --frozen-lockfile --filter .
+      - run: pnpm ci:automation
+
+  vault:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).vault
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      # A bot push to main does not start another push workflow.
+      sha: ${{ github.event_name == 'push' && steps.update.outputs.sha || github.sha }}
+    steps:
+      - id: writable
+        if: >-
+          (github.event_name == 'push' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]'))
+        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        if: steps.writable.outputs.enabled == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root-api
+        if: steps.writable.outputs.enabled == 'true'
+
+      - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
+        if: steps.writable.outputs.enabled == 'true'
+
+      - uses: ./.github/actions/setup-sync-wasm
+        if: steps.writable.outputs.enabled == 'true'
+        with:
+          build: build:wasm:vault
+
+      - name: Refresh the committed vault crypto bundle
+        id: update
+        if: steps.writable.outputs.enabled == 'true'
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: bash .github/scripts/update-vault-crypto.sh
+
+  api:
+    needs: [plan, vault]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).api &&
+      (!fromJSON(needs.plan.outputs.targets).vault || needs.vault.result == 'success')
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/api-ci.yml
+    with:
+      ref: ${{ needs.vault.outputs.sha || github.sha }}
+      targets: ${{ needs.plan.outputs.targets }}
+
+  docker:
+    needs: [plan, vault]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).docker &&
+      (!fromJSON(needs.plan.outputs.targets).vault || needs.vault.result == 'success')
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/sync-docker-upgrade.yml
+    with:
+      ref: ${{ needs.vault.outputs.sha || github.sha }}
+      # Docker starts in parallel. Only wait when this attempt scheduled the producer.
+      shared: >-
+        ${{ needs.plan.outputs.attempt == github.run_attempt && fromJSON(needs.plan.outputs.targets).bindings &&
+        (!needs.vault.outputs.sha || needs.vault.outputs.sha == github.sha) }}
+
+  cli:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).cli
+    uses: ./.github/workflows/cli-ci.yml
+    with:
+      workspace-tests: ${{ fromJSON(needs.plan.outputs.targets).rust }}
+
+  rust:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).rust
+    uses: ./.github/workflows/sync-wasm.yml
+
+  bindings:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).bindings
+    uses: ./.github/workflows/sync-bindings.yml
+
+  plugin:
+    needs: [plan, bindings]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).plugin &&
+      (!fromJSON(needs.plan.outputs.targets).bindings || needs.bindings.result == 'success')
+    uses: ./.github/workflows/obsidian-plugin-ci.yml
+    with:
+      shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
+      packages: ${{ toJSON(fromJSON(needs.plan.outputs.targets).packages) }}
+
+  wasm:
+    needs: [plan, bindings]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).wasm &&
+      (!fromJSON(needs.plan.outputs.targets).bindings || needs.bindings.result == 'success')
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
+      runners: '["wasm"]'
+      tests: ${{ toJSON(fromJSON(needs.plan.outputs.targets).tests) }}
+
+  adaptive:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).adaptive
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      runners: '["adaptive"]'
+      tests: ${{ toJSON(fromJSON(needs.plan.outputs.targets).tests) }}
+
+  simulation:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).simulation
+    uses: ./.github/workflows/sync-simulation.yml
+
+  success:
+    name: CI Success
+    permissions:
+      actions: read
+    if: always()
+    needs: [plan, lint, automation, vault, api, docker, cli, rust, bindings, plugin, wasm, adaptive, simulation]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the plan and every selected job to succeed
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            .plan.result == "success" and (
+              (.plan.outputs.targets | fromjson) as $plan |
+              del(.plan) | to_entries | all(
+                ($plan[.key] | type) == "boolean" and
+                .value.result == (if $plan[.key] then "success" else "skipped" end)
+              )
+            )
+          ' <<< "$JOBS"
+
+      - name: Report runner time and cache storage
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -r '
+              [.jobs[] | select(.completed_at and .started_at and .conclusion != "skipped") |
+                {name, seconds: ((.completed_at | fromdate) - (.started_at | fromdate))}] |
+              "### Completed jobs · \(map(.seconds) | add) runner seconds\n",
+              "| Job | Seconds |", "| --- | ---: |",
+              (sort_by(-.seconds)[] | "| \(.name) | \(.seconds) |")
+            ' >> "$GITHUB_STEP_SUMMARY"
+          gh api "$api/cache/usage" |
+            jq -r '"\nRepository cache: \(.active_caches_count) entries, \(.active_caches_size_in_bytes / 1048576 | round) MiB"' >> "$GITHUB_STEP_SUMMARY"

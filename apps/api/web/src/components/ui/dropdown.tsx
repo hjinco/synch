@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   useEffect,
-  useLayoutEffect,
   useCallback,
   useMemo,
   createContext,
@@ -14,29 +13,33 @@ import {
   type HTMLAttributes,
   type ComponentProps,
 } from "react";
-import { motion, AnimatePresence } from "motion/react";
 import { Menu } from "@base-ui/react/menu";
 import { DropdownContext, useControllableOpen, type MenuItemRenderOptions } from "@/components/ui/menu-item";
 import { cn } from "@/lib/utils";
-import { spring, exitFallbackMs } from "@/lib/springs";
+import { spring } from "@/lib/springs";
 import { useFluidHover, isOwnEvent } from "@/hooks/use-fluid-hover";
 import {
   useMergeSplitBlocks,
   useSelectionRuns,
   SelectionBackgrounds,
 } from "@/hooks/use-merge-split";
+import {
+  usePopupExit,
+  useExitFallback,
+  type PopupExitActions,
+} from "@/hooks/use-popup-exit";
 import { usePopupShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, typeClass, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
 import {
   PopupShield,
-  popupMotionClass,
   popupScrollAreaClass,
   popupViewportClass,
   isDisabledRow,
 } from "@/lib/popup";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
+import { PopupMotionWrapper, SelectionOverlay } from "@/components/ui/popup-overlays";
 
 // DropdownMenu (popup root)
 //
@@ -48,45 +51,9 @@ import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
 // usePopupExit).
 // ---------------------------------------------------------------------------
 
-interface DropdownMenuActions {
-  unmount: () => void;
-  close: () => void;
-}
-
-// Base UI unmounts a closing popup once the animations it can detect on the
-// popup element end. It misses the Motion exit spring, which it cuts.
-// A close that calls preventUnmountOnClose() in onOpenChange stays mounted
-// until the content calls actionsRef.unmount(). A close made by setting
-// `open` never reaches onOpenChange, so the root stays open until that close
-// is replayed through actionsRef.close(), which does.
-function usePopupExit(open: boolean, setOpen: (open: boolean) => void) {
-  const actionsRef = useRef<DropdownMenuActions | null>(null);
-  const [rootOpen, setRootOpen] = useState(open);
-  if (open && !rootOpen) setRootOpen(true);
-  useLayoutEffect(() => {
-    if (open || !rootOpen) return;
-    // The root fills actionsRef before this effect runs; without it, close
-    // straight away rather than stay open.
-    if (actionsRef.current) actionsRef.current.close();
-    else setRootOpen(false);
-  }, [open, rootOpen]);
-  const onOpenChange = (
-    next: boolean,
-    details: { preventUnmountOnClose: () => void }
-  ) => {
-    if (!next) {
-      details.preventUnmountOnClose();
-      setRootOpen(false);
-    }
-    // A replayed close finds `open` already false: nothing to report.
-    if (next !== open) setOpen(next);
-  };
-  return { actionsRef, rootOpen: open || rootOpen, onOpenChange };
-}
-
 interface DropdownMenuContextValue {
   open: boolean;
-  actionsRef: React.RefObject<DropdownMenuActions | null>;
+  actionsRef: React.RefObject<PopupExitActions | null>;
   /** The menu opened from hovering an openOnHover trigger. */
   openedByHoverRef?: React.RefObject<boolean>;
 }
@@ -269,14 +236,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
     // timeout is a fallback for throttled/background tabs where rAF-driven
     // animation callbacks can stall. The popup exits with spring.fast, so the
     // fallback tracks that tier's exit duration plus a safety buffer.
-    useEffect(() => {
-      if (open) return;
-      const id = setTimeout(
-        () => actionsRef.current?.unmount(),
-        exitFallbackMs(spring.fast)
-      );
-      return () => clearTimeout(id);
-    }, [open, actionsRef]);
+    useExitFallback(open, actionsRef, spring.fast);
 
     // The popup keeps its rows registered between opens, so their rects
     // were taken while it was hidden: re-measure once it is open and laid out.
@@ -378,21 +338,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
           collisionPadding={collisionPadding}
           className="z-[var(--z-popover,60)] outline-none"
         >
-          <motion.div
-            className={popupMotionClass}
-            initial={{ opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }}
-            animate={
-              open
-                ? { opacity: 1, y: 0, scaleY: 1 }
-                : { opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }
-            }
-            transition={open ? spring.fast : spring.fast.exit}
-            // The close held Base UI's unmount (preventUnmountOnClose); release it once
-            // the exit spring has finished so the close animation fully plays.
-            onAnimationComplete={() => {
-              if (!open) actionsRef.current?.unmount();
-            }}
-          >
+          <PopupMotionWrapper open={open} actionsRef={actionsRef}>
             <DropdownContext.Provider value={contentCtx}>
               <Menu.Popup
                 render={
@@ -423,8 +369,8 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                   const indexAttr = (e.target as HTMLElement)
                     .closest("[data-fluid-hover-index]")
                     ?.getAttribute("data-fluid-hover-index");
-                  // Keyboard navigation moves the hover background only — no
-                  // ring: in a menu the highlighted row is the focus indicator.
+                  // Keyboard navigation moves the hover background alongside the
+                  // item's CSS :focus-visible inset outline.
                   if (indexAttr != null) {
                     setActiveIndex(Number(indexAttr));
                   } else if (e.target !== e.currentTarget) {
@@ -446,7 +392,11 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
               >
                 {/* The list scrolls inside a ScrollArea; this wrapper is the rows'
                     offsetParent, so the overlays scroll with them. */}
-                <ScrollArea className={popupScrollAreaClass} viewportClassName={cn(popupViewportClass, "scroll-fade")}>
+                <ScrollArea
+                  className={popupScrollAreaClass}
+                  viewportClassName={cn(popupViewportClass, "scroll-fade")}
+                  focusableViewport={false}
+                >
                   <div
                     ref={containerRef}
                     className="relative flex flex-col gap-0.5 p-1"
@@ -455,26 +405,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                 {multiple && <SelectionBackgrounds blocks={blocks} />}
 
                 {/* Selected background */}
-                <AnimatePresence>
-                  {checkedRect && (
-                    <motion.div
-                      className={`absolute ${shape.bg} bg-active pointer-events-none`}
-                      initial={false}
-                      animate={{
-                        top: checkedRect.top,
-                        left: checkedRect.left,
-                        width: checkedRect.width,
-                        height: checkedRect.height,
-                        opacity: 1,
-                      }}
-                      exit={{ opacity: 0, transition: spring.moderate.exit }}
-                      transition={{
-                        ...spring.moderate,
-                        opacity: { duration: 0.08 },
-                      }}
-                    />
-                  )}
-                </AnimatePresence>
+                <SelectionOverlay rect={checkedRect} className={shape.bg} />
 
                 {/* Hover background */}
                 <FluidHoverHighlight
@@ -495,7 +426,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                 </ScrollArea>
               </Menu.Popup>
             </DropdownContext.Provider>
-          </motion.div>
+          </PopupMotionWrapper>
         </Menu.Positioner>
       </Menu.Portal>
     );

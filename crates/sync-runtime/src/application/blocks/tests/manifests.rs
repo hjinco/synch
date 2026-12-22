@@ -929,7 +929,7 @@ fn lease_expiry_during_an_append_discards_the_attempt_even_after_the_last_get() 
 }
 
 #[test]
-fn paged_download_checks_each_parent_and_reads_repeated_occurrences() {
+fn paged_download_checks_each_parent_and_fetches_one_block_for_a_run() {
     let s = Rc::default();
     let a = Client::new(&s);
     let b = Client::new(&s);
@@ -969,15 +969,53 @@ fn paged_download_checks_each_parent_and_reads_repeated_occurrences() {
         .unwrap()
         .push(child);
     store.requests.borrow_mut().clear();
-    // Stop after two repeated blocks to keep the test independent of file size.
-    store.fail_at.set(5);
+    // The counting stage refuses publication only after the complete file
+    // length and digest, including all 257 occurrences, have been checked.
     assert_eq!(
         block_on(b.blocks().install(&remote)),
-        Err("interrupted".into())
+        Err("declined after full verification".into())
     );
-    assert_eq!(store.requests.borrow()[2..], [id(201); 3]);
+    assert_eq!(store.requests.borrow()[2..], [id(201)]);
     assert!(store.lease.borrow().is_none());
     assert_eq!(b.state().base.revision, 0);
+    assert_eq!(b.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn repeated_blocks_keep_their_order_and_a_failed_append_never_publishes() {
+    let server = Rc::default();
+    let writer = Client::new(&server);
+    let mut bytes = vec![0; 2 * MAX_BLOCK];
+    bytes.extend_from_slice(b"different tail");
+    writer.push(0, &bytes).unwrap();
+    let remote = server.remote();
+    let storage = &server.manifest;
+    assert_eq!(*storage.writes.borrow(), ["block", "block", "manifest"]);
+
+    for snapshot in [false, true] {
+        let reader = Client::with_budget(&server, pricing::mobile(64 << 20));
+        if snapshot {
+            reader.0.upload_limit.set(u32::MAX.into());
+        }
+        storage.requests.borrow_mut().clear();
+        storage.stall_append_at.set(2);
+        assert_eq!(
+            crate::test_support::run_ready(reader.blocks().install(&remote)),
+            Err("Manifest read lease expired".into())
+        );
+        assert!(reader.writer().files.borrow().is_empty());
+        assert!(storage.lease.borrow().is_none());
+        assert_eq!(reader.budget().usage().reserved, 0.);
+
+        storage.stall_append_at.set(0);
+        storage.requests.borrow_mut().clear();
+        crate::test_support::run_ready(reader.blocks().install(&remote)).unwrap();
+        assert_eq!(storage.requests.borrow().len(), 3);
+        assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+        assert_eq!(reader.state().base, writer.state().base);
+        assert!(storage.lease.borrow().is_none());
+        assert_eq!(reader.budget().usage().reserved, 0.);
+    }
 }
 
 #[test]
@@ -1081,10 +1119,10 @@ fn manifest_echo_and_post_install_replay_do_not_download_twice() {
 
 #[test]
 fn cancelled_download_releases_lease_and_reservation() {
-    for fixed in [false, true] {
+    for scheduled in [false, true] {
         let s = Rc::default();
         let a = Client::new(&s);
-        let b = if fixed {
+        let b = if scheduled {
             Client::with_budget(&s, pricing::mobile(64 << 20))
         } else {
             Client::new(&s)

@@ -11,7 +11,14 @@ import ts from "typescript";
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const testEmail = "sync-e2e@test.invalid";
 export type Runtime = "self-host" | "cloudflare";
-export interface TestServer { processId: number; baseUrl: string; logs(): string; close(): Promise<void>; }
+export interface TestServer {
+  processId: number;
+  baseUrl: string;
+  logs(): string;
+  /** Stop the launcher before copying the local databases and objects. */
+  snapshot(destination: string): Promise<void>;
+  close(): Promise<void>;
+}
 
 function signalTree(child: ChildProcess, signal: NodeJS.Signals) {
   try {
@@ -30,8 +37,8 @@ export async function freePort(): Promise<number> {
   return address.port;
 }
 
-export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string): Promise<TestServer> {
-  return launchServer(runtime, checkoutRoot, template);
+export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string, snapshot?: string): Promise<TestServer> {
+  return launchServer(runtime, checkoutRoot, template, undefined, snapshot);
 }
 
 // Restart the same self-hosted vault on the same origin. Only the advertised
@@ -54,7 +61,7 @@ export function selfHostTarget(checkoutRoot: string) {
   } as const;
 }
 
-async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, previousVersion?: LegacyServer) {
+async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, previousVersion?: LegacyServer, snapshot?: string) {
   let legacy = previousVersion !== undefined;
   const apiRoot = path.join(checkoutRoot, "apps/api");
   const port = await freePort();
@@ -82,10 +89,12 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
     await stop();
     await rm(directory, { recursive: true, force: true });
   }
+  const state = runtime === "cloudflare" ? path.join(directory, "state") : directory;
   const staging = path.join(directory, "template");
   let publishTemplate: (() => Promise<void>) | undefined;
   let restart: ((legacy: boolean) => Promise<void>) | undefined;
   try {
+    if (snapshot) await cp(snapshot, state, { recursive: true });
     const vars = {
       BETTER_AUTH_SECRET: "e2e-auth-secret-only-for-isolated-local-tests",
       SYNC_TOKEN_SECRET: "e2e-sync-secret-only-for-isolated-local-tests", AUTH_ALLOWED_EMAILS: testEmail,
@@ -144,8 +153,9 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
       const configPath = path.join(directory, "wrangler.json");
       await writeFile(configPath, JSON.stringify(config));
       const wrangler = path.join(apiRoot, "node_modules/.bin/wrangler");
-      const state = path.join(directory, "state");
-      if (reuse) {
+      if (snapshot) {
+        if (!reuse) throw new Error("Cloudflare snapshot requires its migration template");
+      } else if (reuse) {
         await cp(path.join(template, "state"), state, { recursive: true });
       } else {
         child = launch(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--config", configPath, "--persist-to", state]);
@@ -169,6 +179,10 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
     return {
       get processId() { return child!.pid!; },
       baseUrl, logs: () => output, close,
+      async snapshot(destination: string) {
+        await stop();
+        await cp(state, destination, { recursive: true });
+      },
       async upgrade() {
         if (!restart || !legacy) throw new Error("Server has no pending upgrade");
         await restart(false);

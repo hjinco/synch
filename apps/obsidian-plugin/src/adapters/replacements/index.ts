@@ -1,19 +1,27 @@
-import type { App } from "obsidian";
+import type { App, DataAdapter } from "obsidian";
 import {
   DEFAULT_VAULT_CONFIG_SYNC_RULES, isForbiddenVaultPath, isPortableVaultPath, isReservedSyncPath,
   shouldSyncVaultConfigPath, vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
-import { ensureDirectory } from "./files";
-import { operationId, requireCopy, ROOT, supportsProtectedCopy } from "./host-files";
+import { hashBytes } from "@synch/sync-runtime/content";
+import { toArrayBuffer } from "@synch/vault-crypto";
+import { digest, ensureDirectory } from "./files";
+import { operationId, ROOT, writeMode } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
 
 // Local to this installation of this vault, independent of login and the
 // currently connected remote vault. Never put file contents in local storage.
 const storageKey = "synch.attachmentReplacements.v1";
 const queueKey = Symbol.for("synch.attachmentReplacements");
+interface Creates {
+  written: Promise<void>;
+  tail: Promise<void>;
+  count: number;
+}
 interface Queue {
   tail: Promise<void>;
   recent: Set<string>;
+  creates?: Creates;
 }
 type Host = App & { [queueKey]?: Queue };
 
@@ -27,6 +35,23 @@ function exclusive<T>(app: App, run: () => Promise<T>): Promise<T> {
   const state = queue(app);
   const next = state.tail.then(run);
   state.tail = next.then(() => {}, () => {});
+  return next;
+}
+
+// Only the adapter knows every spelling of a file. Serialize the final
+// existence check and write, then overlap up to four bounded readbacks.
+// Recovery, replacements and older plugin instances all wait for tail.
+type Readback = () => Promise<boolean>;
+function queueCreate(app: App, create: () => Promise<Readback | false>): Promise<boolean> {
+  const state = queue(app);
+  const current = state.creates;
+  const group = current && current.tail === state.tail && current.count < 4 ? current : undefined;
+  const write = (group?.written ?? state.tail).then(create);
+  const next = write.then(verify => verify && verify());
+  const written = write.then(() => {}, () => {});
+  const settled = next.then(() => {}, () => {});
+  state.tail = Promise.all([state.tail, settled]).then(() => {});
+  state.creates = { written, tail: state.tail, count: (group?.count ?? 0) + 1 };
   return next;
 }
 
@@ -156,6 +181,28 @@ export function finishReplacement(app: App, id: string, limit?: number): Promise
   });
 }
 
+async function writeDirect(adapter: DataAdapter, path: string, bytes: Uint8Array, target: string): Promise<Readback> {
+  const length = bytes.length;
+  await adapter.writeBinary(path, toArrayBuffer(bytes));
+  return async () => await digest(adapter, path, length) === target;
+}
+
+// Other apps can still write between the final check and the native write.
+export function createDirect(
+  app: App, path: string, bytes: Uint8Array, allowed: () => boolean, expected?: string,
+): Promise<boolean> {
+  if (!isPortableVaultPath(path)) return Promise.resolve(false);
+  const key = vaultPathAliasKey(path);
+  return queueCreate(app, async () => {
+    const { adapter } = app.vault;
+    if (!allowed()) return false;
+    if (pending(app).some(record => vaultPathAliasKey(record.path) === key)) return false;
+    const target = expected ?? await hashBytes(bytes);
+    if (await adapter.exists(path) || !allowed()) return false;
+    return writeDirect(adapter, path, bytes, target);
+  });
+}
+
 export function replaceAttachment(
   app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal, sourceLimit?: number,
   policy?: { config: boolean; allowed(): boolean },
@@ -182,12 +229,13 @@ export function replaceAttachment(
       throw new Error("Invalid or pending attachment replacement");
     }
     const { adapter } = app.vault;
-    if (policy) {
-      // Conditional installs can defer this file before any live bytes move.
-      if (!await supportsProtectedCopy(adapter)) return false;
-    } else {
-      await requireCopy(adapter);
+    const mode = await writeMode(adapter);
+    if (mode === "unsupported") {
+      if (policy) return false;
+      throw new Error("Storage cannot safely copy a file");
     }
+    // Capture the verified original before publishing, including on mobile.
+    // Interrupted native writes can then recover the original from the journal.
     await ensureDirectory(adapter, ROOT);
     const files = new ReplacementFiles(adapter, record, next => update(app, id, next));
     let installed = false;

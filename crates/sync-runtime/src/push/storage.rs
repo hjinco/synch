@@ -23,10 +23,7 @@ pub trait Backend: store::RemoteWrites {
         limit: u32,
         exclude: Vec<String>,
     ) -> Result<Vec<Mutation>, Self::Error> {
-        let lookup = Lookup::Pending {
-            limit: Some(limit),
-            exclude,
-        };
+        let lookup = Lookup::pending(Some(limit), exclude);
         let rows = store::read_checked(self.entries(), &[lookup])
             .await
             .map_err(Into::into)?;

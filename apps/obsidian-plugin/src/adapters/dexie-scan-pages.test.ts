@@ -87,6 +87,84 @@ function upsert(store: SyncStore, entryId: string, path = entryId + ".md") {
   });
 }
 
+it("resolves mixed ID and path reads after a move, deletion and reuse of the old name", async () => {
+  const { store } = await fixture(0, [
+    { ...pending("moving"), localPath: "B.md", localPathKey: "B.md", remotePath: "A.md", remotePathKey: "A.md" },
+    { ...clean("replacement", "A.md"), remoteKnown: false, remotePath: null, remotePathKey: null },
+    { ...clean("deleted", "C.md"), remoteDeleted: true, remotePathKey: null },
+    { ...clean("new-owner", "C.md"), localKnown: false, localPath: null, localPathKey: null },
+  ]);
+  const groups = await store.readEntries([
+    { localPath: "A.md" }, { id: "moving" }, { remotePath: "A.md" }, { id: "missing" },
+    { localPath: "B.md" }, { remotePath: "B.md" }, { id: "deleted" }, { remotePath: "C.md" },
+    { id: "moving" }, { localPath: "C.md" }, { localPath: "B.md" },
+  ]);
+  expect(groups.map(group => group.map(row => row.entryId))).toEqual([
+    ["replacement"], ["moving"], ["moving"], [], ["moving"], [], ["deleted"], ["new-owner"],
+    ["moving"], ["deleted"], ["moving"],
+  ]);
+});
+
+describe("Dexie pending pages", () => {
+  it("finds recovery candidates after upgrade, including slot zero and matching content", async () => {
+    const plugin = createPlugin();
+    const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
+    await old.table("entries").bulkPut([
+      { ...pending("deleted"), pendingOp: "delete", pendingHash: null },
+      { ...pending("blocked"), pendingStatus: "blocked", pendingBlockedReason: "incompatible_path" },
+      { ...pending("moved"), v3Displacement: { slot: 0 }, pendingCreatedAt: 1 },
+      { ...pending("copy"), v3Displacement: { slot: 2 }, pendingHash: "other" },
+      pending("same"), { ...pending("unrelated"), pendingHash: "other" },
+    ]);
+    old.close();
+    const store = await createDexieSyncStore(plugin);
+    onTestFinished(() => store.close());
+    const owners = async (hash: string | null) => {
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]);
+      return rows.map(row => row.entryId);
+    };
+    expect(await owners(null)).toEqual(["moved", "copy", "deleted"]);
+    expect(await owners("next-hash")).toEqual(["moved", "copy", "deleted", "same"]);
+    expect(await owners("other")).toEqual(["moved", "copy", "deleted", "unrelated"]);
+    const db = new SyncDexieDatabase(old.name);
+    onTestFinished(() => db.close());
+    await db.entries.bulkPut([clean("moved"), clean("copy"), clean("deleted")]);
+    expect(await owners(null)).toEqual([]);
+    expect(await owners("next-hash")).toEqual(["same"]);
+    const [full] = await store.readEntries([{ pending: { limit: null, exclude: [] } }]);
+    expect(full.map(row => row.entryId)).toEqual(["same", "unrelated"]);
+  });
+
+  it("preserves creation order across skipped IDs, ties and short tails", async () => {
+    const edits = records(310).map(({ entryId }) => pending(entryId));
+    edits[309].pendingCreatedAt = 1;
+    const { store } = await fixture(310, edits);
+    const page = async (limit: number, exclude: string[]) => {
+      const [result] = await store.readEntries([{ pending: { limit, exclude } }]);
+      return result.map(row => row.entryId);
+    };
+    const first = await page(100, []);
+    expect(first).toEqual(["0309", ...edits.slice(0, 99).map(row => row.entryId)]);
+    const second = await page(100, [...first, "0000", "0150", "missing"]);
+    expect(second).toEqual(edits.slice(99, 200).map(row => row.entryId).filter(id => id !== "0150"));
+    const skipped = edits.slice(0, 307).map(row => row.entryId);
+    expect(await page(100, skipped)).toEqual(["0309", "0307", "0308"]);
+    expect(await page(0, skipped)).toEqual([]);
+  });
+
+  it("returns a slot per requested marker even when the deferred table is empty", async () => {
+    const { store } = await fixture(2);
+    const markers = store.deferredFiles!;
+    const ids = ["0001", "0000", "0001"];
+    const first = { entryId: "0001", path: "note.md", revision: 2 };
+    expect(await markers.getMany(ids)).toEqual([undefined, undefined, undefined]);
+    await markers.put([first], true);
+    expect(await markers.getMany(ids)).toEqual([first, undefined, first]);
+    await markers.remove(["0001"]);
+    expect(await markers.getMany(ids)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
 describe("Dexie reconcile pages", () => {
   it("upgrades a v7 vault with the existing checkpoint, progress and entries", async () => {
     const plugin = createPlugin();
@@ -285,6 +363,29 @@ describe("Dexie reconcile pages", () => {
     expect(await db.scanPages.count()).toBe(2);
     expect((await db.entries.get("0001"))?.localPath).toBe("0001.md");
     expect(await scan(store)).toEqual(snapshot);
+  });
+
+  it("retires upload ranges atomically and keeps unrelated cursors across batches", async () => {
+    const { db, store } = await fixture(40);
+    const ids = records(40).map(row => row.entryId);
+    const parts = ids.flatMap(entryId => ["old", "current"].flatMap(mutation =>
+      ["root", "cursor"].map(part => ({ entryId, mutation, part, value: part })),
+    ));
+    await db.uploadParts.bulkPut(parts);
+    const before = await scan(store);
+    const publish = (path: string) => store.transactEntries({ op: "commitPush", entries: [], blobs: [] }, () => ({
+      retireUploads: ids.map(id => [id, "old"]),
+      remove: ["0001"], put: [clean("0001", path)], blobs: [],
+      progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    // A unique path failure after all the deletes must roll them back.
+    await expect(publish("0002.md")).rejects.toThrow();
+    expect(await db.uploadParts.count()).toBe(parts.length);
+    expect(await scan(store)).toEqual(before);
+    expect(await publish("moved.md")).toBe(true);
+    expect(await db.uploadParts.toArray()).toEqual(parts.filter(p => p.mutation === "current")
+      .sort((a, b) => a.entryId.localeCompare(b.entryId) || a.part.localeCompare(b.part)));
+    expect((await db.entries.get("0001"))?.localPath).toBe("moved.md");
   });
 
   it.each([1, undefined])("keeps pages disabled after a downgrade to progress version %s", async version => {

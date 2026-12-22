@@ -163,3 +163,102 @@ it("restores a captured local rename only to its vacant name", async () => {
   expect(await storage.read(from)).toBe("base");
   expect(await storage.read(files[0])).toBe("base");
 });
+
+it.each(["retry", "restart"] as const)("resumes a conflict rollback on %s without replacing the forward capture", async method => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const [original] = (await storage.list(dir)).files;
+  // The forward capture is retained for open handles. It must never be
+  // mistaken for a fresh capture of the conflict copy.
+  expect(await moveVerified(storage, target, from, hash, 4, operation)).toBe(false);
+  const undo = () => moveVerified(storage, target, from, hash, 4, operation + "-c");
+  vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+  await expect(undo()).rejects.toThrow("Interrupted");
+  expect(await storage.exists(from)).toBe(false);
+  expect(await storage.exists(target)).toBe(false);
+  // A restart only knows the original revision and vacant live path.
+  expect(await (method === "retry" ? undo() : move(from))).toBe(true);
+  expect(await storage.read(from)).toBe("base");
+  expect(await storage.read(original)).toBe("base");
+  expect(await storage.exists(target)).toBe(false);
+});
+
+it.each(["note (conflict abc).md", null])("preserves the merge capture during conflict fallback to %s", async to => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const [first] = (await storage.list(dir)).files;
+  expect(await moveVerified(storage, target, to, hash, 4, operation)).toBe(false);
+  const fallback = () => moveVerified(storage, target, to, hash, 4, operation + "-f");
+  if (to) {
+    vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+    await expect(fallback()).rejects.toThrow("Interrupted");
+  }
+  expect(await fallback()).toBe(true);
+  expect(await fallback()).toBe(true);
+  expect(await storage.exists(target)).toBe(false);
+  expect(await storage.read(first)).toBe("base");
+  if (to) expect(await storage.read(to)).toBe("base");
+  expect((await storage.list(dir + "-f")).files).toHaveLength(1);
+});
+
+it("resumes an older conflict capture with no separate fallback directory", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+  await expect(move(target)).rejects.toThrow("Interrupted");
+  expect(await moveVerified(storage, from, target, hash, 4, operation + "-f")).toBe(true);
+  expect(await storage.read(target)).toBe("base");
+});
+
+it("does not substitute the original capture for a changed fallback capture", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const fallback = () => moveVerified(storage, target, null, hash, 4, operation + "-f");
+  expect(await fallback()).toBe(true);
+  const [capture] = (await storage.list(dir + "-f")).files;
+  await storage.write(capture, "edit");
+  expect(await fallback()).toBe(false);
+  const [original] = (await storage.list(dir)).files;
+  expect(await storage.read(original)).toBe("base");
+  expect(await storage.read(capture)).toBe("edit");
+});
+
+it.each(["edited", "ambiguous", "empty"] as const)("does not revive the forward capture after an %s rollback", async reason => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  const [original] = (await storage.list(dir)).files;
+  vi.spyOn(storage, "copy").mockRejectedValueOnce(new Error("Interrupted"));
+  await expect(moveVerified(storage, target, from, hash, 4, operation + "-c")).rejects.toThrow("Interrupted");
+  const [rollback] = (await storage.list(dir + "-c")).files;
+  const edit = reason === "edited" ? rollback : dir + "-c/" + crypto.randomUUID();
+  if (reason === "empty") await storage.remove(rollback);
+  else await storage.write(edit, "edit");
+  expect(await move(from)).toBe(false);
+  expect(await move(target)).toBe(false);
+  expect(await move(null)).toBe(false);
+  expect(await moveVerified(storage, from, target, hash, 4, operation + "-f")).toBe(false);
+  expect(await storage.exists(from)).toBe(false);
+  expect(await storage.exists(target)).toBe(false);
+  expect(await storage.read(original)).toBe("base");
+  if (reason !== "empty") expect(await storage.read(edit)).toBe("edit");
+});
+
+it("can verify a visible copy when a rollback stopped before capturing it", async () => {
+  const { storage, move } = await setup();
+  const hash = await hashBytes(new TextEncoder().encode("base"));
+  expect(await move(target)).toBe(true);
+  expect(await moveVerified(storage, target, from, hash, 4, operation + "-c", null, () => false)).toBe(false);
+  expect((await storage.list(dir + "-c")).files).toEqual([]);
+  expect(await move(target)).toBe(true);
+  expect(await storage.exists(from)).toBe(false);
+  await storage.write(target, "edit");
+  expect(await move(target)).toBe(false);
+  expect(await storage.read(target)).toBe("edit");
+  await storage.remove(target);
+  expect(await move(target)).toBe(false);
+  expect(await storage.exists(target)).toBe(false);
+});

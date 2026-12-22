@@ -12,7 +12,7 @@ function options(info?: DomElementInfo | string): DomElementInfo {
 // Implement the subset of Obsidian's DOM helpers used by the plugin UI tests.
 const createTestElement: typeof createEl = (tag, info, callback) => {
   const { parent, prepend, cls, text, attr, title, type, value, placeholder, href } = options(info);
-  const element = htmlElement(parent?.ownerDocument ?? document, tag);
+  const element = htmlElement(parent?.ownerDocument ?? activeDocument, tag);
   if (cls) element.className = Array.isArray(cls) ? cls.join(" ") : cls;
   if (text !== undefined) element.append(text);
   for (const [name, val] of Object.entries({ title, type, value, placeholder, href, ...attr })) {
@@ -32,10 +32,13 @@ export function installObsidianDom(): void {
     createSpan(this: Node, info, callback) {
       return createTestElement("span", { ...options(info), parent: this }, callback);
     },
+    createDiv(this: Node, info, callback) {
+      return createTestElement("div", { ...options(info), parent: this }, callback);
+    },
     empty(this: Node) {
       while (this.firstChild) this.removeChild(this.firstChild);
     },
-  } satisfies Pick<Node, "createEl" | "createSpan" | "empty">);
+  } satisfies Pick<Node, "createEl" | "createSpan" | "createDiv" | "empty">);
   Object.assign(Element.prototype, {
     addClass(this: Element, ...classes) {
       this.classList.add(...classes);
@@ -48,5 +51,8 @@ export function installObsidianDom(): void {
         this.classList.toggle(cls, enabled);
       }
     },
-  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass">);
+    setText(this: Element, value: string | DocumentFragment) {
+      this.textContent = typeof value === "string" ? value : value.textContent ?? "";
+    },
+  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass" | "setText">);
 }

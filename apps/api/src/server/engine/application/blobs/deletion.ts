@@ -1,8 +1,9 @@
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import { STAGED_BLOB_STALE_MS, type PhysicalObject } from "../../domain/blobs/model";
+import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
-import type { ExpiredTransfer } from "../ports/blob-gc-queries";
+import type { DeletionClaim, ExpiredTransfer } from "../ports/blob-gc-queries";
 import { claimForDeletion, DeletionKeyError, settleDeletion } from "./accounting";
 import type { BlobOperationLocks } from "./operation-locks";
 
@@ -40,6 +41,16 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 		return claims;
 	}
 
+	function settleConfirmed(claims: readonly DeletionClaim[], now: number, flushAt: number) {
+		return unitOfWork.run(stores => {
+			const count = settleDeletion(stores, claims).length;
+			// An interrupted last pass leaves no due objects for a retry.
+			// Persist the summary with accounting, even before GC completes.
+			if (count) stores.maintenance.enqueueEarlier("health_summary_flush", flushAt, now);
+			return count;
+		});
+	}
+
 	async function collectBatch(vaultId: string, now: number, retryBefore: number) {
 		const claims = prepareBatch(vaultId, now, retryBefore);
 		if (!claims.length) return { deleted: 0, failedKeys: [] };
@@ -48,8 +59,8 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 		const { failedKeys } = await blobStorage.deleteMany(claims.map(claim => claim.storageKey));
 		const failed = new Set(failedKeys);
 		const confirmed = claims.filter(claim => !failed.has(claim.storageKey));
-		const removed = unitOfWork.run(stores => settleDeletion(stores, confirmed));
-		return { deleted: removed.length, failedKeys };
+		const deleted = settleConfirmed(confirmed, now, now + DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS);
+		return { deleted, failedKeys };
 	}
 
 	function prepareStaleStage(vaultId: string, blobId: string, now: number) {
@@ -77,7 +88,7 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 			const { claim } = prepared;
 			try {
 				await blobStorage.delete(claim.storageKey);
-				unitOfWork.run(stores => settleDeletion(stores, [claim]));
+				settleConfirmed([claim], now, now);
 				return { kind: "deleted" };
 			} catch (error) {
 				return { kind: "failed", error };

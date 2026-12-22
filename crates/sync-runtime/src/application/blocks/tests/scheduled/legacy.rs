@@ -78,30 +78,33 @@ fn retained_whole_is_verified_before_consumers_and_never_installed() {
             },
         ))
         .unwrap();
-        serde_json::from_value::<RetainedVersion>(json!({
-            "sourceRevision":rev, "op":"upsert", "encryptedMetadata":encrypted,
-            "contentRef":{"rootId":root,"rootKind":"whole"}, "rootCipherBytes":sealed.len(), "capturedAt":10
-        })).unwrap()
+        serde_json::from_value::<crate::history::Version>(json!({
+            "versionId":"v1", "sourceRevision":rev, "op":"upsert", "encryptedMetadata":encrypted,
+            "contentRef":{"rootId":root,"rootKind":"whole"}, "rootCipherBytes":sealed.len(),
+            "reason":"before_v3", "capturedAt":10
+        }))
+        .unwrap()
+        .retained(entry)
+        .unwrap()
     };
-    let read = |version, output: &mut Vec<u8>| {
-        block_on(reader.blocks().read_retained_whole(entry, version, |part| {
-            output.extend_from_slice(part);
-            Ok(())
+    let called = std::cell::Cell::new(0);
+    let read = |remote| {
+        block_on(reader.blocks().preview(remote, |path, bytes| {
+            called.set(called.get() + 1);
+            Ok((path, bytes))
         }))
     };
-    let mut output = Vec::new();
     server.body.replace(sealed.clone());
-    assert!(read(history(8, None), &mut output).is_err());
+    assert!(read(history(8, None)).is_err());
     assert_eq!(server.gets.get(), 0);
-    assert!(read(history(7, Some([0; 32])), &mut output).is_err());
+    assert!(read(history(7, Some([0; 32]))).is_err());
     *server.body.borrow_mut().last_mut().unwrap() ^= 1;
-    assert!(read(history(7, None), &mut output).is_err());
-    assert!(output.is_empty());
+    assert!(read(history(7, None)).is_err());
+    assert_eq!(called.get(), 0);
     server.body.replace(sealed.clone());
-    assert_eq!(
-        read(history(7, Some(file.sha256)), &mut output).unwrap(),
-        file
-    );
+    let (path, output) = read(history(7, Some(file.sha256))).unwrap();
+    assert_eq!(called.get(), 1);
+    assert_eq!(path, PATH);
     assert_eq!(output, plain);
     assert_eq!(
         *server.last_get.borrow(),

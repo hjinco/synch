@@ -63,6 +63,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Err(invalid());
         }
         let info = pending.v3.as_ref().ok_or_else(invalid)?;
+        if pending.displacing()
+            || pending.queued_block() && blocks.waits_for_destination(state).await?
+        {
+            return Ok(None);
+        }
         if dispatch::metadata_only(state, info) {
             return self.metadata_only(state, pending, entry, info).await;
         }
@@ -72,6 +77,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .filter(|_| !local.deleted)
             .ok_or_else(invalid)?;
         blocks.admit(path, true).await?;
+        let expected = self.pending_digest(entry, path, pending).await?;
+        self.check()?;
+        // A pending metadata commit must not retain the much larger body
+        // upload state machine while awaiting its receipt.
+        Box::pin(blocks.push_checked(
+            entry,
+            path,
+            pending.base_revision,
+            expected,
+            Some(state),
+            interactive,
+        ))
+        .await
+    }
+
+    async fn pending_digest(
+        &self,
+        entry: Id,
+        path: &str,
+        pending: &PendingRow,
+    ) -> Result<FileDigest, H::Error> {
+        let invalid = || H::invalid("Unresolved v3 queued edit");
+        let blocks = &self.blocks;
+        let info = pending.v3.as_ref().ok_or_else(invalid)?;
         if pending.queued_block() {
             let revision = Revision {
                 entry_id: entry,
@@ -101,21 +130,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
         }
         let length = info.length.ok_or_else(invalid)?;
-        let expected = FileDigest {
+        Ok(FileDigest {
             length,
             sha256: crate::mutation::parse_digest(pending.hash.as_deref().ok_or_else(invalid)?)
                 .map_err(H::invalid)?,
+        })
+    }
+
+    // A pull can reserve the path before either local intent reaches push.
+    // Reconcile the two unsent rows before resolving a newer remote head.
+    pub(super) async fn replacement_before_pull(
+        &self,
+        state: &StateRow,
+    ) -> Result<Option<StateRow>, H::Error> {
+        let blocks = &self.blocks;
+        let Some(path) = state.base.path.as_deref() else {
+            return Ok(None);
         };
+        let entry = state.entry_id.parse().map_err(H::invalid)?;
+        let owner = blocks.ownership(entry, &[path]).await?;
+        let Some((draft, deletion)) = owner.replacement() else {
+            return Ok(None);
+        };
+        if state != deletion {
+            return Err(H::invalid("Replacement changed before pull"));
+        }
+        let pending = draft
+            .dirty
+            .as_ref()
+            .ok_or_else(|| H::invalid("Missing queued create"))?;
+        let id = pending.entry_id.parse().map_err(H::invalid)?;
+        blocks.admit(path, true).await?;
+        let expected = self.pending_digest(id, path, pending).await?;
         self.check()?;
         blocks
-            .push_checked(
-                entry,
-                path,
-                pending.base_revision,
-                expected,
-                Some(state),
-                interactive,
-            )
+            .replace_queued_delete(draft, deletion, path, expected)
             .await
+            .map(Some)
     }
 }

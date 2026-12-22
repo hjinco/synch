@@ -38,7 +38,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, now, async () => null);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, () => now, async () => null);
 
 		// Overdue job makes defer a no-op; the returned nextDueAt must reschedule.
 		expect(job).toMatchObject({
@@ -72,7 +72,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, now, async () => null);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, () => now, async () => null);
 
 		expect(job.dueAt).toBe(0);
 		expect(ctx.storage.deleteAlarm).toHaveBeenCalled();

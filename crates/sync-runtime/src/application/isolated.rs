@@ -1,7 +1,7 @@
 //! History and read-only pulls use distinct cancellation lifetimes. Both
 //! acquire credentials and open sockets through the same platform boundary.
 use super::{
-    Replica, SessionHost, TransferHost, activity,
+    LegacyHost, Replica, SessionHost, activity,
     blocks::{
         self,
         session::{Drain, drain},
@@ -14,7 +14,7 @@ use crate::{
 use std::{borrow::Borrow, rc::Rc};
 
 #[allow(async_fn_in_trait)]
-pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + TransferHost<Socket = S> + Clone {
+pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + LegacyHost<Socket = S> + Clone {
     type Token;
     async fn token(&self) -> Result<Self::Token, S::Error>;
     async fn open_isolated(
