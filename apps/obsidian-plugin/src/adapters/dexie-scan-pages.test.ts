@@ -87,6 +87,24 @@ function upsert(store: SyncStore, entryId: string, path = entryId + ".md") {
   });
 }
 
+it("resolves mixed ID and path reads after a move, deletion and reuse of the old name", async () => {
+  const { store } = await fixture(0, [
+    { ...pending("moving"), localPath: "B.md", localPathKey: "B.md", remotePath: "A.md", remotePathKey: "A.md" },
+    { ...clean("replacement", "A.md"), remoteKnown: false, remotePath: null, remotePathKey: null },
+    { ...clean("deleted", "C.md"), remoteDeleted: true, remotePathKey: null },
+    { ...clean("new-owner", "C.md"), localKnown: false, localPath: null, localPathKey: null },
+  ]);
+  const groups = await store.readEntries([
+    { localPath: "A.md" }, { id: "moving" }, { remotePath: "A.md" }, { id: "missing" },
+    { localPath: "B.md" }, { remotePath: "B.md" }, { id: "deleted" }, { remotePath: "C.md" },
+    { id: "moving" }, { localPath: "C.md" }, { localPath: "B.md" },
+  ]);
+  expect(groups.map(group => group.map(row => row.entryId))).toEqual([
+    ["replacement"], ["moving"], ["moving"], [], ["moving"], [], ["deleted"], ["new-owner"],
+    ["moving"], ["deleted"], ["moving"],
+  ]);
+});
+
 describe("Dexie pending pages", () => {
   it("finds recovery candidates after upgrade, including slot zero and matching content", async () => {
     const plugin = createPlugin();

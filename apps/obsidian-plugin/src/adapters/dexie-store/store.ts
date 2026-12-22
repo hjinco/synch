@@ -28,6 +28,12 @@ import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
 
+type OwnerLookup = Extract<EntryLookup, { id: string } | { localPath: string } | { remotePath: string }>;
+
+function one(row: EntryRecord | undefined): EntryRecord[] {
+  return row ? [row] : [];
+}
+
 /** IndexedDB tables and indexes. Rust decides every entry record. */
 export class DexieSyncStore extends EntryStore implements SyncStore {
   private readonly db: SyncDexieDatabase;
@@ -122,7 +128,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (lookups.length > 1 && lookups.every(lookup => lookup !== "all" && "id" in lookup)) {
       // bulkGet preserves input order, duplicate keys and holes in one snapshot.
       const rows = await this.db.entries.bulkGet(lookups.map(lookup => lookup.id));
-      return rows.map(row => row ? [row] : []);
+      return rows.map(one);
     }
     if (lookups.length > 2 && lookups.every(lookup =>
       lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
@@ -150,10 +156,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (lookups.length > 1 && lookups.every(lookup =>
       lookup !== "all" && ("id" in lookup || "localPath" in lookup || "remotePath" in lookup)
     )) {
-      // Check the entry and both owners in the same snapshot. Queue all
-      // point reads before waiting for IndexedDB to deliver any one result.
-      return this.db.transaction("r", this.db.entries,
-        () => Promise.all(lookups.map(lookup => this.lookup(lookup))));
+      return this.db.transaction("r", this.db.entries, () => this.readOwners(lookups));
     }
     const found: EntryRecord[][] = [];
     for (const lookup of lookups) found.push(await this.lookup(lookup));
@@ -269,9 +272,31 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     this.db.close();
   }
 
+  private async readOwners(lookups: OwnerLookup[]): Promise<EntryRecord[][]> {
+    const ids = lookups.flatMap(lookup => "id" in lookup ? [lookup.id] : []);
+    // A single edit should queue all its reads in the first turn.
+    if (ids.length < 2) return Promise.all(lookups.map(lookup => this.lookup(lookup)));
+
+    // The indexes are unique. A row already read by ID in this transaction
+    // also answers lookups for its visible keys. A tombstone may have a
+    // path but no key, so always query the index for unmatched names.
+    const rows = await this.db.entries.bulkGet(ids);
+    const local = new Map<string, EntryRecord>();
+    const remote = new Map<string, EntryRecord>();
+    for (const row of rows) {
+      if (row?.localPathKey != null) local.set(row.localPathKey, row);
+      if (row?.remotePathKey != null) remote.set(row.remotePathKey, row);
+    }
+    let index = 0;
+    return Promise.all(lookups.map(lookup => {
+      if ("id" in lookup) return Promise.resolve(one(rows[index++]));
+      const row = "localPath" in lookup ? local.get(lookup.localPath) : remote.get(lookup.remotePath);
+      return row ? Promise.resolve([row]) : this.lookup(lookup);
+    }));
+  }
+
   private async lookup(lookup: EntryLookup): Promise<EntryRecord[]> {
     const { entries } = this.db;
-    const one = (row: EntryRecord | undefined) => row ? [row] : [];
     if (lookup === "all") return await entries.toArray();
     if ("installing" in lookup) {
       const { after, limit } = lookup.installing;

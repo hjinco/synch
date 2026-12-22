@@ -4,7 +4,7 @@
 
 ## Changed
 
-- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once. Sync groups local database updates and sends more notes in parallel on desktop. On computers with at least 8 GiB of RAM, it can use up to 1 GiB for transfers.
+- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once. Sync groups local database updates, avoids repeated lookups during uploads and sends more notes in parallel on desktop. On computers with at least 8 GiB of RAM, it can use up to 1 GiB for transfers.
 - Copying a folder of notes into an open vault now queues the new files faster, even when many changes are waiting to sync.
 - Moving or deleting large folders on desktop now takes fewer round trips to the server.
 
