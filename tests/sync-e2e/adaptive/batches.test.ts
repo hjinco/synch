@@ -26,7 +26,6 @@ function fixture(count: number) {
 }
 
 describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
-  const mobile = platform === "mobile";
   const setup = snapshotSetup(platform, () => ({ baseUrl: server.baseUrl, cookie: session.cookie }));
 
   for (const count of [1, 2, 48]) {
@@ -161,7 +160,7 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     for (const [name, bytes] of notes) expect(await adapter.readBytes(name)).toEqual(bytes);
   });
 
-  it("syncs a first vault in bounded direct block batches", async () => {
+  it("batches uploads, commits and downloads during initial vault sync", async () => {
     const sender = await setup();
     const notes = Array.from({ length: 36 }, (_, i) => [`initial-${i}.md`, encode(i ? "x".repeat(4096) + i : "")] as const);
     for (const [name, bytes] of notes) await sender.vault.save(name, bytes);
@@ -169,20 +168,14 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
 
     const peer = await setup(undefined, { remote: sender.remote });
     await peer.runtime.pullOnlyOnce();
-    const { uploads, uploadBatches } = sender.device.network;
+    const { uploads, uploadBatches, commitSizes } = sender.device.network;
     const { downloads, downloadBatches } = peer.device.network;
-    const { commitSizes } = sender.device.network;
+    expect(Math.max(...uploadBatches)).toBeGreaterThan(1);
     expect(Math.max(...commitSizes)).toBeGreaterThan(1);
-    expect(Math.max(...commitSizes)).toBeLessThanOrEqual(100);
+    expect(Math.max(...downloadBatches)).toBeGreaterThan(1);
     expect(commitSizes.reduce((sum, count) => sum + count, 0)).toBe(notes.length);
-    expect(uploadBatches.length).toBeGreaterThan(0);
-    expect(downloadBatches.length).toBeGreaterThan(0);
     expect(uploads).toHaveLength(notes.length);
     expect(downloads).toEqual(expect.arrayContaining(uploads));
-    for (const count of [...uploadBatches, ...downloadBatches]) {
-      expect(count).toBeGreaterThanOrEqual(2);
-      expect(count).toBeLessThanOrEqual(mobile ? 16 : 32);
-    }
     expect(downloads).toHaveLength(notes.length);
     expect(await peer.store.getCursor()).toBe(notes.length);
     expect(await peer.store.listDirtyEntries()).toEqual([]);

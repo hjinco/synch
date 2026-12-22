@@ -153,6 +153,7 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.sync();
       await successful(["sync"]);
       const copies = (await readdir(vault)).filter(name => name.startsWith("conflict") && name.endsWith(".png"));
+      expect(copies).toHaveLength(2);
       const versions = await Promise.all(copies.map(name => readFile(path.join(vault, name))));
       expect(versions.map(bytes => [...bytes])).toEqual(expect.arrayContaining([[2], [3]]));
 

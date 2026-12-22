@@ -399,9 +399,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await seed();
     await a.write("note.md", "same\n"); await b.write("note.md", "same\n");
     await world.syncInOrder(a, b);
-    expect(await b.snapshot()).toEqual(await a.snapshot());
+    await world.expectFiles({ "note.md": "same\n" });
     expect([...a.conflicts, ...b.conflicts]).toEqual([]);
-    expect(await b.vault.listFiles()).toHaveLength(1);
     await world.expectStable();
   });
 

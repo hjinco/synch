@@ -144,8 +144,6 @@ it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the 
   const peer = await replica(remote);
   const { device, store, vault } = peer;
   const replacement = createTestSyncStore(undefined, null);
-  const oldCheckpoint = vi.spyOn(store, "setCursor");
-  const newCheckpoint = vi.spyOn(replacement, "setCursor");
   let interrupted = false;
   let disposing: Promise<void> | undefined;
   device.network.controls.afterResponse(async (input, reply) => {
@@ -172,11 +170,11 @@ it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the 
   } else {
     await expect(pull).rejects.toThrow();
     await disposing;
+    expect(await store.getCursor()).toBe(0);
     if (action === "switch") {
       expect(await device.runtime.readLocalVaultId()).toBe(await replacement.readLocalVaultId());
+      expect(await replacement.getCursor()).toBe(0);
     }
-    expect(oldCheckpoint).not.toHaveBeenCalled();
-    expect(newCheckpoint).not.toHaveBeenCalled();
     expect(await vault.exists("note.md")).toBe(false);
   }
   expect(interrupted).toBe(true);

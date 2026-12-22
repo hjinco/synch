@@ -46,9 +46,14 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
       const peer = await setup(undefined, { remote: sender.remote });
       const copy = Promise.withResolvers<void>();
-      peer.vault.duringNextRead(() => copy.promise);
+      let copyStarted = false;
+      peer.vault.duringNextRead(() => {
+        copyStarted = true;
+        return copy.promise;
+      });
       const pull = peer.runtime.pullOnlyOnce();
       try {
+        await expect.poll(() => copyStarted, { timeout: 5000 }).toBe(true);
         await expect.poll(() => peer.device.network.downloads.length, { timeout: 5000 }).toBe(width);
         expect(await peer.store.getCursor()).toBe(0);
       } finally {
@@ -193,8 +198,13 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     it.runIf(protocol === "v3")("stops publication of managed settings while checking the private copy", async () => {
       const { peer } = await settingsPair();
       peer.device.updateConfigRules(enabled);
-      peer.vault.duringNextRead(async () => { peer.device.updateConfigRules({ mainSettings: false }); });
+      let disabled = false;
+      peer.vault.duringNextRead(async () => {
+        peer.device.updateConfigRules({ mainSettings: false });
+        disabled = true;
+      });
       await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow();
+      expect(disabled).toBe(true);
       expect(await peer.vault.adapter.exists(settings)).toBe(false);
       expect(await peer.store.getCursor()).toBe(0);
     });
@@ -585,12 +595,21 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         if (!to.startsWith(".synch/replacements-v1/probes/")) throw new Error("Unsafe copy");
         await storage.writeBinary(to, await storage.readBinary(from));
       };
-      const create = files.writeBytesIfAbsent.bind(files);
-      files.writeBytesIfAbsent = async () => false;
+      // Storage acknowledges the file writes but loses them before readback.
+      const write = storage.writeBinary.bind(storage);
+      let dropped = false;
+      storage.writeBinary = async (name, bytes, options) => {
+        if (name !== note && name !== path) return write(name, bytes, options);
+        dropped = true;
+      };
       await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+      expect(dropped).toBe(true);
+      expect(await files.exists(note)).toBe(false);
+      expect(await files.exists(path)).toBe(false);
       expect(await peer.store.getCursor()).toBe(0);
-      files.writeBytesIfAbsent = create;
+      storage.writeBinary = write;
       await peer.runtime.pullOnlyOnce();
+      expect(await peer.store.getCursor()).toBe(await sender.store.getCursor());
       expect(await files.readBytes(note)).toEqual(original);
       expect(await files.readBytes(path)).toEqual(original);
       await peer.vault.refreshIndex([note, path]);
