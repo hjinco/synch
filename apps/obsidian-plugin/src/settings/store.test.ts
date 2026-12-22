@@ -18,6 +18,7 @@ function openStore(settings: Partial<SynchPluginSettings>) {
 const customSettings = {
   apiBaseUrl: "https://custom.synch.test",
   syncEnabled: true,
+  pendingInitialSync: false,
   fileRules: DEFAULT_SYNC_FILE_RULES,
   vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
   syncIntervalMs: 0,
@@ -30,6 +31,8 @@ describe("SynchSettingsStore", () => {
     fileRules: (store: SynchSettingsStore) => store.updateFileRules({ ...DEFAULT_SYNC_FILE_RULES, includeAudio: false }),
     vaultConfigSync: (store: SynchSettingsStore) => store.updateVaultConfigSyncRules({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
     syncEnabled: (store: SynchSettingsStore) => store.updateSyncEnabled(false),
+    pendingInitialSync: (store: SynchSettingsStore) => store.updatePendingInitialSync(true),
+    syncActivation: (store: SynchSettingsStore) => store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true }),
     conflictPolicy: (store: SynchSettingsStore) => store.updateConflictPolicy("prefer-remote"),
     syncIntervalMs: (store: SynchSettingsStore) => store.updateSyncIntervalMs(180_000),
   };
@@ -231,6 +234,21 @@ describe("SynchSettingsStore", () => {
     await store.updateSyncEnabled(false);
 
     expect(pluginDataStore.saveCount).toBe(0);
+  });
+
+  it("persists sync activation atomically and skips unchanged saves", async () => {
+    const { pluginDataStore, store } = openStore({ ...customSettings });
+
+    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(true);
+    expect(store.getSnapshot()).toMatchObject({ syncEnabled: false, pendingInitialSync: true });
+    expect(pluginDataStore.saveCount).toBe(1);
+
+    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(false);
+    expect(pluginDataStore.saveCount).toBe(1);
+
+    expect(await store.updateSyncActivation({ syncEnabled: true, pendingInitialSync: false })).toBe(true);
+    expect(store.getSnapshot()).toMatchObject({ syncEnabled: true, pendingInitialSync: false });
+    expect(pluginDataStore.saveCount).toBe(2);
   });
 
   it("persists supported sync intervals and normalizes unsupported values", async () => {

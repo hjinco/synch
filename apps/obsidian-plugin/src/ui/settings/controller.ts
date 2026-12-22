@@ -42,6 +42,7 @@ export interface SynchSettingsController {
   subscribeSyncLogs(listener: () => void): () => void;
   listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]>;
   isSyncEnabled(): boolean;
+  isPendingInitialSync(): boolean;
   hasUnsavedPause(): boolean;
   setSyncEnabled(enabled: boolean): Promise<void>;
   getConflictPolicy(): SyncConflictPolicy;
@@ -53,6 +54,7 @@ export interface SynchSettingsController {
   getStorageDisplayState(): SynchStorageDisplayState;
   watchStorageStatus(): void;
   unwatchStorageStatus(): void;
+  getRemoteVaultName(): string | null;
   getRemoteVaultStatusLabel(): string;
   getApiBaseUrl(): string;
   hasAuthenticatedSession(): boolean;

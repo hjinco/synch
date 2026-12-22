@@ -9,6 +9,7 @@ import {
   getCreatedElements,
   getOpenModals,
   getTextComponents,
+  getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -30,6 +31,7 @@ function setup(status: "active" | "pending_key" = "active") {
     assertCurrentAccount: vi.fn(),
     list: vi.fn(async () => [item]),
     blockingReason: vi.fn(async (): Promise<string | null> => null),
+    needsMergeWarning: vi.fn(async (): Promise<boolean> => false),
     localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
     verificationCode: vi.fn(async () => "verified-local-code"),
     request: vi.fn(async () => {}),
@@ -201,5 +203,55 @@ describe("connect vault onboarding", () => {
     await button(t("sharing.request")).click();
     expect(flow.request).not.toHaveBeenCalled();
     expect(inlineError(t("sharing.accountChanged"))).toBe(true);
+  });
+
+  it("shows a merge and backup warning for non-empty personal vaults and blocks connect until confirmed", async () => {
+    const { item, selectTeamVault, flow } = setup();
+    item.vault.personal = true;
+    item.vault.shared = false;
+    flow.needsMergeWarning.mockResolvedValue(true);
+
+    const { result } = await selectTeamVault();
+    expect(getCreatedElementTexts()).toContain(t("vault.nonEmptyPersonalWarning"));
+
+    const connectBtn = button(t("vault.connect"));
+    expect(connectBtn.disabled).toBe(true);
+
+    // Pressing Enter or clicking before confirming does not submit
+    await getTextComponents().at(-1)?.change("my password");
+    await getTextComponents().at(-1)?.pressKey("Enter");
+    await connectBtn.click();
+    expect(flow.connect).not.toHaveBeenCalled();
+
+    // Toggling confirmation enables connect, and unchecking disables it again
+    const confirmToggle = getToggleComponents().at(-1);
+    expect(confirmToggle?.value).toBe(false);
+    await confirmToggle?.change(true);
+    expect(connectBtn.disabled).toBe(false);
+
+    await confirmToggle?.change(false);
+    expect(connectBtn.disabled).toBe(true);
+
+    await confirmToggle?.change(true);
+    await connectBtn.click();
+    expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
+    await expect(result).resolves.toBe(true);
+  });
+
+  it("skips the merge warning when connecting a personal vault to an empty local vault", async () => {
+    const { item, selectTeamVault, flow } = setup();
+    item.vault.personal = true;
+    item.vault.shared = false;
+    flow.needsMergeWarning.mockResolvedValue(false);
+
+    const { result } = await selectTeamVault();
+    expect(getCreatedElementTexts()).not.toContain(t("vault.nonEmptyPersonalWarning"));
+    expect(getToggleComponents()).toHaveLength(0);
+    expect(button(t("vault.connect")).disabled).toBe(false);
+
+    await getTextComponents().at(-1)?.change("my password");
+    await button(t("vault.connect")).click();
+    expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
+    await expect(result).resolves.toBe(true);
   });
 });

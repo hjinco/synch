@@ -10,6 +10,8 @@
 - Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
 - Moved vault disconnect out of the connected Sync row into a dedicated Account group alongside Authentication and Sign out, and added confirmation modals with destructive button styling for disconnecting a vault or signing out.
 - Always show the Vault sharing button in Vault management settings across Free, Starter, Plus, and self-hosted plans, with inline Sync Plus upgrade and paused-sharing restore actions.
+- Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
+- Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 
 ## Fixed
 

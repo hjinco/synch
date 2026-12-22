@@ -16,6 +16,11 @@ export const de = {
     "vault.checkApproval": "Genehmigung prüfen",
     "vault.requestHelp": "Neue Anfrage nötig?",
     "vault.invitedNeedsEmpty": "Eingeladene Vaults können nur mit einem leeren lokalen Vault verbunden werden. Erstelle einen neuen Obsidian-Vault, aktiviere dort Synch und verbinde ihn erneut.",
+    "vault.nonEmptyPersonalWarning": "Dieser lokale Vault enthält bereits Dateien. Beim Start der Synchronisierung werden lokale und entfernte Dateien zusammengeführt. Erstelle vor dem Verbinden ein Backup deines lokalen Vaults.",
+    "vault.nonEmptyPersonalConfirm": "Ich habe meinen Vault gesichert und verstehe, dass lokale und entfernte Dateien zusammengeführt werden",
+    "sync.initialSyncBanner": "Vault verbunden — Synchronisierung ist pausiert. Überprüfe unten deine Dateisynchronisierungsregeln, bevor du die erste Synchronisierung startest. Lokale Dateien werden mit entfernten Dateien zusammengeführt.",
+    "sync.pausedBeforeInitialSync": "Vor der ersten Synchronisierung pausiert",
+    "sync.pausedBeforeInitialSyncNamed": ({ name }: { name: string }) => `Verbunden mit ${name} · Vor der ersten Synchronisierung pausiert`,
     "vault.saveAndConnect": "Passwort speichern und verbinden",
 
     "sharing.organization": "Organisation",
