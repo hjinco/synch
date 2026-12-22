@@ -181,6 +181,8 @@ export const zhCn = {
     "server.versionUnknown": "未知",
     "server.url": "自托管服务器 URL",
     "server.urlDesc": "输入你自行托管的 Synch 服务器 URL。",
+    "status.openConflicts": "打开冲突",
+    "status.openSettings": "打开 Synch 设置",
     "status.storageAlmostFull": "Synch 存储空间即将用尽。",
     "storage.checking": "正在检查存储使用量...",
     "storage.label": "存储",

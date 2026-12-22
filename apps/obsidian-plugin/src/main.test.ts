@@ -15,8 +15,10 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, createMockPlugin, findLatestButton, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
+import { DeletedFilesModal } from "./ui/settings/modals";
+import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
 afterEach(() => {
@@ -466,4 +468,18 @@ it("ignores a sync token denial received after unload", async () => {
   await manual;
   expect(app.peer.sockets).toEqual([]);
   expect(getNotices()).toEqual([]);
+});
+
+it("opens SyncLogsModal and DeletedFilesModal from Command Palette commands", async () => {
+  const app = await loadPlugin({ syncEnabled: false });
+  try {
+    app.commands.get("open-sync-logs")?.callback?.();
+    app.commands.get("open-deleted-files")?.callback?.();
+
+    const modals = getOpenModals();
+    expect(modals.some((modal) => modal instanceof SyncLogsModal)).toBe(true);
+    expect(modals.some((modal) => modal instanceof DeletedFilesModal)).toBe(true);
+  } finally {
+    app.plugin.onunload();
+  }
 });
