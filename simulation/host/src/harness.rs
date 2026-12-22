@@ -143,13 +143,24 @@ impl World {
 
     pub fn write(&self, peer: usize, path: &str, bytes: impl Into<Vec<u8>>) -> Result<()> {
         let d = &self.devices[peer];
-        let change = if d.vault.files.borrow().contains_key(path) {
-            Change::Modify
-        } else {
-            Change::Create
+        let bytes = bytes.into();
+        let (change, unchanged) = match d.vault.files.borrow().get(path) {
+            Some(file) => (Change::Modify, file.bytes.as_ref() == &bytes),
+            None => (Change::Create, false),
         };
-        d.vault.put(path, bytes.into());
-        self.clock.run(d.observe(path, change))
+        d.vault.put(path, bytes);
+        let result = self.clock.run(d.observe(path, change));
+        // A repeated save can refresh the file stat without queuing a revision.
+        // A suppressed watcher also reports IgnoredEdit, but misses that refresh.
+        if unchanged && result == Err(Error::IgnoredEdit) {
+            let file = d.vault.file(path)?;
+            if let Some(row) = d.store.local_state(path).and_then(|s| s.local)
+                && row.cached_hash(path, file.stat()) == Some(&crate::digest(&file.bytes))
+            {
+                return Ok(());
+            }
+        }
+        result
     }
 
     pub fn rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {

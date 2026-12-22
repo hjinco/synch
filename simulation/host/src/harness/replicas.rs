@@ -123,20 +123,30 @@ mod tests {
     }
 
     #[test]
-    fn peers_keep_a_rename_and_an_offline_save_through_reopen() -> Result<()> {
+    fn an_unchanged_save_cannot_hide_a_suppressed_watcher() -> Result<()> {
         let mut world = World::pair()?;
-        let original = world.seed(&[("notes.md", b"before"), ("image.png", &[0, 255])])?;
-        world.rename(0, "notes.md", "archive/notes.md")?;
-        world.write(1, "notes.md", "offline edit")?;
+        world.seed(&[("old.md", b"original")])?;
+        world.write(0, "old.md", b"downloaded")?;
+        world.write(1, "old.md", b"local draft")?;
+        for peer in [0, 1] {
+            world.rename(peer, "old.md", "note.md")?;
+        }
         world.reopen(1)?;
-        world.sync_in_order(0, 1)?;
-        let ids = world.expect_files(&[
-            ("archive/notes.md", b"offline edit"),
-            ("image.png", &[0, 255]),
-        ])?;
-        assert_eq!(ids["archive/notes.md"], original["notes.md"]);
-        assert_eq!(ids["image.png"], original["image.png"]);
-        world.expect_stable()?;
+        world.push(0)?;
+        let reader = &world.devices[1];
+        let mut pull = std::pin::pin!(reader.transfer(Request::Pull));
+        world
+            .clock
+            .run(reader.until(Boundary::Published("note.md"), pull.as_mut()))?;
+        assert_eq!(world.files(1)["note.md"], b"downloaded");
+        assert_eq!(
+            world.write(1, "note.md", b"downloaded"),
+            Err(Error::IgnoredEdit)
+        );
+        assert_eq!(
+            world.write(1, "note.md", b"local edit"),
+            Err(Error::IgnoredEdit)
+        );
         Ok(())
     }
 

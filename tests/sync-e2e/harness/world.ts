@@ -24,6 +24,41 @@ function writes(device: Device) {
   return { uploads: device.network.uploads.length, commits: device.network.commitSizes.length };
 }
 
+// Only check settled devices. During convergence the vault and its store can
+// still be applying a download, and a legacy conflict copy can stay untracked.
+async function checkedSnapshot(device: Device) {
+  const state = await snapshot(device);
+  const remaining = new Map(Object.entries(state.ids));
+  const [entries] = await device.store.readEntries(["all"]);
+  for (const { localPathKey, entryId, localHash, localV3 } of entries) {
+    // Tombstones can retain their old name without a visible local path.
+    if (localPathKey == null) continue;
+    if (remaining.get(localPathKey) !== entryId) {
+      throw new Error(`${device.name}: unexpected local entry at ${localPathKey}`);
+    }
+    remaining.delete(localPathKey);
+    // Legacy entries may lack a digest.
+    if ((localV3 || localHash != null) &&
+      createHash("sha256").update(state.files[localPathKey], "base64").digest("hex") !== localHash) {
+      throw new Error(`${device.name}: stale file contents at ${localPathKey}`);
+    }
+  }
+  for (const [path, id] of remaining) {
+    if (id) throw new Error(`${device.name}: missing local entry at ${path}`);
+  }
+  expect(await device.runtime.hasPendingMutations()).toBe(false);
+  expect(device.errors).toEqual([]);
+  return state;
+}
+
+async function replicaStates(devices: readonly Device[]) {
+  const result = await Promise.all(devices.map(async device => ({
+    snapshot: await checkedSnapshot(device), writes: writes(device),
+  })));
+  for (const { snapshot } of result.slice(1)) expect(snapshot.cursor).toBe(result[0].snapshot.cursor);
+  return result;
+}
+
 /** Two Wasm sessions with independent vaults and stores on a real test server. */
 export class SyncWorld {
   private readonly devices: Device[] = [];
@@ -113,7 +148,7 @@ export class SyncWorld {
   async expectFiles(expected: Files) {
     const files = Object.fromEntries(Object.entries(expected).map(([path, bytes]) =>
       [path, Buffer.from(bytes).toString("base64")]));
-    const reference = await snapshot(this.a);
+    const reference = await checkedSnapshot(this.a);
     expect(reference.files).toEqual(files);
     const ids = new Map<string, string>();
     for (const [path, id] of Object.entries(reference.ids)) {
@@ -121,51 +156,33 @@ export class SyncWorld {
       ids.set(path, id);
     }
     expect(new Set(ids.values()).size).toBe(ids.size);
-    for (const device of this.devices) {
-      if (device !== this.a) expect(await snapshot(device)).toEqual(reference);
-      // Both watchers can miss the same save or delete on matching disks.
-      // Only visible local paths count. Tombstones can retain their old name.
-      const [entries] = await device.store.readEntries(["all"]);
-      for (const { localPathKey, entryId, localHash } of entries) {
-        if (localPathKey == null) continue;
-        if (ids.get(localPathKey) !== entryId) {
-          throw new Error(`${device.name}: unexpected local entry at ${localPathKey}`);
-        }
-        // Legacy entries may lack a digest.
-        if (localHash != null && createHash("sha256").update(reference.files[localPathKey], "base64").digest("hex") !== localHash) {
-          throw new Error(`${device.name}: stale file contents at ${localPathKey}`);
-        }
-      }
-      expect(await device.runtime.hasPendingMutations()).toBe(false);
-      expect(device.errors).toEqual([]);
-    }
+    for (const device of this.devices.slice(1)) expect(await checkedSnapshot(device)).toEqual(reference);
     return ids;
   }
 
   /** A clean device must restore the vault entirely from the server. */
   async join() {
-    const expected = await snapshot(this.a);
+    const existing = this.devices.slice();
+    const before = await replicaStates(existing);
     const device = await this.add(`Fresh ${this.devices.length - 1}`, await this.remote.unlock());
     await device.connect();
     await settle(device);
     expect(writes(device)).toEqual({ uploads: 0, commits: 0 });
-    expect(await snapshot(device)).toEqual(expected);
+    expect(await checkedSnapshot(device)).toEqual(before[0].snapshot);
+    expect(await replicaStates(existing)).toEqual(before);
     return device;
   }
 
   // Legacy conflict copies can be device-local. Check each device against
   // its own prior state, independently of the cross-device assertion above.
   async expectStable() {
-    const states = () => Promise.all(this.devices.map(async device => ({
-      ...await snapshot(device), ...writes(device),
-    })));
-    const before = await states();
+    const before = await replicaStates(this.devices);
     await settle(...this.devices, this.a);
-    expect(await states()).toEqual(before);
+    expect(await replicaStates(this.devices)).toEqual(before);
     for (const device of this.devices) await device.disconnect();
     for (const device of this.devices) await device.connect();
     await settle(...this.devices, this.a);
-    expect(await states()).toEqual(before);
+    expect(await replicaStates(this.devices)).toEqual(before);
   }
 
   async debug() { return Promise.all(this.devices.map(device => device.debug())); }

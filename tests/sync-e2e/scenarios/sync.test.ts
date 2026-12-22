@@ -4,6 +4,7 @@ import { seedLegacy } from "../adaptive/legacy";
 import { startUpgradeServer, startServer, type TestServer } from "@synch/sync-testkit/server";
 import { settle, SyncWorld } from "../harness/world";
 import type { Device } from "../harness/device";
+import { runScenario, sharedScenarios } from "../harness/scenarios";
 import { testRuntimes } from "../harness/server";
 
 const runtimes = testRuntimes();
@@ -242,6 +243,16 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     }
   });
 
+  it("detects a missed save on a newly joined device before another sync can repair it", async () => {
+    await world.seed({ "note.md": "before" });
+    const fresh = await world.join();
+    await fresh.vault.writeText("note.md", "edited");
+    await expect(world.join()).rejects.toThrow("stale file contents at note.md");
+    await expect(world.expectStable()).rejects.toThrow("stale file contents at note.md");
+    expect(await fresh.vault.readText("note.md")).toBe("edited");
+    expect(await a.vault.readText("note.md")).toBe("before");
+  });
+
   it("rejects duplicate and replaced devices before syncing the first", async () => {
     await world.seed({ "note.md": "before" });
     const previous = b;
@@ -256,46 +267,26 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.expectFiles({ "note.md": "offline" });
   });
 
-  it.runIf(!legacy)("restores an offline rename and a second device's edit after reopening", async () => {
-    const binary = new Uint8Array([0, 255]);
-    const original = await world.seed({ "notes.md": "before", "image.png": binary });
-    await a.rename("notes.md", "archive/notes.md");
-    await b.write("notes.md", "offline edit");
-    b = await world.reopen(b);
-    await world.syncInOrder(a, b);
-    const ids = await world.expectFiles({ "archive/notes.md": "offline edit", "image.png": binary });
-    expect(ids.get("archive/notes.md")).toBe(original.get("notes.md"));
-    expect(ids.get("image.png")).toBe(original.get("image.png"));
-    await world.join();
-    await world.expectStable();
-  });
+  for (const scenario of sharedScenarios) {
+    it.runIf(!legacy || scenario.legacy)(`shared sync / ${scenario.name}`, () => runScenario(world, scenario));
+  }
 
-  it("reopens a saved note after losing its commit reply without publishing a duplicate", async () => {
-    const ids = await world.seed({ "note.md": "before" });
+  it.runIf(legacy)("keeps a second save in a local conflict copy after losing the first reply", async () => {
+    await world.seed({ "note.md": "before" });
     const cursor = await a.store.getCursor();
-    await a.write("note.md", "after");
-    const { result, lost } = await a.network.controls.loseCommitReply(() => a.runtime.syncOnce(undefined));
+    await b.write("note.md", "first save");
+    const { lost, result } = await b.network.controls.loseCommitReply(() => b.runtime.syncOnce(undefined));
     expect(lost).toBe(1);
     expect(result.complete).toBe(false);
-    a = await world.reopen(a);
-    await world.syncInOrder(a, b);
-    expect(await world.expectFiles({ "note.md": "after" })).toEqual(ids);
-    expect(await b.store.getCursor()).toBe(cursor + 1);
-    await world.join();
-    await world.expectStable();
-  });
-
-  it("converges independent offline changes after both devices reopen", async () => {
-    const original = await world.seed({ "keep.md": "before", "old.md": "remove me" });
-    await a.remove("old.md");
-    await a.write("empty.md", "");
-    await b.write("keep.md", "편집\n");
-    a = await world.reopen(a);
     b = await world.reopen(b);
-    await world.converge();
-    const ids = await world.expectFiles({ "keep.md": "편집\n", "empty.md": "" });
-    expect(ids.get("keep.md")).toBe(original.get("keep.md"));
-    expect(ids.get("empty.md")).not.toBe(original.get("old.md"));
+    await b.write("note.md", "second save");
+    await world.syncInOrder(b, a);
+    expect(await a.store.getCursor()).toBe(cursor + 1);
+    expect((await a.vault.listFiles()).map(file => file.path)).toEqual(["note.md"]);
+    expect(await a.vault.readText("note.md")).toBe("first save");
+    expect(await b.vault.readText("note.md")).toBe("first save");
+    const copies = (await b.vault.listFiles()).filter(file => file.path.includes(".sync-conflict-"));
+    expect(await Promise.all(copies.map(file => b.vault.readText(file.path)))).toEqual(["second save"]);
     await world.join();
     await world.expectStable();
   });

@@ -59,6 +59,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/drizzle/0001.sql", ["api", "e2e"]],
     ["apps/api/drizzle-do/0001.sql", ["api", "e2e", "simulation"]],
     ["crates/sync-native/src/lib.rs", ["cli", "e2e", "rust", "simulation"]],
+    ["simulation/runner/scenarios.json", ["e2e", "rust", "simulation"]],
     ["crates/vault-crypto/src/lib.rs", ["api", "cli", "e2e", "plugin", "rust", "vault"]],
     [".github/workflows/ci.yml", all],
     [".github/actions/setup-js/action.yml", all],

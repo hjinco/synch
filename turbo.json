@@ -209,6 +209,7 @@
       ],
       "inputs": [
         ".github/workflows/sync-e2e.yml",
+        "simulation/runner/scenarios.json",
         "scripts/test-setup.mjs",
         "apps/api/src/deploy/{config,editions}/**",
         "apps/api/src/deploy/runtimes/cloudflare/**",

@@ -13,6 +13,7 @@ mod clock;
 mod device;
 mod error;
 pub use error::Error;
+pub use sync_runtime::local::events::Unresolved;
 mod local;
 mod remote;
 mod store;

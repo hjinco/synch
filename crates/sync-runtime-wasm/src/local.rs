@@ -286,6 +286,18 @@ impl<P> Paths for Io<P> {
 }
 
 impl<P> Events for Io<P> {
+    fn unresolved(pending: events::Unresolved) -> JsValue {
+        // Watchers can distinguish a deferred edit from a failed file read
+        // without interpreting the diagnostic or a server's error code.
+        let error = Self::invalid(pending.message());
+        let kind = match pending {
+            events::Unresolved::Revision => "revision",
+            events::Unresolved::Deletion => "deletion",
+        };
+        let _ = js_sys::Reflect::set(&error, &"unresolvedEdit".into(), &kind.into());
+        error
+    }
+
     fn protect_legacy(&self) -> bool {
         match &self.engine {
             Some(engine) => self.edits.protect_legacy(engine.active_protocol()),

@@ -3,6 +3,7 @@ mod generate;
 mod invariants;
 mod offline;
 mod recovery;
+pub(crate) mod shared;
 mod timeline;
 pub use generate::{Action, Race, Random, Scenario};
 use std::collections::BTreeMap;

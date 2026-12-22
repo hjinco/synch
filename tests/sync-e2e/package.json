@@ -11,9 +11,10 @@
   },
   "devDependencies": {
     "@synch/sync-runtime": "workspace:*",
+    "@synch/sync-testkit": "workspace:*",
     "@synch/sync-transport": "workspace:*",
     "@types/node": "^25.6.0",
     "bun-types": "1.5.0",
-    "@synch/sync-testkit": "workspace:*"
+    "zod": "4.3.6"
   }
 }

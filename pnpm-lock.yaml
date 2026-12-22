@@ -513,6 +513,9 @@ importers:
       bun-types:
         specifier: 1.5.0
         version: 1.5.0
+      zod:
+        specifier: 4.3.6
+        version: 4.3.6
 
 packages:
 
