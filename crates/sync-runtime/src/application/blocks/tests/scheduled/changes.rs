@@ -319,7 +319,7 @@ fn a_round_trip_journal_from_an_older_client_checks_the_completed_move() {
 }
 
 #[test]
-fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() {
+fn a_remote_round_trip_rebases_the_priority_move_without_downloading_content() {
     for reuse in [true, false] {
         let (a, b) = round_trip(reuse);
         let server = &a.0.server;
@@ -329,8 +329,6 @@ fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() 
         assert_eq!(b.state().base.revision, 3);
         assert_eq!(b.state().base.path.as_deref(), Some(PATH));
         assert_eq!(b.state().local.unwrap().path.as_deref(), Some(MOVED));
-        assert_eq!(b.writer().files.borrow()[MOVED], b"local");
-        assert_eq!(b.writer().files.borrow().contains_key(PATH), reuse);
         assert_eq!(server.gets.get(), 1);
         block_on(b.queue().push(vec![id(2).to_string()], || false)).unwrap();
         assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
@@ -342,7 +340,6 @@ fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() 
         if reuse {
             server.page(36, false);
             block_on(b.queue().push(vec![], || false)).unwrap();
-            assert_eq!(b.received(), b"new");
             assert_eq!(server.commit.borrow()["entryId"], id(3).to_string());
         }
     }

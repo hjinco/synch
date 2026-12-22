@@ -265,3 +265,87 @@ fn a_move_interrupted_after_publication_can_resume_on_reopen() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn an_append_after_an_interrupted_install_is_published_once() -> Result<()> {
+    let (mut world, id) = published()?;
+    world.write(0, NOTE, b"second v2")?;
+    world.push(0)?;
+    let before = world.cursor();
+    world.interrupt(1, Fault::AfterWrite)?;
+    assert_eq!(world.files(1)[NOTE], b"second v2");
+    let saved = "second v2\n추가 내용\n".as_bytes();
+    world.write_unnoticed(1, NOTE, saved);
+    world.pull(1)?;
+    assert_eq!(world.files(1)[NOTE], saved);
+    world.push(1)?;
+    world.pull_all()?;
+    assert_eq!(world.expect_files(&[(NOTE, saved)])?[NOTE], id);
+    assert_eq!(world.cursor(), before + 1);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_newer_edit_follows_an_interrupted_rename_without_republishing_the_move() -> Result<()> {
+    let (mut world, id) = published()?;
+    world.rename(0, NOTE, MOVED)?;
+    world.push(0)?;
+    world.interrupt(1, Fault::AfterWrite)?;
+    assert_eq!(world.files(1)[MOVED], b"initial\n");
+    world.write(0, MOVED, b"latest")?;
+    world.push(0)?;
+    let before = world.writes();
+    world.pull_all()?;
+    assert_eq!(world.expect_files(&[(MOVED, b"latest")])?[MOVED], id);
+    assert_eq!(world.writes(), before);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_missed_remote_move_and_deletion_cannot_remove_a_local_file_at_the_destination() -> Result<()> {
+    let (mut world, id) = published()?;
+    world.rename(0, NOTE, MOVED)?;
+    world.push(0)?;
+    world.delete(0, MOVED)?;
+    world.push(0)?;
+    world.write_unnoticed(1, MOVED, b"unrelated");
+    world.scan(1)?;
+    world.interrupt(1, Fault::AfterWrite)?;
+    assert_eq!(world.files(1)[MOVED], b"unrelated");
+    assert!(!world.files(1).contains_key(NOTE));
+    world.sync_in_order(1, 0)?;
+    let ids = world.expect_files(&[(MOVED, b"unrelated")])?;
+    assert_ne!(ids[MOVED], id);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_shorter_remote_note_cannot_claim_an_ambiguous_append_after_interruption() -> Result<()> {
+    for fault in [Fault::WriteError, Fault::AfterWrite] {
+        let (mut world, _) = published()?;
+        world.write(0, NOTE, b"ini")?;
+        world.push(0)?;
+        let before = world.writes();
+        world.interrupt(1, fault)?;
+        let prior = if fault == Fault::AfterWrite {
+            b"ini".as_slice()
+        } else {
+            b"initial\n"
+        };
+        assert_eq!(world.files(1)[NOTE], prior);
+
+        // Either version could be the source of these bytes. Neither
+        // device may overwrite the other while that remains unresolved.
+        let saved = b"initiaL plus local";
+        world.write_unnoticed(1, NOTE, saved);
+        world.pull(1)?;
+        world.push(1)?;
+        assert_eq!(world.files(1)[NOTE], saved);
+        assert_eq!(world.files(0)[NOTE], b"ini");
+        assert_eq!(world.writes(), before);
+    }
+    Ok(())
+}

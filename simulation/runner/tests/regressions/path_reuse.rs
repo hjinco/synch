@@ -51,6 +51,12 @@ fn a_remote_rename_round_trip_does_not_undo_a_local_move_with_edits() -> Result<
         world.rename(1, "temporary.md", "note.md")?;
         world.push(1)?;
         world.pull(0)?;
+        let local = world.files(0);
+        assert_eq!(local["moved.md"], b"local");
+        assert_eq!(local.contains_key("note.md"), reuse);
+        if reuse {
+            assert_eq!(local["note.md"], b"unrelated");
+        }
         world.push(0)?;
         world.pull_all()?;
         let mut expected = vec![("moved.md", b"local".as_slice())];
@@ -59,6 +65,9 @@ fn a_remote_rename_round_trip_does_not_undo_a_local_move_with_edits() -> Result<
         }
         let ids = world.expect_files(&expected)?;
         assert_eq!(ids["moved.md"], initial["note.md"]);
+        if reuse {
+            assert_ne!(ids["note.md"], initial["note.md"]);
+        }
         world.expect_stable()?;
     }
     Ok(())

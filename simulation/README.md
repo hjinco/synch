@@ -29,6 +29,21 @@ them. For example, the [block tests](../crates/sync-runtime/src/application/bloc
 inspect the base revision during an interrupted entry commit and verify the
 next transfer. A plugin load or unload belongs in the [plugin suite](../tests/integration/obsidian/).
 
+### Runtime regression boundaries
+
+| User behavior in the V3 simulation | Checks kept in the runtime |
+| --- | --- |
+| [Moves and conflicts](runner/tests/regressions/conflicts.rs) cover both edit orders, conflict copies, note history and restart after publication. | Base revisions during journal writes, locks, content references and transfer requests. |
+| [Folder exclusions](runner/tests/regressions/exclusions.rs) cover the files visible before and after reopening with a different selection. | Deferred markers, targeted requests and queue priority. |
+| [Lost replies](runner/tests/regressions/receipts.rs) cover later saves, moves and deletions without duplicate uploads. | Exact commit envelopes, targeted echoes, expired receipts and retries with limited resources. |
+| [Recovery](runner/tests/regressions/recovery.rs) covers notes on disk before resuming, including ambiguous edits that must stay local. | Authenticated installation, omitted listings, writer permissions and failure at a specific store operation. |
+
+Use `reopen_excluding` for saved folder settings, `set_prefer_remote` for a
+device's conflict policy and `pair_with_other_files` to sync file types such
+as `.txt` on all devices. A merge test needs a shared version in history.
+Publish the common text as an update to a draft before editing offline.
+Keep V2 protocol cases in the runtime since this host negotiates V3.
+
 ## Share a case across clients
 
 When the same behavior needs coverage on multiple clients or servers, add

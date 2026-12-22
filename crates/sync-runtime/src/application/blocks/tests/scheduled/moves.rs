@@ -309,7 +309,7 @@ fn the_exclusion_marker_uses_the_pending_local_destination() {
 }
 
 #[test]
-fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
+fn a_merge_rebases_only_after_committing_the_interrupted_install() {
     for fail_at in [2, 3] {
         let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
         a.change(Some((TO, b"a\nb\ntheirs\n")));
@@ -329,9 +329,8 @@ fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
         a.0.server.retained.replace(Some(body));
         pull(&next).unwrap();
         assert_eq!(next.0.cursor.get(), 34);
-        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\ntheirs\n");
-        assert_eq!(next.writer().files.borrow().len(), 1);
-        assert_eq!(push(&next), 1);
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(next.state().dirty.unwrap().base_revision, 2);
     }
 }
 
@@ -352,12 +351,10 @@ fn a_rename_after_identical_edits_reuses_the_remote_content_reference() {
     }
 }
 
-fn interrupted_merge_move(reuse: bool) -> Client {
+fn interrupted_merge_with_reused_source() -> Client {
     let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
-    if reuse {
-        b.change(Some(("local.md", b"mine\nb\nc\n")));
-        b.recreate_source();
-    }
+    b.change(Some(("local.md", b"mine\nb\nc\n")));
+    b.recreate_source();
     a.change(Some((TO, b"a\nb\ntheirs\n")));
     assert_eq!(push(&a), 1);
     a.0.server.retained.replace(Some(body.clone()));
@@ -378,30 +375,13 @@ fn interrupted_merge_move(reuse: bool) -> Client {
 #[test]
 fn a_later_save_at_the_merge_destination_is_never_adopted_as_the_original_edit() {
     for changed in [b"oops\nb\nc\n".as_slice(), b"mine\nb", b"mine\nb\nc\nplus"] {
-        let next = interrupted_merge_move(true);
+        let next = interrupted_merge_with_reused_source();
         let journal = next.state();
         next.write_at(TO, changed);
         block_on(next.queue().pull(None)).unwrap();
         assert_eq!(next.state(), journal);
         assert_eq!(next.writer().files.borrow()[TO], changed);
         assert_eq!(next.received(), b"new");
-    }
-}
-
-#[test]
-fn a_newer_head_can_supersede_an_interrupted_clean_merge_after_the_move() {
-    for reuse in [false, true] {
-        let next = interrupted_merge_move(reuse);
-        block_on(next.queue().pull(None)).unwrap();
-        assert_eq!(next.state().base.revision, 3);
-        assert_eq!(next.0.cursor.get(), 35);
-        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nlatest\n");
-        assert_eq!(next.writer().files.borrow().len(), 1 + usize::from(reuse));
-        if reuse {
-            assert_eq!(next.received(), b"new");
-        }
-        assert_eq!(push(&next), 1 + usize::from(reuse));
-        assert!(next.state().dirty.is_none());
     }
 }
 

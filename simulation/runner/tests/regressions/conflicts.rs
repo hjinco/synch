@@ -1,7 +1,7 @@
 use super::conflict_path;
 use sync_simulation_host::{
     Result,
-    harness::{Fault, World},
+    harness::{Fault, Request, World},
 };
 
 const NOTE: &str = "note.md";
@@ -238,5 +238,86 @@ fn an_interrupted_conflict_publishes_the_local_edit_once_with_new_history() -> R
         assert_eq!(world.cursor(), before + 1);
         world.expect_stable()?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_clean_merge_survives_a_restart_after_the_move_or_the_merged_write() -> Result<()> {
+    for after_merge in [false, true] {
+        let mut world = World::pair()?;
+        let original = edit_and_move(&world, 1, MOVED)?;
+        let before = world.cursor();
+        if after_merge {
+            // The first write is the move. Stop after the merged text reaches disk.
+            world.interrupt_on(0, Request::Pull, Fault::AfterWrite, 1)?;
+        } else {
+            world.cancel_after_install(0, MOVED)?;
+            world.reopen(0)?;
+        }
+        let files = world.files(0);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[MOVED], if after_merge { MERGED } else { LOCAL });
+        world.sync_in_order(0, 1)?;
+        let ids = world.expect_files(&[(MOVED, MERGED)])?;
+        assert_eq!(ids[MOVED], original);
+        assert_eq!(world.cursor(), before + 1);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_newer_edit_can_merge_after_an_interrupted_move_even_with_a_reused_name() -> Result<()> {
+    for reuse in [false, true] {
+        let mut world = World::pair()?;
+        let original = publish_base(&world)?;
+        world.write(0, NOTE, LOCAL)?;
+        if reuse {
+            world.rename(0, NOTE, "local.md")?;
+            world.write(0, NOTE, b"unrelated")?;
+        }
+        world.write(1, NOTE, REMOTE)?;
+        world.rename(1, NOTE, MOVED)?;
+        world.push(1)?;
+        world.cancel_after_install(0, MOVED)?;
+        world.reopen(0)?;
+        assert_eq!(world.files(0)[MOVED], LOCAL);
+        world.write(1, MOVED, b"a\nb\nlatest\n")?;
+        world.push(1)?;
+        let before = world.cursor();
+        world.pull(0)?;
+        let merged = b"mine\nb\nlatest\n".as_slice();
+        assert_eq!(world.files(0)[MOVED], merged);
+        world.push(0)?;
+        world.pull_all()?;
+        let mut expected = vec![(MOVED, merged)];
+        if reuse {
+            expected.push((NOTE, b"unrelated"));
+        }
+        let ids = world.expect_files(&expected)?;
+        assert_eq!(ids[MOVED], original);
+        if reuse {
+            assert_ne!(ids[NOTE], original);
+        }
+        assert_eq!(world.cursor(), before + 1 + u64::from(reuse));
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_append_before_install_merges_against_the_previous_note_after_restart() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = publish_base(&world)?;
+    world.write(1, NOTE, OVERLAP)?;
+    world.push(1)?;
+    world.interrupt(0, Fault::WriteError)?;
+    assert_eq!(world.files(0)[NOTE], BASE);
+    world.write_unnoticed(0, NOTE, b"a\nb\nc\nextra\n");
+    world.reopen(0)?;
+    world.sync_in_order(0, 1)?;
+    let ids = world.expect_files(&[(NOTE, b"theirs\nb\nc\nextra\n")])?;
+    assert_eq!(ids[NOTE], original);
+    world.expect_stable()?;
     Ok(())
 }
