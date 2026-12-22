@@ -15,13 +15,20 @@ pub struct Push {
 impl Files for Push {
     type Error = Error;
     async fn hidden(&self, p: &str) -> Result<bool> {
-        self.policy.host.vault.excluded(p)
+        let vault = self.policy.host.vault.clone();
+        let path = p.to_owned();
+        blocking(move || vault.excluded(&path)).await
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        self.policy.host.vault.same(a, b)
+        let vault = self.policy.host.vault.clone();
+        let a = a.to_owned();
+        let b = b.to_owned();
+        blocking(move || vault.same(&a, &b)).await
     }
     async fn lookup(&self, p: &str) -> Result<Option<String>> {
-        self.policy.host.vault.physical(p)
+        let vault = self.policy.host.vault.clone();
+        let path = p.to_owned();
+        blocking(move || vault.physical(&path)).await
     }
     fn supports_aliases(&self) -> bool {
         true
@@ -33,7 +40,7 @@ impl Files for Push {
             p,
             crate::vault::local_time(),
             &uuid::Uuid::new_v4().to_string(),
-            async || v.read_bytes(p),
+            async || sync_vault_io::Writer::read(v, p).await,
         )
         .await
     }
@@ -83,7 +90,9 @@ impl adapter::Host for Push {
         true
     }
     async fn stat(&self, p: &str) -> Result<Option<sync_vault_store::Stat>> {
-        self.policy.host.vault.file_stat(p)
+        let vault = self.policy.host.vault.clone();
+        let path = p.to_owned();
+        blocking(move || vault.file_stat(&path)).await
     }
     async fn file_size(&self, p: &str) -> Result<Option<f64>> {
         Ok(self.stat(p).await?.map(|s| s.size))

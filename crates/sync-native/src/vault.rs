@@ -286,18 +286,28 @@ impl Writer for Vault {
         std::str::from_utf8(bytes).ok().map(str::to_owned)
     }
     async fn exists(&self, path: &str) -> Result<bool> {
-        match self.path(path)?.symlink_metadata() {
+        let vault = self.clone();
+        let path = path.to_owned();
+        crate::run_blocking(move || match vault.path(&path)?.symlink_metadata() {
             Ok(_) => Ok(true),
             Err(e) if missing(&e) => Ok(false),
             Err(e) => Err(e.into()),
-        }
+        })
+        .await
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
-        fs::create_dir_all(self.target(path)?)?;
-        Ok(())
+        let vault = self.clone();
+        let path = path.to_owned();
+        crate::run_blocking(move || {
+            fs::create_dir_all(vault.target(&path)?)?;
+            Ok(())
+        })
+        .await
     }
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
-        self.read_bytes(path)
+        let vault = self.clone();
+        let path = path.to_owned();
+        crate::run_blocking(move || vault.read_bytes(&path)).await
     }
     async fn stage_verified<'a>(
         &'a self,
@@ -308,35 +318,68 @@ impl Writer for Vault {
         self.stage_verified_bytes(path, content).await
     }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
-        self.stage_bytes(path, bytes)?
-            .install(Publish::Overwrite)
-            .map(drop)
+        let vault = self.clone();
+        let path = path.to_owned();
+        let bytes = bytes.clone();
+        crate::run_blocking(move || {
+            vault
+                .stage_bytes(&path, &bytes)?
+                .install(Publish::Overwrite)
+                .map(drop)
+        })
+        .await
     }
     async fn text(&self, path: &str, text: &String) -> Result<()> {
-        self.stage_bytes(path, text.as_bytes())?
-            .install(Publish::Overwrite)
-            .map(drop)
+        let vault = self.clone();
+        let path = path.to_owned();
+        let bytes = text.as_bytes().to_vec();
+        crate::run_blocking(move || {
+            vault
+                .stage_bytes(&path, &bytes)?
+                .install(Publish::Overwrite)
+                .map(drop)
+        })
+        .await
     }
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
-        let source = self.target(from)?;
-        let target = self.target(to)?;
-        fs::rename(&source, &target)?;
-        sync_dir(target.parent().unwrap())?;
-        sync_dir(source.parent().unwrap())
+        let vault = self.clone();
+        let from = from.to_owned();
+        let to = to.to_owned();
+        crate::run_blocking(move || {
+            let source = vault.target(&from)?;
+            let target = vault.target(&to)?;
+            fs::rename(&source, &target)?;
+            sync_dir(target.parent().unwrap())?;
+            sync_dir(source.parent().unwrap())
+        })
+        .await
     }
     async fn remove(&self, path: &str) -> Result<()> {
-        let target = self.target(path)?;
-        if target.symlink_metadata()?.is_dir() {
-            fs::remove_dir(&target)?;
-        } else {
-            fs::remove_file(&target)?;
-        }
-        sync_dir(target.parent().unwrap())
+        let vault = self.clone();
+        let path = path.to_owned();
+        crate::run_blocking(move || {
+            let target = vault.target(&path)?;
+            if target.symlink_metadata()?.is_dir() {
+                fs::remove_dir(&target)?;
+            } else {
+                fs::remove_file(&target)?;
+            }
+            sync_dir(target.parent().unwrap())
+        })
+        .await
     }
     async fn create(&self, path: &str, bytes: &Vec<u8>, operation: &str) -> Result<Option<bool>> {
-        self.stage_bytes(path, bytes)?
-            .install(Publish::Create(operation))
-            .map(Some)
+        let vault = self.clone();
+        let path = path.to_owned();
+        let bytes = bytes.clone();
+        let operation = operation.to_owned();
+        crate::run_blocking(move || {
+            vault
+                .stage_bytes(&path, &bytes)?
+                .install(Publish::Create(&operation))
+                .map(Some)
+        })
+        .await
     }
     async fn replace(
         &self,
@@ -344,15 +387,14 @@ impl Writer for Vault {
         expected: &Expected<'_, Vec<u8>, String>,
         text: &String,
     ) -> Result<Option<bool>> {
-        self.replace_text(
-            path,
-            match expected {
-                Expected::Bytes(b) => b,
-                Expected::Text(t) => t.as_bytes(),
-            },
-            text,
-        )
-        .map(Some)
+        let vault = self.clone();
+        let path = path.to_owned();
+        let expected = match expected {
+            Expected::Bytes(b) => (*b).clone(),
+            Expected::Text(t) => t.as_bytes().to_vec(),
+        };
+        let text = text.clone();
+        crate::run_blocking(move || vault.replace_text(&path, &expected, &text).map(Some)).await
     }
 }
 

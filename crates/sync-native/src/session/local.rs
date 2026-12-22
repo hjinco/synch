@@ -115,7 +115,12 @@ impl<S> Writer for LocalIo<S> {
 }
 impl<S> Paths for LocalIo<S> {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        self.stages.disk(async |_| self.vault.same(a, b)).await
+        let vault = self.vault.clone();
+        let a = a.to_owned();
+        let b = b.to_owned();
+        self.stages
+            .disk(async move |_| blocking(move || vault.same(&a, &b)).await)
+            .await
     }
     async fn decrypt(&self, p: &Pending) -> Result<String> {
         self.stages
@@ -168,7 +173,7 @@ impl Scan for Listing {
     type Local = LocalIo;
     type Budget = ();
     async fn entries(&self) -> Result<sync_runtime::reconcile::Entries> {
-        self.io.store.reconcile_entries().map(Into::into)
+        self.io.store.reconcile_entries().await.map(Into::into)
     }
     fn budget(&self) {}
     fn local(&self) -> &LocalIo {
@@ -202,25 +207,33 @@ impl Scan for Listing {
             .collect())
     }
     async fn hidden(&self, path: &str) -> Result<bool> {
+        let vault = self.io.vault.clone();
+        let path = path.to_owned();
         self.io
             .stages
-            .disk(async |_| self.io.vault.excluded(path))
+            .disk(async move |_| blocking(move || vault.excluded(&path)).await)
             .await
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>> {
         self.io
             .stages
             .disk(async |_| {
-                let vault = &self.io.vault;
-                let Some(physical) = vault.physical(path)? else {
+                let vault = self.io.vault.clone();
+                let owned_path = path.to_owned();
+                let Some(physical) = blocking(move || vault.physical(&owned_path)).await? else {
                     return Ok(None);
                 };
                 let Ok(i) = self.files.binary_search_by(|(p, _)| p.cmp(&physical)) else {
                     // A file restored after enumeration must not become a deletion.
-                    if vault.rules.select(&physical, false).included
-                        && !vault.excluded(&physical)?
-                        && vault.file_stat(&physical)?.is_some()
-                    {
+                    let vault = self.io.vault.clone();
+                    let check_path = physical.clone();
+                    let restored = blocking(move || {
+                        Ok(vault.rules.select(&check_path, false).included
+                            && !vault.excluded(&check_path)?
+                            && vault.file_stat(&check_path)?.is_some())
+                    })
+                    .await?;
+                    if restored {
                         return Err(Error::StaleLocal);
                     }
                     return Ok(None);
