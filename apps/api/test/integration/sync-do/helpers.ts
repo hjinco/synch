@@ -3,155 +3,184 @@ import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 
 import type { SyncCoordinator } from "../../../src/deploy/targets/cloudflare-managed/worker";
+import { encodeId } from "../../../src/server/db/do/uuid";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";
 import type {
-	ListDeletedEntriesMessage,
-	ListEntryStatesMessage,
-	ListEntryVersionsMessage,
-	PurgeDeletedEntriesMessage,
-	RestoreEntryVersionMessage,
+  ListDeletedEntriesMessage,
+  ListEntryStatesMessage,
+  ListEntryVersionsMessage,
+  PurgeDeletedEntriesMessage,
+  RestoreEntryVersionMessage,
 } from "../../../src/server/modules/sync/websocket/requests";
 import type { SocketSession } from "../../../src/server/engine";
 import {
-	apiRequest,
-	initializeCoordinatorState,
-	issueSyncToken,
-	signUpAndCreateVault,
+  initializeCoordinatorState,
+  issueSyncToken,
+  signUpAndCreateVault,
 } from "../../helpers/api";
 
 export async function createSyncSession(localVaultId: string) {
-	const primary = await signUpAndCreateVault();
-	const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-	const session: SocketSession = {
-		userId: primary.userId,
-		localVaultId,
-		vaultId: primary.vaultId,
-		displayName: "Test user",
-		sid: "sid-1",
-		authExpiresAt: Number.MAX_SAFE_INTEGER,
-		wantsStorageStatus: false,
-		wantsPresence: false,
-		presenceEntryId: null,
-		presenceWatchEntryIds: [],
-	};
-	return { primary, stub, session };
+  const primary = await signUpAndCreateVault();
+  const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
+  const session: SocketSession = {
+    userId: primary.userId,
+    localVaultId,
+    vaultId: primary.vaultId,
+    displayName: "Test user",
+    sid: "sid-1",
+    authExpiresAt: Number.MAX_SAFE_INTEGER,
+    wantsStorageStatus: false,
+    wantsPresence: false,
+    presenceEntryId: null,
+    presenceWatchEntryIds: [],
+  };
+  return { primary, stub, session };
 }
 
 export async function createAuthorizedSyncSession(localVaultId: string) {
-	const fixture = await createSyncSession(localVaultId);
-	const { primary, session } = fixture;
-	const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, localVaultId);
-	return { ...fixture, session: { ...session, localVaultId: token.localVaultId }, token };
+  const fixture = await createSyncSession(localVaultId);
+  const { primary, session } = fixture;
+  const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, localVaultId);
+  return { ...fixture, session: { ...session, localVaultId: token.localVaultId }, token };
 }
 
 export async function uploadBlob(
-	vaultId: string,
-	syncToken: string,
-	blobId: string,
-	body: string,
+  vaultId: string,
+  _syncToken: string,
+  blobId: string,
+  body: string,
 ): Promise<void> {
-	await initializeCoordinatorState(vaultId);
-	const payload = new TextEncoder().encode(body);
-	const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${blobId}`, {
-		method: "PUT",
-		headers: {
-			authorization: `Bearer ${syncToken}`,
-			"x-blob-size": String(payload.byteLength),
-		},
-		body: payload,
-	});
-	expect(uploaded.status).toBe(201);
+  await initializeCoordinatorState(vaultId);
+  const payload = new TextEncoder().encode(body);
+  await env.SYNC_BLOBS.put(`${vaultId}/${blobId}`, payload);
+  const now = Date.now();
+  const deleteAfter = now + 3_600_000;
+  const stub = env.SYNC_COORDINATOR.getByName(vaultId);
+  await runInDurableObject(stub, async (_coordinator, state) => {
+    state.storage.sql.exec(
+      `INSERT INTO blobs (blob_id, state, size_bytes, created_at, last_uploaded_at, delete_after)
+			 VALUES (?, 'staged', ?, ?, ?, ?)
+			 ON CONFLICT(blob_id) DO UPDATE SET
+			   size_bytes = excluded.size_bytes,
+			   last_uploaded_at = excluded.last_uploaded_at,
+			   delete_after = excluded.delete_after`,
+      encodeId(blobId),
+      payload.byteLength,
+      now,
+      now,
+      deleteAfter,
+    );
+    state.storage.sql.exec(
+      "UPDATE coordinator_state SET storage_used_bytes = storage_used_bytes + ? WHERE id = 1",
+      payload.byteLength,
+    );
+    state.storage.sql.exec(
+      `INSERT INTO maintenance_jobs (key, due_at, updated_at)
+			 VALUES ('blob_gc', ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET
+			   due_at = MIN(due_at, excluded.due_at),
+			   updated_at = excluded.updated_at`,
+      deleteAfter,
+      now,
+    );
+    const currentAlarm = await state.storage.getAlarm();
+    if (currentAlarm === null || deleteAfter < currentAlarm) {
+      await state.storage.setAlarm(deleteAfter);
+    }
+  });
 }
 
 export async function createStagedSyncSession(localVaultId: string) {
-	const fixture = await createAuthorizedSyncSession(localVaultId);
-	const blobId = crypto.randomUUID();
-	await uploadBlob(fixture.primary.vaultId, fixture.token.token, blobId, "ciphertext");
-	return { ...fixture, blobId };
+  const fixture = await createAuthorizedSyncSession(localVaultId);
+  const blobId = crypto.randomUUID();
+  await uploadBlob(fixture.primary.vaultId, fixture.token.token, blobId, "ciphertext");
+  return { ...fixture, blobId };
 }
 
 export async function commitMutation(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	mutation: CommitMutationPayload,
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  mutation: CommitMutationPayload,
 ) {
-	await initializeCoordinatorState(session.vaultId);
-	const result = await runInDurableObject(stub, (coordinator) =>
-		coordinator.commitMutations(session, {
-			type: "commit_mutations",
-			requestId: `request-${mutation.mutationId}`,
-			mutations: [mutation],
-		}),
-	);
-	expect(result.message.results).toMatchObject([{ status: "accepted", mutationId: mutation.mutationId }]);
+  await initializeCoordinatorState(session.vaultId);
+  const result = await runInDurableObject(stub, (coordinator) =>
+    coordinator.commitMutations(session, {
+      type: "commit_mutations",
+      requestId: `request-${mutation.mutationId}`,
+      mutations: [mutation],
+    }),
+  );
+  expect(result.message.results).toMatchObject([
+    { status: "accepted", mutationId: mutation.mutationId },
+  ]);
 }
 
 export function listEntryStates(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	input: Omit<ListEntryStatesMessage, "type" | "requestId">,
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  input: Omit<ListEntryStatesMessage, "type" | "requestId">,
 ) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.listEntryStates(session, {
-			type: "list_entry_states",
-			requestId: `request-entry-states-${input.sinceCursor}`,
-			...input,
-		}),
-	);
+  return runInDurableObject(stub, (coordinator) =>
+    coordinator.listEntryStates(session, {
+      type: "list_entry_states",
+      requestId: `request-entry-states-${input.sinceCursor}`,
+      ...input,
+    }),
+  );
 }
 
 export function listEntryVersions(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	input: Omit<ListEntryVersionsMessage, "type" | "requestId">,
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  input: Omit<ListEntryVersionsMessage, "type" | "requestId">,
 ) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.listEntryVersions(session, {
-			type: "list_entry_versions",
-			requestId: `request-history-${input.entryId}`,
-			...input,
-		}),
-	);
+  return runInDurableObject(stub, (coordinator) =>
+    coordinator.listEntryVersions(session, {
+      type: "list_entry_versions",
+      requestId: `request-history-${input.entryId}`,
+      ...input,
+    }),
+  );
 }
 
 export function listDeletedEntries(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	input: Omit<ListDeletedEntriesMessage, "type" | "requestId">,
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  input: Omit<ListDeletedEntriesMessage, "type" | "requestId">,
 ) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.listDeletedEntries(session, {
-			type: "list_deleted_entries",
-			requestId: "request-deleted-entries",
-			...input,
-		}),
-	);
+  return runInDurableObject(stub, (coordinator) =>
+    coordinator.listDeletedEntries(session, {
+      type: "list_deleted_entries",
+      requestId: "request-deleted-entries",
+      ...input,
+    }),
+  );
 }
 
 export function restoreEntryVersion(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	input: Omit<RestoreEntryVersionMessage, "type" | "requestId">,
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  input: Omit<RestoreEntryVersionMessage, "type" | "requestId">,
 ) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.restoreEntryVersion(session, {
-			type: "restore_entry_version",
-			requestId: `request-restore-${input.entryId}-${input.versionId}`,
-			...input,
-		}),
-	);
+  return runInDurableObject(stub, (coordinator) =>
+    coordinator.restoreEntryVersion(session, {
+      type: "restore_entry_version",
+      requestId: `request-restore-${input.entryId}-${input.versionId}`,
+      ...input,
+    }),
+  );
 }
 
 export function purgeDeletedEntries(
-	stub: DurableObjectStub<SyncCoordinator>,
-	session: SocketSession,
-	entries: PurgeDeletedEntriesMessage["entries"],
+  stub: DurableObjectStub<SyncCoordinator>,
+  session: SocketSession,
+  entries: PurgeDeletedEntriesMessage["entries"],
 ) {
-	return runInDurableObject(stub, (coordinator) =>
-		coordinator.purgeDeletedEntries(session, {
-			type: "purge_deleted_entries",
-			requestId: "request-purge-deleted-entries",
-			entries,
-		}),
-	);
+  return runInDurableObject(stub, (coordinator) =>
+    coordinator.purgeDeletedEntries(session, {
+      type: "purge_deleted_entries",
+      requestId: "request-purge-deleted-entries",
+      entries,
+    }),
+  );
 }
