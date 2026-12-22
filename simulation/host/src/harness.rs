@@ -167,7 +167,7 @@ impl World {
         let d = &self.devices[peer];
         self.clock.run(async {
             d.vault.rename(from, to).await?;
-            d.observe_rename(from, to).await
+            d.observe_rename(from, to).await.map(drop)
         })
     }
 
@@ -270,8 +270,8 @@ impl World {
 }
 
 impl Device {
-    async fn observe_rename(&self, from: &str, to: &str) -> Result<()> {
-        self.observe(
+    async fn observe_rename(&self, from: &str, to: &str) -> Result<bool> {
+        self.observe_change(
             to,
             Change::Rename {
                 old_path: from.into(),

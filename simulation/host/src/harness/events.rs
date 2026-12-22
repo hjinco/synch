@@ -97,12 +97,12 @@ impl World {
     }
 
     /// Deliver a delayed rename notification without moving the file again.
-    /// Returns false when the watcher ignores a stale notification.
+    /// Returns false for excluded paths or stale notifications.
     pub fn notify_rename(&self, peer: usize, from: &str, to: &str) -> Result<bool> {
         let device = self.devices.get(peer).ok_or("unknown peer")?;
         match self.clock.run(device.observe_rename(from, to)) {
             Err(Error::IgnoredEdit) => Ok(false),
-            result => result.map(|()| true),
+            result => result,
         }
     }
 
@@ -170,6 +170,22 @@ mod tests {
         assert_eq!(world.writes(), before);
         world.manual_sync(1)?;
         assert_eq!(world.expect_files(&[("note.md", b"after")])?, ids);
+        Ok(())
+    }
+
+    #[test]
+    fn a_delayed_rename_within_an_excluded_folder_is_not_queued() -> Result<()> {
+        let world = World::pair()?;
+        world.start_watching()?;
+        let before = world.writes();
+        let (from, to) = (".private/a.md", ".private/b.md");
+        world.write_unnoticed(0, from, b"local");
+        world.rename_unnoticed(0, from, to)?;
+        assert!(!world.notify_rename(0, from, to)?);
+        world.run_until_idle()?;
+        assert_eq!(world.files(0)[to], b"local");
+        assert!(world.files(1).is_empty());
+        assert_eq!(world.writes(), before);
         Ok(())
     }
 
