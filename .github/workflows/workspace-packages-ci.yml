@@ -58,7 +58,7 @@ jobs:
 
       - uses: ./.github/actions/setup-sync-wasm
         with:
-          build: "true"
+          build: build:wasm
 
       - name: Typecheck workspace testkit and benchmark packages
         run: pnpm --filter @synch/sync-testkit --filter @synch/sync-benchmarks run typecheck

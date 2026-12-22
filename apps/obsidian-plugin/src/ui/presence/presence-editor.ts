@@ -216,6 +216,7 @@ function caretsEqual(
       a.presenceId !== b.presenceId ||
       a.label !== b.label ||
       a.color !== b.color ||
+      a.textColor !== b.textColor ||
       a.line !== b.line ||
       a.ch !== b.ch
     ) {

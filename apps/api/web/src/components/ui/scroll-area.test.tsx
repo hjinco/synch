@@ -143,7 +143,7 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: session.user.name }));
+    await user.click(screen.getByRole("button", { name: `Account menu for ${session.user.name}` }));
     const menu = await screen.findByRole("menu");
     const items = [
       ...within(menu).getAllByRole("menuitemradio"),
