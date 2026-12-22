@@ -3,6 +3,34 @@ import type { EntryLookup, EntryRecord, EntryWrites } from "@synch/sync-runtime/
 import { createEmptyEntryRecord, InMemorySyncStore } from "@synch/sync-runtime/testing";
 import { InitialStore } from "./initial-store";
 
+it("keeps owner hints and progress consistent when pending records change", async () => {
+  const store = new InitialStore();
+  const row: EntryRecord = {
+    ...createEmptyEntryRecord("a"), pendingStatus: "pending", pendingCreatedAt: 1,
+    pendingOp: "upsert", pendingHash: "digest",
+  };
+  const owners = async (hash: string | null = null) =>
+    (await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]))[0];
+  const write = (put: EntryRecord[], remove: string[], totalEntries = 0) =>
+    store.transactEntries({ op: "test", entries: [], blobs: [] }, () => ({
+      put, remove, blobs: [], progress: { totalEntries, completedEntries: 0 },
+    }));
+  await write([row], [], 1);
+  expect(await owners()).toHaveLength(0);
+  expect(await owners("digest")).toEqual([row]);
+  await write([{ ...row, pendingOp: "delete" }], []);
+  expect(await owners()).toHaveLength(1);
+  await write([row], []);
+  expect(await owners()).toHaveLength(0);
+  const move = { ...row, v3Displacement: { slot: 0 } };
+  await write([move], []);
+  expect(await owners()).toEqual([move]);
+  expect(await store.countSyncProgress()).toEqual({ totalEntries: 1, completedEntries: 0 });
+  await write([], ["a"], -1);
+  expect(await owners()).toHaveLength(0);
+  expect(await store.countSyncProgress()).toEqual({ totalEntries: 0, completedEntries: 0 });
+});
+
 it("keeps indexed benchmark reads in sync with the original store across updates and removals", async () => {
   const stores = [new InitialStore(), new InMemorySyncStore()];
   const queries: EntryLookup[] = [

@@ -288,10 +288,31 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         .between(["blocked"], ["blocked", []])
         .filter(row => row.pendingBlockedReason === lookup.blocked).sortBy("entryId");
     }
-    const { limit, exclude } = lookup.pending;
+    const { limit, exclude, event } = lookup.pending;
     let collection = entries
       .where("[pendingStatus+pendingCreatedAt+entryId]")
       .between(["pending", MIN_PENDING_CREATED_AT, ""], ["pending", [], []]);
+    if (event && limit === null && !exclude.length) {
+      return this.db.transaction("r", entries, async tx => {
+        const indexes = tx.idbtrans.objectStore("entries").indexNames;
+        if (!indexes.contains("pendingOp") || !indexes.contains("v3Displacement.slot")
+          || (event.hash != null && !indexes.contains("pendingHash"))) return collection.toArray();
+        // A pending delete may need its encrypted v2 path opened in Rust.
+        // Keep all deletes and the original queue order, including ties.
+        const groups = await Promise.all([
+          entries.where("pendingOp").equals("delete").toArray(),
+          entries.where("v3Displacement.slot").aboveOrEqual(0).toArray(),
+          event.hash == null ? [] : entries.where("pendingHash").equals(event.hash).toArray(),
+        ]);
+        const found = new Map<string, EntryRecord>();
+        for (const group of groups) for (const row of group) {
+          if (row.pendingStatus === "pending" && row.pendingCreatedAt != null
+            && row.pendingCreatedAt >= MIN_PENDING_CREATED_AT) found.set(row.entryId, row);
+        }
+        return [...found.values()].sort((a, b) => a.pendingCreatedAt! - b.pendingCreatedAt!
+          || (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0));
+      });
+    }
     if (exclude.length) {
       const excluded = new Set(exclude);
       // A JS cursor would deserialize every skipped edit on every page.

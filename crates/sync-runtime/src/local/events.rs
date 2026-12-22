@@ -133,7 +133,12 @@ async fn owner<E: Events>(
         };
         return Ok((Some(row), source));
     }
-    let pending = io.query(read::pending()).await?;
+    let check_moves = matches!(source, Source::Edit)
+        && old.is_none()
+        && io.local_protocol() == Some(SyncProtocol::V3);
+    let pending = io
+        .query(read::pending_owners(check_moves.then_some(hash)))
+        .await?;
     // Do not assign a new identity to a conflict copy that appeared
     // just before the adapter was interrupted.
     for edit in pending.iter().filter(|p| p.displacing()) {
@@ -153,12 +158,7 @@ async fn owner<E: Events>(
     // After startup, a missed move can still be identified by an unsent
     // edit or a dispatch awaiting its receipt. A separate create with the
     // same bytes must not compete for that identity during the scan.
-    if matches!(source, Source::Edit)
-        && old.is_none()
-        && local.is_none()
-        && io.local_protocol() == Some(SyncProtocol::V3)
-        && pending.iter().any(|p| possible_move(p, hash))
-    {
+    if check_moves && local.is_none() && pending.iter().any(|p| possible_move(p, hash)) {
         return Ok((None, Source::PossibleMove));
     }
     Ok((local, source))

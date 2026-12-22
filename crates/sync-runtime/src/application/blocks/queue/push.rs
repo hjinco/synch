@@ -52,10 +52,7 @@ fn batch_candidate(state: &StateRow) -> bool {
 }
 
 fn pending_page(skip: &HashSet<String>) -> Lookup {
-    Lookup::Pending {
-        limit: Some(PAGE as u32),
-        exclude: skip.iter().cloned().collect(),
-    }
+    Lookup::pending(Some(PAGE as u32), skip.iter().cloned().collect())
 }
 
 fn fresh_metadata(state: &StateRow) -> bool {

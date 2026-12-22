@@ -38,7 +38,7 @@ export function datasetSize(plan: Plan) {
 const operations = {
   "initial-pull": "pull", "initial-push": "push", "initial-scan": "reconcile",
   reopen: "reconcile", "single-pull": "incremental", "single-push": "push",
-  priority: "push", offline: "push", move: "push", resume: "pull",
+  priority: "push", offline: "push", move: "push", resume: "pull", "watch-create": "push",
 } as const;
 type Workload = keyof typeof operations;
 type Dataset = keyof typeof datasets;
@@ -93,6 +93,9 @@ export function plannedScenario(plan: Plan, client: Client): Scenario {
     }
   }
   const virtual = client === "simulation";
+  if (workload === "watch-create" && (client !== "node-wasm" || !dataset.startsWith("notes-"))) {
+    throw new Error("watch-create requires --backend wasm and a notes dataset");
+  }
   if (virtual) choice(disks, disk, "disk");
   else if (disk !== "filesystem" || (Object.keys(defaults) as Knob[]).some(k =>
     plan[k] !== defaults[k] && !supportsOverride(client, k))) {

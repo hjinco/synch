@@ -179,7 +179,19 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
                 select_record!("WHERE pending_status='blocked' AND pending_blocked_reason=?"),
                 vec![reason.clone().into()],
             ),
-            Lookup::Pending { limit, exclude } => (
+            Lookup::Pending {
+                limit: None,
+                exclude,
+                event: Some(event),
+            } if exclude.is_empty() => (
+                select_record!(
+                    "WHERE pending_status='pending'
+                     AND (pending_op='delete' OR pending_hash=? OR json_type(extra,'$.v3Displacement') IS NOT NULL)
+                     ORDER BY pending_created_at, id"
+                ),
+                vec![event.hash.clone().into()],
+            ),
+            Lookup::Pending { limit, exclude, .. } => (
                 select_record!(
                     "WHERE pending_status='pending'
                    AND id NOT IN (SELECT value FROM json_each(?))

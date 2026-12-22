@@ -19,7 +19,7 @@ const hashTimings = ["preStatSumMs", "readSumMs", "digestSumMs", "postStatSumMs"
 type ReconcileFields = typeof hashTimings[number] | typeof reconcileFields[number] | typeof phaseFields[number];
 const workFields = ["writeCalls", "writtenBytes", "storeReads", "storeRowsRead", "httpRequests", "listPages", "budgetBytes"] as const;
 export type Metrics = Partial<Record<typeof workFields[number] | "virtualMs" | "interruptedAt" | "completionEvents"
-  | "resumeToFirstFileMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
+  | "resumeToFirstFileMs" | "watchMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
   & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>>
   & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanAndTransferMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup", "snapshot", "restore"] as const;
@@ -226,6 +226,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         }
         if (plan.workload === "single-push" && metrics.uploadRequests !== 1) fail();
         if (plan.workload === "single-pull" && metrics.downloadRequests !== 1) fail();
+        if (plan.workload === "watch-create" && (!nonnegative(metrics.watchMs) || metrics.watchMs > Number(metrics.totalMs))) fail();
         if (plan.workload === "resume" && (!count(metrics.interruptedAt) || Number(metrics.interruptedAt) < Math.floor(files / 3)
           || Number(metrics.interruptedAt) >= files)) fail();
         if (metrics.idReadCalls !== undefined && (!count(metrics.idReadCalls) || Number(metrics.idReadCalls) > Number(metrics.storeReads))) fail();

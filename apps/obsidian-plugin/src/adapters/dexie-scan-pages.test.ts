@@ -88,6 +88,35 @@ function upsert(store: SyncStore, entryId: string, path = entryId + ".md") {
 }
 
 describe("Dexie pending pages", () => {
+  it("finds recovery candidates after upgrade, including slot zero and matching content", async () => {
+    const plugin = createPlugin();
+    const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
+    await old.table("entries").bulkPut([
+      { ...pending("deleted"), pendingOp: "delete", pendingHash: null },
+      { ...pending("blocked"), pendingStatus: "blocked", pendingBlockedReason: "incompatible_path" },
+      { ...pending("moved"), v3Displacement: { slot: 0 }, pendingCreatedAt: 1 },
+      { ...pending("copy"), v3Displacement: { slot: 2 }, pendingHash: "other" },
+      pending("same"), { ...pending("unrelated"), pendingHash: "other" },
+    ]);
+    old.close();
+    const store = await createDexieSyncStore(plugin);
+    onTestFinished(() => store.close());
+    const owners = async (hash: string | null) => {
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]);
+      return rows.map(row => row.entryId);
+    };
+    expect(await owners(null)).toEqual(["moved", "copy", "deleted"]);
+    expect(await owners("next-hash")).toEqual(["moved", "copy", "deleted", "same"]);
+    expect(await owners("other")).toEqual(["moved", "copy", "deleted", "unrelated"]);
+    const db = new SyncDexieDatabase(old.name);
+    onTestFinished(() => db.close());
+    await db.entries.bulkPut([clean("moved"), clean("copy"), clean("deleted")]);
+    expect(await owners(null)).toEqual([]);
+    expect(await owners("next-hash")).toEqual(["same"]);
+    const [full] = await store.readEntries([{ pending: { limit: null, exclude: [] } }]);
+    expect(full.map(row => row.entryId)).toEqual(["same", "unrelated"]);
+  });
+
   it("preserves creation order across skipped IDs, ties and short tails", async () => {
     const edits = records(310).map(({ entryId }) => pending(entryId));
     edits[309].pendingCreatedAt = 1;

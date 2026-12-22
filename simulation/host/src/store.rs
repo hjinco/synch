@@ -43,7 +43,7 @@ impl Index {
             Lookup::LocalPath(path) => single(self.local.get(path)),
             Lookup::RemotePath(path) => single(self.remote.get(path)),
             Lookup::MutationId(id) => single(self.mutations.get(id)),
-            Lookup::Pending { limit, exclude } => {
+            Lookup::Pending { limit, exclude, .. } => {
                 let excluded: HashSet<_> = exclude.iter().collect();
                 self.pending
                     .iter()

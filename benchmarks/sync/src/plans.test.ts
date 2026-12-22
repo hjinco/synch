@@ -5,6 +5,18 @@ import { environment, plannedScenario } from "./plans";
 import { movedPath, scenarioRecipes } from "./fixtures";
 
 describe("workload selection", () => {
+  it("routes watched creates through the Wasm event handler for every note", () => {
+    const args = ["--workload", "watch-create", "--network", "satellite", "--dataset", "notes-1k"];
+    const [{ client, scenario }] = options(["--backend", "wasm", ...args]).groups;
+    expect(client).toBe("node-wasm");
+    expect(scenario.operation).toBe("push");
+    expect(scenario.commitDelayMs).toBe(600);
+    expect(scenarioRecipes(scenario)).toHaveLength(1000);
+    expect(() => options(["--backend", "native", ...args])).toThrow();
+    expect(() => options(["--backend", "simulation", ...args])).toThrow();
+    expect(() => options(["--backend", "wasm", "--workload", "watch-create", "--dataset", "mixed"])).toThrow();
+  });
+
   it("models high latency at broadband bandwidth with the server batch ceiling", () => {
     const { groups } = options(["--workload", "initial-pull", "--network", "satellite", "--batch-size", "256"]);
     const plan = groups[0].scenario.plan!;

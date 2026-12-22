@@ -9,6 +9,7 @@ Run from the repository root with `pnpm`. Follow [AGENTS.md](../../AGENTS.md) fo
 | How does the HTTP limit affect mobile downloads? | `pnpm bench:sync -- --workload initial-pull --dataset notes-10k --network mobile --sweep concurrency=2,4,8,16` |
 | How do the six main workloads behave at 10k files? | `pnpm bench:sync -- --suite core` |
 | Does the result hold on a real filesystem and API? | `pnpm bench:sync -- --backend wasm --workload single-push --dataset notes-10k` |
+| How much time does a folder import spend handling create events? | `pnpm bench:sync -- --backend wasm --workload watch-create --dataset notes-1k --network satellite --memory-mib 1024` |
 | Do both integration clients still sync? | `pnpm bench:sync` |
 
 **Before running** install workspace dependencies with `pnpm install --frozen-lockfile`. Simulation builds its Rust worker automatically. Integration needs the Wasm bindings. Run `pnpm build:wasm` if they are missing or Rust changed. Native runs also build the release worker automatically.
@@ -41,12 +42,15 @@ Use `--workload NAME` with optional `--dataset`, `--network`, `--disk` and `--ba
 | `initial-scan` | Reconcile into an empty store | Each file queues exactly once |
 | `single-push`, `single-pull` | Sync one changed note in an existing vault | One completion and one body transfer |
 | `initial-push`, `initial-pull` | Transfer the entire dataset to an empty destination | All files and contents converge |
+| `watch-create` | Queue each new note through a create event, then sync (Wasm only) | All events queued, all files received and verified |
 | `priority` | Save 20 notes at fixed points during a background push | All 20 saves acknowledged, save p95 |
 | `offline` | Rescan and push after 100 offline edits | 100 completions |
 | `move` | Process 1,000 renames from a folder move and sync | No body re-upload |
 | `resume` | Interrupt a pull about one third through, reconnect and finish | All installations and final cursor. `resumeToFirstFileMs` measures from the start of the resumed pull to the first new file created, excluding reconnection. |
 
 For initial pushes the initial scan is part of setup. Single pushes include the local event, and offline batches include the rescan. Integration verifies paths and hashes on disk. Push verification uses another client. Resume counts successful filesystem creates because cancellation can interrupt delivery of completion events.
+
+`watch-create` models a folder copy into an open vault while sync is deferred. The files are on disk before timing begins. Events run in order. `watchMs` covers event handling and is included in `totalMs`, which ends after the upload drains. The indexed test store uses the engine's progress deltas and tracks pending deletions and displacements. Both revisions use the same adapter. Older runtimes can read a growing queue on every event, so start at 1k before running larger fixtures.
 
 | Planned suite | Coverage |
 | --- | --- |
