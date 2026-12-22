@@ -13,6 +13,7 @@ export {
   isReservedSyncPath,
   isSyncableVaultPath,
   shouldSyncPath,
+  shouldSyncVaultConfigFolder,
   shouldSyncVaultConfigPath,
   vaultPathAliasKey,
 } from "../wasm/bindings.js";

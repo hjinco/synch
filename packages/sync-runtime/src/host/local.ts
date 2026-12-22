@@ -83,8 +83,10 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     hashConcurrency: deps.hashConcurrency,
     scanEvents: deps.diagnostics,
     async list(): Promise<ScanIO> {
-      const listed = await scanner.listFiles();
-      const config = await configFiles?.() ?? [];
+      const [listed, config] = await Promise.all([
+        scanner.listFiles(),
+        configFiles ? Promise.resolve().then(configFiles) : Promise.resolve<SyncVaultFile[]>([]),
+      ]);
       const yieldIfNeeded = taskYield(8);
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.

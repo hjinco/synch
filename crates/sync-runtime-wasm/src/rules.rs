@@ -134,6 +134,16 @@ pub fn should_sync_config(
     Ok(decode::<core::ConfigRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
 }
 
+#[wasm_bindgen(js_name = shouldSyncVaultConfigFolder)]
+pub fn should_sync_config_folder(
+    path: &JsString,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<bool, JsValue> {
+    Ok(decode::<core::ConfigRules>(rules)?.includes_folder(&self::path(path)?, &self::path(dir)?))
+}
+
 #[wasm_bindgen(js_name = isReservedSyncPath)]
 pub fn reserved(path: &JsString, dir: Option<JsString>) -> Result<bool, JsValue> {
     Ok(core::classify(&self::path(path)?, &config_dir(dir)?) != core::PathClass::Normal)
