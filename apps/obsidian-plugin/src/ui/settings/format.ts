@@ -1,11 +1,7 @@
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
-import type {
-  SynchStorageDisplayState,
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageDisplayState, SynchStorageStatus, SynchSyncState } from "../contracts";
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 
 export function shouldShowSyncSpinner(state: SynchSyncState): boolean {
@@ -23,12 +19,22 @@ export function formatSyncDescription(
   return `${label} - ${syncProgress.completedEntries} / ${syncProgress.totalEntries}`;
 }
 
+export function isBillingManagerRole(role: string | null): boolean {
+  return role === "owner" || role === "admin";
+}
+
 export function formatStorageDescription(
   storageStatus: SynchStorageStatus | null,
   storageDisplayState: SynchStorageDisplayState = resolveStorageDisplayState(storageStatus),
 ): string {
   if (storageDisplayState === "needs_more_storage") {
-    return t("storage.needsMore");
+    if (!storageStatus) {
+      return t("storage.needsMore");
+    }
+
+    return t("storage.needsMoreWithUsage", {
+      usage: formatStorageUsage(storageStatus),
+    });
   }
 
   if (!storageStatus) {
@@ -40,12 +46,14 @@ export function formatStorageDescription(
     return t("storage.warning", { usage });
   }
 
+  if (storageDisplayState === "approaching_limit") {
+    return t("storage.approaching", { usage });
+  }
+
   return usage;
 }
 
-function formatStorageUsage(
-  storageStatus: SynchStorageStatus,
-): string {
+function formatStorageUsage(storageStatus: SynchStorageStatus): string {
   if (storageStatus.storageLimitBytes <= 0) {
     return formatBytes(storageStatus.storageUsedBytes);
   }
@@ -56,9 +64,7 @@ function formatStorageUsage(
   ].join(" ");
 }
 
-export function getStoragePercent(
-  storageStatus: SynchStorageStatus,
-): number {
+export function getStoragePercent(storageStatus: SynchStorageStatus): number {
   if (storageStatus.storageLimitBytes <= 0) {
     return 0;
   }

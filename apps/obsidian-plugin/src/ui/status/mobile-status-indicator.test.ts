@@ -7,10 +7,7 @@ import { t } from "../../i18n";
 import { getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
 import { getStatusBarIcon, getStatusBarStateClass } from "./status-bar";
 import { SynchMobileStatusIndicator } from "./mobile-status-indicator";
-import type {
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageStatus, SynchSyncState } from "../contracts";
 
 function renderIndicator(state: ReturnType<typeof createState>) {
   const plugin = createStatusPlugin();
@@ -50,6 +47,19 @@ describe("SynchMobileStatusIndicator", () => {
     },
   );
 
+  it("shows approaching storage warnings at 80 percent usage", () => {
+    const { item } = renderIndicator(
+      createState("up_to_date", 100, { storageUsedBytes: 80, storageLimitBytes: 100 }),
+    );
+
+    expect(item.classList).toContain("synch-status-storage-approaching");
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.getAttribute("aria-label")).toBe(t("status.storageApproachingLimit"));
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("approaching_limit");
+  });
+
   it("shows storage warnings even when sync is up to date", () => {
     const { item } = renderIndicator(
       createState("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 }),
@@ -66,7 +76,12 @@ describe("SynchMobileStatusIndicator", () => {
 
   it("shows when more storage is needed after the quota is exceeded", () => {
     const { item } = renderIndicator(
-      createState("paused", 0, { storageUsedBytes: 101, storageLimitBytes: 100 }, "needs_more_storage"),
+      createState(
+        "paused",
+        0,
+        { storageUsedBytes: 101, storageLimitBytes: 100 },
+        "needs_more_storage",
+      ),
     );
 
     expect(item.classList).toContain("synch-status-storage-needs-more");
@@ -113,11 +128,13 @@ describe("SynchMobileStatusIndicator", () => {
   it("refreshes classes, attributes, and icon across state transitions", () => {
     let syncState: SynchSyncState = "up_to_date";
     let storageStatus: SynchStorageStatus | null = null;
-    const { root, indicator } = renderIndicator(createState("up_to_date", 37, null, undefined, {
-      getSyncState: () => syncState,
-      getSyncPercent: () => 37,
-      getStorageDisplayState: () => resolveStorageDisplayState(storageStatus, false),
-    }));
+    const { root, indicator } = renderIndicator(
+      createState("up_to_date", 37, null, undefined, {
+        getSyncState: () => syncState,
+        getSyncPercent: () => 37,
+        getStorageDisplayState: () => resolveStorageDisplayState(storageStatus, false),
+      }),
+    );
     const item = root.children[0];
     expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
 
@@ -147,10 +164,12 @@ describe("SynchMobileStatusIndicator", () => {
   it("uses one progress reading per refresh and restores the alert after a storage warning", () => {
     let percent = 0;
     let storageWarning = false;
-    const { item, indicator } = renderIndicator(createState("attention_needed", 0, null, undefined, {
-      getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
-    }));
+    const { item, indicator } = renderIndicator(
+      createState("attention_needed", 0, null, undefined, {
+        getSyncPercent: () => ++percent,
+        getStorageDisplayState: () => (storageWarning ? "needs_more_storage" : "normal"),
+      }),
+    );
     expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
     storageWarning = true;
     indicator.refresh();

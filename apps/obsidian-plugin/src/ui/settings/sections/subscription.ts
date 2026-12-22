@@ -10,9 +10,7 @@ export function populateSubscriptionSetting(
   refresh: RefreshSettings,
 ): void {
   const status = controller.getSubscriptionStatus();
-  setting
-    .setName(t("subscription.label"))
-    .setDesc(formatSubscriptionDescription(status));
+  setting.setName(t("subscription.label")).setDesc(formatSubscriptionDescription(status));
 
   if (status.state === "failed") {
     setting.addButton((button) =>
@@ -29,6 +27,16 @@ export function populateSubscriptionSetting(
   }
 
   if (status.active) {
+    if (status.planId === "starter") {
+      setting.addButton((button) =>
+        button
+          .setButtonText(t("subscription.upgradeToPlus"))
+          .setCta()
+          .onClick(() => {
+            controller.openUpgradePage();
+          }),
+      );
+    }
     setting.addButton((button) =>
       button.setButtonText(t("subscription.manage")).onClick(() => {
         controller.openBillingManagementPage();
@@ -38,15 +46,16 @@ export function populateSubscriptionSetting(
   }
 
   setting.addButton((button) =>
-    button.setButtonText(t("subscription.upgrade")).onClick(() => {
-      controller.openUpgradePage();
-    }),
+    button
+      .setButtonText(t("subscription.upgrade"))
+      .setCta()
+      .onClick(() => {
+        controller.openUpgradePage();
+      }),
   );
 }
 
-function formatSubscriptionDescription(
-  status: SynchSubscriptionStatus,
-): string {
+function formatSubscriptionDescription(status: SynchSubscriptionStatus): string {
   if (status.state === "idle" || status.state === "checking") {
     return t("subscription.checking");
   }
@@ -73,11 +82,20 @@ function formatSubscriptionDescription(
 function formatSubscriptionPlanName(planId: string): string {
   switch (planId) {
     case "plus":
-      return "Sync Plus";
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.plusPlan"),
+        limit: "5 GB",
+      });
     case "starter":
-      return t("subscription.starterPlan");
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.starterPlan"),
+        limit: "1 GB",
+      });
     default:
-      return t("subscription.freePlan");
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.freePlan"),
+        limit: "30 MB",
+      });
   }
 }
 

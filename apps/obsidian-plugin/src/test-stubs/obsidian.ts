@@ -206,10 +206,15 @@ export class MockElement {
 }
 
 export class MockButtonComponent {
-  buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
+  buttonEl = Object.assign(new MockSettingElement(), {
+    click: () => {
+      void this.click();
+    },
+  });
   text = "";
   disabled = false;
   destructive = false;
+  cta = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
 
   setButtonText(value: string): this {
@@ -218,6 +223,7 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.cta = true;
     this.buttonEl.addClass("mod-cta");
     return this;
   }
@@ -604,7 +610,10 @@ export class PluginSettingTab {
   containerEl = new MockElement();
   settingItems: unknown[] = [];
 
-  constructor(public app: unknown, public plugin: unknown) {}
+  constructor(
+    public app: unknown,
+    public plugin: unknown,
+  ) {}
 
   getSettingDefinitions(): unknown[] {
     return [];
@@ -643,9 +652,11 @@ export class MockSettingElement extends MockElement {
 
   removeClass(value: string): void {
     // Mutate in place: getSettingClasses tracks this array by reference.
-    this.classes.splice(0, this.classes.length, ...this.classes.filter(
-      (className) => className !== value,
-    ));
+    this.classes.splice(
+      0,
+      this.classes.length,
+      ...this.classes.filter((className) => className !== value),
+    );
   }
 
   toggleClass(value: string, enabled: boolean): void {
@@ -787,9 +798,7 @@ export class MockMenuItem {
   }
 }
 
-export type MockMenuEntry =
-  | { type: "item"; item: MockMenuItem }
-  | { type: "separator" };
+export type MockMenuEntry = { type: "item"; item: MockMenuItem } | { type: "separator" };
 
 export class Menu {
   entries: MockMenuEntry[] = [];
@@ -890,7 +899,9 @@ export function buttonTexts() {
 }
 
 export function findLatestButton(text: string) {
-  return getButtonComponents().reverse().find((button) => button.text === text);
+  return getButtonComponents()
+    .reverse()
+    .find((button) => button.text === text);
 }
 
 export function getButtonComponents(): MockButtonComponent[] {
@@ -921,7 +932,7 @@ export function getCreatedElementTexts(): string[] {
   return [...createdElementTexts];
 }
 
-export function getCreatedElements(): CreatedElementRecord[] {
+export function getCreatedElements(): Array<CreatedElementRecord & { click: () => void }> {
   return createdElements
     .filter((element) => !element.removed)
     .map((element) => ({
@@ -929,15 +940,15 @@ export function getCreatedElements(): CreatedElementRecord[] {
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
+      click: () => element.element.click(),
     }));
 }
 
 export function findCreatedElement(
   predicate: (element: CreatedElementRecord) => boolean,
 ): MockElement | undefined {
-  return [...createdElements]
-    .reverse()
-    .find((record) => !record.removed && predicate(record))?.element;
+  return [...createdElements].reverse().find((record) => !record.removed && predicate(record))
+    ?.element;
 }
 
 export function dispatchCreatedElementEvent(

@@ -2,6 +2,10 @@
 
 ## Added
 
+- Add an early 80% storage warning tier before the 95% near-limit warning and over-quota pause.
+- Add inline Upgrade, Deleted files, and Resume sync recovery actions to the Storage settings row and interactive actions to the over-quota notice.
+- Add an Upgrade to Plus button and plan storage limits in the Subscription settings row.
+
 - Added a native status menu on desktop status bar and mobile status indicator with quick actions to pause or resume sync, run `Sync now`, view and copy logs, open deleted files, open conflicts, and open Synch settings.
 - Added keyboard activation (`Tab`, `Enter`, `Space`) for the desktop status bar item.
 - Added Command Palette commands to stop/start sync, view and copy sync logs, and open deleted files.
@@ -17,6 +21,10 @@
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 
 ## Changed
+
+- Keep exact storage usage (bytes, limit, and percentage) visible when storage quota is exceeded.
+- Show the Subscription settings row to organization admins as well as owners.
+- Refresh storage usage after purging items in Deleted files so Resume sync activates once usage drops below the limit.
 
 - Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
 - Kept the `Sync now` button available in Settings when Real-time sync is selected.
