@@ -1,7 +1,11 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
 import {
-  isPortableVaultPath, isReservedSyncPath, isSyncableVaultPath, normalizeVaultPath,
-  validateGlobPattern, vaultPathAliasKey,
+  isPortableVaultPath,
+  isReservedSyncPath,
+  isSyncableVaultPath,
+  normalizeVaultPath,
+  validateGlobPattern,
+  vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
 import {
   Notice,
@@ -28,10 +32,7 @@ import {
   SYNCH_VERSION_HISTORY_VIEW_TYPE,
   SynchVersionHistoryView,
 } from "./ui/version-history/version-history-view";
-import {
-  SYNCH_CONFLICT_VIEW_TYPE,
-  SynchConflictView,
-} from "./ui/conflicts/conflict-view";
+import { SYNCH_CONFLICT_VIEW_TYPE, SynchConflictView } from "./ui/conflicts/conflict-view";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
 import { findCoveringParent } from "./ui/settings/modals";
 
@@ -43,9 +44,7 @@ function hasHiddenPathSegment(path: string): boolean {
 // The normal settings and diagnostic formatters both depend on WebAssembly.
 class StartupFailureTab extends PluginSettingTab {
   getSettingDefinitions(): SettingDefinitionItem[] {
-    return [
-      { name: t("sync.label"), desc: t("sync.runtimeUnavailable") },
-    ];
+    return [{ name: t("sync.label"), desc: t("sync.runtimeUnavailable") }];
   }
 }
 
@@ -82,28 +81,34 @@ export default class SynchPlugin extends Plugin {
     // View types are app registrations and belong in the synchronous part of
     // `onload`, before the first `await`, so a leaf restored from the saved
     // workspace can resolve its view while local settings load.
-    this.registerView(
-      SYNCH_CONFLICT_VIEW_TYPE,
-      (leaf) => new SynchConflictView(leaf, controller),
-    );
+    this.registerView(SYNCH_CONFLICT_VIEW_TYPE, (leaf) => new SynchConflictView(leaf, controller));
     this.registerView(
       SYNCH_VERSION_HISTORY_VIEW_TYPE,
       (leaf) => new SynchVersionHistoryView(leaf, controller),
     );
 
-    const layoutReady = new Promise<void>((resolve) => this.app.workspace.onLayoutReady(() => {
-      if (this.controller === controller) controller.registerVaultEvents();
-      resolve();
-    }));
+    const layoutReady = new Promise<void>((resolve) =>
+      this.app.workspace.onLayoutReady(() => {
+        if (this.controller === controller) controller.registerVaultEvents();
+        resolve();
+      }),
+    );
     await controller.initialize(layoutReady);
     if (this.controller !== controller) return;
 
     // Record connectivity changes even while the layout and authentication are pending.
     this.registerDomEvent(window, "online", () => controller.queueAutoSyncResume());
 
-    if (controller.isSyncEnabled() && controller.hasConnectedRemoteVault() && controller.getSyncState() !== "update_required") {
+    if (
+      controller.isSyncEnabled() &&
+      controller.hasConnectedRemoteVault() &&
+      controller.getSyncState() !== "update_required"
+    ) {
       this.startupSyncNotice = new Notice(t("sync.state.syncing"), 0);
-      const spinner = this.startupSyncNotice.messageEl.createSpan({ cls: "synch-sync-spinner", prepend: true });
+      const spinner = this.startupSyncNotice.messageEl.createSpan({
+        cls: "synch-sync-spinner",
+        prepend: true,
+      });
       spinner.setAttribute("aria-hidden", "true");
       setIcon(spinner, "loader-circle");
     }
@@ -146,6 +151,7 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
+      controller.refreshConflictCount();
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();
@@ -162,7 +168,7 @@ export default class SynchPlugin extends Plugin {
 
   private async startSync(controller: SynchPluginController): Promise<void> {
     try {
-      if (!await controller.waitForStartup()) return;
+      if (!(await controller.waitForStartup())) return;
       registerSynchAccountCommands(this, controller);
       this.registerConnectivityEvents(controller);
       await controller.startInitialSync();
@@ -221,8 +227,11 @@ export default class SynchPlugin extends Plugin {
       this.app.workspace.on("file-menu", (menu, file) => {
         const configDir = this.app.vault.configDir;
         const normalizedPath = normalizeVaultPath(file.path);
-        if (normalizedPath !== file.path || !isPortableVaultPath(normalizedPath) ||
-            isReservedSyncPath(vaultPathAliasKey(normalizedPath), vaultPathAliasKey(configDir))) {
+        if (
+          normalizedPath !== file.path ||
+          !isPortableVaultPath(normalizedPath) ||
+          isReservedSyncPath(vaultPathAliasKey(normalizedPath), vaultPathAliasKey(configDir))
+        ) {
           return;
         }
 
@@ -233,7 +242,10 @@ export default class SynchPlugin extends Plugin {
             return;
           }
           const isDirectlyExcluded = fileRules.excludedFolders.includes(normalizedPath);
-          if (!isDirectlyExcluded && findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) {
+          if (
+            !isDirectlyExcluded &&
+            findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null
+          ) {
             return;
           }
           menu.addItem((item) => {
@@ -263,7 +275,14 @@ export default class SynchPlugin extends Plugin {
           const isExcluded = fileRules.excludedPatterns.includes(pattern);
           const otherPatterns = fileRules.excludedPatterns.filter((value) => value !== pattern);
           // Removing this one rule must actually make the file eligible.
-          if (!isSyncableVaultPath(normalizedPath, { ...fileRules, excludedPatterns: otherPatterns }, configDir)) return;
+          if (
+            !isSyncableVaultPath(
+              normalizedPath,
+              { ...fileRules, excludedPatterns: otherPatterns },
+              configDir,
+            )
+          )
+            return;
           menu.addItem((item) => {
             item
               .setTitle(isExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
@@ -329,12 +348,8 @@ export default class SynchPlugin extends Plugin {
     const refreshVisibleVersionHistory = () => {
       controller.refreshVisibleVersionHistoryViews();
     };
-    this.registerEvent(
-      this.app.workspace.on("active-leaf-change", refreshVisibleVersionHistory),
-    );
-    this.registerEvent(
-      this.app.workspace.on("layout-change", refreshVisibleVersionHistory),
-    );
+    this.registerEvent(this.app.workspace.on("active-leaf-change", refreshVisibleVersionHistory));
+    this.registerEvent(this.app.workspace.on("layout-change", refreshVisibleVersionHistory));
   }
 
   /**
@@ -348,9 +363,9 @@ export default class SynchPlugin extends Plugin {
    */
   private registerConflictViewEvents(controller: SynchPluginController): void {
     const refresh = (file: TAbstractFile, oldPath?: string) => {
-      controller.refreshConflictViews(file instanceof TFile
-        ? [file.path, ...(oldPath ? [oldPath] : [])]
-        : undefined);
+      controller.refreshConflictViews(
+        file instanceof TFile ? [file.path, ...(oldPath ? [oldPath] : [])] : undefined,
+      );
     };
     this.registerEvent(this.app.vault.on("create", refresh));
     this.registerEvent(this.app.vault.on("delete", refresh));
@@ -374,14 +389,22 @@ export default class SynchPlugin extends Plugin {
 
   private handleUiEvent(event: SynchUiEvent): void {
     this.settingsTab?.handleUiEvent(event);
-    if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
+    if (
+      event.type === "sync-status-changed" ||
+      event.type === "storage-status-changed" ||
+      event.type === "conflict-count-changed"
+    ) {
       this.refreshStatusIndicators();
     }
     if (event.type === "blocked-file-changed") {
       this.blockedFileDecorator?.queueRefresh();
     }
     if (event.type === "sync-status-changed") {
-      if (this.waitingForStartupTransfer && this.controller && !this.hasActiveStartupTransfer(this.controller)) {
+      if (
+        this.waitingForStartupTransfer &&
+        this.controller &&
+        !this.hasActiveStartupTransfer(this.controller)
+      ) {
         this.hideStartupSyncNotice();
       }
       void this.openFilePresence?.syncSession();

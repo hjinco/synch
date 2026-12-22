@@ -15,6 +15,9 @@
 - Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 - Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
+- Interactive per-hunk conflict merge in the conflict preview modal (`Keep original`, `Keep copy`, `Keep both`), with a merged preview toggle and one-step apply.
+- Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view.
+- Unresolved conflict count badge in the status bar and mobile status indicator, plus clickable conflict notices that open the Sync conflicts view.
 
 ## Changed
 
@@ -47,3 +50,4 @@
 - Show loading state and prevent duplicate requests when previewing versions in version history.
 - Keep loaded rows and scroll position intact when paginating, toggling items, or previewing in Deleted files and folder selection modals.
 - Show clipboard confirmation or manual copy fallback notice when copying a vault verification code.
+- Keyboard accessibility (`Enter` and `Space`) for the refresh, file link, and dismiss controls in the Sync conflicts view.

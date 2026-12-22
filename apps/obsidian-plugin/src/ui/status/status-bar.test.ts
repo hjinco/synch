@@ -4,14 +4,8 @@ import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { t } from "../../i18n";
 import { getNotices, getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
-import {
-  getStatusBarIcon,
-  getStatusBarStateClass,
-  SynchStatusBar,
-} from "./status-bar";
-import type {
-  SynchSyncState,
-} from "../contracts";
+import { getStatusBarIcon, getStatusBarStateClass, SynchStatusBar } from "./status-bar";
+import type { SynchSyncState } from "../contracts";
 
 function getStatusButton(item: HTMLElement): HTMLButtonElement {
   const button = item.firstElementChild;
@@ -30,11 +24,7 @@ function getStatusIcon(item: HTMLElement): HTMLElement {
   return icon;
 }
 
-function expectElementState(
-  item: HTMLElement,
-  syncState: SynchSyncState,
-  percent: number,
-): void {
+function expectElementState(item: HTMLElement, syncState: SynchSyncState, percent: number): void {
   const button = getStatusButton(item);
   const icon = getStatusIcon(item);
 
@@ -106,10 +96,13 @@ describe("SynchStatusBar", () => {
     const plugin = createStatusPlugin();
     let percent = 10;
     let warning = true;
-    const bar = new SynchStatusBar(plugin, createState("syncing", 10, null, undefined, {
-      getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => warning ? "near_limit" : "normal",
-    }));
+    const bar = new SynchStatusBar(
+      plugin,
+      createState("syncing", 10, null, undefined, {
+        getSyncPercent: () => ++percent,
+        getStorageDisplayState: () => (warning ? "near_limit" : "normal"),
+      }),
+    );
     bar.initialize();
     const item = plugin.addedStatusBarItems[0];
     expect(item.getAttribute("data-synch-sync-percent")).toBe("11");
@@ -121,7 +114,12 @@ describe("SynchStatusBar", () => {
 
   it("opens a native status menu on click with status header and all six actions", async () => {
     const plugin = renderStatusBar("syncing", 64, null, undefined, {
-      getSyncProgress: () => ({ direction: "pull", completedEntries: 8, totalEntries: 12, totalKnown: true }),
+      getSyncProgress: () => ({
+        direction: "pull",
+        completedEntries: 8,
+        totalEntries: 12,
+        totalKnown: true,
+      }),
     });
     getStatusButton(plugin.addedStatusBarItems[0]).click();
 
@@ -233,7 +231,10 @@ describe("SynchStatusBar", () => {
   );
 
   it("shows a storage warning without changing the sync state", () => {
-    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
+    const plugin = renderStatusBar("up_to_date", 100, {
+      storageUsedBytes: 95,
+      storageLimitBytes: 100,
+    });
 
     const item = plugin.addedStatusBarItems[0];
     const button = getStatusButton(item);
@@ -276,5 +277,41 @@ describe("SynchStatusBar", () => {
     expect(button.getAttribute("aria-label")).toBe(t("plugin.updateRequiredStatus"));
     expect(item.getAttribute("data-synch-sync-state")).toBe("update_required");
     expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
+  it("displays a clickable conflict count badge and clears it at zero", () => {
+    const plugin = createStatusPlugin();
+    let conflictCount = 3;
+    let openedConflicts = 0;
+    const bar = new SynchStatusBar(plugin, {
+      ...createState("up_to_date", 100),
+      getConflictCount: () => conflictCount,
+      openConflictPane: () => {
+        openedConflicts += 1;
+      },
+    });
+    bar.initialize();
+
+    const item = plugin.addedStatusBarItems[0];
+    const badge = item.querySelector(".synch-status-bar-conflicts") as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toBe("3 conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("3");
+    expect(item.classList.contains("synch-status-has-conflicts")).toBe(true);
+
+    badge.click();
+    expect(openedConflicts).toBe(1);
+    expect(plugin.openedSettings).toEqual([]);
+
+    conflictCount = 1;
+    bar.refresh();
+    expect(badge.textContent).toBe("1 conflict");
+
+    conflictCount = 0;
+    bar.refresh();
+    expect(item.querySelector(".synch-status-bar-conflicts")).toBeNull();
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
+    expect(item.classList.contains("synch-status-has-conflicts")).toBe(false);
+    expect(item.children).toHaveLength(1);
   });
 });

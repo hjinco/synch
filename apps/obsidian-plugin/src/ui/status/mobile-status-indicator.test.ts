@@ -7,10 +7,7 @@ import { t } from "../../i18n";
 import { getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
 import { getStatusBarIcon, getStatusBarStateClass } from "./status-bar";
 import { SynchMobileStatusIndicator } from "./mobile-status-indicator";
-import type {
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageStatus, SynchSyncState } from "../contracts";
 
 function renderIndicator(state: ReturnType<typeof createState>) {
   const plugin = createStatusPlugin();
@@ -66,7 +63,12 @@ describe("SynchMobileStatusIndicator", () => {
 
   it("shows when more storage is needed after the quota is exceeded", () => {
     const { item } = renderIndicator(
-      createState("paused", 0, { storageUsedBytes: 101, storageLimitBytes: 100 }, "needs_more_storage"),
+      createState(
+        "paused",
+        0,
+        { storageUsedBytes: 101, storageLimitBytes: 100 },
+        "needs_more_storage",
+      ),
     );
 
     expect(item.classList).toContain("synch-status-storage-needs-more");
@@ -113,11 +115,13 @@ describe("SynchMobileStatusIndicator", () => {
   it("refreshes classes, attributes, and icon across state transitions", () => {
     let syncState: SynchSyncState = "up_to_date";
     let storageStatus: SynchStorageStatus | null = null;
-    const { root, indicator } = renderIndicator(createState("up_to_date", 37, null, undefined, {
-      getSyncState: () => syncState,
-      getSyncPercent: () => 37,
-      getStorageDisplayState: () => resolveStorageDisplayState(storageStatus, false),
-    }));
+    const { root, indicator } = renderIndicator(
+      createState("up_to_date", 37, null, undefined, {
+        getSyncState: () => syncState,
+        getSyncPercent: () => 37,
+        getStorageDisplayState: () => resolveStorageDisplayState(storageStatus, false),
+      }),
+    );
     const item = root.children[0];
     expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
 
@@ -147,10 +151,12 @@ describe("SynchMobileStatusIndicator", () => {
   it("uses one progress reading per refresh and restores the alert after a storage warning", () => {
     let percent = 0;
     let storageWarning = false;
-    const { item, indicator } = renderIndicator(createState("attention_needed", 0, null, undefined, {
-      getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
-    }));
+    const { item, indicator } = renderIndicator(
+      createState("attention_needed", 0, null, undefined, {
+        getSyncPercent: () => ++percent,
+        getStorageDisplayState: () => (storageWarning ? "needs_more_storage" : "normal"),
+      }),
+    );
     expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
     storageWarning = true;
     indicator.refresh();
@@ -168,5 +174,32 @@ describe("SynchMobileStatusIndicator", () => {
     plugin.cleanupCallbacks[0]();
 
     expect(root.contains(item)).toBe(false);
+  });
+
+  it("shows a conflict count badge, opens conflict view on click, and hides at zero", () => {
+    let conflictCount = 2;
+    let openedConflicts = 0;
+    const { item, plugin, indicator } = renderIndicator({
+      ...createState("up_to_date", 100),
+      getConflictCount: () => conflictCount,
+      openConflictPane: () => {
+        openedConflicts += 1;
+      },
+    });
+
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("2");
+    expect(item.querySelector(".synch-mobile-status-indicator-badge")?.textContent).toBe("2");
+    expect(item.children[0].getAttribute("data-icon")).toBe("git-merge");
+
+    item.click();
+    expect(openedConflicts).toBe(1);
+    expect(plugin.openedSettings).toEqual([]);
+
+    conflictCount = 0;
+    indicator.refresh();
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
+    expect(item.querySelector(".synch-mobile-status-indicator-badge")).toBeNull();
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
   });
 });
