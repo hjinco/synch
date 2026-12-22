@@ -4,8 +4,8 @@ import scenarios from "../simulation/runner/scenarios.json" with { type: "json" 
 // Declare required runs independently of test discovery. A renamed or filtered
 // test must not silently turn a required host into an unsupported one.
 const samples = new Map([
-  ["native-plugin", "independent-offline-restarts"],
-  ["plugin", "automatic-save"],
+  ["native-plugin", ["independent-offline-restarts"]],
+  ["plugin", ["automatic-save", "four-automatic-replicas"]],
 ]);
 const suites = {
   rust: ["rust"],
@@ -20,8 +20,9 @@ export function coverage(suite, cases, results) {
   const names = new Set(cases.map(c => c.name));
   if (!names.size || names.size !== cases.length) throw new Error("Empty or duplicate shared scenarios");
   for (const host of hosts) {
-    const sample = samples.get(host);
-    if (sample && !names.has(sample)) throw new Error("Missing required shared scenario: " + sample);
+    for (const sample of samples.get(host) ?? []) {
+      if (!names.has(sample)) throw new Error("Missing required shared scenario: " + sample);
+    }
   }
   const passed = new Set();
   for (const { host, name } of results) {
@@ -36,7 +37,7 @@ export function coverage(suite, cases, results) {
       const key = host + "/" + name;
       if (passed.has(key)) return "passed";
       if (host === "legacy" && !legacy) return "unsupported";
-      if (samples.has(host) && name !== samples.get(host)) return "outside sample";
+      if (samples.has(host) && !samples.get(host).includes(name)) return "outside sample";
       missing.push(key);
       return "**missing**";
     });

@@ -2,75 +2,63 @@
 use super::Content;
 use serde::Deserialize;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub(super) enum Device {
-    A,
-    B,
-    C,
-}
-
-impl TryFrom<String> for Device {
-    type Error = &'static str;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "a" => Ok(Self::A),
-            "b" => Ok(Self::B),
-            "c" => Ok(Self::C),
-            _ => Err("unknown device"),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Action {
     Write {
-        device: Device,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
+        #[serde(deserialize_with = "super::nonempty")]
         path: String,
         content: Content,
     },
     WriteDuringCommit {
-        device: Device,
-        sender: Device,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
+        #[serde(deserialize_with = "super::nonempty")]
+        sender: String,
+        #[serde(deserialize_with = "super::nonempty")]
         path: String,
         content: Content,
     },
     WriteUnnoticed {
-        device: Device,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
+        #[serde(deserialize_with = "super::nonempty")]
         path: String,
         content: Content,
     },
     ManualSync {
-        device: Device,
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
     },
     Rename {
-        device: Device,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
+        #[serde(deserialize_with = "super::nonempty")]
         from: String,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
         to: String,
     },
     Delete {
-        device: Device,
-        #[serde(deserialize_with = "super::path")]
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
+        #[serde(deserialize_with = "super::nonempty")]
         path: String,
     },
     Reopen {
-        device: Device,
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
     },
     LoseCommitReply {
-        device: Device,
+        #[serde(deserialize_with = "super::nonempty")]
+        device: String,
     },
 }
 
 impl Action {
-    pub(super) fn device(&self) -> Device {
-        match *self {
+    pub(super) fn device(&self) -> &str {
+        match self {
             Self::Write { device, .. } => device,
             Self::WriteDuringCommit { device, .. } => device,
             Self::WriteUnnoticed { device, .. } => device,

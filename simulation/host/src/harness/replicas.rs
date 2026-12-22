@@ -68,12 +68,25 @@ impl World {
     /// Publish one offline editor's work before the other sees the update.
     /// Keep the number of syncs explicit for tests of conflict resolution.
     pub fn sync_in_order(&self, first: usize, second: usize) -> Result<()> {
-        if first == second || first.max(second) >= self.devices.len() {
-            return Err("sync order requires two different devices in this world".into());
+        self.sync_sequence(&[first, second])
+    }
+
+    /// Offline participants publish one at a time. Validate the entire sequence
+    /// before pushing anything. Remaining listeners only receive the final pull.
+    pub fn sync_sequence(&self, order: &[usize]) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        if order.len() < 2
+            || order
+                .iter()
+                .any(|&i| i >= self.devices.len() || !seen.insert(i))
+        {
+            return Err("sync order requires distinct devices in this world".into());
         }
-        self.push(first)?;
-        self.pull(second)?;
-        self.push(second)?;
+        self.push(order[0])?;
+        for &peer in &order[1..] {
+            self.pull(peer)?;
+            self.push(peer)?;
+        }
         self.pull_all()
     }
 
@@ -231,6 +244,10 @@ mod tests {
         assert!(world.seed(&[("a", b"1"), ("a", b"2")]).is_err());
         world.expect_files(&[])?;
         world.write(0, "a.md", "one")?;
+        let untouched = world.writes();
+        assert!(world.sync_sequence(&[0, 1, 0]).is_err());
+        assert!(world.sync_sequence(&[0, 1, 2]).is_err());
+        assert_eq!(world.writes(), untouched);
         world.push(0)?;
         let before = world.writes();
         assert!(world.expect_stable().is_err());

@@ -2,7 +2,7 @@
 mod actions;
 
 use super::{Result, World};
-use actions::{Action, Device};
+use actions::Action;
 use serde::Deserialize;
 use std::{collections::HashSet, fs::OpenOptions, io::Write};
 use sync_simulation_host::{Error, Unresolved, harness::Fault};
@@ -28,7 +28,7 @@ impl Content {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    #[serde(deserialize_with = "path")]
+    #[serde(deserialize_with = "nonempty")]
     path: String,
     content: Content,
 }
@@ -36,18 +36,18 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Expected {
-    #[serde(deserialize_with = "path")]
+    #[serde(deserialize_with = "nonempty")]
     path: String,
     content: Content,
     from: Option<String>,
 }
 
-fn path<'de, D: serde::Deserializer<'de>>(
+fn nonempty<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     if value.is_empty() {
-        return Err(serde::de::Error::custom("empty path"));
+        return Err(serde::de::Error::custom("expected a nonempty string"));
     }
     Ok(value)
 }
@@ -56,87 +56,81 @@ impl Action {
     fn apply(
         &self,
         world: &mut World,
+        devices: &[String],
         order: &Order,
-        unconfirmed: &mut HashSet<Device>,
+        unconfirmed: &mut HashSet<usize>,
     ) -> Result<()> {
+        let peer = index(devices, self.device())?;
         match self {
-            Self::Write {
-                device,
-                path,
-                content,
-            }
-            | Self::WriteDuringCommit {
-                device,
-                path,
-                content,
-                ..
-            } => {
+            Self::Write { path, content, .. } | Self::WriteDuringCommit { path, content, .. } => {
                 if matches!(order, Order::Automatic) {
-                    return world.write_online(*device as usize, path, content.bytes());
+                    return world.write_online(peer, path, content.bytes());
                 }
                 let result = if let Self::WriteDuringCommit { sender, .. } = self {
-                    let save =
-                        world.observe_write(*device as usize, path, content.bytes().to_vec());
-                    world.during_commit(*sender as usize, save)?.map(drop)
+                    let save = world.observe_write(peer, path, content.bytes().to_vec());
+                    world
+                        .during_commit(index(devices, sender)?, save)?
+                        .map(drop)
                 } else {
-                    world.write(*device as usize, path, content.bytes())
+                    world.write(peer, path, content.bytes())
                 };
                 // The disk write succeeded. A watcher may have to wait for the
                 // original receipt before it can queue the next revision.
-                if unconfirmed.contains(device)
+                if unconfirmed.contains(&peer)
                     && matches!(result, Err(Error::Unresolved(Unresolved::Revision)))
-                    && world.files(*device as usize).get(path).map(Vec::as_slice)
-                        == Some(content.bytes())
+                    && world.files(peer).get(path).map(Vec::as_slice) == Some(content.bytes())
                 {
                     return Ok(());
                 }
                 result
             }
-            Self::WriteUnnoticed {
-                device,
-                path,
-                content,
-            } => {
-                world.write_unnoticed(*device as usize, path, content.bytes());
+            Self::WriteUnnoticed { path, content, .. } => {
+                world.write_unnoticed(peer, path, content.bytes());
                 Ok(())
             }
-            Self::ManualSync { device } => world.manual_sync(*device as usize),
-            Self::Rename { device, from, to } => world.rename(*device as usize, from, to),
-            Self::Delete { device, path } => world.delete(*device as usize, path),
-            Self::Reopen { device } => world.reopen(*device as usize),
-            Self::LoseCommitReply { device } => {
+            Self::ManualSync { .. } => world.manual_sync(peer),
+            Self::Rename { from, to, .. } => world.rename(peer, from, to),
+            Self::Delete { path, .. } => world.delete(peer, path),
+            Self::Reopen { .. } => world.reopen(peer),
+            Self::LoseCommitReply { .. } => {
                 let before = world.cursor();
-                world.interrupt(*device as usize, Fault::AfterCommit)?;
+                world.interrupt(peer, Fault::AfterCommit)?;
                 if world.cursor() <= before {
                     return Err("lost reply did not follow an accepted change".into());
                 }
-                unconfirmed.insert(*device);
+                unconfirmed.insert(peer);
                 Ok(())
             }
         }
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "kebab-case")]
+fn index(devices: &[String], name: &str) -> Result<usize> {
+    devices
+        .iter()
+        .position(|id| id == name)
+        .ok_or_else(|| format!("unknown device {name}").into())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Sync {
+    Mode(String),
+    Sequence(Vec<String>),
+}
+
+#[derive(Debug, PartialEq)]
 enum Order {
-    AFirst,
-    BFirst,
+    Serial(Vec<usize>),
     Together,
     Automatic,
 }
 
 #[derive(Deserialize)]
-struct Mode {
-    counts: Vec<usize>,
-    order: Option<[Device; 2]>,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Contract {
-    devices: Vec<Device>,
-    modes: std::collections::HashMap<Order, Mode>,
+    shorthand: String,
+    first: std::collections::HashMap<String, String>,
     offline: Vec<String>,
     together_only: Vec<String>,
     automatic: Vec<Vec<String>>,
@@ -173,38 +167,89 @@ struct Case {
     // Wasm can additionally run a case against the legacy server.
     #[serde(default, rename = "legacy")]
     _legacy: bool,
-    #[serde(default = "pair")]
-    devices: usize,
+    #[serde(default = "pair", deserialize_with = "devices")]
+    devices: Vec<String>,
     initial: Vec<File>,
     actions: Vec<Action>,
-    sync: Order,
+    sync: Sync,
     changes: u32,
     expected: Vec<Expected>,
 }
 
-fn pair() -> usize {
-    2
+fn pair() -> Vec<String> {
+    vec!["a".into(), "b".into()]
+}
+
+fn devices<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Devices {
+        Count(usize),
+        Names(Vec<String>),
+    }
+    match Devices::deserialize(deserializer)? {
+        Devices::Names(names) => Ok(names),
+        Devices::Count(n) if n <= CONTRACT.shorthand.len() => Ok(CONTRACT
+            .shorthand
+            .chars()
+            .take(n)
+            .map(|c| c.to_string())
+            .collect()),
+        Devices::Count(_) => Err(serde::de::Error::custom(
+            "supply explicit device names beyond the alphabet",
+        )),
+    }
 }
 
 impl Case {
-    fn validate(&self) -> Result<()> {
-        if !CONTRACT.modes[&self.sync].counts.contains(&self.devices) {
-            return Err("three devices require together mode; otherwise use two".into());
+    fn order(&self) -> Result<Order> {
+        let count = self.devices.len();
+        if count < 2
+            || self.devices.iter().any(|id| id.trim().is_empty())
+            || self.devices.iter().collect::<HashSet<_>>().len() != count
+        {
+            return Err("expected at least two distinct nonempty devices".into());
         }
-        for action in &self.actions {
-            if !CONTRACT.devices[..self.devices].contains(&action.device()) {
-                return Err("unknown device".into());
+        match &self.sync {
+            Sync::Mode(mode) if mode == "together" => Ok(Order::Together),
+            Sync::Mode(mode) if mode == "automatic" => Ok(Order::Automatic),
+            Sync::Mode(mode) => {
+                let first = CONTRACT.first.get(mode).ok_or("unknown sync mode")?;
+                let first = index(&self.devices, first)?;
+                let mut order: Vec<_> = (0..count).collect();
+                order[..=first].rotate_right(1);
+                Ok(Order::Serial(order))
             }
-            if let Action::WriteDuringCommit { device, sender, .. } = action
-                && (sender == device || !CONTRACT.devices[..self.devices].contains(sender))
-            {
-                return Err("commit requires a different sender in together mode".into());
+            Sync::Sequence(names) => {
+                if names.len() != count || names.iter().collect::<HashSet<_>>().len() != count {
+                    return Err("sync order must include every device exactly once".into());
+                }
+                names
+                    .iter()
+                    .map(|name| index(&self.devices, name))
+                    .collect::<Result<_>>()
+                    .map(Order::Serial)
+            }
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let order = self.order()?;
+        for action in &self.actions {
+            index(&self.devices, action.device())?;
+            if let Action::WriteDuringCommit { device, sender, .. } = action {
+                index(&self.devices, sender)?;
+                if sender == device {
+                    return Err("commit requires a different sender".into());
+                }
             }
         }
         if self.actions.is_empty() {
             return Err("missing actions".into());
         }
-        if !self.sync.supports(&self.actions) {
+        if !order.supports(&self.actions) {
             return Err("action sequence unsupported in this sync mode".into());
         }
         let mut initial = HashSet::new();
@@ -228,7 +273,8 @@ impl Case {
     }
 
     fn execute(&self) -> Result<()> {
-        let mut world = World::new(self.devices, |ready| ready[0])?;
+        let order = self.order()?;
+        let mut world = World::new(self.devices.len(), |ready| ready[0])?;
         let initial: Vec<_> = self
             .initial
             .iter()
@@ -239,16 +285,11 @@ impl Case {
         let mut unconfirmed = HashSet::new();
         for (index, action) in self.actions.iter().enumerate() {
             action
-                .apply(&mut world, &self.sync, &mut unconfirmed)
+                .apply(&mut world, &self.devices, &order, &mut unconfirmed)
                 .map_err(|e| format!("action {}: {e}", index + 1))?;
         }
-        match self.sync {
-            Order::AFirst | Order::BFirst => {
-                let [first, second] = CONTRACT.modes[&self.sync]
-                    .order
-                    .ok_or("missing sync order")?;
-                world.sync_in_order(first as usize, second as usize)?;
-            }
+        match order {
+            Order::Serial(indices) => world.sync_sequence(&indices)?,
             Order::Together => {
                 world.converge()?;
             }
@@ -418,11 +459,75 @@ mod tests {
     }
 
     #[test]
+    fn device_lists_and_orders_are_checked_before_sync() {
+        let mut sample = named_case("four-ordered-editors");
+        assert_eq!(sample.order().unwrap(), Order::Serial(vec![3, 2, 0, 1]));
+        sample.sync = Sync::Sequence(sample.devices.clone());
+        // The laptop deletes before the phone edits. The two orders are observably different.
+        assert!(
+            sample
+                .execute()
+                .unwrap_err()
+                .to_string()
+                .contains("expected cursor increase of 3, cursor went from 1 to 5")
+        );
+    }
+
+    #[test]
+    fn invalid_rosters_and_orders_never_start_a_sync() {
+        let mut case = json!({
+            "name": "reopen", "initial": [], "expected": [], "changes": 0,
+            "sync": "b-first", "actions": [{"op": "reopen", "device": "b"}]
+        });
+        for devices in [
+            json!(1),
+            json!(27),
+            json!(["a"]),
+            json!(["a", "b", "b"]),
+            json!(["a", "b", " "]),
+            json!(["a", "c"]),
+        ] {
+            case["devices"] = devices;
+            assert!(parse(&json!([case]).to_string()).is_err());
+        }
+        case["devices"] = json!(2);
+        for sync in [
+            json!([]),
+            json!(["a"]),
+            json!(["a", "a"]),
+            json!(["a", "b", "c"]),
+            json!(["a", "c"]),
+            json!({"together": null}),
+        ] {
+            case["sync"] = sync;
+            assert!(parse(&json!([case]).to_string()).is_err());
+        }
+        case["devices"] = json!(4);
+        case["sync"] = json!("b-first");
+        assert_eq!(
+            parse(&json!([case]).to_string()).unwrap()[0]
+                .order()
+                .unwrap(),
+            Order::Serial(vec![1, 0, 2, 3])
+        );
+        let names: Vec<_> = (0..40).map(|i| format!("peer-{i}")).collect();
+        case["devices"] = json!(names);
+        case["sync"] = json!(names.iter().rev().collect::<Vec<_>>());
+        case["actions"][0]["device"] = json!("peer-39");
+        assert_eq!(
+            parse(&json!([case]).to_string()).unwrap()[0]
+                .order()
+                .unwrap(),
+            Order::Serial((0..40).rev().collect())
+        );
+    }
+
+    #[test]
     fn commit_save_requires_an_active_peer_and_a_real_commit() {
         let mut case = named_case("save-during-peer-commit");
-        case.devices = 2;
+        case.devices.pop();
         assert!(case.validate().is_err());
-        case.devices = 3;
+        case.devices.push("c".into());
         case.actions.remove(0);
         case.validate().unwrap();
         assert!(
@@ -432,7 +537,7 @@ mod tests {
                 .contains("before Commit")
         );
         if let Action::WriteDuringCommit { sender, .. } = &mut case.actions[0] {
-            *sender = Device::B;
+            *sender = "b".into();
         }
         assert!(case.validate().is_err());
     }
@@ -441,15 +546,15 @@ mod tests {
     fn automatic_cases_cannot_depend_on_debounce_or_repair_an_observed_edit() {
         let mut case = named_case("automatic-save");
         case.actions.push(Action::Write {
-            device: Device::A,
+            device: "a".into(),
             path: "note.md".into(),
             content: Content::Text("second edit".into()),
         });
         assert!(case.validate().is_err());
-        case.actions[1] = Action::ManualSync { device: Device::A };
+        case.actions[1] = Action::ManualSync { device: "a".into() };
         assert!(case.validate().is_err());
         let mut recovery = named_case("recover-missed-save");
-        recovery.actions[1] = Action::ManualSync { device: Device::B };
+        recovery.actions[1] = Action::ManualSync { device: "b".into() };
         assert!(recovery.validate().is_err());
     }
 

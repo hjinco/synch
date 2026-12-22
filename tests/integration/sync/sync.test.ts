@@ -261,6 +261,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await a.write("note.md", "offline");
     const commits = a.network.commitSizes;
     await expect(world.syncInOrder(a, a)).rejects.toThrow("two different devices");
+    await expect(world.syncInOrder(a, b, a)).rejects.toThrow("two different devices");
     await expect(world.syncInOrder(a, previous)).rejects.toThrow("two different devices");
     expect(a.network.commitSizes).toEqual(commits);
     expect(await b.vault.readText("note.md")).toBe("before");

@@ -1,11 +1,6 @@
 {
-  "devices": ["a", "b", "c"],
-  "modes": {
-    "a-first": { "counts": [2], "order": ["a", "b"] },
-    "b-first": { "counts": [2], "order": ["b", "a"] },
-    "together": { "counts": [2, 3] },
-    "automatic": { "counts": [2] }
-  },
+  "shorthand": "abcdefghijklmnopqrstuvwxyz",
+  "first": { "a-first": "a", "b-first": "b" },
   "offline": ["write", "rename", "delete", "reopen", "loseCommitReply"],
   "togetherOnly": ["writeDuringCommit"],
   "automatic": [["write"], ["writeUnnoticed"], ["writeUnnoticed", "manualSync"]]

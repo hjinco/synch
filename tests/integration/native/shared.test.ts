@@ -5,7 +5,7 @@ import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { recordPass } from "../../harness/coverage";
 import { executeActions, expectIdentities, sharedScenarios } from "../../harness/scenarios";
-import { syncOrder, type Scenario } from "../../harness/scenario-schema";
+import type { Scenario } from "../../harness/scenario-schema";
 import { testRuntimes } from "../../harness/server";
 import { cli } from "../adaptive/cli";
 
@@ -48,14 +48,10 @@ async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Prom
 }
 
 async function run(s: Scenario, connect: () => Promise<Peer>) {
-  const a = await connect();
-  const b = await connect();
-  const c = s.devices === 3 ? await connect() : undefined;
-  const all = c ? [a, b, c] : [a, b];
-  const peers = { a, b, get c() {
-    if (!c) throw new Error("Missing third device");
-    return c;
-  } };
+  const peers = new Map<string, Peer>();
+  for (const name of s.devices) peers.set(name, await connect());
+  const all = [...peers.values()];
+  const [a] = all;
   for (const entry of s.initial) await save(a, entry);
   const seed: State = await a.sync();
   expect(seed.pending).toBe(false);
@@ -68,14 +64,14 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
     // client still needs a real socket notification to catch up.
     const first = s.actions[0];
     for (const peer of all) {
-      if (first.op !== "writeUnnoticed" || peer !== peers[first.device]) stops.push(await peer.watch());
+      if (first.op !== "writeUnnoticed" || peer !== peers.get(first.device)) stops.push(await peer.watch());
     }
   }
 
   const drafts = new Map(all.map(peer => [peer, new Map<string, Buffer>(s.initial.map(f => [f.path, Buffer.from(f.content)]))]));
   const baselines = new Map(all.map(peer => [peer, { cursor: seed.cursor, files: new Map(drafts.get(peer)!) }]));
   await executeActions(s, async action => {
-    const peer = peers[action.device];
+    const peer = peers.get(action.device)!;
     const draft = drafts.get(peer)!;
     const baseline = baselines.get(peer)!;
     switch (action.op) {
@@ -112,7 +108,7 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
       default: throw new Error("Unhandled action: " + JSON.stringify(action satisfies never));
     }
   }, async (sender, save) => {
-    const peer = peers[sender];
+    const peer = peers.get(sender)!;
     const state: State = await peer.duringCommit(save);
     expect(state.pending).toBe(false);
     // The sender has completed a real sync, including any remote changes.
@@ -123,9 +119,8 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
   });
 
   switch (s.sync) {
-    case "a-first":
-    case "b-first":
-      for (const device of syncOrder(s.sync)) await peers[device].sync();
+    default:
+      for (const name of s.sync) await peers.get(name)!.sync();
       break;
     case "together": await Promise.all(all.map(peer => peer.sync())); break;
     case "automatic":

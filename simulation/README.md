@@ -24,9 +24,11 @@ Append ` / reuse-moved-name` to either test filter to run that case alone.
 1. Give the case a unique `name`. Reserve `all` for the runner. Use `legacy: true`
    to also check a behavior supported by the legacy server.
 2. Set `initial` to the files all devices start with. Each file has a `path`
-   and `content` as UTF-8 text or an array of bytes. By default two devices
-   go offline. Set `devices` to 3 for a third editor (`c`) in `together` mode.
-3. List `actions` in order. Each names a `device` (`a`, `b` or `c`) and an `op`.
+   and `content` as UTF-8 text or an array of bytes. By default the editors
+   are `a` and `b`. Use a list of at least two distinct names for any number
+   of devices, such as `"devices": ["laptop", "tablet", "desktop", "phone"]`.
+   A number from 2 to 26 is shorthand for consecutive letters starting at `a`.
+3. List `actions` in order. Each names a declared `device` and an `op`.
    Use `write` with `path` and `content` to create or update, `rename` with
    `from` and `to` to move, and `delete` with `path` to remove. `reopen` reloads
    the same vault and store. `loseCommitReply` syncs that device, interrupts
@@ -35,12 +37,15 @@ Append ` / reuse-moved-name` to either test filter to run that case alone.
    saves `path` and `content` on a different `device` immediately before
    sending the first commit. Queue a change on the sender first. The test
    fails if the sender never reaches a commit.
-4. Choose `sync` as `a-first`, `b-first`, `together` or `automatic`. Use
-   `together` when any order should produce the same result. The hosts can
-   interleave transfers differently. In `automatic` mode the two devices
+4. Set `sync` to a list containing each device once, for example
+   `["phone", "desktop", "laptop", "tablet"]`. Each editor publishes in
+   that order before the others catch up. The `a-first` and `b-first` shortcuts
+   put the named editor first and keep the remaining devices in declaration
+   order. Use `together` when any order should give the same result. Hosts
+   can interleave transfers differently. In `automatic` mode all devices
    stay connected. Use one `write`, or a `writeUnnoticed` optionally followed
    by `manualSync` on that device. The [shared contract](runner/scenario-contract.json)
-   defines device counts, action sequences and sync order.
+   defines device shorthand, action sequences and sync order.
 5. Specify the exact final files in `expected`. Set `from` to an initial path
    to require that file's identity, even for an unchanged file. Omit `from`
    for a new identity. Use `[]` for an empty vault. Set `changes` to the

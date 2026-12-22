@@ -1,12 +1,11 @@
 import { expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import contract from "../../../simulation/runner/scenario-contract.json";
-import { action, device, parseScenarios } from "../../harness/scenario-schema";
+import { action, parseScenarios } from "../../harness/scenario-schema";
 import { generatedFile, rustActions } from "../../generate-actions";
 import { sharedScenarios } from "../../harness/scenarios";
 
 it("keeps Rust actions in sync with the scenario schema", () => {
-  expect(contract.devices).toEqual(device.options);
   const allowed = [...contract.offline, ...contract.togetherOnly, ...contract.automatic.flat()];
   expect([...new Set(allowed)].sort()).toEqual(action.options.map(o => o.shape.op.value).sort());
   expect(readFileSync(generatedFile, "utf8"), "Run pnpm -C tests generate:actions").toBe(rustActions());
@@ -32,12 +31,15 @@ it("shared sync rejects ambiguous names, paths, identities and invalid actions",
   const scenario = {
     name: "save", initial: [file], actions: [write], sync: "b-first" as const, changes: 1, expected: [saved],
   };
-  expect(parseScenarios([scenario])).toEqual([{ ...scenario, devices: 2, legacy: false }]);
+  expect(parseScenarios([scenario])).toEqual([{ ...scenario, devices: ["a", "b"], sync: ["b", "a"], legacy: false }]);
   expect(() => parseScenarios([])).toThrow();
   expect(() => parseScenarios([scenario, scenario])).toThrow("Duplicate scenario");
   const during = { ...write, op: "writeDuringCommit", sender: "c" };
   for (const invalid of [
-    { devices: 1 }, { devices: 3 }, { devices: 4, sync: "together" },
+    { devices: 1 }, { devices: 2.5 }, { devices: 1000000000 }, { devices: ["a"] },
+    { devices: ["a", "b", "b"] }, { devices: ["a", "b", " "] },
+    { devices: ["a", "c"] }, { sync: [] }, { sync: ["a"] }, { sync: ["b", "b"] },
+    { sync: ["b", "c"] }, { sync: ["b", "a", "c"] }, { sync: { "together": null } },
     { sync: "together", actions: [during] },
     { sync: "together", actions: [{ ...during, sender: "b" }] },
     { actions: [{ ...during, sender: "a" }] },
@@ -62,4 +64,13 @@ it("shared sync rejects ambiguous names, paths, identities and invalid actions",
   ]) {
     expect(() => parseScenarios([{ ...scenario, ...invalid }])).toThrow();
   }
+});
+
+it("resolves shorthand and named devices in the requested order", () => {
+  const sample = { name: "ordered", initial: [], expected: [], changes: 0, actions: [{ op: "reopen", device: "b" }] };
+  expect(parseScenarios([{ ...sample, devices: 4, sync: "b-first" }])[0].sync).toEqual(["b", "a", "c", "d"]);
+  const devices = Array.from({ length: 40 }, (_, index) => "peer-" + index);
+  const sync = [...devices].reverse();
+  const actions = [{ op: "reopen", device: sync[0] }];
+  expect(parseScenarios([{ ...sample, devices, actions, sync }])[0]).toMatchObject({ devices, sync });
 });

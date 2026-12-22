@@ -56,32 +56,38 @@ async function setup(name: string) {
 }
 
 describe("plugin", () => {
-  const name = "automatic-save";
-  it(`shared sync / ${name}`, async () => {
-    const { scenario, plugin, events, before, originals, freshPeer } = await setup(name);
-    expect(scenario.sync).toBe("automatic");
-    const other = await freshPeer();
-    const devices = [plugin.device, other.device];
-    await Promise.all(devices.map(device => device.connect()));
-    await waitForAutomaticSync(devices, before);
-    expect(await expectPluginFiles(other, scenario.initial, before)).toEqual(originals);
-    for (const action of scenario.actions) {
-      if (action.device !== "a" || action.op !== "write") throw new Error("Expected a save on device A");
-      await events.save(action.path, text(action.content));
-    }
-    const cursor = before + scenario.changes;
-    await waitForAutomaticSync(devices, cursor);
-    const ids = await expectPluginFiles(plugin, scenario.expected, cursor);
-    expectIdentities(scenario, originals, ids);
-    expect(await expectPluginFiles(other, scenario.expected, cursor)).toEqual(ids);
-    recordPass("plugin", name);
-  });
+  for (const name of ["automatic-save", "four-automatic-replicas"]) {
+    it(`shared sync / ${name}`, async () => {
+      const { scenario, plugin, events, before, originals, freshPeer } = await setup(name);
+      expect(scenario.sync).toBe("automatic");
+      const [save] = scenario.actions;
+      if (scenario.actions.length !== 1 || save.op !== "write") throw new Error("Expected one observed save");
+      // Setup installs the real change handler on the writing plugin.
+      const replicas: PluginPeer[] = [];
+      for (const id of scenario.devices) replicas.push(id === save.device ? plugin : await freshPeer());
+      const devices = replicas.map(peer => peer.device);
+      await Promise.all(devices.map(device => device.connect()));
+      await waitForAutomaticSync(devices, before);
+      for (const peer of replicas) expect(await expectPluginFiles(peer, scenario.initial, before)).toEqual(originals);
+      await events.save(save.path, text(save.content));
+      const cursor = before + scenario.changes;
+      await waitForAutomaticSync(devices, cursor);
+      const ids = await expectPluginFiles(plugin, scenario.expected, cursor);
+      expectIdentities(scenario, originals, ids);
+      for (const peer of replicas) {
+        if (peer !== plugin) expect(await expectPluginFiles(peer, scenario.expected, cursor)).toEqual(ids);
+      }
+      recordPass("plugin", name);
+    });
+  }
 });
 
 describe("native + plugin", () => {
   const name = "independent-offline-restarts";
   it(`shared sync / ${name}`, async () => {
     const { scenario, plugin, events, before, originals, freshPeer, baseUrl, bearer, remote } = await setup(name);
+    // The mixed sample assigns one CLI and one plugin to these specific roles.
+    expect(scenario.devices).toEqual(["a", "b"]);
     expect(scenario.sync).toBe("together");
     const native = await cli(baseUrl, bearer, remote.id);
     expect(await native.pull()).toBe(before);

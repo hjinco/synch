@@ -14,9 +14,8 @@ function variant(name: string) {
 
 function rustField(name: string, schema: unknown) {
   if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error("Invalid field " + name);
-  if (schema === device) return `        ${name}: Device,`;
   if (schema === content) return `        ${name}: Content,`;
-  if (schema === path) return `        #[serde(deserialize_with = "super::path")]
+  if (schema === path || schema === device) return `        #[serde(deserialize_with = "super::nonempty")]
         ${name}: String,`;
   throw new Error("No serde mapping for " + name);
 }
@@ -29,7 +28,7 @@ function checkPrimitive(schema: z.ZodType, expected: object) {
 }
 
 export function rustActions() {
-  checkPrimitive(device, { type: "string", enum: device.options });
+  checkPrimitive(device, { type: "string", minLength: 1 });
   checkPrimitive(path, { type: "string", minLength: 1 });
   checkPrimitive(content, { anyOf: [
     { type: "string" },
@@ -44,23 +43,6 @@ export function rustActions() {
 use super::Content;
 use serde::Deserialize;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub(super) enum Device {
-${device.options.map(d => "    " + variant(d) + ",").join("\n")}
-}
-
-impl TryFrom<String> for Device {
-    type Error = &'static str;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-${device.options.map(d => `            "${d}" => Ok(Self::${variant(d)}),`).join("\n")}
-            _ => Err("unknown device"),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Action {
@@ -70,8 +52,8 @@ ${fields}
 }
 
 impl Action {
-    pub(super) fn device(&self) -> Device {
-        match *self {
+    pub(super) fn device(&self) -> &str {
+        match self {
 ${variants.map(({ name }) => `            Self::${name} { device, .. } => device,`).join("\n")}
         }
     }

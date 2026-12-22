@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import cases from "../../simulation/runner/scenarios.json";
-import { parseScenarios, syncOrder, type Action, type Scenario } from "./scenario-schema";
+import { parseScenarios, type Action, type Scenario } from "./scenario-schema";
+import type { Device } from "./device";
 import type { SyncWorld } from "./world";
 
 export const sharedScenarios = parseScenarios(cases);
@@ -32,8 +33,7 @@ export async function executeActions(
   }
 }
 
-async function apply(world: SyncWorld, action: LocalAction, unconfirmed: Set<Action["device"]>) {
-  const peer = world[action.device];
+async function apply(world: SyncWorld, peer: Device, action: LocalAction, unconfirmed: Set<string>) {
   switch (action.op) {
     case "write": {
       const bytes = contents(action.content);
@@ -83,25 +83,19 @@ async function apply(world: SyncWorld, action: LocalAction, unconfirmed: Set<Act
 }
 
 export async function runScenario(world: SyncWorld, scenario: Scenario) {
-  if (scenario.devices === 3) await world.addThird();
+  const participant = await world.participants(scenario.devices);
   const initial = await world.seed(files(scenario.initial), { connected: scenario.sync === "automatic" });
   const before = await world.a.store.getCursor();
   const unconfirmed = new Set<Action["device"]>();
-  await executeActions(scenario, action => apply(world, action, unconfirmed), async (sender, save) => {
-    const peer = world[sender];
+  await executeActions(scenario, action => apply(world, participant(action.device), action, unconfirmed), async (sender, save) => {
+    const peer = participant(sender);
     const result = await peer.network.controls.during("commit", () => peer.runtime.syncOnce(undefined), save);
     expect(result.complete).toBe(true);
   });
-  switch (scenario.sync) {
-    case "a-first":
-    case "b-first": {
-      const [first, second] = syncOrder(scenario.sync);
-      await world.syncInOrder(world[first], world[second]);
-      break;
-    }
-    case "automatic": await world.waitForAutomaticSync(before + scenario.changes); break;
-    case "together": await world.converge(); break;
-  }
+  const { sync } = scenario;
+  if (sync === "automatic") await world.waitForAutomaticSync(before + scenario.changes);
+  else if (sync === "together") await world.converge();
+  else await world.syncInOrder(...sync.map(participant));
   const ids = await world.expectFiles(files(scenario.expected));
   expectIdentities(scenario, initial, ids);
   expect(await world.b.store.getCursor()).toBe(before + scenario.changes);

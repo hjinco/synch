@@ -74,7 +74,7 @@ async function replicaStates(devices: readonly Device[]) {
   return result;
 }
 
-/** Two Wasm sessions with independent vaults and stores on a real test server. */
+/** Wasm sessions with independent vaults and stores on a real test server. */
 export class SyncWorld {
   private readonly devices: Device[] = [];
 
@@ -92,14 +92,18 @@ export class SyncWorld {
     }
   }
 
-  async addThird() {
-    if (this.devices.length !== 2) throw new Error("Expected a pair");
-    await this.add("C", await this.remote.unlock());
-  }
-
-  get c() {
-    if (!this.devices[2]) throw new Error("Missing third device");
-    return this.devices[2];
+  /** Resolve by index on every action. A restart replaces the device instance. */
+  async participants(names: readonly string[]) {
+    const indices = new Map(names.map((name, index) => [name, index]));
+    if (this.devices.length !== 2 || names.length < 2 || indices.size !== names.length) {
+      throw new Error("Expected a fresh pair and unique participants");
+    }
+    for (const name of names.slice(2)) await this.add(name, await this.remote.unlock());
+    return (name: string) => {
+      const index = indices.get(name);
+      if (index === undefined) throw new Error("Unknown device " + name);
+      return this.devices[index];
+    };
   }
 
   get a() { return this.devices[0]; }
@@ -144,14 +148,16 @@ export class SyncWorld {
     return waitForAutomaticSync(this.devices, target, timeout);
   }
 
-  async syncInOrder(first: Device, second: Device) {
-    if (first === second || !this.devices.includes(first) || !this.devices.includes(second)) {
-      throw new Error("Sync order requires two different devices in this world");
+  async syncInOrder(...order: Device[]) {
+    if (order.length < 2 || new Set(order).size !== order.length || order.some(d => !this.devices.includes(d))) {
+      throw new Error("Sync order requires at least two different devices in this world");
     }
-    await first.connect();
-    await syncAndSettle(first);
-    await second.connect();
-    await syncAndSettle(second, first);
+    for (const peer of order) {
+      await peer.connect();
+      await syncAndSettle(peer);
+    }
+    // Let earlier editors catch up after the last one has published.
+    await syncAndSettle(...order.slice(0, -1));
   }
 
   /** Let all sessions reconnect together. Require a quiet round at one cursor. */

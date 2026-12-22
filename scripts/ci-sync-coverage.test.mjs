@@ -15,8 +15,15 @@ test("a skipped shared case fails only its required hosts", () => {
   assert.match(table, /unsupported/);
   assert.deepEqual(coverage("wasm", cases, [...results, { name, host: "cloudflare" }]).missing, []);
   assert.deepEqual(coverage("rust", cases, []).missing, ["rust/" + name, "rust/automatic-save"]);
-  assert.deepEqual(coverage("adaptive", cases, []).missing, ["native-plugin/" + name, "plugin/automatic-save"]);
-  assert.deepEqual(coverage("adaptive", cases, [{ name, host: "native-plugin" }, { name: "automatic-save", host: "plugin" }]).missing, []);
+});
+
+test("plugin coverage requires both the pair and all four automatic replicas", () => {
+  const fourth = { name: "four-automatic-replicas" };
+  const all = [...cases, fourth];
+  const pair = [{ name, host: "native-plugin" }, { name: "automatic-save", host: "plugin" }];
+  assert.throws(() => coverage("adaptive", cases, pair), /Missing required/);
+  assert.deepEqual(coverage("adaptive", all, pair).missing, ["plugin/" + fourth.name]);
+  assert.deepEqual(coverage("adaptive", all, [...pair, { ...fourth, host: "plugin" }]).missing, []);
 });
 
 test("both native API targets require every case, independently of Wasm and plugin coverage", () => {
