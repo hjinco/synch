@@ -48,7 +48,7 @@ by the installed Obsidian application and OS-level durability require E2E tests.
 | `pnpm test:e2e:obsidian:sync` | Desktop ↔ Android edits, moves, deletions and restart recovery on a local server |
 | `pnpm test:e2e:obsidian:desktop` | Desktop Obsidian only |
 | `pnpm test:e2e:obsidian:android` | Android emulator only |
-| `pnpm test:simulation` | Host and runner tests plus 32 generated runs |
+| `pnpm test:simulation` | Host and runner tests plus 32 generated runs in each of two modes |
 
 ### Obsidian setup
 

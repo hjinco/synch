@@ -51,7 +51,10 @@ SHARD=4 SHARDS=4 simulate schedule 1 || code=$?
 
 for event in push pull_request; do
   simulate "$event" 5
-  [[ $(cat "$CALLS") == "1 32" ]]
+  [[ $(cat "$CALLS") == $'1 32\n--race-edits 1 32' ]]
+  code=0
+  CARGO_STATUS=1 simulate "$event" 5 || code=$?
+  [[ $code == 1 && $(wc -l < "$CALLS") -eq 2 ]]
 done
 simulate workflow_dispatch 8 4294967295 1
 [[ $(cat "$CALLS") == "4294967295 1" ]]

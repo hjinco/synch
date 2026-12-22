@@ -46,17 +46,33 @@ case "$GITHUB_EVENT_NAME" in
   *) echo "Unexpected event: $GITHUB_EVENT_NAME" >&2; exit 2 ;;
 esac
 
-last=$((first + count - 1))
-command=(cargo run --locked --profile simulation -p sync-simulation-runner --)
-if [[ $race_edits == true ]]; then
-  command+=(--race-edits)
-fi
-{
-  echo "### V3 sync simulation"
-  echo
-  echo "Commit \`$GITHUB_SHA\` | seeds $first..$last"
-  echo
-  echo "\`${command[*]} $first $count\`"
-} | tee -a "$GITHUB_STEP_SUMMARY"
+run_range() {
+  local start=$1 size=$2 mode=$3
+  local last=$((start + size - 1))
+  local command=(cargo run --locked --profile simulation -p sync-simulation-runner --)
+  if [[ $mode == race-edits ]]; then
+    command+=(--race-edits)
+  fi
+  {
+    echo "### V3 sync simulation ($mode)"
+    echo
+    echo "Commit \`$GITHUB_SHA\` | seeds $start..$last"
+    echo
+    echo "\`${command[*]} $start $size\`"
+  } | tee -a "$GITHUB_STEP_SUMMARY"
 
-"${command[@]}" "$first" "$count"
+  "${command[@]}" "$start" "$size"
+}
+
+if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == pull_request ]]; then
+  status=0
+  run_range "$first" "$count" ordinary || status=$?
+  run_range "$first" "$count" race-edits || status=$?
+  exit "$status"
+fi
+
+if [[ $race_edits == true ]]; then
+  run_range "$first" "$count" race-edits
+else
+  run_range "$first" "$count" ordinary
+fi
