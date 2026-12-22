@@ -352,8 +352,9 @@ fn a_woken_session_can_reenter_and_revoke_an_unclaimed_grant() {
         sync::Arc,
         task::{Context, Wake, Waker},
     };
+    type PeerQueue = Rc<StageQueue<Vec<u8>, String>>;
     thread_local! {
-        static PEER: Cell<Option<Rc<StageQueue<Vec<u8>, String>>>> = const { Cell::new(None) };
+        static PEER: Cell<Option<PeerQueue>> = const { Cell::new(None) };
     }
     struct Invalidate;
     impl Wake for Invalidate {
