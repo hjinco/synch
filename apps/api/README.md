@@ -17,8 +17,9 @@ Bun runs the build scripts. Keep Node installed for pnpm and Cloudflare tooling.
 For an existing source install, switch `dev:node`, `build:node` and `start:node`
 to `dev:bun`, `build:bun` and `start:bun`. Update any service manager that
 directly starts the bundle to use `bun --no-env-file dist/server.mjs` with the
-same working directory, environment and `DATA_DIR`. Docker supplies this command
-automatically.
+same working directory, environment and `DATA_DIR`. Docker runs a separate
+bytecode-compiled executable with Bun embedded. The image includes the native
+libSQL addon for its target architecture, migrations and public assets.
 
 ## Validation
 

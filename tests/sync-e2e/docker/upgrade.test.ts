@@ -49,6 +49,15 @@ async function verifyUpgrade(from: string, storage: "disk" | "s3", sourceStop: "
   }, sourceStop);
 
   await withServer(target, async () => {
+    // The Docker executable must still serve files from the packaged public directory.
+    const signIn = await fetch(`${baseUrl}/signin`);
+    expect(signIn.status).toBe(200);
+    expect(signIn.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(await signIn.text()).toContain("<script");
+    const icon = await fetch(`${baseUrl}/favicon.ico`);
+    expect(icon.status).toBe(200);
+    expect((await icon.arrayBuffer()).byteLength).toBeGreaterThan(0);
+
     // Bootstrap and issue new sync tokens using the old account session.
     const second = await connect("new device", remote, await remote.unlock());
     await verifyFiles(second, original);
