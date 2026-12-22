@@ -370,7 +370,7 @@ pub fn run(input: Input) -> Result<Value> {
         || !(1..=32).contains(&config.host.concurrency)
         || !(1..=256).contains(&config.host.batch_size)
         || !(1..=64).contains(&config.host.readers)
-        || !(32..=512).contains(&config.host.memory_mib)
+        || !(32..=1024).contains(&config.host.memory_mib)
     {
         return Err("Invalid simulation parameters".into());
     }

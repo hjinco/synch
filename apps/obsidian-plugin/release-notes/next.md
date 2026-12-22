@@ -4,7 +4,7 @@
 
 ## Changed
 
-- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once. On desktop, large batches of notes also spend less time waiting for slow network round trips.
+- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once. Desktop sync sends more notes in parallel on slow networks. On computers with at least 8 GiB of RAM, it can use up to 1 GiB for transfers.
 
 ## Fixed
 

@@ -165,7 +165,11 @@ export class Device {
   private readonly pressure?: ScanPressure;
   private maxEventLoopDelayMs = 0;
 
-  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, localWork?: Scenario["localWork"], measureHttp = false, readonly store = createTestSyncStore(undefined, null)) {
+  constructor(
+    directory: string, baseUrl: string, remote: TestVault, key: Uint8Array,
+    { localWork, measureHttp, memoryMiB }: { localWork?: Scenario["localWork"]; measureHttp?: boolean; memoryMiB?: number },
+    readonly store = createTestSyncStore(undefined, null),
+  ) {
     const pressure = localWork ? new ScanPressure(localWork) : undefined;
     this.pressure = pressure;
     // Explicit injection also selects adaptive HTTP on revisions predating adaptiveProfile.
@@ -198,7 +202,10 @@ export class Device {
     };
     let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
-      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : { adaptiveProfile: "desktop" as const }),
+      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : {
+        adaptiveProfile: "desktop" as const,
+        maxBytesInFlight: memoryMiB === undefined ? undefined : memoryMiB * 1024 ** 2,
+      }),
       readDeployment: async () => protocol,
       async confirmDeployment(_base, observed) {
         if (protocol !== "v3") protocol = observed;

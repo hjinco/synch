@@ -507,7 +507,7 @@ fn measured_scans_throttle_only_the_slow_resource_and_preserve_http() {
         assert_eq!(
             memory.scheduling_targets().unwrap(),
             SchedulingTargets {
-                http_requests: 6,
+                http_requests: baseline.http_requests / 2,
                 ..reduced
             }
         );
@@ -517,7 +517,7 @@ fn measured_scans_throttle_only_the_slow_resource_and_preserve_http() {
         assert_eq!(
             memory.scheduling_targets().unwrap(),
             SchedulingTargets {
-                http_requests: 6,
+                http_requests: baseline.http_requests / 2,
                 ..baseline
             }
         );
@@ -624,7 +624,7 @@ fn a_manual_disk_change_preserves_the_cpu_trial() {
 fn compact_batches_respect_mobile_width_and_server_limits() {
     for (profile, groups) in [
         (ResourceProfile::ObsidianMobile, 8),
-        (ResourceProfile::ObsidianDesktop, 16),
+        (ResourceProfile::ObsidianDesktop, 32),
     ] {
         let budget = Memory::for_sync(profile, Default::default(), str::to_owned).unwrap();
         let targets = budget.scheduling_targets().unwrap();
@@ -637,7 +637,7 @@ fn compact_batches_respect_mobile_width_and_server_limits() {
         );
         assert_eq!(
             budget.resource_limits().unwrap().wide_batches(),
-            groups == 16
+            groups == 32
         );
     }
 }

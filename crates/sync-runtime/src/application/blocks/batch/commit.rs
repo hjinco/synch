@@ -120,6 +120,18 @@ impl<E: Clone> Commits<E> {
         let prepared = blocks.pipeline.as_ref().and_then(|p| p.transfer_slot());
         let limit = if prepared.is_some() && !metadata {
             Limit {
+                // Keep a second wave of direct uploads publishing on wide
+                // desktop pipelines. Metadata and mobile retain their cap.
+                max_active: if blocks
+                    .host
+                    .budget()
+                    .resource_limits()
+                    .is_some_and(|l| l.wide_batches())
+                {
+                    16
+                } else {
+                    LIMIT.max_active
+                },
                 coalesce_at: LIMIT.items,
                 ..LIMIT
             }

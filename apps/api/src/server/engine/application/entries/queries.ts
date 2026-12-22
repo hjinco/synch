@@ -13,7 +13,7 @@ import type {
 const MAX_HISTORY_BATCH = 100;
 const MAX_DELETED_ENTRIES_BATCH = 100;
 const STANDARD_PAGE = 500;
-const LARGE_PAGE = 1_000;
+const LARGE_PAGES = new Set([1_000, 2_000]);
 
 // Large continuations are opt-in. Keep the old page boundary for bulky
 // envelopes. A UTF-16 code unit can occupy six bytes after JSON escaping.
@@ -29,8 +29,8 @@ function pageLimit(entries: EntryStates["entries"], requested: number) {
 
 export function createQueries(readTime: () => number, stores: Pick<CoordinatorStores, "entries" | "versions" | "state">) {
 	function listEntryStates(input: ListStates): EntryStates {
-		const large = input.limit === LARGE_PAGE && input.after !== null && !input.entryIds;
-		const effectiveLimit = large ? LARGE_PAGE : Math.min(input.limit, STANDARD_PAGE);
+		const large = LARGE_PAGES.has(input.limit) && input.after !== null && !input.entryIds;
+		const effectiveLimit = large ? input.limit : Math.min(input.limit, STANDARD_PAGE);
 		const currentCursor = stores.state.currentCursor();
 		const targetCursor = input.targetCursor === null ? currentCursor : input.targetCursor;
 		validateCursorRange(input, targetCursor, currentCursor);

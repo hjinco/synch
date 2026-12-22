@@ -5,7 +5,7 @@ import type { Scenario } from "./profiles";
 
 export type Command =
   | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"]; reopen?: boolean }
-  | { type: "init"; indexed?: boolean; measureHttp?: boolean; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
+  | { type: "init"; indexed?: boolean; measureHttp?: boolean; memoryMiB?: number; localWork?: Scenario["localWork"]; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
   | { type: "queue"; paths: string[]; priorityEdits?: number }
   | { type: "sync" }
   | { type: "change"; fixture: Fixture }
@@ -19,7 +19,7 @@ async function handle(command: Command) {
     const remote = attachVault(command.baseUrl, command.cookie, command.vaultId, new Uint8Array(command.key));
     // Every receiver independently fetches and unwraps the real server envelope.
     const store = command.indexed ? new (await import("./initial-store")).InitialStore(undefined, null) : undefined;
-    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command.localWork, command.measureHttp, store);
+    device = new Device(command.directory, command.baseUrl, remote, await remote.unlock(), command, store);
     await device.initialize(remote);
     await device.connect();
     return { cursor: device.cursor, policy: device.policy };

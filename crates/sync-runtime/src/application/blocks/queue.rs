@@ -26,7 +26,8 @@ mod stale;
 mod upgrade;
 const PAGE: usize = 100;
 const LEGACY_LIST: usize = 500;
-const LARGE_LIST: usize = 1000;
+const LARGE_LIST: usize = 1_000;
+const DESKTOP_LIST: usize = 2_000;
 // Stop extending either direction periodically so aliases, ownership
 // claims and completed group indexes stay bounded even on very long runs.
 const MAX_REFILLS: usize = 7;
@@ -122,7 +123,7 @@ impl Page {
         // Only accept that boundary on an unfiltered large continuation.
         let legacy_page = request.after.is_some()
             && request.entry_ids.is_none()
-            && request.limit == LARGE_LIST
+            && matches!(request.limit, LARGE_LIST | DESKTOP_LIST)
             && self.entries.len() == LEGACY_LIST;
         if self.target_cursor < floor
             || request
@@ -214,18 +215,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             })
     }
 
-    // Only double the listing on hosts with room for two large pages.
+    // Allow room for both the current listing and one prefetched page.
     fn pull_window(&self) -> usize {
-        if self
-            .blocks
-            .host
-            .budget()
-            .resource_limits()
-            .is_some_and(|l| l.wide_batches())
-        {
-            LARGE_LIST
-        } else {
-            self.listing_window()
+        match self.blocks.host.budget().resource_limits() {
+            Some(limits) if limits.large_desktop_budget() => DESKTOP_LIST,
+            Some(limits) if limits.wide_batches() => LARGE_LIST,
+            _ => self.listing_window(),
         }
     }
 

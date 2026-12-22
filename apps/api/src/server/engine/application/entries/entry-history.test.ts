@@ -128,13 +128,13 @@ it("stops listing and restoring a version exactly at its persisted expiry", asyn
 	expect((await list()).entries[0]?.revision).toBe(3);
 });
 
-it.each([["short", 1000], ["x".repeat(2200), 500]] as const)(
+it.each([[1000, "short", 1000], [2000, "short", 2000], [2000, "x".repeat(2200), 500]] as const)(
 	"paginates unfiltered continuations without skipping encrypted entries (case %#)",
-	async (encryptedMetadata, expected) => {
+	async (limit, encryptedMetadata, expected) => {
 		const { engine, upload } = await createTestEngine();
 		const blobId = testId("shared");
 		await upload(blobId, 10);
-		const ids = Array.from({ length: 1102 }, (_, i) => testId(`entry-${i}`));
+		const ids = Array.from({ length: limit + 102 }, (_, i) => testId(`entry-${i}`));
 		for (let i = 0; i < ids.length; i += 100) {
 			await engine.entries.commit(author, {
 				mutations: ids.slice(i, i + 100).map(entryId => ({
@@ -147,7 +147,7 @@ it.each([["short", 1000], ["x".repeat(2200), 500]] as const)(
 		let after = first.nextAfter;
 		while (after) {
 			const page = await engine.entries.listStates(author, {
-				sinceCursor: 0, after, limit: 1000, targetCursor: first.targetCursor,
+				sinceCursor: 0, after, limit, targetCursor: first.targetCursor,
 			});
 			expect(page.entries).toHaveLength(Math.min(expected, ids.length - received.length));
 			received.push(...page.entries);

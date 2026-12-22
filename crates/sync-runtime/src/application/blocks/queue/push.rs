@@ -273,7 +273,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     && remaining.is_empty()
                     && jobs.iter().all(|job| direct_candidate(&job.state))
                 {
-                    MAX_REFILLS * jobs.len() / PAGE
+                    // Amortize the final upload and commit drain across more
+                    // independent pages on desktop. Only path claims grow.
+                    let windows = if self
+                        .blocks
+                        .host
+                        .budget()
+                        .resource_limits()
+                        .is_some_and(|l| l.wide_batches())
+                    {
+                        24
+                    } else {
+                        MAX_REFILLS + 1
+                    };
+                    (windows - 1) * jobs.len() / PAGE
                 } else {
                     0
                 };
@@ -352,7 +365,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             }
                             let interactive = waiting.front().is_some_and(|job| job.interactive);
                             *may_start |= interactive;
-                            if *may_start && !interactive && waiting.len() < PAGE && refill > 0 {
+                            if *may_start
+                                && !interactive
+                                && waiting.len() < PAGE
+                                && refill > 0
+                                && urgent < PAGE
+                            {
                                 refill -= 1;
                                 if self
                                     .blocks

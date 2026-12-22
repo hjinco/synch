@@ -21,6 +21,10 @@ impl ResourceLimits {
         self.bytes >= 480 << 20
     }
 
+    pub fn large_desktop_budget(self) -> bool {
+        self.bytes >= super::DESKTOP_MAX_BYTES
+    }
+
     pub(super) fn initial_targets(self, profile: super::ResourceProfile) -> SchedulingTargets {
         // Leave room for a waiting request when more block slots can be opened.
         let window = self.initial_blocks + self.lookahead;
@@ -34,7 +38,7 @@ impl ResourceLimits {
             lookahead: self.lookahead,
             cpu_jobs: self.cpu_jobs,
             disk_reads: self.disk_reads,
-            http_requests: self.http_requests.min(profile.initial_http()).min(seed),
+            http_requests: self.http_requests.min(profile.initial_http(self)).min(seed),
         }
     }
 }
@@ -60,9 +64,9 @@ impl SchedulingTargets {
             .saturating_add(2)
             .saturating_mul(group);
         // Mobile has at most eight HTTP slots. On wider pipelines allow
-        // another eight groups to upload while the commit queue drains.
+        // extra groups to upload while the commit queue drains.
         // Each payload still needs its own byte reservation.
-        let groups = if self.http_requests > 8 { 16 } else { 8 };
+        let groups = if self.http_requests > 8 { 32 } else { 8 };
         self.file_window()
             .saturating_add(extra.min(groups * ResourceProfile::MAX_BATCH_ITEMS as u64))
     }
@@ -104,12 +108,16 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         let schedule = ledger.schedule.as_ref()?;
         let window = schedule.flow.window(schedule.targets);
         // A host can have a wide HTTP pool but limited memory.
-        let ceiling = schedule.targets.file_window() + 8 * ResourceProfile::MAX_BATCH_ITEMS as u64;
-        Some(if schedule.limits.wide_batches() {
-            window
+        let groups = if schedule.limits.large_desktop_budget() {
+            32
+        } else if schedule.limits.wide_batches() {
+            16
         } else {
-            window.min(ceiling)
-        })
+            8
+        };
+        let ceiling =
+            schedule.targets.file_window() + groups * ResourceProfile::MAX_BATCH_ITEMS as u64;
+        Some(window.min(ceiling))
     }
 
     /// Live active and queued stages, independent of metrics collection.

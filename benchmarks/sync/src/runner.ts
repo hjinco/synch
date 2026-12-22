@@ -107,6 +107,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
         type: "init", indexed: !!scenario.plan || scenario.fixture.startsWith("initial-"), directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
+        ...(name === "client" && !native && scenario.plan ? { memoryMiB: scenario.plan.memoryMiB } : {}),
         ...(name === "client" && isSchedulingScenario(scenario.id) ? { measureHttp: true } : {}),
         ...(name === "client" && scenario.localWork ? { localWork: scenario.localWork } : {}),
         ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),

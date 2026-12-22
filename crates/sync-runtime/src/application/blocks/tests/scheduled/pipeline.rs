@@ -974,26 +974,28 @@ fn paged_notes(server: &Rc<Server>, last: u32) {
 
 #[test]
 fn desktop_accepts_legacy_continuations_without_skipping_the_tail() {
-    let server = Rc::default();
-    paged_notes(&server, 702);
-    let reader = Client::with_budget(
-        &server,
-        ByteBudget::adaptive(
-            crate::memory::ResourceProfile::ObsidianDesktop,
-            None,
-            Default::default(),
-            Default::default(),
-            str::to_owned,
-        )
-        .unwrap(),
-    );
-    let mut queue = reader.queue();
-    queue.blocks.batches = Some(Default::default());
-    run_ready(queue.pull(None)).unwrap();
-    assert_eq!(reader.0.cursor.get(), 702);
-    assert_eq!(reader.writer().files.borrow().len(), 701);
-    assert_eq!(server.requests.borrow()[1]["limit"], 1000);
-    idle(&reader);
+    for (ram, limit) in [(None, 1000), (Some((8_u64 << 30) as f64), 2000)] {
+        let server = Rc::default();
+        paged_notes(&server, 702);
+        let reader = Client::with_budget(
+            &server,
+            ByteBudget::adaptive(
+                crate::memory::ResourceProfile::ObsidianDesktop,
+                ram,
+                Default::default(),
+                Default::default(),
+                str::to_owned,
+            )
+            .unwrap(),
+        );
+        let mut queue = reader.queue();
+        queue.blocks.batches = Some(Default::default());
+        run_ready(queue.pull(None)).unwrap();
+        assert_eq!(reader.0.cursor.get(), 702);
+        assert_eq!(reader.writer().files.borrow().len(), 701);
+        assert_eq!(server.requests.borrow()[1]["limit"], limit);
+        idle(&reader);
+    }
 }
 
 fn mobile_reader(server: &Rc<Server>) -> Client {
