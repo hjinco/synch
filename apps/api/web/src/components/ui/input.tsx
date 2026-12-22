@@ -8,7 +8,7 @@ import { nestedRadius, useShape } from "@/lib/shape-context";
 import { useSize, type SizeVariant } from "@/lib/size-context";
 
 // ---------------------------------------------------------------------------
-// A single-line text field drawn like the Select trigger: a fixed --border
+// A single-line text field drawn like the Select trigger: a fixed --control-border
 // hairline, the hover fill, and the ladder's height, padding and body text.
 // Focus raises the hairline to 60% contrast alongside the 2px :focus-visible
 // outline, and it wins over the error tint while the value is being fixed.
@@ -16,12 +16,12 @@ import { useSize, type SizeVariant } from "@/lib/size-context";
 // ---------------------------------------------------------------------------
 
 const inputClasses = [
-  "w-full min-w-0 border border-border bg-transparent text-foreground",
+  "w-full min-w-0 border border-control-border bg-transparent text-foreground",
   "focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring,#6B97FF)] focus-visible:outline-offset-2",
   "transition-[background-color,border-color] duration-80",
   "placeholder:text-muted-foreground",
   "hover:bg-hover",
-  "aria-invalid:border-destructive/50",
+  "aria-invalid:border-destructive/80",
   // Focus wins over the error tint while the value is fixed. Tailwind sorts
   // aria-* after focus, so the invalid case needs its own stacked variant.
   "focus:border-foreground/60 aria-invalid:focus:border-foreground/60 focus:hover:bg-transparent",
