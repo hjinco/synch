@@ -279,8 +279,10 @@ async fn measure(
             device.drain(true).await
         }
         Workload::Resume => {
-            // Drop the running queue with real, unfinished work. Only the
-            // durable store, vault and remote survive into the next session.
+            // A stop can drop callbacks for files already written by a batch.
+            // Measure the successful creates across both sessions. The final
+            // verification still checks every file, stored revision and cursor.
+            device.stats().borrow_mut().track_creates = true;
             let mut pull = Box::pin(device.drain(false));
             poll_fn(|cx| {
                 if let Poll::Ready(result) = pull.as_mut().poll(cx) {
@@ -660,6 +662,9 @@ mod tests {
     fn interrupted_pull_recovers_the_original_snapshot() {
         let sample = run(input(Workload::Resume, 173)).unwrap();
         assert_eq!(sample["metrics"]["filesApplied"], 173);
+        assert_eq!(sample["metrics"]["writeCalls"], 173);
+        let interrupted = sample["metrics"]["interruptedAt"].as_u64().unwrap();
+        assert!((1..173).contains(&interrupted));
         assert!(sample["metrics"]["resumeToFirstFileMs"].as_f64().unwrap() > 0.);
     }
 

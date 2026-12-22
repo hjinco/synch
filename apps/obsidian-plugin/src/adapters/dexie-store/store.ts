@@ -59,7 +59,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
 
   readonly deferredFiles: DeferredSyncFileStore = {
     get: (id) => this.db.deferredFiles.get(id),
-    getMany: (ids) => this.db.deferredFiles.bulkGet(ids),
+    getMany: (ids) => {
+      const { deferredFiles } = this.db;
+      if (ids.length < 2) return deferredFiles.bulkGet(ids);
+      return this.db.transaction("r", deferredFiles, async () =>
+        await deferredFiles.count() ? deferredFiles.bulkGet(ids) : Array.from(ids, () => undefined),
+      );
+    },
     list: () => this.db.deferredFiles.toArray(),
     put: async (files, preserveSource) => {
       const { entries, blobs, metadata, deferredFiles, uploadParts, scanPages } = this.db;
@@ -199,13 +205,17 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
       // Retire independent upload ranges together. Bound outstanding requests
       // even for a large reconciliation plan, in the same atomic transaction.
       const retired = writes.retireUploads ?? [];
-      const batchSize = 32;
-      for (let i = 0; i < retired.length; i += batchSize) {
-        await Promise.all(retired.slice(i, i + batchSize).map(([entryId, mutation]) =>
-          uploadParts.where("[entryId+mutation+part]").between(
-            [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
-          ).delete(),
-        ));
+      // Direct blocks also retire their attempt, but only multipart
+      // uploads have ranges. Check once inside the same transaction.
+      if (retired.length && await uploadParts.count()) {
+        const batchSize = 32;
+        for (let i = 0; i < retired.length; i += batchSize) {
+          await Promise.all(retired.slice(i, i + batchSize).map(([entryId, mutation]) =>
+            uploadParts.where("[entryId+mutation+part]").between(
+              [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
+            ).delete(),
+          ));
+        }
       }
       if (writes.remove.length) await table.bulkDelete(writes.remove);
       const { completedEntries, totalEntries } = writes.progress;
@@ -284,6 +294,16 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
       .between(["pending", MIN_PENDING_CREATED_AT, ""], ["pending", [], []]);
     if (exclude.length) {
       const excluded = new Set(exclude);
+      // A JS cursor would deserialize every skipped edit on every page.
+      // At most excluded.size keys can be missing from a bounded prefix.
+      if (limit !== null && limit + excluded.size <= 0xffff_ffff) {
+        return this.db.transaction("r", entries, async () => {
+          const keys = await collection.limit(limit + excluded.size).primaryKeys();
+          const selected = keys.filter(key => !excluded.has(key)).slice(0, limit);
+          const rows = await entries.bulkGet(selected);
+          return rows.filter(row => row !== undefined);
+        });
+      }
       collection = collection.filter((row) => !excluded.has(row.entryId));
     }
     if (limit !== null) collection = collection.limit(limit);

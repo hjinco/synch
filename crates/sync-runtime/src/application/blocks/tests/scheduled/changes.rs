@@ -757,6 +757,32 @@ fn deferred_local_verification_keeps_the_cursor_and_installs_a_later_note() {
 }
 
 #[test]
+fn losing_create_permission_during_a_storage_probe_keeps_the_download_retryable() {
+    use futures_util::FutureExt;
+
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    let reader = Client::new(&server);
+    sender.push(0, b"first").unwrap();
+    reader.0.upload_limit.set(1024);
+    reader.writer().pause_create_probe.set(true);
+    server.page(33, true);
+    let queue = reader.queue();
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    let writes = reader.0.writes.replace(manifest::Writes::default());
+    block_on(pull).unwrap();
+    assert!(!reader.writer().files.borrow().contains_key(PATH));
+    assert!(reader.0.cursor.get() < 33);
+
+    reader.0.writes.set(writes);
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"first");
+    assert_eq!(reader.0.cursor.get(), 33);
+}
+
+#[test]
 fn missing_create_or_replace_defers_before_download_without_blocking_other_operations() {
     let server = Rc::default();
     let sender = Client::new(&server);

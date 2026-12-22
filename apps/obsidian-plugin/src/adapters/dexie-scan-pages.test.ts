@@ -87,6 +87,37 @@ function upsert(store: SyncStore, entryId: string, path = entryId + ".md") {
   });
 }
 
+describe("Dexie pending pages", () => {
+  it("preserves creation order across skipped IDs, ties and short tails", async () => {
+    const edits = records(310).map(({ entryId }) => pending(entryId));
+    edits[309].pendingCreatedAt = 1;
+    const { store } = await fixture(310, edits);
+    const page = async (limit: number, exclude: string[]) => {
+      const [result] = await store.readEntries([{ pending: { limit, exclude } }]);
+      return result.map(row => row.entryId);
+    };
+    const first = await page(100, []);
+    expect(first).toEqual(["0309", ...edits.slice(0, 99).map(row => row.entryId)]);
+    const second = await page(100, [...first, "0000", "0150", "missing"]);
+    expect(second).toEqual(edits.slice(99, 200).map(row => row.entryId).filter(id => id !== "0150"));
+    const skipped = edits.slice(0, 307).map(row => row.entryId);
+    expect(await page(100, skipped)).toEqual(["0309", "0307", "0308"]);
+    expect(await page(0, skipped)).toEqual([]);
+  });
+
+  it("returns a slot per requested marker even when the deferred table is empty", async () => {
+    const { store } = await fixture(2);
+    const markers = store.deferredFiles!;
+    const ids = ["0001", "0000", "0001"];
+    const first = { entryId: "0001", path: "note.md", revision: 2 };
+    expect(await markers.getMany(ids)).toEqual([undefined, undefined, undefined]);
+    await markers.put([first], true);
+    expect(await markers.getMany(ids)).toEqual([first, undefined, first]);
+    await markers.remove(["0001"]);
+    expect(await markers.getMany(ids)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
 describe("Dexie reconcile pages", () => {
   it("upgrades a v7 vault with the existing checkpoint, progress and entries", async () => {
     const plugin = createPlugin();

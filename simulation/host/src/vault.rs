@@ -217,10 +217,14 @@ impl Vault {
             .await?;
         let mut stats = self.stats.borrow_mut();
         // A replayed completion may refer to a file published before the stop.
-        if expected.is_none()
-            && let Some(start) = stats.resumed_at.take()
-        {
-            stats.resume_to_first_file_ms = Some(self.clock.elapsed() - start);
+        if expected.is_none() {
+            let now = self.clock.elapsed();
+            if stats.track_creates {
+                stats.complete(path, now);
+            }
+            if let Some(start) = stats.resumed_at.take() {
+                stats.resume_to_first_file_ms = Some(now - start);
+            }
         }
         stats.write_calls += 1;
         stats.written_bytes += bytes.len();

@@ -79,6 +79,9 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   replaceBinaryIfUnchanged?(path: string, expected: string, bytes: Uint8Array, operation: string, sourceLimit: number): Promise<boolean>;
   /** Install recovery bytes only if the destination still has no file. */
   writeBytesIfAbsent?(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
+  /** Create and verify a bounded readback against the authenticated SHA-256.
+   * Return undefined only if no write was attempted and the caller should use writeBytesIfAbsent. */
+  writeVerifiedBytesIfAbsent?(path: string, bytes: Uint8Array, sha256: string): Promise<boolean | undefined>;
   discardStagedWrite?(operationId: string): Promise<void>;
   statKind?(path: string): Promise<"file" | "folder" | null>;
   /** A text-only host may decode different source bytes to the same string. */

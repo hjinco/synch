@@ -254,6 +254,29 @@ fn a_shared_base_is_read_once_but_checked_against_every_edit() {
 }
 
 #[test]
+fn adding_the_other_side_at_the_same_path_only_updates_the_record() {
+    for remote_first in [false, true] {
+        let store = Memory::default();
+        let local = json!({"applyLocal": local("a", "note.md")});
+        let remote = json!({"applyRemote": remote("a", "note.md", 1)});
+        let (first, second) = if remote_first {
+            (remote, local)
+        } else {
+            (local, remote)
+        };
+        apply(&store, first).unwrap();
+        let plan = Plan::new(serde_json::from_value(second).unwrap());
+        let rows = block_on(store.read(&plan.reads().entries)).unwrap();
+        let writes = plan.decide(rows, vec![]).unwrap().unwrap();
+        assert!(writes.remove.is_empty());
+        assert_eq!(writes.put.len(), 1);
+        let row = &writes.put[0];
+        assert_eq!(row.local_path_key.as_deref(), Some("note.md"));
+        assert_eq!(row.remote_path_key, row.local_path_key);
+    }
+}
+
+#[test]
 fn swaps_unique_paths_within_one_batch() {
     let store = Memory::default();
     let batch = |a: &str, b: &str| {

@@ -120,7 +120,7 @@ impl<E: Clone> Commits<E> {
         let prepared = blocks.pipeline.as_ref().and_then(|p| p.transfer_slot());
         let limit = if prepared.is_some() && !metadata {
             Limit {
-                coalesce_at: LIMIT.items,
+                coalesce_at: 32,
                 ..LIMIT
             }
         } else {

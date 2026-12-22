@@ -32,7 +32,7 @@ pub struct Limits {
 impl Limits {
     pub fn new(direction: Direction, server: BlockBatch, profile: ResourceProfile) -> Self {
         let (items, frame) = match profile {
-            ResourceProfile::ObsidianMobile => (16, 512 * 1024),
+            ResourceProfile::ObsidianMobile => (32, 512 * 1024),
             _ => (32, 1024 * 1024),
         };
         Self {

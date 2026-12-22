@@ -454,9 +454,13 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             return Ok(None);
         }
         let published = if direct && let Some(commits) = self.commit_queue(target)? {
-            self.prepare_commit(target, transfer, snapshot, &source, fresh)
-                .await?;
+            {
+                let _slot = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
+                self.prepare_commit(target, transfer, snapshot, &source, fresh)
+                    .await?;
+            }
             let result = commits.submit(self, mutation, sealed, snapshot).await?;
+            let _slot = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
             self.record_rejection(snapshot, &result).await?;
             self.apply_commit(target, snapshot, result).await?
         } else {

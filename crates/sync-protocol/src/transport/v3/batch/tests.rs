@@ -77,10 +77,10 @@ fn batch_limits_use_ciphertext_and_include_framing() {
         },
         ResourceProfile::ObsidianMobile,
     );
-    assert_eq!(mobile.max_items(), 16);
+    assert_eq!(mobile.max_items(), 32);
     assert_eq!(mobile.payload_limit(), 512 * 1024 - 6);
-    assert!(get(mobile, &[download(1); 16]).is_ok());
-    assert!(get(mobile, &[download(1); 17]).is_err());
+    assert!(get(mobile, &[download(1); 32]).is_ok());
+    assert!(get(mobile, &[download(1); 33]).is_err());
     assert!(get(mobile, &[download(1)]).is_err());
     let small = Limits::new(
         Direction::Get,

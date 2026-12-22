@@ -295,21 +295,8 @@ impl Host for Device {
     }
     fn file_completed(&self, _: bool, path: &str, _: Operation, _: u64) {
         let mut stats = self.stats().borrow_mut();
-        let now = self.clock.elapsed();
-        let std::collections::btree_map::Entry::Vacant(entry) =
-            stats.completed.entry(path.to_owned())
-        else {
-            return;
-        };
-        entry.insert(now);
-        if path.ends_with(".md") {
-            stats.notes.push(now);
-        }
-        if let Some(start) = stats.edits.remove(path) {
-            stats.latencies.push(now - start);
-        }
-        if let Some(waker) = stats.waiter.take() {
-            waker.wake();
+        if !stats.track_creates {
+            stats.complete(path, self.clock.elapsed());
         }
     }
     async fn batch_turn(&self) -> Result<()> {

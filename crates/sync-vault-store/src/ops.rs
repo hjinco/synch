@@ -244,27 +244,31 @@ impl Draft {
             blobs,
             ..Writes::default()
         };
-        let mut claimed: Vec<String> = Vec::new();
+        // These are separate unique indexes. A first upload or install
+        // commonly adds the same path on the other side of an existing row.
+        let mut local_claims = HashSet::new();
+        let mut remote_claims = HashSet::new();
         for id in &order {
             let (Some(Some(next)), previous) = (after.get(id), before[id].as_ref()) else {
                 continue;
             };
-            for (key, old) in [
+            for (claims, key, old) in [
                 (
+                    &mut local_claims,
                     &next.local_path_key,
                     previous.and_then(|p| p.local_path_key.as_ref()),
                 ),
                 (
+                    &mut remote_claims,
                     &next.remote_path_key,
                     previous.and_then(|p| p.remote_path_key.as_ref()),
                 ),
             ] {
                 if let Some(key) = key.as_ref().filter(|key| Some(*key) != old) {
-                    claimed.push(key.clone());
+                    claims.insert(key.clone());
                 }
             }
         }
-        claimed.sort_unstable();
         for id in &order {
             let Some(change) = after.remove(id) else {
                 continue;
@@ -296,10 +300,14 @@ impl Draft {
                 {
                     writes.retire_uploads.push((id.clone(), mutation.clone()));
                 }
-                let releases = [&previous.local_path_key, &previous.remote_path_key]
-                    .into_iter()
-                    .flatten()
-                    .any(|key| claimed.binary_search(key).is_ok());
+                let releases = previous
+                    .local_path_key
+                    .as_ref()
+                    .is_some_and(|key| local_claims.contains(key))
+                    || previous
+                        .remote_path_key
+                        .as_ref()
+                        .is_some_and(|key| remote_claims.contains(key));
                 if next.is_none() || releases {
                     writes.remove.push(id.clone());
                 }

@@ -46,13 +46,18 @@ impl SchedulingTargets {
         if self.blocks == 1 || items < 2 {
             return self.file_window();
         }
-        let group = items.min(self.lookahead.saturating_add(self.disk_reads));
+        let group = items.min(
+            self.file_window()
+                .saturating_add(self.disk_reads)
+                .saturating_add(self.cpu_jobs)
+                .min(32),
+        );
         let extra = self.http_requests.saturating_add(2).saturating_mul(group);
         self.file_window().saturating_add(extra.min(512))
     }
 
     pub(super) fn max_batch_window(self) -> u64 {
-        self.batch_window(self.lookahead + self.disk_reads)
+        self.batch_window(32)
     }
 
     fn fits(self, limits: ResourceLimits) -> bool {

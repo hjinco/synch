@@ -13,9 +13,15 @@ import { ReplacementFiles, type Replacement } from "./transaction";
 // currently connected remote vault. Never put file contents in local storage.
 const storageKey = "synch.attachmentReplacements.v1";
 const queueKey = Symbol.for("synch.attachmentReplacements");
+interface Creates {
+  written: Promise<void>;
+  tail: Promise<void>;
+  count: number;
+}
 interface Queue {
   tail: Promise<void>;
   recent: Set<string>;
+  creates?: Creates;
 }
 type Host = App & { [queueKey]?: Queue };
 
@@ -29,6 +35,23 @@ function exclusive<T>(app: App, run: () => Promise<T>): Promise<T> {
   const state = queue(app);
   const next = state.tail.then(run);
   state.tail = next.then(() => {}, () => {});
+  return next;
+}
+
+// Only the adapter knows every spelling of a file. Serialize the final
+// existence check and write, then overlap up to four bounded readbacks.
+// Recovery, replacements and older plugin instances all wait for tail.
+type Readback = () => Promise<boolean>;
+function queueCreate(app: App, create: () => Promise<Readback | false>): Promise<boolean> {
+  const state = queue(app);
+  const current = state.creates;
+  const group = current && current.tail === state.tail && current.count < 4 ? current : undefined;
+  const write = (group?.written ?? state.tail).then(create);
+  const next = write.then(verify => verify && verify());
+  const written = write.then(() => {}, () => {});
+  const settled = next.then(() => {}, () => {});
+  state.tail = Promise.all([state.tail, settled]).then(() => {});
+  state.creates = { written, tail: state.tail, count: (group?.count ?? 0) + 1 };
   return next;
 }
 
@@ -158,22 +181,23 @@ export function finishReplacement(app: App, id: string, limit?: number): Promise
   });
 }
 
-async function writeDirect(adapter: DataAdapter, path: string, bytes: Uint8Array, target: string): Promise<boolean> {
+async function writeDirect(adapter: DataAdapter, path: string, bytes: Uint8Array, target: string): Promise<Readback> {
+  const length = bytes.length;
   await adapter.writeBinary(path, toArrayBuffer(bytes));
-  return await digest(adapter, path, bytes.length) === target;
+  return async () => await digest(adapter, path, length) === target;
 }
 
-// Serialize mobile creates with replacements, including across plugin reloads.
 // Other apps can still write between the final check and the native write.
 export function createDirect(
-  app: App, path: string, bytes: Uint8Array, allowed: () => boolean,
+  app: App, path: string, bytes: Uint8Array, allowed: () => boolean, expected?: string,
 ): Promise<boolean> {
-  return exclusive(app, async () => {
+  if (!isPortableVaultPath(path)) return Promise.resolve(false);
+  const key = vaultPathAliasKey(path);
+  return queueCreate(app, async () => {
     const { adapter } = app.vault;
-    if (!isPortableVaultPath(path) || !allowed()) return false;
-    const key = vaultPathAliasKey(path);
+    if (!allowed()) return false;
     if (pending(app).some(record => vaultPathAliasKey(record.path) === key)) return false;
-    const target = await hashBytes(bytes);
+    const target = expected ?? await hashBytes(bytes);
     if (await adapter.exists(path) || !allowed()) return false;
     return writeDirect(adapter, path, bytes, target);
   });
@@ -219,7 +243,8 @@ export function replaceAttachment(
         throw error;
       }
       remember(app, path);
-      return writeDirect(adapter, path, bytes, target);
+      const verify = await writeDirect(adapter, path, bytes, target);
+      return verify();
     }
     await ensureDirectory(adapter, ROOT);
     const files = new ReplacementFiles(adapter, record, next => update(app, id, next));

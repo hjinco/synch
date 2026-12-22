@@ -75,6 +75,8 @@ pub struct Counters {
     #[serde(skip)]
     pub commits: Vec<usize>,
     #[serde(skip)]
+    pub track_creates: bool,
+    #[serde(skip)]
     pub completed: BTreeMap<String, f64>,
     #[serde(skip)]
     pub notes: Vec<f64>,
@@ -84,4 +86,24 @@ pub struct Counters {
     pub latencies: Vec<f64>,
     #[serde(skip)]
     pub waiter: Option<std::task::Waker>,
+}
+
+impl Counters {
+    fn complete(&mut self, path: &str, now: f64) {
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            self.completed.entry(path.to_owned())
+        else {
+            return;
+        };
+        entry.insert(now);
+        if path.ends_with(".md") {
+            self.notes.push(now);
+        }
+        if let Some(start) = self.edits.remove(path) {
+            self.latencies.push(now - start);
+        }
+        if let Some(waker) = self.waiter.take() {
+            waker.wake();
+        }
+    }
 }

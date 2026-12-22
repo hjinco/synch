@@ -52,7 +52,27 @@ it("keeps protected mobile copies enabled and retries transient probe errors", a
   expect(await vault.exists(path)).toBe(false);
   copy.mockRestore();
   expect(await writeMode(storage)).toBe("protected");
+  expect(await vault.writeVerifiedBytesIfAbsent(path, base, await hashBytes(base))).toBeUndefined();
+  expect(await vault.exists(path)).toBe(false);
   expect(await vault.writeBytesIfAbsent(path, base, id)).toBe(true);
+});
+
+it("checks the bytes on disk against the remote digest and leaves a racing save intact", async () => {
+  const { vault, storage } = setup();
+  await writeMode(storage);
+  const hash = await hashBytes(base);
+  const edited = Uint8Array.of(9, 8);
+  const write = storage.writeBinary.bind(storage);
+  vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (name, bytes) => {
+    await write(name, bytes);
+    await write(name, edited.buffer);
+  });
+  expect(await vault.writeVerifiedBytesIfAbsent(path, base, hash)).toBe(false);
+  expect(await vault.writeVerifiedBytesIfAbsent(path, base, hash)).toBe(false);
+  expect(await vault.readBytes(path)).toEqual(edited);
+  expect(await vault.writeVerifiedBytesIfAbsent("new.md", base, hash)).toBe(true);
+  expect(await vault.readBytes("new.md")).toEqual(base);
+  expect(await vault.writeVerifiedBytesIfAbsent(".synch/private", base, hash)).toBe(false);
 });
 
 it("does not infer direct write support from an unavailable copy", async () => {
@@ -95,6 +115,85 @@ it("serializes competing creates and rejects stale, oversized, protected and can
   expect(await vault.writeBytesIfAbsent("other.png", next, id)).toBe(false);
   expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(false);
   expect(await vault.readBytes(path)).toEqual(base);
+});
+
+it("lets other creates finish during readback and waits for verification before recovery across reloads", async () => {
+  const { plugin, vault, storage } = setup();
+  await writeMode(storage);
+  const reloaded = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const read = storage.readBinary.bind(storage);
+  vi.spyOn(storage, "readBinary").mockImplementation(async name => {
+    if (name === "first.md") {
+      started.resolve();
+      await resume.promise;
+      throw new Error("read failed");
+    }
+    return read(name);
+  });
+  const first = expect(vault.writeBytesIfAbsent("first.md", base, id)).rejects.toThrow("read failed");
+  await started.promise;
+  expect(await reloaded.writeBytesIfAbsent("other.md", next, crypto.randomUUID())).toBe(true);
+  let recovered = false;
+  const recovery = reloaded.interruptedWriteSize().then(() => { recovered = true; });
+  const later = vault.writeBytesIfAbsent("after.md", next, crypto.randomUUID());
+  expect(await vault.readBytes("other.md")).toEqual(next);
+  expect(await vault.exists("after.md")).toBe(false);
+  expect(recovered).toBe(false);
+  resume.resolve();
+  await Promise.all([first, recovery]);
+  expect(recovered).toBe(true);
+  expect(await later).toBe(true);
+});
+
+it("keeps both names of a case-folded destination from passing the absence check", async () => {
+  const { vault, storage } = setup();
+  await writeMode(storage);
+  const name = "Straße.md";
+  const alias = "STRASSE.md";
+  const canonical = (path: string) => path === alias ? name : path;
+  const exists = storage.exists.bind(storage);
+  const write = storage.writeBinary.bind(storage);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  vi.spyOn(storage, "exists").mockImplementation(path => exists(canonical(path)));
+  const writes = vi.spyOn(storage, "writeBinary").mockImplementation(async (path, bytes) => {
+    if (path === name) {
+      started.resolve();
+      await resume.promise;
+    }
+    await write(canonical(path), bytes);
+  });
+  const first = vault.writeVerifiedBytesIfAbsent(name, base, await hashBytes(base));
+  await started.promise;
+  const second = vault.writeVerifiedBytesIfAbsent(alias, next, await hashBytes(next));
+  // Finish queued microtasks before completing the pending native write.
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  resume.resolve();
+  expect(await Promise.all([first, second])).toEqual([true, false]);
+  expect(writes.mock.calls.map(([path]) => path)).toEqual([name]);
+  expect(await vault.readBytes(name)).toEqual(base);
+});
+
+it.each(["FILE.png", "file.png/child.md"])("rechecks cancellation before creating a competing path %s", async competing => {
+  const { vault, storage, controller } = setup();
+  await writeMode(storage);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const write = storage.writeBinary.bind(storage);
+  const writes = vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (name, bytes) => {
+    started.resolve();
+    await resume.promise;
+    await write(name, bytes);
+  });
+  const first = vault.writeBytesIfAbsent(path, base, id);
+  await started.promise;
+  const second = vault.writeBytesIfAbsent(competing, next, crypto.randomUUID());
+  controller.abort();
+  resume.resolve();
+  expect(await Promise.all([first, second])).toEqual([true, false]);
+  expect(writes.mock.calls.map(([name]) => name)).toEqual([path]);
 });
 
 it("detects short writes and surfaces I/O errors without deleting the destination", async () => {

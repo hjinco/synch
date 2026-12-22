@@ -198,7 +198,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .budget()
             .resource_limits()
             .map_or(PAGE, |limits| {
-                PAGE * (limits.bytes / (96 << 20)).clamp(1, 5) as usize
+                PAGE * (limits.bytes / (48 << 20)).clamp(1, 5) as usize
             })
     }
 

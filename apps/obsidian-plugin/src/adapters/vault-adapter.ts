@@ -292,15 +292,23 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return recoverReplacements(this.plugin.app, limit);
   }
 
+  private createMobileFile(path: string, bytes: Uint8Array, signal?: AbortSignal | null, sha256?: string) {
+    return createDirect(this.plugin.app, path, bytes,
+      () => !signal?.aborted && !this.isProtectedVaultPath(path) && this.allowed(path), sha256);
+  }
+
+  async writeVerifiedBytesIfAbsent(path: string, bytes: Uint8Array, sha256: string): Promise<boolean | undefined> {
+    const signal = this.connection?.();
+    if (await writeMode(this.plugin.app.vault.adapter) !== "direct") return undefined;
+    return this.createMobileFile(path, bytes, signal, sha256);
+  }
+
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
     const signal = this.connection?.();
     const mode = await writeMode(adapter);
     if (mode === "unsupported") return false;
-    if (mode === "direct") {
-      return createDirect(this.plugin.app, path, bytes,
-        () => !signal?.aborted && !this.isProtectedVaultPath(path) && this.allowed(path));
-    }
+    if (mode === "direct") return this.createMobileFile(path, bytes, signal);
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;

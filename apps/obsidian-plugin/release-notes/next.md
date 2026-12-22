@@ -4,6 +4,8 @@
 
 ## Changed
 
+- Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
+
 ## Fixed
 
 - Fixed a sync stall when adding text to a note during an interrupted download, including when the new text was much larger than the original note. Sync can now verify shorter edits even when the interrupted version has left version history, provided a newer copy still contains it in full.
