@@ -1,3 +1,4 @@
+use super::conflict_path;
 use sync_simulation_host::{
     Result,
     harness::{Fault, World},
@@ -119,16 +120,6 @@ fn deleting_a_moved_file_does_not_block_a_new_file_at_the_old_name() -> Result<(
         world.expect_stable()?;
     }
     Ok(())
-}
-
-// Only the generated conflict name comes from disk. Each test supplies
-// the expected bytes and every other path independently.
-fn conflict_path(world: &World) -> Result<String> {
-    world
-        .files(0)
-        .into_keys()
-        .find(|path| path.contains("(conflict "))
-        .ok_or_else(|| "missing conflict copy".into())
 }
 
 #[test]

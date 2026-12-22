@@ -8,3 +8,16 @@ mod occupied_move;
 mod path_reuse;
 mod receipts;
 mod recovery;
+mod replacement;
+
+use sync_simulation_host::{Result, harness::World};
+
+// Only the generated conflict name comes from disk. Each test supplies
+// the expected bytes and every other path independently.
+fn conflict_path(world: &World) -> Result<String> {
+    world
+        .files(0)
+        .into_keys()
+        .find(|path| path.contains("(conflict "))
+        .ok_or_else(|| "missing conflict copy".into())
+}
