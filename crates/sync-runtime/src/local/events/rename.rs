@@ -90,7 +90,14 @@ pub(super) async fn over_claim<E: Events>(
     else {
         return Ok(Recording::Rescan);
     };
+    let Some(before) = source.live_hash(from) else {
+        return Ok(Recording::Rescan);
+    };
     let id = match (&owners.visible, &owners.remote) {
+        // A live occupant or independent draft still requires a content
+        // match. If only a remote claim remains, validate its pending
+        // deletion below. An edit before rename replay can change the hash.
+        (Some(_), _) if before != hash => return Ok(Recording::Rescan),
         (Some(id), None) => id,
         (Some(id), Some(remote)) if id == &remote.entry_id => id,
         (None, Some(remote)) => &remote.entry_id,
@@ -98,7 +105,6 @@ pub(super) async fn over_claim<E: Events>(
     };
     if id == &source.entry_id
         || io.local_protocol() != Some(SyncProtocol::V3)
-        || source.live_hash(from) != Some(hash)
         || coordinator.recovery_pending(&source.entry_id)
         || coordinator.recovery_pending(id)
     {

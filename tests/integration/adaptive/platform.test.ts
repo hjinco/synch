@@ -160,12 +160,12 @@ describe("plugin lifecycle", () => {
     expect(await expectPluginFiles(offline, expected, cursor)).toEqual(ids);
   });
 
-  it("replays an ordered delete and two renames across unload before the store opens", async () => {
+  it.each(["direct", "two-step"])("preserves a %s move over a deleted file after an edit and reload", async route => {
     const { plugin, before, originals, freshPeer } = await setup("independent-offline-restarts");
     const loading = await plugin.restart();
     await loading.vault.remove("old.md");
-    await loading.vault.rename("keep.md", "temporary.md");
-    await loading.vault.rename("temporary.md", "old.md");
+    if (route === "two-step") await loading.vault.rename("keep.md", "temporary.md");
+    await loading.vault.rename(route === "two-step" ? "temporary.md" : "keep.md", "old.md");
     await loading.vault.save("old.md", bytes("changed after the move"));
     await loading.stop();
     expect(loading.network.commitSizes).toHaveLength(0);
