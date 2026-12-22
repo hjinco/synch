@@ -19,6 +19,7 @@ const billingErrors = {
 	subscription_canceled: { status: 409, message: "subscription is already canceled" },
 	payment_failed: { status: 402, message: "payment for the plan change failed" },
 	subscription_locked: { status: 409, message: "subscription is already being updated" },
+	invalid_billing_portal_return_path: { status: 400, message: "invalid billing portal return path" },
 } satisfies Record<BillingApplicationErrorCode, { status: number; message: string }>;
 
 export function mapBillingApplicationError(error: unknown): Response | undefined {

@@ -2,7 +2,7 @@
 // Cloudflare button, with apps/api contents at the repository root) with the
 // upstream apps/api tree.
 //
-// Usage: node self-host-update.mjs <upstream-api-dir> [repo-dir]
+// Usage: bun --no-env-file self-host-update.mjs <upstream-api-dir> [repo-dir]
 //
 // The update workflow downloads the upstream tarball and runs THIS script from
 // inside the tarball, so old clones always execute the latest sync logic. Only
@@ -152,7 +152,7 @@ function warn(message) {
 function main() {
 	const [upstreamArg, repoArg] = process.argv.slice(2);
 	if (!upstreamArg) {
-		console.error("Usage: node self-host-update.mjs <upstream-api-dir> [repo-dir]");
+		console.error("Usage: bun --no-env-file self-host-update.mjs <upstream-api-dir> [repo-dir]");
 		process.exit(2);
 	}
 	const upstreamDir = path.resolve(upstreamArg);

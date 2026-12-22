@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+max_seed=4294967295
+window=10000
+race_edits=false
+
+case "$GITHUB_EVENT_NAME" in
+  schedule)
+    # GitHub keeps the run number on retries. Wrap at the last complete window.
+    first=$((1 + (GITHUB_RUN_NUMBER - 1) % (max_seed / window) * window))
+    # A single seed owns a fresh SQLite database, including on retries.
+    shard=${SHARD:-0}
+    shards=${SHARDS:-1}
+    if ! [[ $shard =~ ^[0-3]$ && $shards =~ ^[14]$ ]] || ((shard >= shards)); then
+      echo "Invalid simulation shard." >&2
+      exit 2
+    fi
+    count=$((window / shards))
+    first=$((first + shard * count))
+    # Split the existing nightly budget between ordinary editing and
+    # saving or moving files while their transfer is still in flight.
+    if (( shard % 2 )); then
+      race_edits=true
+    fi
+    ;;
+  workflow_dispatch)
+    first=${FIRST_SEED:-}
+    count=${SEED_COUNT:-}
+    # Validate decimal inputs before using them in Bash arithmetic.
+    if ! [[ $first =~ ^[1-9][0-9]{0,9}$ && $count =~ ^[1-9][0-9]{0,4}$ ]] ||
+       (( count > window || first + count - 1 > max_seed )); then
+      echo "Choose 1..$window seeds within 1..$max_seed using positive decimal integers." >&2
+      exit 2
+    fi
+    case ${RACE_EDITS:-false} in
+      true) race_edits=true ;;
+      false) ;;
+      *) echo "Invalid race_edits input." >&2; exit 2 ;;
+    esac
+    ;;
+  push|pull_request)
+    first=1
+    count=32
+    ;;
+  *) echo "Unexpected event: $GITHUB_EVENT_NAME" >&2; exit 2 ;;
+esac
+
+last=$((first + count - 1))
+command=(cargo run --locked --profile simulation -p sync-simulation-runner --)
+if [[ $race_edits == true ]]; then
+  command+=(--race-edits)
+fi
+{
+  echo "### V3 sync simulation"
+  echo
+  echo "Commit \`$GITHUB_SHA\` | seeds $first..$last"
+  echo
+  echo "\`${command[*]} $first $count\`"
+} | tee -a "$GITHUB_STEP_SUMMARY"
+
+"${command[@]}" "$first" "$count"

@@ -1,8 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "target": "ES2024", "module": "ESNext", "moduleResolution": "Bundler",
-    "resolveJsonModule": true, "lib": ["ES2024", "DOM"], "types": ["bun-types/test", "bun-types/sqlite", "node"], "noEmit": true, "skipLibCheck": true, "declaration": false, "declarationMap": false
-  },
-  "include": ["**/*.ts", "../../apps/obsidian-plugin/src/adapters/dexie-store/dexie-dist.d.ts"]
-}

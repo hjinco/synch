@@ -90,10 +90,15 @@ impl PullPlatform for Pull {
         }
     }
     async fn hidden(&self, p: &str) -> Result<bool> {
-        self.run.vault.excluded(p)
+        let vault = self.run.vault.clone();
+        let path = p.to_owned();
+        blocking(move || vault.excluded(&path)).await
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        self.run.vault.same(a, b)
+        let vault = self.run.vault.clone();
+        let a = a.to_owned();
+        let b = b.to_owned();
+        blocking(move || vault.same(&a, &b)).await
     }
     async fn exists(&self, p: &str) -> Result<bool> {
         self.run.vault.exists(p).await
@@ -175,7 +180,9 @@ impl Apply for Target {
         self.slot.payload()
     }
     async fn hidden(&self, p: &str) -> Result<bool> {
-        self.policy.host.vault.excluded(p)
+        let vault = self.policy.host.vault.clone();
+        let path = p.to_owned();
+        blocking(move || vault.excluded(&path)).await
     }
     async fn hash(&self, p: &str) -> Result<Option<String>> {
         self.slot.hash(p).await
@@ -190,19 +197,24 @@ impl Apply for Target {
         sync_vault_io::respell(&self.policy.host.vault, a, b).await
     }
     async fn only_child(&self, p: &str) -> Result<bool> {
-        let path = self.policy.host.vault.path(p)?.canonicalize()?;
-        let mut siblings = path
-            .parent()
-            .ok_or_else(|| invalid("Missing parent"))?
-            .read_dir()?;
-        Ok(siblings
-            .next()
-            .transpose()?
-            .is_some_and(|f| f.path() == path)
-            && siblings.next().transpose()?.is_none())
+        let vault = self.policy.host.vault.clone();
+        let path = p.to_owned();
+        blocking(move || {
+            let path = vault.path(&path)?.canonicalize()?;
+            let mut siblings = path
+                .parent()
+                .ok_or_else(|| invalid("Missing parent"))?
+                .read_dir()?;
+            Ok(siblings
+                .next()
+                .transpose()?
+                .is_some_and(|f| f.path() == path)
+                && siblings.next().transpose()?.is_none())
+        })
+        .await
     }
     async fn cleanup(&self, id: &str) -> Result<()> {
-        self.policy.host.store.remove_journal(id)
+        self.policy.host.store.remove_journal(id).await
     }
     async fn conflict_copy(&self, p: &str) -> Result<bool> {
         self.slot

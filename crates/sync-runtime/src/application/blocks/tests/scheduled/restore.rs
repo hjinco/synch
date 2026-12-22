@@ -146,6 +146,13 @@ pub(super) fn deleted_file() -> Client {
     let server = Rc::default();
     let a = Client::new(&server);
     a.push(0, b"original").unwrap();
+    delete_with_history(&a);
+    server.page(34, true);
+    a
+}
+
+pub(super) fn delete_with_history(a: &Client) {
+    let server = &a.0.server;
     let remote = server.remote();
     server.history.replace(Some(json!({
         "entryId": id(2), "hasMore":false, "versions":[{
@@ -157,8 +164,6 @@ pub(super) fn deleted_file() -> Client {
     a.change(None);
     block_on(a.queue().push(vec![], || false)).unwrap();
     server.restore_source.set(Some(1));
-    server.page(34, true);
-    a
 }
 
 pub(super) fn restore_deleted(a: &Client) -> (crate::history::Restored, Vec<Revision>) {

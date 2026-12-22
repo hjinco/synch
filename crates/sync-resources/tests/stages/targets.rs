@@ -2,10 +2,10 @@ use super::*;
 use std::rc::Rc;
 
 fn desktop() -> Memory {
-    Memory::fixed(
-        FixedProfile::ObsidianDesktop,
+    Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
         None,
-        Default::default(),
+        desktop_caps(),
         Default::default(),
         str::to_owned,
     )
@@ -16,29 +16,29 @@ fn desktop() -> Memory {
 fn only_scheduled_budgets_accept_positive_targets_within_resolved_caps() {
     let memory = mobile(1);
     let original = memory.scheduling_snapshot().unwrap();
-    let fixed = original.limits.fixed_targets();
-    assert_eq!(original.targets, fixed);
+    let baseline = original.baseline;
+    assert_eq!(original.targets, baseline);
     for value in [0, u64::MAX] {
         for targets in [
             SchedulingTargets {
                 blocks: value,
-                ..fixed
+                ..baseline
             },
             SchedulingTargets {
                 lookahead: value,
-                ..fixed
+                ..baseline
             },
             SchedulingTargets {
                 cpu_jobs: value,
-                ..fixed
+                ..baseline
             },
             SchedulingTargets {
                 disk_reads: value,
-                ..fixed
+                ..baseline
             },
             SchedulingTargets {
                 http_requests: value,
-                ..fixed
+                ..baseline
             },
         ] {
             assert!(memory.set_scheduling_targets(targets).is_err());
@@ -50,39 +50,106 @@ fn only_scheduled_budgets_accept_positive_targets_within_resolved_caps() {
             .set_scheduling_targets(SchedulingTargets {
                 lookahead: 1,
                 http_requests: 2,
-                ..fixed
+                ..baseline
             })
             .is_err()
     );
-    memory.set_scheduling_targets(fixed).unwrap();
+    memory.set_scheduling_targets(baseline).unwrap();
     assert_eq!(memory.scheduling_snapshot(), Some(original));
     assert_eq!(memory.metrics().unwrap().scheduling, None);
     memory.cancel("closed".into());
-    assert_eq!(memory.set_scheduling_targets(fixed).unwrap_err(), "closed");
+    assert_eq!(
+        memory.set_scheduling_targets(baseline).unwrap_err(),
+        "closed"
+    );
 
     for other in [
         Memory::new(None, str::to_owned).unwrap(),
         Memory::bounded(8, str::to_owned).unwrap(),
     ] {
         other.enable_metrics();
-        assert!(other.set_scheduling_targets(fixed).is_err());
+        assert!(other.set_scheduling_targets(baseline).is_err());
         assert_eq!(other.scheduling_snapshot(), None);
         assert_eq!(other.metrics().unwrap().scheduling, None);
     }
 }
 
 #[test]
+fn interleaved_cancellations_keep_exact_stage_demand_across_generations() {
+    let memory = mobile(2);
+    let a = memory.stages().unwrap();
+    let b = memory.stages().unwrap();
+    let active = [
+        run_immediate(b.request(0, edit(Stage::ReadAndHash, 1))).unwrap(),
+        run_immediate(b.request(0, bulk(Stage::Http, 1))).unwrap(),
+        run_immediate(b.request(0, edit(Stage::Http, 1))).unwrap(),
+    ];
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for _ in 0..32 {
+        first.push(a.request(0, bulk(Stage::ReadAndHash, 0)));
+        second.push(b.request(0, edit(Stage::Cpu, 0)));
+        first.push(a.request(0, bulk(Stage::Http, 0)));
+        second.push(b.request(0, edit(Stage::Disk, 0)));
+        second.push(b.request(0, edit(Stage::Http, 0)));
+    }
+    let queued = || memory.scheduling_snapshot().unwrap().queued;
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 64,
+            disk: 64,
+            http: 64,
+            bulk_http: 32
+        }
+    );
+    a.invalidate();
+    let pending = a.request(1, edit(Stage::ReadAndHash, 0));
+    // Dropping old futures must leave the new ticket in place.
+    for job in first {
+        assert!(run_immediate(job).is_err());
+    }
+    assert_eq!(memory.metrics().unwrap().cancellations, 64);
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 33,
+            disk: 33,
+            http: 32,
+            bulk_http: 0
+        }
+    );
+    drop(second.remove(1));
+    assert_eq!(queued().disk, 32);
+    b.close();
+    drop(second);
+    assert_eq!(memory.metrics().unwrap().cancellations, 160);
+    assert_eq!(
+        queued(),
+        ResourceUsage {
+            cpu: 1,
+            disk: 1,
+            ..Default::default()
+        }
+    );
+    drop(active);
+    drop(run_immediate(pending).unwrap());
+    assert_eq!(queued(), ResourceUsage::default());
+    idle(&memory);
+}
+
+#[test]
 fn lowering_http_drains_only_http_and_keeps_the_protected_slot() {
     let memory = desktop();
     let queue = memory.stages().unwrap();
-    let fixed = memory.scheduling_targets().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
     let mut uploads: Vec<_> = (0..3)
         .map(|_| run_immediate(queue.request(0, bulk(Stage::Http, 1))).unwrap())
         .collect();
     memory.enable_metrics();
     let smaller = SchedulingTargets {
         http_requests: 2,
-        ..fixed
+        ..baseline
     };
     memory.set_scheduling_targets(smaller).unwrap();
     let upload = queue.request(0, bulk(Stage::Http, 1));
@@ -115,13 +182,13 @@ fn shared_targets_wake_combined_work_only_after_both_permits_fit() {
     let peer = memory.clone();
     let queue = Rc::new(memory.stages().unwrap());
     let local = LocalStages::new(Some(&queue), || 0.);
-    let fixed = memory.scheduling_targets().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
     assert_eq!(local.scan_width(100), 10);
     let small = SchedulingTargets {
         cpu_jobs: 1,
         disk_reads: 1,
         lookahead: 1,
-        ..fixed
+        ..baseline
     };
     peer.set_scheduling_targets(small).unwrap();
     assert_eq!(local.scan_width(100), 2);
@@ -141,7 +208,7 @@ fn shared_targets_wake_combined_work_only_after_both_permits_fit() {
         .unwrap();
         assert_eq!(memory.pending(), 1);
         assert_eq!(local.scan_width(100), 2);
-        peer.set_scheduling_targets(fixed).unwrap();
+        peer.set_scheduling_targets(baseline).unwrap();
     }));
     assert_eq!(local.scan_width(100), 10);
     drop((next.unwrap(), first));
@@ -162,12 +229,12 @@ fn shared_targets_wake_combined_work_only_after_both_permits_fit() {
 fn shrinking_both_payload_windows_allows_continuations_and_preserves_bytes() {
     let memory = desktop();
     let queue = memory.stages().unwrap();
-    let limits = memory.fixed_limits().unwrap();
-    let fixed = limits.fixed_targets();
+    let limits = memory.resource_limits().unwrap();
+    let baseline = memory.scheduling_snapshot().unwrap().baseline;
     memory
         .set_scheduling_targets(SchedulingTargets {
             blocks: limits.max_blocks,
-            ..fixed
+            ..baseline
         })
         .unwrap();
     let mut active = Vec::new();
@@ -183,11 +250,12 @@ fn shrinking_both_payload_windows_allows_continuations_and_preserves_bytes() {
     memory
         .set_scheduling_targets(SchedulingTargets {
             blocks: 1,
+            lookahead: 2,
             http_requests: 1,
-            ..fixed
+            ..baseline
         })
         .unwrap();
-    assert_eq!(memory.fixed_limits(), Some(limits));
+    assert_eq!(memory.resource_limits(), Some(limits));
     assert_eq!(
         memory.bulk_capacity(),
         limits.bytes - limits.protected_bytes
@@ -223,10 +291,10 @@ fn lookahead_changes_wake_producers_without_discarding_queued_payloads() {
     let memory = mobile(2);
     let queue = memory.stages().unwrap();
     let peer = memory.stages().unwrap();
-    let fixed = memory.scheduling_targets().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
     let small = SchedulingTargets {
         lookahead: 1,
-        ..fixed
+        ..baseline
     };
     let work = bulk(Stage::Disk, 1);
     let first = run_immediate(queue.start(0, work, 0)).unwrap();
@@ -239,7 +307,7 @@ fn lookahead_changes_wake_producers_without_discarding_queued_payloads() {
     drop(b);
     assert!(offer().is_none());
     let (ready, ()) = run_ready(join(peer.wait_for_space(0, work, 0), async {
-        memory.set_scheduling_targets(fixed).unwrap();
+        memory.set_scheduling_targets(baseline).unwrap();
     }));
     ready.unwrap();
     let c = offer().unwrap();
@@ -254,19 +322,19 @@ fn raising_a_target_cannot_bypass_an_exclusive_barrier_or_revive_cancelled_work(
     let memory = desktop();
     let queue = memory.stages().unwrap();
     let peer = memory.stages().unwrap();
-    let fixed = memory.scheduling_targets().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
     memory
         .set_scheduling_targets(SchedulingTargets {
             cpu_jobs: 1,
-            ..fixed
+            ..baseline
         })
         .unwrap();
     let active = run_immediate(queue.request(0, bulk(Stage::Cpu, 1))).unwrap();
     let cancelled = peer.request(0, bulk(Stage::Cpu, 1));
     peer.invalidate();
-    let whole = memory.request_whole_file(180 * MIB, Purpose::Other);
+    let whole = memory.request_whole_file(memory.bulk_capacity() + 1, Purpose::Other);
     let later = peer.request(1, bulk(Stage::Cpu, 1));
-    memory.set_scheduling_targets(fixed).unwrap();
+    memory.set_scheduling_targets(baseline).unwrap();
     assert!(run_immediate(cancelled).is_err());
     assert_eq!(memory.pending(), 2);
     drop(active);
@@ -284,8 +352,9 @@ fn a_woken_session_can_reenter_and_revoke_an_unclaimed_grant() {
         sync::Arc,
         task::{Context, Wake, Waker},
     };
+    type PeerQueue = Rc<StageQueue<Vec<u8>, String>>;
     thread_local! {
-        static PEER: Cell<Option<Rc<StageQueue<Vec<u8>, String>>>> = const { Cell::new(None) };
+        static PEER: Cell<Option<PeerQueue>> = const { Cell::new(None) };
     }
     struct Invalidate;
     impl Wake for Invalidate {
@@ -294,11 +363,11 @@ fn a_woken_session_can_reenter_and_revoke_an_unclaimed_grant() {
         }
     }
     let memory = mobile(2);
-    let fixed = memory.scheduling_targets().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
     memory
         .set_scheduling_targets(SchedulingTargets {
             http_requests: 1,
-            ..fixed
+            ..baseline
         })
         .unwrap();
     let queue = memory.stages().unwrap();
@@ -312,10 +381,264 @@ fn a_woken_session_can_reenter_and_revoke_an_unclaimed_grant() {
             .poll(&mut Context::from_waker(&waker))
             .is_pending()
     );
-    memory.set_scheduling_targets(fixed).unwrap();
+    memory.set_scheduling_targets(baseline).unwrap();
     assert!(run_immediate(note).is_err());
     assert_eq!(memory.scheduling_snapshot().unwrap().active.http, 1);
     drop(run_immediate(peer.request(1, edit(Stage::Http, 1))).unwrap());
     drop(active);
     idle(&memory);
+}
+
+#[test]
+fn adaptive_feedback_rechecks_waiters_on_the_shared_ledger_and_preserves_local_targets() {
+    for (start, lookahead, initial, blocks, after_backoff) in [
+        (12, 24, 4, 4, 4),
+        (27, 24, 4, 5, 4),
+        (31, 24, 4, 8, 4),
+        (12, 9, 4, 5, 4),
+        // The probe reaches the manually chosen width. Backoff must preserve it.
+        (27, 24, 5, 5, 5),
+    ] {
+        let memory = Memory::adaptive(
+            ResourceProfile::Cli,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap();
+        let queue = memory.stages().unwrap();
+        let peer = memory.clone();
+        let baseline = memory.scheduling_targets().unwrap();
+        let local = SchedulingTargets {
+            cpu_jobs: 1,
+            http_requests: start,
+            blocks: initial,
+            lookahead,
+            ..baseline
+        };
+        memory.set_scheduling_targets(local).unwrap();
+        memory.enable_metrics();
+        let mut live: Vec<_> = (0..start)
+            .map(|_| run_immediate(queue.request(0, edit(Stage::Http, 0))).unwrap())
+            .collect();
+        let waiting = queue.request(0, edit(Stage::Http, 0));
+        for i in 0..8 {
+            let started = 100. * i as f64;
+            peer.http_completed(HttpSample {
+                started,
+                finished: started + 50.,
+                bytes: 1024,
+                note_ms: Some(50.),
+            });
+        }
+        live.push(run_immediate(waiting).unwrap());
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: start + 1,
+                blocks,
+                ..local
+            }
+        );
+        peer.http_congested(800.);
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: start.div_ceil(2),
+                blocks: after_backoff,
+                ..local
+            }
+        );
+        assert_eq!(memory.scheduling_snapshot().unwrap().active.http, start + 1);
+        drop(live);
+        idle(&memory);
+        assert_eq!(
+            memory.metrics().unwrap().scheduling.unwrap().target_changes,
+            2
+        );
+    }
+}
+
+#[test]
+fn measured_scans_throttle_only_the_slow_resource_and_preserve_http() {
+    for cpu in [true, false] {
+        let memory = Memory::adaptive(
+            ResourceProfile::ObsidianDesktop,
+            None,
+            ResourceLimits {
+                cpu_jobs: 2,
+                disk_reads: 2,
+                ..Default::default()
+            },
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap();
+        memory
+            .set_local_tuning(LocalTuning {
+                cpu: true,
+                disk: true,
+                read_ahead: true,
+            })
+            .unwrap();
+        assert!(!memory.planning_reads().adaptive);
+        memory.enable_metrics();
+        let queue = memory.stages().unwrap();
+        let mut active: Vec<_> = (0..2)
+            .map(|_| run_immediate(queue.request(0, edit(Stage::ReadAndHash, 1))).unwrap())
+            .collect();
+        let waiting = queue.request(0, edit(Stage::ReadAndHash, 1));
+        let baseline = memory.scheduling_targets().unwrap();
+        let peer = memory.clone();
+        for i in 0..16 {
+            let (read, digest) = if cpu { (1., 11.) } else { (11., 1.) };
+            peer.scan_completed(10. * i as f64, 12. + 10. * i as f64, 42, read, digest);
+        }
+        let reduced = memory.scheduling_targets().unwrap();
+        assert_eq!(reduced.cpu_jobs, if cpu { 1 } else { 2 });
+        assert_eq!(reduced.disk_reads, if cpu { 2 } else { 1 });
+        assert_eq!(memory.scheduling_snapshot().unwrap().active.cpu, 2);
+        assert_eq!(memory.pending(), 1);
+        drop(active.pop());
+        memory.http_congested(165.);
+        for i in 0..16 {
+            peer.scan_completed(170. + 5. * i as f64, 172. + 5. * i as f64, 42, 1., 1.);
+        }
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: baseline.http_requests / 2,
+                ..reduced
+            }
+        );
+        for i in 0..16 {
+            peer.scan_completed(801. + 5. * i as f64, 803. + 5. * i as f64, 42, 1., 1.);
+        }
+        assert_eq!(
+            memory.scheduling_targets().unwrap(),
+            SchedulingTargets {
+                http_requests: baseline.http_requests / 2,
+                ..baseline
+            }
+        );
+        let local = memory.metrics().unwrap().local.unwrap();
+        assert_eq!((local.scan_files, local.scan_bytes), (48, 48 * 42));
+        assert_eq!(
+            (local.cpu_changes, local.disk_changes),
+            if cpu { (2, 0) } else { (0, 2) }
+        );
+        drop(active);
+        drop(run_immediate(waiting).unwrap());
+        idle(&memory);
+    }
+}
+
+#[test]
+fn tuning_respects_manual_caps_and_cancellation_and_needs_no_metrics() {
+    let memory = desktop();
+    let queue = memory.stages().unwrap();
+    let baseline = memory.scheduling_targets().unwrap();
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            disk: false,
+            read_ahead: true,
+        })
+        .unwrap();
+    assert!(!memory.planning_reads().adaptive);
+    let active: Vec<_> = (0..2)
+        .map(|_| run_immediate(queue.request(0, edit(Stage::ReadAndHash, 1))).unwrap())
+        .collect();
+    for i in 0..32 {
+        memory.scan_completed(10. * i as f64, 60. + 10. * i as f64, 1, 30., 30.);
+    }
+    assert_eq!(memory.scheduling_targets(), Some(baseline));
+    let waiting = queue.request(0, edit(Stage::ReadAndHash, 1));
+    for i in 0..16 {
+        memory.scan_completed(400. + 10. * i as f64, 460. + 10. * i as f64, 1, 30., 30.);
+    }
+    assert_eq!(
+        memory.scheduling_targets(),
+        Some(SchedulingTargets {
+            cpu_jobs: 1,
+            ..baseline
+        })
+    );
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(memory.scheduling_targets().unwrap().cpu_jobs, 1);
+    memory.set_local_tuning(Default::default()).unwrap();
+    assert_eq!(memory.scheduling_targets(), Some(baseline));
+    memory.cancel("done".into());
+    assert!(memory.set_local_tuning(Default::default()).is_err());
+    assert!(run_immediate(waiting).is_err());
+    drop(active);
+    assert_eq!(memory.metrics(), None);
+    idle(&memory);
+    let unscheduled = Memory::bounded(100, str::to_owned).unwrap();
+    assert!(unscheduled.set_local_tuning(Default::default()).is_err());
+}
+
+#[test]
+fn a_manual_disk_change_preserves_the_cpu_trial() {
+    let memory = desktop();
+    memory
+        .set_local_tuning(LocalTuning {
+            cpu: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let queue = memory.stages().unwrap();
+    let job = || queue.request(0, edit(Stage::Cpu, 1));
+    let first = run_immediate(job()).unwrap();
+    let second = run_immediate(job()).unwrap();
+    let waiting = job();
+    for i in 0..16 {
+        let start = i as f64 * 10.;
+        memory.local_completed(Stage::Cpu, start, start + 10.);
+    }
+    let trial = memory.scheduling_targets().unwrap();
+    assert_eq!(trial.cpu_jobs, 1);
+    drop(second);
+    memory
+        .set_scheduling_targets(SchedulingTargets {
+            disk_reads: 1,
+            ..trial
+        })
+        .unwrap();
+    for i in 16..32 {
+        let start = i as f64 * 10.;
+        memory.local_completed(Stage::Cpu, start, start + 10.);
+    }
+    let recovered = memory.scheduling_targets().unwrap();
+    assert_eq!((recovered.cpu_jobs, recovered.disk_reads), (2, 1));
+    drop((first, run_immediate(waiting).unwrap()));
+    idle(&memory);
+}
+
+#[test]
+fn compact_batches_respect_mobile_width_and_server_limits() {
+    for (profile, groups) in [
+        (ResourceProfile::ObsidianMobile, 8),
+        (ResourceProfile::ObsidianDesktop, 32),
+    ] {
+        let budget = Memory::for_sync(profile, Default::default(), str::to_owned).unwrap();
+        let targets = budget.scheduling_targets().unwrap();
+        let base = targets.file_window();
+        assert_eq!(targets.batch_window(1), base);
+        assert_eq!(targets.batch_window(256), base + groups * 100);
+        assert_eq!(
+            targets.batch_window(2),
+            base + (targets.http_requests * 2 + 2) * 2
+        );
+        assert_eq!(
+            budget.resource_limits().unwrap().wide_batches(),
+            groups == 32
+        );
+    }
 }

@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import { objectMembers, transfers } from "../../../src/server/db/do";
+import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";
 import { claimForDeletion, settleDeletion } from "../../../src/server/engine/application/blobs/accounting";
 import { V3_DELETE_GRACE_MS } from "../../../src/server/engine/domain/blobs/gc-policy";
 import { V3_UPLOAD_IDLE_MS } from "../../../src/server/engine/domain/blobs/v3-objects";
@@ -37,7 +38,10 @@ function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
 }
 
 it("resumes a shared page across GC passes on Durable SQLite with a full 100-object settlement", () =>
-	withObjectStore(({ work, start, read, collect }) => {
+	withObjectStore(({ work, start, read, collect, handle }) => {
+		const health = new CoordinatorHealthStore(handle, { count: () => 0 });
+		const liveCount = () => health.readHealthSnapshot(100, 0)?.liveBlobCount;
+		expect(liveCount()).toBe(0);
 		const m = crypto.randomUUID();
 		const n = crypto.randomUUID();
 		const p = crypto.randomUUID();
@@ -54,16 +58,21 @@ it("resumes a shared page across GC passes on Durable SQLite with a full 100-obj
 		first.close();
 		expect(collect(100)).toEqual([m]);
 		expect(read(p)?.state).toBe("live");
+		expect(liveCount()).toBe(102);
 		second.close();
 		expect(collect(100)).toEqual([n]);
+		expect(liveCount()).toBe(101);
 		const due = 100 + V3_DELETE_GRACE_MS;
 		expect(collect(due)).toEqual([]);
 		expect(read(p)?.state).toBe("deleting");
 		expect(read(ids[100])?.state).toBe("live");
+		expect(liveCount()).toBe(1);
 		expect(collect(due + 1)).toEqual([p]);
+		expect(liveCount()).toBe(0);
 		expect(collect(due + V3_DELETE_GRACE_MS)).toEqual(ids.slice(0, 100));
 		expect(collect(due + V3_DELETE_GRACE_MS + 1)).toEqual(ids.slice(100));
 		expect(work.stores.state.readStorageUsedBytes()).toBe(0);
+		expect(liveCount()).toBe(0);
 		expect(work.stores.gc.nextDeadline(due + V3_DELETE_GRACE_MS + 1)).toBeNull();
 	}));
 

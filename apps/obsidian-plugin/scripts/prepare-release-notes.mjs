@@ -10,7 +10,7 @@ const MAINTAINER_LOGIN = process.env.OBSIDIAN_RELEASE_MAINTAINER ?? "hhhjin";
 const version = process.argv[2];
 
 if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-  throw new Error("Usage: node scripts/prepare-release-notes.mjs <x.y.z>");
+  throw new Error("Usage: bun --no-env-file scripts/prepare-release-notes.mjs <x.y.z>");
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));

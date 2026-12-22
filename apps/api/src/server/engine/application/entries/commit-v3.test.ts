@@ -245,6 +245,51 @@ it("expires receipts at equality even when cleanup has not run and never replays
 	expect(f.snapshot().receipts).toMatchObject([{ expiresAt: expiry + RECEIPT_TTL_MS, uploadRequestHash: null }]);
 });
 
+it("wakes once for nearby receipt expiries, preserving exact replay cutoffs and the next window", async () => {
+	const f = await fixture();
+	const window = 5 * 60_000;
+	const cutoff = RECEIPT_TTL_MS + window;
+	const files: V3Mutation[] = [];
+	for (const at of [100, window - 1, window, window + 60_000]) {
+		f.clock.advanceTo(at);
+		const file = await f.seal({ ...uploadPlan(String(at)), entryId: testId("entry-" + at) });
+		expect((await f.commit(file)).results[0].status).toBe("accepted");
+		files.push(file);
+	}
+	// Finish committed transfers and any outstanding I/O timers first.
+	f.clock.advanceTo(2 * window);
+	await f.engine.maintenance.run();
+	expect(f.alarm.getAlarm()).toBe(cutoff);
+	f.clock.advanceTo(cutoff - 1);
+	const replay = (index: number) => f.stores.receipts.read(author.localVaultId, files[index].mutationId, f.clock.now());
+	expect(replay(1)).toBeNull();
+	expect(replay(2)?.expiresAt).toBe(cutoff);
+	expect(f.snapshot().receipts).toHaveLength(4);
+	f.clock.advanceTo(cutoff);
+	await f.engine.maintenance.run();
+	expect(f.snapshot().receipts).toMatchObject([{ mutationId: files[3].mutationId }]);
+	expect(f.alarm.getAlarm()).toBe(cutoff + window);
+	expect(f.usage()).toBe(4 * 64);
+});
+
+it("preserves an earlier history expiry when batching a metadata edit's receipt", async () => {
+	const f = await fixture();
+	const file = await f.seal();
+	await f.commit(file);
+	f.clock.advanceTo(60_000);
+	await f.engine.maintenance.run();
+	const edit = { ...file, mutationId: testId("edit"), transferId: undefined, baseRevision: 1 };
+	await f.commit(edit);
+	const expiry = f.clock.now() + RECEIPT_TTL_MS;
+	f.clock.advanceTo(700_000);
+	await f.engine.maintenance.run();
+	expect(f.alarm.getAlarm()).toBe(expiry);
+	f.clock.advanceTo(expiry);
+	await f.engine.maintenance.run();
+	expect(f.snapshot().versions).toEqual([]);
+	expect(f.snapshot().receipts).toEqual([]);
+});
+
 it("recovers a lost commit response on a freshly reopened SQLite connection", async () => {
 	const f = await fixture();
 	const file = await f.seal();

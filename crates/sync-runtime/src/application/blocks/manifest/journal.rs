@@ -45,7 +45,7 @@ pub(super) struct Plan {
     pub pages: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Sent {
     pub id: Id,
     pub kind: http::ObjectKind,
@@ -65,6 +65,8 @@ struct Cursor {
     legacy: Option<String>,
     remaining: usize,
     last: Option<Sent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    in_flight: Vec<Sent>,
 }
 
 pub(super) struct Journal<'a, 't, H: Host, T> {
@@ -72,6 +74,7 @@ pub(super) struct Journal<'a, 't, H: Host, T> {
     entry: String,
     mutation: String,
     cursor: Cursor,
+    cursor_raw: Option<String>,
 }
 
 fn checksum(text: &str) -> String {
@@ -102,7 +105,9 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
                 legacy: None,
                 remaining: 0,
                 last: None,
+                in_flight: Vec::new(),
             },
+            cursor_raw: None,
         }
     }
 
@@ -223,7 +228,10 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
     pub async fn ready(&mut self, plan: &Plan, objects: usize) -> Result<(), H::Error> {
         self.cursor.remaining = objects;
         self.cursor.plan = self.store(ROOT, plan).await?;
-        self.store(CURSOR, &self.cursor).await?;
+        let value =
+            serde_json::to_string(&self.cursor).map_err(|_| H::invalid("Invalid upload cursor"))?;
+        self.write(CURSOR, None, &value).await?;
+        self.cursor_raw = Some(value);
         Ok(())
     }
 
@@ -255,6 +263,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
             return Err(invalid());
         }
         self.cursor = cursor;
+        self.cursor_raw = Some(text);
         Ok(Some((manifest, plan)))
     }
 
@@ -270,19 +279,63 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
         self.cursor.last.as_ref()
     }
 
-    /// At most one unconfirmed object per transfer. Advancing proves all
-    /// earlier PUTs completed. Never regenerate the last attempted body.
-    pub async fn sending(&mut self, sent: Sent) -> Result<(), H::Error> {
+    pub fn in_flight(&self) -> &[Sent] {
+        &self.cursor.in_flight
+    }
+
+    /// Entries that may still be unconfirmed on the server when resuming.
+    /// Falls back to legacy `last` when `in_flight` is empty so legacy cursors
+    /// and post-confirmation crashes reconcile seamlessly.
+    pub fn pending_reconcile(&self) -> Vec<Sent> {
+        if !self.cursor.in_flight.is_empty() {
+            self.cursor.in_flight.clone()
+        } else if let Some(last) = &self.cursor.last {
+            vec![last.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Record an object durably in `in_flight` (bounded by `max_in_flight`)
+    /// before issuing its HTTP PUT. Never regenerate a recorded body.
+    pub async fn sending(&mut self, sent: Sent, max_in_flight: usize) -> Result<(), H::Error> {
+        if max_in_flight == 0 || self.cursor.in_flight.len() >= max_in_flight {
+            return Err(H::invalid("In-flight manifest cursor limit exceeded"));
+        }
         let encode =
             |c: &Cursor| serde_json::to_string(c).map_err(|_| H::invalid("Invalid upload cursor"));
-        let before = encode(&self.cursor)?;
+        let before = match &self.cursor_raw {
+            Some(raw) => raw.clone(),
+            None => encode(&self.cursor)?,
+        };
         self.cursor.remaining = self
             .cursor
             .remaining
             .checked_sub(1)
             .ok_or_else(|| H::invalid("Exhausted manifest cursor"))?;
-        self.cursor.last = Some(sent);
-        self.write(CURSOR, Some(&before), &encode(&self.cursor)?)
-            .await
+        self.cursor.last = Some(sent.clone());
+        self.cursor.in_flight.push(sent);
+        let after = encode(&self.cursor)?;
+        self.write(CURSOR, Some(&before), &after).await?;
+        self.cursor_raw = Some(after);
+        Ok(())
+    }
+
+    /// Remove a confirmed `"live"` object from `in_flight` and persist the cursor.
+    pub async fn confirm(&mut self, id: Id) -> Result<(), H::Error> {
+        let Some(pos) = self.cursor.in_flight.iter().position(|s| s.id == id) else {
+            return Ok(());
+        };
+        let encode =
+            |c: &Cursor| serde_json::to_string(c).map_err(|_| H::invalid("Invalid upload cursor"));
+        let before = match &self.cursor_raw {
+            Some(raw) => raw.clone(),
+            None => encode(&self.cursor)?,
+        };
+        self.cursor.in_flight.remove(pos);
+        let after = encode(&self.cursor)?;
+        self.write(CURSOR, Some(&before), &after).await?;
+        self.cursor_raw = Some(after);
+        Ok(())
     }
 }

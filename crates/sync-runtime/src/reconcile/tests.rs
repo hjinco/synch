@@ -38,8 +38,8 @@ impl Logged for Vault {
     }
 }
 impl Scan for Vault {
-    async fn entries(&self) -> Result<Vec<Entry>> {
-        Ok(self.entries.clone())
+    async fn entries(&self) -> Result<Entries> {
+        Ok(Rc::new(self.entries.clone()))
     }
     type Error = &'static str;
     type Local = Self;

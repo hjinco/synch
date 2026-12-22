@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c6d5f5a2-7caf-414f-86e1-9ab3055df54d",
+  "id": "1d3d7a5e-49a5-40ac-ae83-cae875e8fbd7",
   "prevId": "afc9ba8f-a9ba-4c75-ac10-f72dfa41f5b3",
   "tables": {
     "blobs": {
@@ -126,28 +126,6 @@
             "delete_after"
           ],
           "isUnique": false
-        },
-        "idx_blobs_state_delete_after_cov": {
-          "name": "idx_blobs_state_delete_after_cov",
-          "columns": [
-            "state",
-            "delete_after",
-            "io_until",
-            "blob_id"
-          ],
-          "isUnique": false,
-          "where": "\"blobs\".\"state\" = 'pending_delete' AND \"blobs\".\"io_until\" IS NULL"
-        },
-        "idx_blobs_state_kind_uploaded": {
-          "name": "idx_blobs_state_kind_uploaded",
-          "columns": [
-            "state",
-            "kind",
-            "last_uploaded_at",
-            "blob_id"
-          ],
-          "isUnique": false,
-          "where": "\"blobs\".\"state\" = 'staged' AND \"blobs\".\"kind\" = 'whole'"
         }
       },
       "foreignKeys": {},
@@ -295,6 +273,20 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "entry_count": {
+          "name": "entry_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "live_blob_count": {
+          "name": "live_blob_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {},
@@ -615,15 +607,7 @@
           "autoincrement": false
         }
       },
-      "indexes": {
-        "idx_local_vault_connections_last_connected_at": {
-          "name": "idx_local_vault_connections_last_connected_at",
-          "columns": [
-            "last_connected_at"
-          ],
-          "isUnique": false
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "local_vault_connections_user_id_local_vault_id_pk": {

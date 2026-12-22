@@ -83,11 +83,14 @@ impl<C: Clone> OperationCipher<C> {
 
 const METADATA_VERSION: u8 = 1;
 pub const METADATA_USAGE: &str = "sync-metadata:v1";
+pub const UPLOAD_SOURCE_CHANGED: &str = "Upload source changed";
 
 #[derive(Debug, PartialEq)]
 pub enum Error<E> {
     Host(E),
     Format(String),
+    /// Local bytes changed after the upload was planned.
+    UploadSourceChanged,
 }
 
 impl<E> Error<E> {
@@ -96,6 +99,7 @@ impl<E> Error<E> {
         match self {
             Self::Host(error) => error,
             Self::Format(message) => invalid(&message),
+            Self::UploadSourceChanged => invalid(UPLOAD_SOURCE_CHANGED),
         }
     }
 }

@@ -1,0 +1,42 @@
+name: Obsidian E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  obsidian:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [desktop, android, sync]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-js
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-sync-wasm
+      - name: Prepare desktop Obsidian
+        if: matrix.platform != 'android'
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/obsidian.deb" \
+            https://github.com/obsidianmd/obsidian-releases/releases/download/v1.15.1/obsidian_1.15.1_amd64.deb
+          echo "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec  $RUNNER_TEMP/obsidian.deb" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/obsidian.deb" "$RUNNER_TEMP/obsidian"
+          echo "OBSIDIAN_EXECUTABLE=$RUNNER_TEMP/obsidian/opt/Obsidian/obsidian" >> "$GITHUB_ENV"
+      - name: Prepare Android emulator
+        if: matrix.platform != 'desktop'
+        run: |
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "system-images;android-35;google_apis;x86_64"
+      - run: xvfb-run -a pnpm test:e2e:obsidian:${{ matrix.platform }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: obsidian-${{ matrix.platform }}-failure
+          path: tests/e2e/obsidian/.e2e/${{ matrix.platform }}/
+          include-hidden-files: true
+          retention-days: 7

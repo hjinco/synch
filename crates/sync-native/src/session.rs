@@ -1,8 +1,8 @@
 //! A single native vault session drives the same application runtime as Wasm.
+#[cfg(synch_adaptive_e2e)]
+pub(crate) mod adaptive_e2e;
 mod blocks;
 mod content;
-#[cfg(synch_fixed_e2e)]
-pub(crate) mod fixed_e2e;
 mod lifecycle;
 mod local;
 mod manifest;
@@ -13,7 +13,7 @@ mod push;
 mod recovery;
 mod watch;
 use crate::{
-    Error, LocalTasks, MappedCrypto, Result, access::Access, socket::Socket, store::Store,
+    AsyncCrypto, Error, LocalTasks, Result, access::Access, socket::Socket, store::Store,
     vault::Vault,
 };
 use futures_util::future::{AbortHandle, Abortable};
@@ -28,21 +28,16 @@ use sync_runtime::{
     scheduler::{self, connection},
 };
 use zeroize::Zeroizing;
-type Crypto = MappedCrypto<Error>;
+type Crypto = AsyncCrypto<Error>;
 type Policy = FileOperation<Run>;
 fn invalid(s: &str) -> Error {
     Error::Local(s.into())
 }
 fn cipher_error(e: sync_runtime::crypto::Error<Error>) -> Error {
-    match e {
-        sync_runtime::crypto::Error::Format(m) => Error::Local(m),
-        sync_runtime::crypto::Error::Host(e) => e,
-    }
+    e.into_host(invalid)
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| Error::Local(e.to_string()))?
+    crate::run_blocking(f).await
 }
 
 /// Dropping an async task does not stop a blocking worker. Keep the only
@@ -166,9 +161,9 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
-        #[cfg(synch_fixed_e2e)]
-        return fixed_e2e::open(store, access, key, tasks).await;
-        #[cfg(not(synch_fixed_e2e))]
+        #[cfg(synch_adaptive_e2e)]
+        return adaptive_e2e::open(store, access, key, tasks).await;
+        #[cfg(not(synch_adaptive_e2e))]
         Self::open_with_options(store, access, key, tasks, Default::default(), None).await
     }
 
@@ -187,7 +182,11 @@ impl Run {
             tasks,
             file_rules,
             observer,
-            ByteBudget::new(None, invalid)?,
+            ByteBudget::for_sync(
+                sync_resources::memory::ResourceProfile::Cli,
+                Default::default(),
+                invalid,
+            )?,
         )
         .await
     }
@@ -209,7 +208,8 @@ impl Run {
         let live = LiveSession::open(budget, tasks.clone())?;
         let mut vault = store.vault()?;
         std::sync::Arc::make_mut(&mut vault.rules).file_rules = file_rules;
-        vault.recover_writes()?;
+        let recover_vault = vault.clone();
+        blocking(move || recover_vault.recover_writes()).await?;
         let selection = Rc::new(FileSelection::new((*vault.rules).clone()));
         let run = Self(Rc::new(Session {
             observer,
@@ -218,7 +218,7 @@ impl Run {
             store: store.clone(),
             access: Rc::new(access.with_tasks(tasks.clone())),
             cipher: Rc::new(Cipher::new(
-                MappedCrypto(|e| Error::Local(e.to_string())),
+                AsyncCrypto(|e| Error::Local(e.to_string())),
                 key,
             )),
             selection,
@@ -255,7 +255,7 @@ impl Run {
 impl activity::Host<Store> for Run {
     type Error = Error;
     async fn counts(&self, s: &Store) -> Result<sync_vault_store::Progress> {
-        Ok(s.progress()?.0)
+        Ok(s.progress_async().await?.0)
     }
     fn publish(&self, snapshot: activity::Snapshot) -> Result<()> {
         if self.watcher.borrow().is_some()
@@ -278,7 +278,9 @@ impl activity::Host<Store> for Run {
 }
 impl application::SessionFiles for Run {
     async fn storage_excluded(&self, path: &str) -> Result<bool> {
-        self.vault.excluded(path)
+        let vault = self.vault.clone();
+        let path = path.to_owned();
+        blocking(move || vault.excluded(&path)).await
     }
     type Resolver = ();
     fn resolver(&self) -> Option<()> {

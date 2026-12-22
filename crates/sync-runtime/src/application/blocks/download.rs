@@ -1,10 +1,29 @@
 use super::*;
+mod append;
+pub(super) use append::{interrupted_note, verified_append};
 use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
+
+enum Publication {
+    Verified,
+    Declined,
+    Deferred,
+}
+
+struct Replacement<H: Host> {
+    current: Charged<H::Bytes>,
+    comparison: Comparison<WriterText<H>>,
+    text: WriterText<H>,
+}
 
 pub(super) enum Payload {
     Direct(Block),
     Manifest(FileDigest),
     Whole(http::Whole),
+}
+
+pub(super) enum InstallBase {
+    Lookup,
+    Observed(Option<Box<StateRow>>),
 }
 
 pub(super) struct Target {
@@ -15,6 +34,16 @@ pub(super) struct Target {
 }
 
 impl Target {
+    // A newer revision of the fully installed file at the same name
+    // needs no merge, move, dispatch recovery or replay.
+    pub(super) fn clean_update(&self, state: &StateRow, key: KeyVersion) -> bool {
+        state.dirty.is_none()
+            && state.base.revision < self.revision.revision
+            && state.base.path == self.row.path
+            && state.local.as_ref().is_some_and(|l| !l.deleted)
+            && state.editable_v3(key)
+    }
+
     pub(super) fn resources(&self) -> Resources {
         Resources {
             entries: vec![self.row.entry_id.clone()],
@@ -153,17 +182,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         block: Block,
     ) -> Result<crate::blob::VerifiedContent<H::Bytes>, H::Error> {
-        let request = http::direct(
-            remote.content_ref,
-            remote.entry_id,
-            remote.revision,
-            remote.root_cipher_bytes as usize,
-        )
-        .map_err(H::invalid)?;
-        let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
-            return Err(H::invalid("Expected block ciphertext"));
-        };
-        let bytes = self.grant()?.track(bytes)?;
+        let bytes = self.direct_bytes(remote, path, block.id).await?;
         let content = self
             .crypto(
                 self.host
@@ -189,7 +208,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Finish local recovery before installing"));
         }
         let target = self.authenticate(remote).await?;
-        match self.install_authenticated(remote, target, false).await? {
+        match self
+            .install_authenticated(remote, target, false, InstallBase::Lookup)
+            .await?
+        {
             Installation::Applied => return Ok(()),
             Installation::Deferred => {}
             Installation::Recheck(scan) => {
@@ -204,6 +226,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         remote: &Remote,
         target: Target,
         read_only: bool,
+        base: InstallBase,
     ) -> Result<Installation, H::Error> {
         let path = &target.path;
         if let Payload::Whole(object) = target.payload
@@ -217,10 +240,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         self.admit(path, false).await?;
-        let observed = store::by_id(self.tables, remote.entry_id.to_string())
-            .await
-            .map_err(Into::into)?
-            .map(|record| record.state());
+        let observed = match base {
+            InstallBase::Lookup => store::by_id(self.tables, remote.entry_id.to_string())
+                .await
+                .map_err(Into::into)?
+                .map(|record| record.state()),
+            InstallBase::Observed(state) => state.map(|s| *s),
+        };
         // The plan can predate a save. Only a scheduled pull may consume
         // a pending mutation as an authenticated echo of a previous upload.
         if read_only && observed.as_ref().is_some_and(|state| state.dirty.is_some()) {
@@ -232,9 +258,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(Installation::Deferred);
         }
-        let Some(cost) = self.install_cost(&target, observed.as_ref()).await? else {
+        let Some(mut cost) = self.install_cost(&target, observed.as_ref()).await? else {
             return Ok(Installation::Deferred);
         };
+        // A save after publication may be larger than either version
+        // used to price the download. Grow only the snapshot grant. The
+        // installed length still bounds verification of the original file.
+        if cost.snapshot
+            && !read_only
+            && let Some(journal) = &observed
+            && let Some(append) = self.pending_append(journal, &target.row).await?
+        {
+            let Some(bytes) = self.move_cost(append.size) else {
+                return Ok(Installation::Deferred);
+            };
+            cost.bytes = cost.bytes.max(bytes);
+        }
         let mut attempt = self
             .reserved(
                 path,
@@ -251,7 +290,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .grant()?
             .hold(0)?
             .scope(Box::pin(
-                attempt.install_reserved(remote, target, observed, cost),
+                attempt.install_reserved(remote, target, observed, cost, read_only),
             ))
             .await
     }
@@ -277,14 +316,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         target: Target,
         observed: Option<StateRow>,
         cost: pricing::DownloadCost,
+        read_only: bool,
     ) -> Result<Installation, H::Error> {
         let path = &target.path;
         let row = target.row.clone();
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
+        // Independent installs can share this lookup before issuing a GET.
+        // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
-        if owner.has_other_owner || owner.state != observed {
+        if !owner.exclusive() || owner.state != observed {
             return Ok(Installation::Deferred);
         }
         let old = owner.state;
@@ -339,8 +381,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Ok(Installation::Applied);
             }
         }
-        // An interrupted copy can leave the complete file, a short prefix
-        // or an unrelated edit. Only an exact match can finish the journal.
+        // An interrupted copy can leave a short prefix or an unrelated edit.
+        // Only a verified revision can finish the journal.
         let previous = old.as_ref().and_then(|state| state.local.as_ref());
         if cost.snapshot != matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) {
             return Ok(Installation::Deferred);
@@ -361,18 +403,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 // Replay may see either side of an interrupted replacement.
                 let mut live = self.host.clone();
                 live.limit_verification(target.length().max(cost.verification_limit));
-                if !live.fits_verification(path).await? {
-                    return Ok(Installation::Deferred);
-                }
-                let hash = self
-                    .stage(ResourceStage::ReadAndHash, live.local_hash(path))
-                    .await?;
-                if row.hash.as_ref() == Some(&hash) {
-                    self.admit(path, false).await?;
-                    self.persist(old, installed(row)).await?;
-                    return Ok(Installation::Applied);
-                }
-                if previous.and_then(|r| r.hash.as_ref()) != Some(&hash) {
+                let unchanged = if live.fits_verification(path).await? {
+                    let hash = self
+                        .stage(ResourceStage::ReadAndHash, live.local_hash(path))
+                        .await?;
+                    if row.hash.as_ref() == Some(&hash) {
+                        self.admit(path, false).await?;
+                        self.persist(old, installed(row)).await?;
+                        return Ok(Installation::Applied);
+                    }
+                    previous.and_then(|r| r.hash.as_ref()) == Some(&hash)
+                } else {
+                    false
+                };
+                if !unchanged {
+                    if !read_only && let Some(journal) = old {
+                        return Box::pin(self.recover_append(journal, target, cost)).await;
+                    }
                     return Ok(Installation::Deferred);
                 }
             } else if previous.is_none() {
@@ -403,17 +450,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         drop(guard);
         let content = self.fetch(remote, path, block).await?;
+        let _slot = self
+            .batches
+            .as_ref()
+            .and_then(|_| self.pipeline.as_ref()?.batch_slot());
         let plain = self.grant()?.hold(content.bytes().capacity_bytes())?;
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
-            return Err(H::invalid("Changed block destination"));
+            return Err(H::invalidated(TransferChange::Destination));
         }
-        self.stage(
-            ResourceStage::ReadAndHash,
-            self.publish(path, old, row, prior_length, replay, (content, plain)),
-        )
-        .await
+        self.publish(path, old, row, prior_length, replay, (content, plain))
+            .await
     }
 
     /// Buffered hosts can complete a write after another editor has saved.
@@ -459,15 +507,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         intent.remote = Some(row.clone());
         let mut already_installed = false;
         let mut previous = None;
-        if writer.exists(path).await? {
+        if self.stage(ResourceStage::Disk, writer.exists(path)).await? {
             if !replay && expected.is_none() {
                 return Ok(Installation::Deferred);
             }
-            if !self.host.fits_verification(path).await? {
+            let snapshot = self
+                .stage(ResourceStage::ReadAndHash, async {
+                    self.admit(path, false).await?;
+                    let limit = prior_length.unwrap_or(content.bytes().len() as u64);
+                    let Some(current) = self.host.replacement_source(path, limit).await? else {
+                        return Ok(None);
+                    };
+                    let hash = digest(&FileDigest::from_buffer(&current).sha256);
+                    Ok(Some((current, hash)))
+                })
+                .await?;
+            let Some((current, hash)) = snapshot else {
                 return Ok(Installation::changed(old));
-            }
-            let current = self.host.source(path).await?;
-            let hash = digest(&FileDigest::from_buffer(&current).sha256);
+            };
             if replay && row.hash.as_ref() == Some(&hash) {
                 already_installed = true;
             } else if rules::supports_text_replacement(path)
@@ -482,11 +539,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let Some(comparison) = self.host.comparison(path, &current)? else {
                     return Ok(Installation::Deferred);
                 };
-                previous = Some((
-                    self.grant()?.track(current)?,
+                previous = Some(Replacement::<H> {
+                    current: self.grant()?.track(current)?,
                     comparison,
-                    H::decode_replacement(content.bytes())?,
-                ));
+                    text: H::decode_replacement(content.bytes())?,
+                });
             } else {
                 return Ok(Installation::changed(old));
             }
@@ -500,34 +557,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let prior = old.as_ref().and_then(|s| s.remote.clone());
         self.persist(old, intent.clone().into()).await?;
         if !already_installed {
-            sync_vault_io::parents(writer, path).await?;
-            self.admit(path, false).await?;
-            if !self.can_install(&row, prior_length) {
-                return Ok(Installation::Deferred);
-            }
-            let result = if let Some((current, comparison, text)) = previous {
-                if !self.still_owned(&intent, &[path]).await? {
-                    return Ok(Installation::Deferred);
+            // Keep the path lock and byte grant, but release disk and CPU
+            // capacity while waiting for either journal transaction.
+            let write =
+                self.write_direct(path, &intent, &row, prior_length, previous, (content, hold));
+            match self.stage(ResourceStage::ReadAndHash, write).await? {
+                Publication::Verified => {}
+                Publication::Deferred => return Ok(Installation::Deferred),
+                Publication::Declined => {
+                    return Ok(Installation::retry(
+                        prior.and_then(|r| Rescan::declined(intent, r)),
+                    ));
                 }
-                self.check(path, false)?;
-                writer
-                    .replace_held(path, &comparison.expected(&*current), &text, hold)
-                    .await?
-            } else {
-                writer
-                    .create_held(path, content.bytes(), &self.host.uuid()?.to_string(), hold)
-                    .await?
-            };
-            drop(content);
-            if result != Some(true) {
-                return Ok(Installation::retry(
-                    prior.and_then(|r| Rescan::declined(intent, r)),
-                ));
-            }
-            // A save after successful publication can be based on the new
-            // revision. Keep its journal until the installation is resolved.
-            if !self.verified_install(&row, path).await? {
-                return Ok(Installation::Deferred);
             }
         }
         self.admit(path, false).await?;
@@ -536,5 +577,75 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.host
             .file_completed(false, path, Operation::Upsert, revision);
         Ok(Installation::Applied)
+    }
+
+    async fn write_direct(
+        &self,
+        path: &str,
+        intent: &StateRow,
+        row: &RemoteRow,
+        prior_length: Option<u64>,
+        previous: Option<Replacement<H>>,
+        (content, hold): (crate::blob::VerifiedContent<H::Bytes>, Hold),
+    ) -> Result<Publication, H::Error> {
+        let writer = self.host.writer();
+        self.admit(path, false).await?;
+        if !self.can_install(row, prior_length) {
+            return Ok(Publication::Deferred);
+        }
+        sync_vault_io::parents(writer, path).await?;
+        self.admit(path, false).await?;
+        if !self.can_install(row, prior_length) {
+            return Ok(Publication::Deferred);
+        }
+        let result = if let Some(old) = previous {
+            if !self.still_owned(intent, &[path]).await? {
+                return Ok(Publication::Deferred);
+            }
+            self.check(path, false)?;
+            writer
+                .replace_held(
+                    path,
+                    &old.comparison.expected(&*old.current),
+                    &old.text,
+                    hold,
+                )
+                .await?
+        } else {
+            // A direct mobile writer already reads the destination back.
+            // Give it the authenticated digest to check there.
+            if matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
+                && let Some(hash) = &row.hash
+            {
+                if let Some(verified) = writer
+                    .create_verified_held(path, content.bytes(), hash, hold.clone())
+                    .await?
+                {
+                    return Ok(if verified {
+                        Publication::Verified
+                    } else {
+                        Publication::Declined
+                    });
+                }
+                // Storage probing can outlive a session or a rule change.
+                self.admit(path, false).await?;
+                if !self.can_install(row, prior_length) {
+                    return Ok(Publication::Deferred);
+                }
+            }
+            writer
+                .create_held(path, content.bytes(), &self.host.uuid()?.to_string(), hold)
+                .await?
+        };
+        drop(content);
+        if result != Some(true) {
+            return Ok(Publication::Declined);
+        }
+        // A save after successful publication can be based on the new
+        // revision. Keep its journal until the installation is resolved.
+        if !self.verified_install(row, path).await? {
+            return Ok(Publication::Deferred);
+        }
+        Ok(Publication::Verified)
     }
 }

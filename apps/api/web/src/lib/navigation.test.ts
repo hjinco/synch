@@ -69,6 +69,23 @@ it("substitutes user-provided text literally", async () => {
   expect(t("vaultActions", { name: "$& {name}" })).toContain("$& {name}");
 });
 
+it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw"] as const)(
+  "exposes scoped row and account menu labels preserving visible text in %s",
+  async (locale) => {
+    const orgT = await translator("organizations", locale);
+    const vaultsT = await translator("vaults", locale);
+    expect(orgT("accountMenu", { name: "Alice" })).toContain("Alice");
+    expect(vaultsT("accountMenu", { name: "Alice" })).toBe(orgT("accountMenu", { name: "Alice" }));
+    expect(orgT("roleFor", { name: "Alice" })).toContain("Alice");
+    expect(orgT("removeMember", { name: "Alice" }).startsWith(orgT("remove"))).toBe(true);
+    expect(orgT("removeMember", { name: "Alice" })).toContain("Alice");
+    expect(orgT("resendInvitation", { email: "bob@example.com" }).startsWith(orgT("resend"))).toBe(true);
+    expect(orgT("resendInvitation", { email: "bob@example.com" })).toContain("bob@example.com");
+    expect(orgT("cancelInvitation", { email: "bob@example.com" }).startsWith(orgT("cancel"))).toBe(true);
+    expect(orgT("cancelInvitation", { email: "bob@example.com" })).toContain("bob@example.com");
+  },
+);
+
 it("keeps structured API error objects out of rendered messages", () => {
   expect(
     responseError({ error: { message: "Denied" } }, "Fallback", 403).message,

@@ -68,4 +68,29 @@ impl ConfigRules {
             }
         }
     }
+
+    pub fn includes_folder(&self, path: &str, dir: &str) -> bool {
+        let Some(rel) = relative(path, dir) else {
+            return false;
+        };
+        if !self.enabled
+            || denied_relative(rel)
+            || classify(path, "") == PathClass::ReservedNeverSync
+        {
+            return false;
+        }
+        match rel {
+            "themes" | "snippets" => self.themes_and_snippets,
+            sub if sub.starts_with("themes/") || sub.starts_with("snippets/") => {
+                self.themes_and_snippets
+            }
+            "plugins" => self.community_plugin_files || self.community_plugin_data,
+            _ => match rel.strip_prefix("plugins/") {
+                Some(id) if !id.is_empty() && !id.contains('/') && id != "synch" => {
+                    self.community_plugin_files || self.community_plugin_data
+                }
+                _ => false,
+            },
+        }
+    }
 }

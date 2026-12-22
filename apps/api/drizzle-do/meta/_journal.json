@@ -96,8 +96,15 @@
     {
       "idx": 13,
       "version": "6",
-      "when": 1797806994170,
-      "tag": "0013_health_snapshot_covering_indexes",
+      "when": 1797914648315,
+      "tag": "0013_health_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797973118689,
+      "tag": "0014_health_snapshot_covering_indexes",
       "breakpoints": true
     }
   ]

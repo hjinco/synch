@@ -285,15 +285,15 @@ impl Run {
                 "Scanned {} files ({} to upload, {} to delete).",
                 s.files_scanned, s.files_queued_for_upsert, s.files_queued_for_delete
             );
-            #[cfg(synch_fixed_e2e)]
+            #[cfg(synch_adaptive_e2e)]
             if std::env::var_os("SYNCH_TEST_OFFLINE_SCAN").is_some() {
                 return Err(invalid("Stopped before connecting"));
             }
             Ok(())
         })
         .await;
-        #[cfg(synch_fixed_e2e)]
-        self.report_fixed().await?;
+        #[cfg(synch_adaptive_e2e)]
+        self.report_admission().await?;
         let result = result?;
         if !result.complete {
             return Err(self
@@ -303,7 +303,7 @@ impl Run {
                 .or_else(|| self.last_error.take())
                 .unwrap_or_else(|| invalid("Sync did not complete")));
         }
-        let (progress, _) = self.store.progress()?;
+        let (progress, _) = self.store.progress_async().await?;
         println!(
             "Sync complete ({}/{} entries).",
             progress.completed_entries, progress.total_entries
@@ -336,11 +336,11 @@ impl Run {
     }
     pub async fn pull(self) -> Result<()> {
         let result = async { self.pull_only()?.await }.await;
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         let probe = self.clone();
         let closed = self.dispose(false).await;
-        #[cfg(synch_fixed_e2e)]
-        probe.report_fixed().await?;
+        #[cfg(synch_adaptive_e2e)]
+        probe.report_admission().await?;
         result.and(closed)?;
         println!("Pull complete.");
         Ok(())

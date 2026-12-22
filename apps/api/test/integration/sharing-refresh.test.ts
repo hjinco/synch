@@ -65,4 +65,47 @@ describe("scheduled sharing refresh", () => {
 			if (socket.readyState === WebSocket.OPEN) socket.close();
 		}
 	});
+
+	it("drains a backlog larger than 100 sharing_refresh rows across multiple batches in one scheduled tick", async () => {
+		const owner = await signUpAndCreateVault();
+		const db = createDb(env.DB);
+		const store = createSharingStore(db);
+		const vaultIds = Array.from({ length: 120 }, () => crypto.randomUUID());
+		for (let i = 0; i < vaultIds.length; i += 20) {
+			const chunk = vaultIds.slice(i, i + 20);
+			await db.insert(schema.vault).values(
+				chunk.map((id, offset) => ({
+					id,
+					organizationId: owner.organizationId,
+					name: `backlog-${i + offset}`,
+					activeKeyVersion: 1,
+				})),
+			);
+			await db.insert(schema.sharingRefresh).values(
+				chunk.map((vaultId, offset) => ({
+					vaultId,
+					revision: `rev-${i + offset}`,
+					createdAt: i + offset,
+				})),
+			);
+		}
+		expect(await store.refreshes()).toHaveLength(100);
+
+		const refreshed: string[] = [];
+		const controller = createScheduledController({ cron: SHARING_REFRESH_CRON });
+		await community.scheduled(controller, {
+			...env,
+			SYNC_COORDINATOR: {
+				getByName: (name: string) => ({
+					fetch: async () => {
+						refreshed.push(name);
+						return new Response(null, { status: 204 });
+					},
+				}),
+			} as unknown as typeof env.SYNC_COORDINATOR,
+		});
+
+		expect(refreshed).toHaveLength(120);
+		expect(await store.refreshes()).toEqual([]);
+	});
 });

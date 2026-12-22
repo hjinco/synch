@@ -4,8 +4,8 @@ export class SharedBudget {
     free(): void;
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
-    constructor(limit?: number | null);
-    readonly fixedLimits: import('../content/runtime').ResourceLimits | undefined;
+    constructor(limit?: number | null, adaptive_mobile?: boolean | null);
+    readonly resourceLimits: import('../content/runtime').ResourceLimits | undefined;
 }
 
 export class SyncRuntime {
@@ -93,9 +93,9 @@ export function isServerPause(code?: string | null, api_message?: string | null)
 
 export function isSyncableVaultPath(name: string, rules: import('../rules/types').SyncFileRules, dir: string): boolean;
 
-export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
+export function matchExcludedPatterns(paths: readonly string[], patterns: readonly string[]): Uint8Array;
 
-export function minimumApiVersion(): string | undefined;
+export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
 export function normalizeSyncConflictPolicy(value: unknown): import('../rules/types').SyncConflictPolicy;
 
@@ -113,6 +113,8 @@ export function serverUpgradeDeadline(): string | undefined;
 
 export function shouldSyncPath(path: string, rules: import('../rules/types').SyncFileRules, dir?: string | null): boolean;
 
+export function shouldSyncVaultConfigFolder(path: string, rules: import('../rules/types').VaultConfigSyncRules, dir: string): boolean;
+
 export function shouldSyncVaultConfigPath(path: string, rules: import('../rules/types').VaultConfigSyncRules, dir: string): boolean;
 
 export function socketDefaults(): import('../transport/realtime/protocol').SyncRealtimeClientOptions & { protocol: string, authPrefix: string };
@@ -120,6 +122,8 @@ export function socketDefaults(): import('../transport/realtime/protocol').SyncR
 export function socketUrl(base: string, vault: string): string;
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
+
+export function validateGlobPattern(pattern: string): string | null;
 
 export function vaultPathAliasKey(path: string): string;
 
@@ -146,8 +150,8 @@ export interface InitOutput {
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
     readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly matchExcludedPatterns: (a: unknown, b: unknown) => [number, number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
-    readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
     readonly normalizeVaultConfigSyncRules: (a: unknown) => [number, number, number];
@@ -156,9 +160,10 @@ export interface InitOutput {
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly serverUpgradeDeadline: () => [number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
-    readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
-    readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
+    readonly sharedbudget_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly sharedbudget_resourceLimits: (a: number) => [number, number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
+    readonly shouldSyncVaultConfigFolder: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
@@ -193,6 +198,7 @@ export interface InitOutput {
     readonly syncruntime_syncFiles: (a: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
+    readonly validateGlobPattern: (a: unknown) => [number, number, number];
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

@@ -105,7 +105,7 @@ impl<H: SnapshotHost> Buffered<H> {
             })
             .await?;
         if bytes.len() as u64 != expected.length {
-            return Err(H::invalid("Upload source changed"));
+            return Err(H::invalidated(TransferChange::UploadSource));
         }
         Ok(Self {
             host,
@@ -327,7 +327,7 @@ where
             .upload_digest(&self.path, self.expected.length)
             .await?;
         if length != self.expected.length || hash != digest(&self.expected.sha256) {
-            return Err(H::invalid("Upload source changed"));
+            return Err(H::invalidated(TransferChange::UploadSource));
         }
         Ok(())
     }

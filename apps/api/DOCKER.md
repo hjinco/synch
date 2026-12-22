@@ -34,9 +34,10 @@ For rollback across migrations, stop the API, restore the matching database
 and blob snapshots and start the recorded image. Preserve newer client edits
 before restoring an older snapshot.
 
-If your deployment overrides the container command with `node`, remove the
-override to use the image default. Custom proxies should support chunked
-HTTP/1.1 downloads and WebSocket upgrades.
+The image runs a compiled server with Bun embedded. Remove any `node` or `bun`
+command override and keep the default working directory (`/app/apps/api`) so
+the server can load the native libSQL addon. Custom proxies should support
+chunked HTTP/1.1 downloads and WebSocket upgrades.
 
 Existing Compose files still work. To give active uploads time to finish
 during a restart, add `stop_grace_period: 40s` under the `synch-api` service.

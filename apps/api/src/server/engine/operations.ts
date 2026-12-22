@@ -18,8 +18,7 @@ import { createQueries } from "./application/entries/queries";
 import { restoreEntries } from "./application/entries/restore";
 import { purgeEntries } from "./application/entries/purge";
 import type { Mutation, PurgeInput, RestoreInput } from "./domain/replication/types";
-import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./domain/vault-health/health-policy";
-import { HealthService } from "./application/maintenance/health-service";
+import type { HealthService } from "./application/maintenance/health-service";
 import { runMaintenance } from "./application/maintenance/jobs";
 import { createLifecycle, type InitialVaultLimitReader } from "./application/vault/lifecycle";
 import { createLimitControls } from "./application/vault/limits";
@@ -33,7 +32,7 @@ import type { MaintenanceRunner, MaintenanceScheduler } from "./application/port
 import type { VaultStateLimits } from "./domain/vault-health/state";
 import type { EntrySession, VaultConnections } from "./application/ports/session";
 import type { CoordinatorUnitOfWork } from "./application/ports/unit-of-work";
-import type { HealthStateStore, VaultSyncStatusWriter } from "./application/ports/health-store";
+import type { HealthStateStore } from "./application/ports/health-store";
 import type { SyncTokenVerifier } from "./application/ports/token-verifier";
 
 export type OperationConfig = {
@@ -54,7 +53,7 @@ type Dependencies = OperationConfig & {
 	runtime: EngineRuntime;
 	unitOfWork: CoordinatorUnitOfWork;
 	healthStore: HealthStateStore;
-	statusWriter: VaultSyncStatusWriter | null;
+	healthService: HealthService;
 	syncTokenService: SyncTokenVerifier;
 	requireVaultAccess: (session: EntrySession) => void;
 	requireSessionAccess: (session: EntrySession) => void;
@@ -64,18 +63,10 @@ type Dependencies = OperationConfig & {
 export type VaultOperations = ReturnType<typeof createOperations>;
 
 export function createOperations(deps: Dependencies) {
-	const { runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess } = deps;
+	const { runtime, unitOfWork, healthStore, healthService, syncTokenService, requireSessionAccess } = deps;
 	const { state, connections } = unitOfWork.stores;
 	const blobGracePeriodMs = deps.blobGracePeriodMs ?? DEFAULT_BLOB_GRACE_PERIOD_MS;
-	const cursorActiveTtlMs = deps.cursorActiveTtlMs ?? DEFAULT_CURSOR_ACTIVE_TTL_MS;
 	const objectKeyBuilder = deps.objectKeyBuilder;
-	const healthService = new HealthService(
-		runtime.now,
-		healthStore,
-		deps.statusWriter,
-		cursorActiveTtlMs,
-		deps.maintenanceScheduler,
-	);
 	const broadcasts = createStorageStatusBroadcast(
 		runtime,
 		() => healthStore.readStorageStatus(),
@@ -250,7 +241,7 @@ export function createOperations(deps: Dependencies) {
 		maintenance: {
 			run: async () => {
 				if (activity.isClosed || lifecycle.isPurged()) return;
-				maintenance ??= runMaintenance(deps.maintenanceScheduler, gc, healthService, deps.socketGateway, runtime.now(), recoverWrites)
+				maintenance ??= runMaintenance(deps.maintenanceScheduler, gc, healthService, deps.socketGateway, runtime.now, recoverWrites)
 					.finally(() => { maintenance = undefined; });
 				await maintenance;
 			},

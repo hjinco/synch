@@ -54,6 +54,21 @@ fn formats_typed_events_into_a_stable_text() {
 }
 
 #[test]
+fn records_successful_ctime_rechecks_without_file_contents_or_digests() {
+    let got = lines(&[json!({
+        "type": "file_snapshot_reverified", "path": "note.md", "stage": "verify",
+        "expectedCtime": 10, "actualCtime": 11, "hashMatched": true,
+        "hash": "private", "contents": "private"
+    })]);
+    assert_eq!(
+        got,
+        [format!(
+            r#"[{AT}] INFO file_snapshot_reverified path="note.md" stage="verify" expectedCtime=10 actualCtime=11 hashMatched=true"#
+        )]
+    );
+}
+
+#[test]
 fn records_file_flow_and_omits_absent_optional_fields() {
     let got = lines(&[
         json!({"type": "local_file_queued", "operation": "modify", "path": "Projects/plan.md", "source": "event"}),

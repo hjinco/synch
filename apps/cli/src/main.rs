@@ -38,7 +38,11 @@ enum Command {
     #[command(flatten)]
     Synchronize(SyncCommand),
     /// Display account, vault and local sync state
-    Status,
+    Status {
+        #[cfg(synch_adaptive_e2e)]
+        #[arg(long, hide = true)]
+        local_snapshot: bool,
+    },
 }
 #[derive(Subcommand)]
 enum SyncCommand {
@@ -51,11 +55,19 @@ enum SyncCommand {
 }
 #[derive(Subcommand)]
 enum VaultCommand {
+    /// List remote vaults available to this account
+    List,
     /// Unlock a remote vault for this directory
     Connect {
-        #[arg(long)]
-        vault_id: String,
+        /// Remote vault ID
+        #[arg(long, conflicts_with = "target")]
+        vault_id: Option<String>,
+        /// Remote vault name or ID
+        #[arg(value_name = "VAULT")]
+        target: Option<String>,
     },
+    /// Remove the saved remote vault connection for this directory
+    Disconnect,
 }
 #[derive(Debug)]
 struct UsageError(&'static str);
@@ -66,27 +78,63 @@ impl std::fmt::Display for UsageError {
 }
 impl std::error::Error for UsageError {}
 
+const FALLBACK_API_BASE_URL: &str = "http://127.0.0.1:8787";
+
+fn default_api_base_url() -> &'static str {
+    option_env!("SYNCH_API_BASE_URL")
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(FALLBACK_API_BASE_URL)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         Cli::command().print_help()?;
         return Ok(());
     };
     let data = AppData::locate()?;
+    #[cfg(synch_adaptive_e2e)]
+    if let Command::Status {
+        local_snapshot: true,
+    } = command
+    {
+        anyhow::ensure!(
+            std::env::var("SYNCH_TEST_SHARED").as_deref() == Ok("1"),
+            "Local snapshots require a shared test fixture"
+        );
+        let replica = data
+            .lookup(&cli.vault)?
+            .ok_or(UsageError("No local replica"))?;
+        println!("{}", serde_json::to_string(&replica.test_snapshot()?)?);
+        return Ok(());
+    }
     let state = data.credentials()?;
     let api = Api::new(
         cli.api_url
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| (!state.api_base_url.is_empty()).then_some(state.api_base_url.as_str()))
-            .unwrap_or("http://127.0.0.1:8787"),
+            .unwrap_or(default_api_base_url()),
     )?;
     match command {
         Command::Login => api.login(&data, &state),
         Command::Logout => api.logout(&data, &state),
         Command::Vault {
-            command: VaultCommand::Connect { vault_id },
-        } => api.connect(&data, &state, &cli.vault, &vault_id),
-        Command::Status => status(&data, &api, &state, &cli.vault),
+            command: VaultCommand::List,
+        } => api.list_vaults(&state),
+        Command::Vault {
+            command: VaultCommand::Connect { vault_id, target },
+        } => api.connect(
+            &data,
+            &state,
+            &cli.vault,
+            vault_id.as_deref(),
+            target.as_deref(),
+        ),
+        Command::Vault {
+            command: VaultCommand::Disconnect,
+        } => api.disconnect(&data, &state, &cli.vault),
+        Command::Status { .. } => status(&data, &api, &state, &cli.vault),
         Command::Synchronize(command) => synchronize(command, &data, &api, &state, &cli.vault),
     }
 }

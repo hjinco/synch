@@ -13,6 +13,8 @@ function accessibleVault() {
 		deletedAt: null,
 		purgeStatus: null,
 		purgeError: null,
+		sharedAt: null,
+		accessVersion: 1,
 	};
 }
 
@@ -41,11 +43,11 @@ describe("IssueSyncTokenService", () => {
 				localVaultId: "local-vault-1",
 				displayName: "Ada",
 			}),
-		).resolves.toMatchObject({
+		).resolves.toEqual({
 			token: "token",
+			expiresAt: expect.any(Number),
 			vaultId: "vault-1",
 			localVaultId: "local-vault-1",
-			syncFormatVersion: 2,
 		});
 		expect(signer.signSyncToken).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -135,7 +137,7 @@ it("checks live access before allowing an explicit server resume", async () => {
 	const vaultService = { getAccessibleVault: vi.fn(async () => accessibleVault()) };
 	const signer = { signSyncToken: vi.fn(async () => "token") };
 	const pauseReader = { readSyncPause: vi.fn(async () => ({ pausedAt: 1, reason: "manual: pause" })) };
-	const resumer = { resumeSync: vi.fn(async () => {}) };
+	const resumer = { resumeSync: vi.fn(async () => ({ syncPause: null })) };
 	const accessReader = vi.fn(async () => {
 		throw new Error("membership revoked");
 	});
@@ -160,10 +162,10 @@ it("checks live access before allowing an explicit server resume", async () => {
 	expect(signer.signSyncToken).not.toHaveBeenCalled();
 });
 
-it("rechecks the pause after a requested resume before signing", async () => {
+it("checks the pause state returned by a requested resume before signing", async () => {
 	const pause = {
 		readSyncPause: vi.fn(async () => ({ pausedAt: 1, reason: "repair" })),
-		resumeSync: vi.fn(async () => {}),
+		resumeSync: vi.fn(async () => ({ syncPause: { pausedAt: 1, reason: "repair" } })),
 	};
 	const signer = { signSyncToken: vi.fn(async () => "token") };
 	const issuer = new IssueSyncTokenService({
@@ -183,6 +185,6 @@ it("rechecks the pause after a requested resume before signing", async () => {
 		}),
 	).rejects.toMatchObject({ code: "sync_paused" });
 	expect(pause.resumeSync).toHaveBeenCalledWith("vault-1");
-	expect(pause.readSyncPause).toHaveBeenCalledTimes(2);
+	expect(pause.readSyncPause).toHaveBeenCalledTimes(1);
 	expect(signer.signSyncToken).not.toHaveBeenCalled();
 });

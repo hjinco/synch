@@ -221,6 +221,39 @@ describe("no sign-in methods", () => {
     vi.stubGlobal("fetch", vi.fn(() => json(null)));
     const t = await translator(mode, "en");
     render(<AuthPage providers={{ ...emailOnly, emailAndPassword: false }} mode={mode} t={t} locale="en" />);
-    expect((await screen.findByRole("status")).textContent).toContain(t("noSignInMethods"));
+    const message = await screen.findByText(t("noSignInMethods"));
+    const alert = message.closest('[role="alert"]');
+    expect(alert).toBeTruthy();
+    expect(alert?.getAttribute("aria-live")).toBe("assertive");
+    expect(message.closest("#no-sign-in-methods")?.getAttribute("role")).toBe("none");
+  });
+});
+
+describe("verification live region", () => {
+  it("injects the verification banner into a pre-mounted polite live region while disabling submit", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => json({ token: null })));
+    const t = await translator("signup", "en");
+    const { container } = render(<AuthPage providers={emailOnly} mode="signup" t={t} locale="en" />);
+
+    const form = container.querySelector("form")!;
+    const politeRegionsBefore = Array.from(form.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"][aria-atomic="true"]'));
+    expect(politeRegionsBefore.length).toBeGreaterThanOrEqual(2);
+    expect(form.querySelector("#success-container")).toBeNull();
+
+    await userEvent.type(screen.getByLabelText("Name"), "New User");
+    await userEvent.type(screen.getByLabelText("Email"), "new@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "password-123");
+    await userEvent.click(screen.getByRole("button", { name: "Create Account" }));
+
+    await screen.findByText("Check your email");
+    const banner = form.querySelector<HTMLElement>("#success-container");
+    expect(banner).toBeTruthy();
+    expect(banner?.getAttribute("role")).toBe("none");
+    const wrapper = banner?.closest<HTMLElement>('[role="status"]');
+    expect(wrapper).toBeTruthy();
+    expect(wrapper?.getAttribute("aria-live")).toBe("polite");
+    expect(wrapper?.getAttribute("aria-atomic")).toBe("true");
+    expect(politeRegionsBefore).toContain(wrapper);
+    expect((screen.getByRole("button", { name: "Email Sent" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

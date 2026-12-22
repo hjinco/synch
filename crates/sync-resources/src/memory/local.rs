@@ -110,10 +110,14 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
             queue.check(self.generation)?;
             let started = (self.now)();
             let result = permit.scope(run(hold)).await;
+            let finished = (self.now)();
+            if result.is_ok() && queue.check(self.generation).is_ok() {
+                queue.budget.local_completed(work.stage, started, finished);
+            }
             drop(permit);
             queue
                 .budget
-                .record_stage(work.stage, started - queued, (self.now)() - started);
+                .record_stage(work.stage, started - queued, finished - started);
             result
         })
         .await

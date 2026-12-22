@@ -101,7 +101,7 @@ export class CoordinatorBlobReferenceStore implements BlobReferenceStore {
 	}
 
 	retireUnpinned(ids: readonly string[], now: number) {
-		retireUnpinnedObjects(this.handle, ids, now);
+		return retireUnpinnedObjects(this.handle, ids, now);
 	}
 
 	retireForHistoryPurge(entryId: string, now: number) {

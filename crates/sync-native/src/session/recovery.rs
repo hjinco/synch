@@ -54,16 +54,16 @@ impl EntryWrites<Error> for Recovery<'_> {
 }
 impl JournalIo<Error, Vec<u8>> for Recovery<'_> {
     async fn journal_ids(&self) -> Result<Vec<String>> {
-        self.run.store.journal_ids()
+        self.run.store.journal_ids().await
     }
     async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>> {
-        self.run.store.journal(id)
+        self.run.store.journal(id).await
     }
     async fn put_journal(&self, j: &Stored<Vec<u8>>) -> Result<()> {
-        self.run.store.put_journal(j)
+        self.run.store.put_journal(j).await
     }
     async fn remove_journal(&self, id: &str) -> Result<()> {
-        self.run.store.remove_journal(id)
+        self.run.store.remove_journal(id).await
     }
 }
 impl FileIo for Recovery<'_> {
@@ -87,7 +87,9 @@ impl FileIo for Recovery<'_> {
         })
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>> {
-        match self.run.vault.path(path)?.symlink_metadata() {
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        blocking(move || match vault.path(&path)?.symlink_metadata() {
             Ok(m) if m.is_dir() => Ok(Some(PathKind::Folder)),
             Ok(m) if m.is_file() => Ok(Some(PathKind::File)),
             Ok(_) => Err(invalid("Unsupported vault file")),
@@ -100,7 +102,8 @@ impl FileIo for Recovery<'_> {
                 Ok(None)
             }
             Err(e) => Err(e.into()),
-        }
+        })
+        .await
     }
     async fn folder(&self, path: &str) -> Result<bool> {
         Ok(matches!(self.kind(path).await?, Some(PathKind::Folder)))
@@ -127,12 +130,19 @@ impl FileIo for Recovery<'_> {
         content: &VerifiedContent<Vec<u8>>,
         _reservation: &Self::Reservation,
     ) -> Result<bool> {
-        self.run
-            .vault
-            .replace_attachment(operation, path, expected, target, content.bytes())
+        let vault = self.run.vault.clone();
+        let operation = operation.to_owned();
+        let path = path.to_owned();
+        let expected = expected.to_owned();
+        let target = target.to_owned();
+        let bytes = content.bytes().clone();
+        blocking(move || vault.replace_attachment(&operation, &path, &expected, &target, &bytes))
+            .await
     }
     async fn finish_replacement(&self, operation: &str, _limit: Option<u32>) -> Result<()> {
-        self.run.vault.finish_replacement(operation)
+        let vault = self.run.vault.clone();
+        let operation = operation.to_owned();
+        blocking(move || vault.finish_replacement(&operation)).await
     }
     async fn replace_if_unchanged(&self, p: &str, e: &Vec<u8>, b: &Vec<u8>) -> Result<bool> {
         sync_vault_io::replace(&self.run.vault, p, Expected::Bytes(e), b).await
@@ -147,7 +157,8 @@ impl FileIo for Recovery<'_> {
         Ok(())
     } // Atomic create owns and cleans its temporary handle.
     async fn restore_files(&self) -> Result<()> {
-        self.run.vault.recover_writes()
+        let vault = self.run.vault.clone();
+        blocking(move || vault.recover_writes()).await
     }
     fn conflict(&self, e: &Conflict<'_>) -> Result<()> {
         eprintln!(
@@ -169,10 +180,10 @@ impl BlobIo for Recovery<'_> {
         &self.run.cipher
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
-        self.run.store.cached(id)
+        self.run.store.cached(id).await
     }
     async fn cache(&self, id: &str, hash: &str, b: &Vec<u8>, entry: &str) -> Result<()> {
-        self.run.store.cache(id, hash, b, entry, local::now())
+        self.run.store.cache(id, hash, b, entry, local::now()).await
     }
 }
 impl Host for Recovery<'_> {
@@ -180,7 +191,10 @@ impl Host for Recovery<'_> {
         self.run.live.budget.request_replay().await
     }
     async fn excluded(&self, p: &str) -> Result<bool> {
-        Ok(self.run.vault.excluded(p)? || self.context.policy.excludes_recovery(p).await?)
+        let vault = self.run.vault.clone();
+        let path = p.to_owned();
+        Ok(blocking(move || vault.excluded(&path)).await?
+            || self.context.policy.excludes_recovery(p).await?)
     }
     async fn local_at(&self, p: &str) -> Result<Option<Row>> {
         self.run.local_io().local_at(p).await

@@ -270,8 +270,10 @@ describe("sqlite backend: blob staging", () => {
 	});
 
 	it("retires a shared blob only after its last current reference and reuses it without charging twice", async () => {
-		const { unitOfWork, blobStore, commitEntries, cursorStore, blobGcStore } = await createSqliteCoordinator();
+		const { unitOfWork, blobStore, commitEntries, cursorStore, blobGcStore, healthStore } = await createSqliteCoordinator();
+		const snapshot = () => healthStore.readHealthSnapshot(Date.now(), 0);
 		await stage(unitOfWork, testId("shared"), 100, 1_000, 2_000);
+		expect(snapshot()).toMatchObject({ entryCount: 0, liveBlobCount: 0, stagedBlobCount: 1 });
 		const change = (entryId: string, baseRevision: number, op: "upsert" | "delete") => ({
 			entryId, baseRevision, op, mutationId: testId(entryId + "-" + baseRevision),
 			blobId: op === "upsert" ? testId("shared") : null, encryptedMetadata: "ciphertext",
@@ -281,15 +283,18 @@ describe("sqlite backend: blob staging", () => {
 			change(testId("a"), 0, "upsert"), change(testId("b"), 0, "upsert"), change(testId("a"), 1, "delete"),
 		] });
 		expect(blobStore.readBlob(testId("shared"))?.state).toBe("live");
+		expect(snapshot()).toMatchObject({ entryCount: 1, liveBlobCount: 1 });
 
 		await commitEntries(session, { mutations: [change(testId("b"), 1, "delete")] });
 		expect(blobStore.readBlob(testId("shared"))?.state).toBe("pending_delete");
+		expect(snapshot()).toMatchObject({ entryCount: 0, liveBlobCount: 0 });
 		expect(eligibleClaims(blobGcStore, [testId("shared")], Date.now())).toEqual([]);
 
 		const result = await commitEntries(session, { mutations: [change(testId("a"), 2, "upsert")] });
 		expect(result.broadcastCursor).toBe(5);
 		expect(blobStore.readBlob(testId("shared"))).toMatchObject({ state: "live", deleteAfter: null });
 		expect(cursorStore.readStorageUsedBytes()).toBe(100);
+		expect(snapshot()).toMatchObject({ entryCount: 1, liveBlobCount: 1 });
 	});
 
 	it("keeps an unknown persisted state out of explicit deletion and GC", async () => {

@@ -66,10 +66,10 @@ impl<C> VaultContent for Io<C> {
         sync_vault_io::Writer::exists(&self.run.vault, path).await
     }
     async fn size(&self, path: &str) -> Result<f64> {
-        Ok(self
-            .run
-            .vault
-            .file_stat(path)?
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        Ok(blocking(move || vault.file_stat(&path))
+            .await?
             .ok_or(Error::StaleLocal)?
             .size)
     }
@@ -96,7 +96,7 @@ impl payload::Host for Download {
     }
     fn bulk_window(&self) -> Option<u64> {
         let budget = &self.run.live.budget;
-        budget.fixed_limits().map(|_| budget.bulk_capacity())
+        budget.resource_limits().map(|_| budget.bulk_capacity())
     }
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.run.live.budget.request(n).await
@@ -120,12 +120,13 @@ impl payload::Host for Download {
             .await
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
-        self.run.store.cached(id)
+        self.run.store.cached(id).await
     }
     async fn cache(&self, b: Cached<'_, Vec<u8>>) -> Result<()> {
         self.run
             .store
             .cache(b.blob_id, b.hash, b.bytes, b.entry_id, local::now())
+            .await
     }
     fn atomic_writes(&self) -> bool {
         true
@@ -153,7 +154,7 @@ impl push::Host for Upload {
         self.context.cache.budget().request(n).await
     }
     fn deferred_snapshot(&self, error: &Error) -> bool {
-        self.run.live.budget.fixed_limits().is_some() && matches!(error, Error::StaleLocal)
+        self.run.live.budget.resource_limits().is_some() && matches!(error, Error::StaleLocal)
     }
     async fn read_source(
         &self,
@@ -163,7 +164,7 @@ impl push::Host for Upload {
         hold: Hold,
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
         use sync_content::upload::SourceData;
-        let admitted = if self.run.live.budget.fixed_limits().is_some() {
+        let admitted = if self.run.live.budget.resource_limits().is_some() {
             Some(sync_vault_store::Stat {
                 size: source.bytes.ok_or(Error::StaleLocal)?.0,
                 mtime: source.mtime.ok_or(Error::StaleLocal)?,

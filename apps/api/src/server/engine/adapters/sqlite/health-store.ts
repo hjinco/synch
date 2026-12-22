@@ -5,6 +5,7 @@ import type { VaultHealthSnapshot } from "../../application/ports/health-store";
 import * as doSchema from "../../../db/do";
 import type { StorageStatusSnapshot } from "../../domain/vault-health/state";
 import { collectiblePendingDelete } from "./blob-collectability";
+import { initializeHealthCounts } from "./health-counts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 /** Live websocket count, kept separate from storage since it isn't backed by SQL. */
@@ -33,8 +34,8 @@ export class CoordinatorHealthStore {
 			.from(doSchema.blobs)
 			.where(collectiblePendingDelete(now))
 			.as("collectible_pending_delete");
-		// State row and stats read in one statement so the snapshot observes a
-		// single consistent view of all tables.
+		// Steady-state snapshots use one statement. On first use the seed runs
+		// synchronously on the same exclusive connection before yielding.
 		const state = this.handle.db
 			.select({
 				vaultId: doSchema.coordinatorState.vaultId,
@@ -43,11 +44,8 @@ export class CoordinatorHealthStore {
 				storageLimitBytes: doSchema.coordinatorState.storageLimitBytes,
 				lastCommitAt: doSchema.coordinatorState.lastCommitAt,
 				lastGcAt: doSchema.coordinatorState.lastGcAt,
-				entryCount: sql<number>`((SELECT count(*) FROM ${doSchema.entries}) - (SELECT count(*) FROM ${doSchema.entries} WHERE ${doSchema.entries.deleted} = 1))`,
-				liveBlobCount: scalarCount(
-					doSchema.blobs,
-					eq(doSchema.blobs.state, "live"),
-				),
+				entryCount: doSchema.coordinatorState.entryCount,
+				liveBlobCount: doSchema.coordinatorState.liveBlobCount,
 				stagedBlobCount: scalarCount(
 					doSchema.blobs,
 					eq(doSchema.blobs.state, "staged"),
@@ -77,11 +75,14 @@ export class CoordinatorHealthStore {
 			return null;
 		}
 
+		const counts = state.entryCount === null || state.liveBlobCount === null
+			? initializeHealthCounts(this.handle)
+			: state;
 		const snapshot = {
 			vaultId: state.vaultId,
 			currentCursor: Number(state.currentCursor),
-			entryCount: Number(state.entryCount),
-			liveBlobCount: Number(state.liveBlobCount),
+			entryCount: Number(counts.entryCount),
+			liveBlobCount: Number(counts.liveBlobCount),
 			stagedBlobCount: Number(state.stagedBlobCount),
 			pendingDeleteBlobCount: Number(state.pendingDeleteBlobCount),
 			collectiblePendingDeleteBlobCount: Number(

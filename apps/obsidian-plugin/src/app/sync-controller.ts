@@ -52,7 +52,7 @@ export interface SyncControllerDeps {
   runtime: Pick<ObsidianSyncRuntimeDeps,
     "getApiBaseUrl" | "getSyncToken" | "invalidateSyncToken" | "getRemoteVaultKey" |
     "immutableRuleSnapshots" | "getSyncFileRules" | "getConflictPolicy" | "getVaultConfigSyncRules" |
-    "getSyncIntervalMs" | "hasActiveRemoteVaultSession"
+    "getSyncIntervalMs" | "hasActiveRemoteVaultSession" | "transport"
   >;
   hasConnectedRemoteVault: () => boolean;
   hasAuthenticatedSession: () => boolean;
@@ -92,49 +92,52 @@ export class SyncController {
     completedEntries: 0,
     totalEntries: 0,
   };
-  private readonly vaultEvents = new VaultEventReadiness(this.deps.plugin);
-  private readonly syncRuntime = createObsidianSyncRuntime({
-    vaultEvents: this.vaultEvents,
-    plugin: this.deps.plugin,
-    ...this.deps.runtime,
-    diagnostics: this.deps.diagnostics,
-    canSync: () => !this.serverPaused &&
-      !this.deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
-    onServerConfirmed: (base, protocol) => this.deps.compatibility.confirmServer(base, protocol),
-    onSyncError: (error, phase) => this.handleSyncError(error, phase),
-    notifySyncConflict: (event) => this.notifySyncConflict(event),
-    notifyRollbackDetected: (event) => this.notifyRollbackDetected(event),
-    setSyncProgress: (progress) => this.setSyncProgress(progress),
-    setSyncStatus: (status) => this.setSyncStatus(status),
-    onReconcileStatusChange: (reconciling) => this.setReconcileStatus(reconciling),
-    setStorageStatus: (status) => this.setStorageStatus(status),
-    onPresenceUpdated: (update) => {
-      this.presenceRelay?.onUpdated(update);
-    },
-    onPresenceCleared: (presenceId) => {
-      this.presenceRelay?.onCleared(presenceId);
-    },
-    onPresenceAvailabilityChanged: (enabled) => {
-      this.presenceRelay?.onAvailabilityChanged(enabled);
-    },
-    onPresenceSessionReset: () => {
-      this.presenceRelay?.onReset();
-    },
-    onBlockedSyncFilesChange: this.deps.onBlockedSyncFilesChange,
-    onPendingChange: () => {
-      if (this.syncStatus === "up_to_date") this.setSyncStatus("pending");
-    },
-    onStorageQuotaExceeded: this.deps.onStorageQuotaExceeded,
-    onRemoteVaultUnavailable: async (error) => {
-      await this.handleRemoteVaultUnavailable(error);
-    },
-    isOffline: this.deps.isOffline,
-  });
+  private readonly vaultEvents: VaultEventReadiness;
+  private readonly syncRuntime: ReturnType<typeof createObsidianSyncRuntime>;
   private storageStatus: SyncStorageStatus | null = null;
   private presenceRelay: PresenceRelay | null = null;
   private serverPaused = false;
 
-  constructor(private readonly deps: SyncControllerDeps) {}
+  constructor(private readonly deps: SyncControllerDeps) {
+    this.vaultEvents = new VaultEventReadiness(deps.plugin);
+    this.syncRuntime = createObsidianSyncRuntime({
+      vaultEvents: this.vaultEvents,
+      plugin: deps.plugin,
+      ...deps.runtime,
+      diagnostics: deps.diagnostics,
+      canSync: () => !this.serverPaused &&
+        !deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
+      onServerConfirmed: (base, protocol) => deps.compatibility.confirmServer(base, protocol),
+      onSyncError: (error, phase) => this.handleSyncError(error, phase),
+      notifySyncConflict: (event) => this.notifySyncConflict(event),
+      notifyRollbackDetected: (event) => this.notifyRollbackDetected(event),
+      setSyncProgress: (progress) => this.setSyncProgress(progress),
+      setSyncStatus: (status) => this.setSyncStatus(status),
+      onReconcileStatusChange: (reconciling) => this.setReconcileStatus(reconciling),
+      setStorageStatus: (status) => this.setStorageStatus(status),
+      onPresenceUpdated: (update) => {
+        this.presenceRelay?.onUpdated(update);
+      },
+      onPresenceCleared: (presenceId) => {
+        this.presenceRelay?.onCleared(presenceId);
+      },
+      onPresenceAvailabilityChanged: (enabled) => {
+        this.presenceRelay?.onAvailabilityChanged(enabled);
+      },
+      onPresenceSessionReset: () => {
+        this.presenceRelay?.onReset();
+      },
+      onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange,
+      onPendingChange: () => {
+        if (this.syncStatus === "up_to_date") this.setSyncStatus("pending");
+      },
+      onStorageQuotaExceeded: deps.onStorageQuotaExceeded,
+      onRemoteVaultUnavailable: async (error) => {
+        await this.handleRemoteVaultUnavailable(error);
+      },
+      isOffline: deps.isOffline,
+    });
+  }
 
   async readStoredConnection(): Promise<SyncConnection | null> {
     return await readDexieSyncStoreConnection(this.deps.plugin);
