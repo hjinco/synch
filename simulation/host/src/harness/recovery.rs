@@ -6,46 +6,27 @@ const NOTE: &str = "note.md";
 const MOVED: &str = "archive/note.md";
 
 fn published() -> Result<(World, String)> {
-    let world = World::new(2, |ready| ready[0])?;
-    world.write(0, NOTE, b"initial\n".to_vec())?;
-    world.push(0)?;
-    world.pull_all()?;
-    let id = world.verify_store(0)?[NOTE].clone();
+    let world = World::pair()?;
+    let id = world.seed(&[(NOTE, b"initial\n")])?[NOTE].clone();
     Ok((world, id))
 }
 
-// A new peer must rebuild the same files from the server. A second sync
-// must not create new versions or resurrect an obsolete name.
-fn check_replicas(world: &mut World) -> Result<BTreeMap<String, String>> {
+fn pull_and_check_replicas(world: &mut World) -> Result<BTreeMap<String, String>> {
     world.pull_all()?;
-    let files = world.files(0);
-    let ids = world.verify_store(0)?;
-    let before = world.cursor();
-    let fresh = world.join()?;
-    world.pull(fresh)?;
-    for peer in 0..=fresh {
-        assert_eq!(world.files(peer), files, "peer {peer}");
-        assert_eq!(world.verify_store(peer)?, ids, "peer {peer}");
-        world.scan(peer)?;
-        world.push(peer)?;
-        assert_eq!(world.files(peer), files);
-        assert_eq!(world.verify_store(peer)?, ids);
-    }
-    assert_eq!(world.cursor(), before);
-    Ok(ids)
+    world.expect_stable()
 }
 
 #[test]
 fn a_newer_download_supersedes_an_interrupted_installation() -> Result<()> {
     for fault in [Fault::NetworkError, Fault::WriteError, Fault::AfterWrite] {
         let (mut world, id) = published()?;
-        world.write(0, NOTE, b"intermediate\n".to_vec())?;
+        world.write(0, NOTE, b"intermediate\n")?;
         world.push(0)?;
         world.interrupt(1, fault)?;
-        world.write(0, NOTE, b"latest\n".to_vec())?;
+        world.write(0, NOTE, b"latest\n")?;
         world.push(0)?;
         world.reopen(1)?;
-        let ids = check_replicas(&mut world)?;
+        let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids, BTreeMap::from([(NOTE.into(), id)]));
         assert_eq!(world.files(1)[NOTE], b"latest\n");
     }
@@ -64,9 +45,9 @@ fn offline_rename_survives_a_lost_notification_and_a_later_save() -> Result<()> 
         }
         // Let sync observe the unchanged bytes at the new name before editing.
         world.scan(0)?;
-        world.write(0, MOVED, b"final edit\n".to_vec())?;
+        world.write(0, MOVED, b"final edit\n")?;
         world.push(0)?;
-        let ids = check_replicas(&mut world)?;
+        let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids, BTreeMap::from([(MOVED.into(), id)]));
         assert_eq!(world.files(1)[MOVED], b"final edit\n");
     }
@@ -86,7 +67,7 @@ fn deleting_or_moving_a_file_after_a_lost_receipt_survives_restart() -> Result<(
         world.reopen(0)?;
         world.scan(0)?;
         world.settle_edits()?;
-        let ids = check_replicas(&mut world)?;
+        let ids = pull_and_check_replicas(&mut world)?;
         if delete {
             assert!(ids.is_empty());
             assert!(world.files(1).is_empty());
@@ -103,13 +84,13 @@ fn an_offline_replacement_cannot_take_the_history_of_a_dispatched_move() -> Resu
     for cut in [Boundary::Upload, Boundary::Commit] {
         let (mut world, id) = published()?;
         world.rename(0, NOTE, MOVED)?;
-        world.write(0, MOVED, b"edited\n".to_vec())?;
+        world.write(0, MOVED, b"edited\n")?;
         world.stop_upload(cut)?;
         world.reopen(0)?;
-        world.write(0, NOTE, b"replacement\n".to_vec())?;
+        world.write(0, NOTE, b"replacement\n")?;
         world.scan(0)?;
         world.settle_edits()?;
-        let ids = check_replicas(&mut world)?;
+        let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids.len(), 2);
         assert_eq!(ids[MOVED], id);
         assert_ne!(ids[NOTE], id);
@@ -145,7 +126,7 @@ fn an_append_during_a_scan_reaches_the_other_devices_in_full() -> Result<()> {
             scan.await
         })?;
         world.push(0)?;
-        assert_eq!(check_replicas(&mut world)?[NOTE], id);
+        assert_eq!(pull_and_check_replicas(&mut world)?[NOTE], id);
         assert_eq!(world.files(1)[NOTE], latest);
     }
     Ok(())
@@ -155,7 +136,7 @@ fn an_append_during_a_scan_reaches_the_other_devices_in_full() -> Result<()> {
 fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
     for cut in [Boundary::Reading, Boundary::Upload, Boundary::Commit] {
         let (mut world, id) = published()?;
-        world.write(0, NOTE, b"first save".to_vec())?;
+        world.write(0, NOTE, b"first save")?;
         world.stop_upload(cut)?;
         world.reopen(0)?;
         world.devices[0]
@@ -163,7 +144,7 @@ fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
             .put(NOTE, b"last, longer save".to_vec());
         world.scan(0)?;
         world.settle_edits()?;
-        let ids = check_replicas(&mut world)?;
+        let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids, BTreeMap::from([(NOTE.into(), id)]));
         assert_eq!(world.files(1)[NOTE], b"last, longer save");
     }
@@ -174,7 +155,7 @@ fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
 fn an_append_after_an_interrupted_download_survives_later_remote_edits() -> Result<()> {
     let (mut world, id) = published()?;
     let installed = b"initial\nfrom server\n";
-    world.write(0, NOTE, installed.to_vec())?;
+    world.write(0, NOTE, installed)?;
     world.push(0)?;
     world.interrupt(1, Fault::AfterWrite)?;
     assert_eq!(world.files(1)[NOTE], installed);
@@ -189,7 +170,7 @@ fn an_append_after_an_interrupted_download_survives_later_remote_edits() -> Resu
     world.reopen(1)?;
     world.pull(1)?;
     world.push(1)?;
-    let ids = check_replicas(&mut world)?;
+    let ids = pull_and_check_replicas(&mut world)?;
     assert_eq!(ids[NOTE], id);
     let files = world.files(1);
     assert!(files.len() <= 2);
@@ -216,12 +197,12 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
     const MOVED: &str = "new/one.md";
     const MINE: &[u8] = b"mine\nmiddle\nlast\n";
     let mut world = World::new(4, |ready| ready[0])?;
-    world.write(0, NOTE, b"first\nmiddle\nlast\n".to_vec())?;
+    world.write(0, NOTE, b"first\nmiddle\nlast\n")?;
     world.push(0)?;
     world.pull_all()?;
     let original = world.verify_store(0)?[NOTE].clone();
-    world.write(0, NOTE, b"remote\nmiddle\nlast\n".to_vec())?;
-    world.write(1, NOTE, MINE.to_vec())?;
+    world.write(0, NOTE, b"remote\nmiddle\nlast\n")?;
+    world.write(1, NOTE, MINE)?;
     for peer in 0..2 {
         world.rename(peer, NOTE, MOVED)?;
     }
@@ -242,7 +223,7 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
         .put(MOVED, b"remote\nmiddle\nlast\nthird save\n".to_vec());
     world.pull(1)?;
     world.push(1)?;
-    let ids = check_replicas(&mut world)?;
+    let ids = pull_and_check_replicas(&mut world)?;
     let files = world.files(0);
     assert_eq!(ids[MOVED], original);
     assert_eq!(files[MOVED], b"remote\nmiddle\nlast\nthird save\n");
@@ -258,10 +239,10 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
 fn a_download_retry_does_not_publish_an_unsent_local_note() -> Result<()> {
     for failure in [Fault::NetworkError, Fault::WriteError] {
         let (mut world, id) = published()?;
-        world.write(0, NOTE, b"new version".to_vec())?;
+        world.write(0, NOTE, b"new version")?;
         world.push(0)?;
         let revision = world.cursor();
-        world.write(1, "draft.md", b"unsent".to_vec())?;
+        world.write(1, "draft.md", b"unsent")?;
         world.interrupt(1, failure)?;
         assert_eq!(world.files(1)[NOTE], b"initial\n");
         world.retry(1)?;
@@ -282,7 +263,7 @@ fn a_download_retry_does_not_publish_an_unsent_local_note() -> Result<()> {
 #[test]
 fn an_upload_retries_the_queued_save_without_a_second_watcher_event() -> Result<()> {
     let (mut world, id) = published()?;
-    world.write(0, NOTE, b"edited".to_vec())?;
+    world.write(0, NOTE, b"edited")?;
     let before = world.cursor();
     for request in [Request::Push, Request::Retry] {
         world.interrupt_transfer(0, Fault::NetworkError, request)?;

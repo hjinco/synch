@@ -3,16 +3,16 @@ use super::*;
 use Boundary::{Commit, Upload};
 
 fn interrupted(at: Boundary, copy: bool) -> Result<(World, String)> {
-    let world = World::new(2, |ids| ids[0])?;
-    world.write(0, "a.md", b"before".to_vec())?;
+    let world = World::pair()?;
+    world.write(0, "a.md", b"before")?;
     if copy {
-        world.write(0, "copy.md", b"edited".to_vec())?;
+        world.write(0, "copy.md", b"edited")?;
     }
     world.push(0)?;
     world.pull_all()?;
     let original = world.verify_store(0)?["a.md"].clone();
     world.rename(0, "a.md", "b.md")?;
-    world.write(0, "b.md", b"edited".to_vec())?;
+    world.write(0, "b.md", b"edited")?;
     world.stop_upload(at)?;
     Ok((world, original))
 }
@@ -37,11 +37,11 @@ fn moving_again_during_an_upload_keeps_history_when_the_original_name_is_reused(
     ] {
         let (mut world, original) = interrupted(at, false)?;
         if reuse_first {
-            world.write(0, "a.md", replacement.to_vec())?;
+            world.write(0, "a.md", replacement)?;
         }
         world.move_during_upload("b.md", "c.md")?;
         if !reuse_first {
-            world.write(0, "a.md", replacement.to_vec())?;
+            world.write(0, "a.md", replacement)?;
         }
         if restart {
             world.reopen(0)?;
@@ -123,8 +123,8 @@ fn saving_the_moved_note_before_receipt_does_not_publish_a_second_history() -> R
         for undo in [false, true] {
             let (world, original) = interrupted(at, false)?;
             world.move_during_upload("b.md", "c.md")?;
-            world.write(0, "c.md", b"newer".to_vec())?;
-            world.write(0, "c.md", b"latest".to_vec())?;
+            world.write(0, "c.md", b"newer")?;
+            world.write(0, "c.md", b"latest")?;
             if undo {
                 world.rename(0, "c.md", "b.md")?;
             }
@@ -141,19 +141,16 @@ fn saving_the_moved_note_before_receipt_does_not_publish_a_second_history() -> R
 #[test]
 fn a_new_save_after_a_lost_receipt_follows_the_confirmed_move() -> Result<()> {
     for edited in [false, true] {
-        let mut world = World::new(2, |ids| ids[0])?;
-        world.write(0, "a.md", b"before".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        let original = world.verify_store(0)?["a.md"].clone();
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"before")])?["a.md"].clone();
         world.rename(0, "a.md", "b.md")?;
         if edited {
-            world.write(0, "b.md", b"edited".to_vec())?;
+            world.write(0, "b.md", b"edited")?;
         }
         world.interrupt(0, Fault::AfterCommit)?;
         world.scan(0)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         settle(&world)?;
         assert_eq!(world.verify_store(0)?["c.md"], original);
         assert_eq!(world.files(1)["c.md"], b"latest");
@@ -171,13 +168,13 @@ fn deleting_a_deferred_destination_ends_the_observed_move() -> Result<()> {
     for missed_create in [false, true] {
         let (world, original) = interrupted(Upload, false)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"newer".to_vec())?;
+        world.write(0, "c.md", b"newer")?;
         world.delete(0, "c.md")?;
         if missed_create {
             world.devices[0].vault.put("c.md", b"unrelated".to_vec());
-            world.write(0, "c.md", b"latest".to_vec())?;
+            world.write(0, "c.md", b"latest")?;
         } else {
-            world.write(0, "c.md", b"newer".to_vec())?;
+            world.write(0, "c.md", b"newer")?;
         }
         settle(&world)?;
         assert_ne!(world.verify_store(1)?["c.md"], original);
@@ -198,7 +195,7 @@ fn saving_the_destination_then_reusing_the_upload_source_keeps_both_files() -> R
     for at in [Upload, Commit] {
         let (world, original) = interrupted(at, false)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         world.devices[0].vault.put("b.md", b"independent".to_vec());
         settle(&world)?;
         let ids = world.verify_store(1)?;
@@ -220,9 +217,9 @@ fn an_undo_ends_the_move_even_when_the_former_target_is_reused() -> Result<()> {
     ] {
         let (mut world, original) = interrupted(at, false)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         world.rename(0, "c.md", "b.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         if restart {
             world.reopen(0)?;
         }
@@ -237,17 +234,14 @@ fn an_undo_ends_the_move_even_when_the_former_target_is_reused() -> Result<()> {
 #[test]
 fn a_recreated_source_cannot_hide_a_saved_move_after_a_lost_receipt() -> Result<()> {
     for replacement in [b"other".as_slice(), b"latest", b"edited"] {
-        let mut world = World::new(2, |ids| ids[0])?;
-        world.write(0, "a.md", b"before".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        let original = world.verify_store(0)?["a.md"].clone();
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"before")])?["a.md"].clone();
         world.rename(0, "a.md", "b.md")?;
-        world.write(0, "b.md", b"edited".to_vec())?;
+        world.write(0, "b.md", b"edited")?;
         world.interrupt(0, Fault::AfterCommit)?;
         world.scan(0)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         world.devices[0].vault.put("b.md", replacement.to_vec());
         settle(&world)?;
         let ids = world.verify_store(1)?;
@@ -263,7 +257,7 @@ fn a_recreated_source_cannot_hide_a_saved_move_after_a_lost_receipt() -> Result<
 fn a_move_and_its_recreated_source_cannot_straddle_scan_batches() -> Result<()> {
     let (world, original) = interrupted(Upload, false)?;
     world.move_during_upload("b.md", "c.md")?;
-    world.write(0, "c.md", b"latest".to_vec())?;
+    world.write(0, "c.md", b"latest")?;
     let d = &world.devices[0];
     d.vault.put("b.md", b"independent".to_vec());
     world.scan(0)?;
@@ -288,8 +282,8 @@ fn a_move_and_its_recreated_source_cannot_straddle_scan_batches() -> Result<()> 
 fn moving_an_identical_replacement_does_not_redirect_the_first_move() -> Result<()> {
     let (world, original) = interrupted(Upload, false)?;
     world.move_during_upload("b.md", "c.md")?;
-    world.write(0, "c.md", b"latest".to_vec())?;
-    world.write(0, "b.md", b"edited".to_vec())?;
+    world.write(0, "c.md", b"latest")?;
+    world.write(0, "b.md", b"edited")?;
     world.rename(0, "b.md", "d.md")?;
     settle(&world)?;
     let ids = world.verify_store(1)?;
@@ -305,10 +299,10 @@ fn a_new_create_at_the_source_cannot_rewrite_an_edit_reopened_for_rescan() -> Re
     for rename in [false, true] {
         let (world, original) = interrupted(Upload, false)?;
         world.move_during_upload("b.md", "c.md")?;
-        world.write(0, "c.md", b"latest".to_vec())?;
+        world.write(0, "c.md", b"latest")?;
         world.scan(0)?;
         world.try_push_edits()?;
-        world.write(0, "b.md", b"replacement".to_vec())?;
+        world.write(0, "b.md", b"replacement")?;
         let replacement = if rename {
             world.rename(0, "b.md", "d.md")?;
             "d.md"
@@ -331,7 +325,7 @@ fn a_saved_move_still_awaiting_receipt_survives_a_restart() -> Result<()> {
         for scan in [false, true] {
             let (mut world, original) = interrupted(at, false)?;
             world.move_during_upload("b.md", "c.md")?;
-            world.write(0, "c.md", b"latest".to_vec())?;
+            world.write(0, "c.md", b"latest")?;
             if scan {
                 world.scan(0)?;
             }
@@ -347,15 +341,15 @@ fn a_saved_move_still_awaiting_receipt_survives_a_restart() -> Result<()> {
 #[test]
 fn restart_after_a_delete_cannot_give_the_old_upload_a_new_files_history() -> Result<()> {
     for edited in [false, true] {
-        let mut world = World::new(2, |ids| ids[0])?;
-        world.write(0, "a.md", b"original".to_vec())?;
-        world.write(0, "other.md", b"unrelated".to_vec())?;
+        let mut world = World::pair()?;
+        world.write(0, "a.md", b"original")?;
+        world.write(0, "other.md", b"unrelated")?;
         world.push(0)?;
         world.pull_all()?;
         let incoming = world.verify_store(0)?["other.md"].clone();
         world.rename(0, "a.md", "b.md")?;
         if edited {
-            world.write(0, "b.md", b"edited".to_vec())?;
+            world.write(0, "b.md", b"edited")?;
         }
         world.interrupt(0, Fault::AfterCommit)?;
         world.move_during_upload("b.md", "c.md")?;
@@ -376,13 +370,13 @@ fn restart_after_a_delete_cannot_give_the_old_upload_a_new_files_history() -> Re
 
 #[test]
 fn a_first_upload_with_a_lost_receipt_keeps_its_id_after_a_save_and_restart() -> Result<()> {
-    let mut world = World::new(2, |ids| ids[0])?;
-    world.write(0, "b.md", b"original".to_vec())?;
+    let mut world = World::pair()?;
+    world.write(0, "b.md", b"original")?;
     world.interrupt(0, Fault::AfterCommit)?;
     world.pull(1)?;
     let original = world.verify_store(1)?["b.md"].clone();
     world.move_during_upload("b.md", "c.md")?;
-    world.write(0, "c.md", b"latest".to_vec())?;
+    world.write(0, "c.md", b"latest")?;
     world.reopen(0)?;
     settle(&world)?;
     assert_eq!(world.verify_store(1)?["c.md"], original);

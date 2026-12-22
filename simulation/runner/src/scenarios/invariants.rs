@@ -54,26 +54,10 @@ pub(super) fn verify(
     } else if outcome.ids.get(path).map(String::as_str) != Some(original_id) {
         return Err("note identity changed".into());
     }
-    // A fresh replica has no local history or cache that could mask lost
-    // server state. It must be able to rebuild the same vault from scratch.
-    let fresh = world.join()?;
-    world.pull(fresh)?;
-    for pass in 0..2 {
-        if pass == 1 {
-            for i in 0..=fresh {
-                world.scan(i)?;
-                world.push(i)?;
-            }
-            world.pull_all()?;
-        }
-        for i in 0..=fresh {
-            if world.files(i) != outcome.files || world.verify_store(i)? != outcome.ids {
-                return Err(format!("divergent peer {i} on pass {pass}").into());
-            }
-        }
-        if world.writes() != outcome.writes {
-            return Err(format!("unexpected server writes on verification pass {pass}").into());
-        }
+    world.expect_stable()?;
+    world.pull_all()?;
+    if world.expect_snapshot(&outcome.files)? != outcome.ids || world.writes() != outcome.writes {
+        return Err("unexpected identities or writes after a second pull".into());
     }
     Ok(outcome)
 }

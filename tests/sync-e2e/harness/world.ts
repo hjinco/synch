@@ -1,0 +1,177 @@
+import { createHash } from "node:crypto";
+import { expect } from "bun:test";
+import { createVault, type TestVault } from "@synch/sync-testkit/account";
+import { Device } from "./device";
+
+type Files = Readonly<Record<string, string | Uint8Array>>;
+
+export async function settle(...devices: Device[]) {
+  for (const device of devices) await device.sync();
+  for (const device of new Set(devices)) {
+    await expect.poll(() => device.runtime.hasPendingMutations()).toBe(false);
+    expect(device.errors).toEqual([]);
+  }
+}
+
+async function snapshot(device: Device) {
+  const files = await device.snapshot();
+  const ids = Object.fromEntries(await Promise.all(Object.keys(files).map(async path =>
+    [path, await device.runtime.getEntryIdForPath(path)] as const)));
+  return { files, ids, cursor: await device.store.getCursor() };
+}
+
+function writes(device: Device) {
+  return { uploads: device.network.uploads.length, commits: device.network.commitSizes.length };
+}
+
+/** Two Wasm sessions with independent vaults and stores on a real test server. */
+export class SyncWorld {
+  private readonly devices: Device[] = [];
+
+  private constructor(private readonly baseUrl: string, readonly remote: TestVault) {}
+
+  static async pair(baseUrl: string, cookie: string) {
+    const world = new SyncWorld(baseUrl, await createVault(baseUrl, cookie));
+    try {
+      await world.add("A", world.remote.key);
+      await world.add("B", await world.remote.unlock());
+      return world;
+    } catch (error) {
+      await world.close();
+      throw error;
+    }
+  }
+
+  get a() { return this.devices[0]; }
+  get b() { return this.devices[1]; }
+
+  private async add(name: string, key: Uint8Array, previous?: Device) {
+    const device = new Device(name, this.baseUrl, this.remote, key, previous?.vault, previous?.store);
+    if (previous) {
+      device.copySettingsFrom(previous);
+      this.devices[this.devices.indexOf(previous)] = device;
+    } else {
+      this.devices.push(device);
+    }
+    await device.initialize(this.remote);
+    return device;
+  }
+
+  /** Reopen the persisted vault and store with a new, disconnected runtime. */
+  async reopen(device: Device) {
+    if (!this.devices.includes(device)) throw new Error("Device is not part of this world");
+    const key = await this.remote.unlock();
+    await device.close();
+    return this.add(device.name, key, device);
+  }
+
+  async seed(files: Files) {
+    await this.a.connect();
+    for (const [path, value] of Object.entries(files)) await this.a.write(path, value);
+    await settle(this.a);
+    for (const device of this.devices.slice(1)) {
+      await device.connect();
+      await settle(device);
+    }
+    const ids = await this.expectFiles(files);
+    for (const device of this.devices) await device.disconnect();
+    return ids;
+  }
+
+  async syncInOrder(first: Device, second: Device) {
+    if (first === second || !this.devices.includes(first) || !this.devices.includes(second)) {
+      throw new Error("Sync order requires two different devices in this world");
+    }
+    await first.connect();
+    await settle(first);
+    await second.connect();
+    await settle(second, first);
+  }
+
+  /** Let all sessions reconnect together. Require a quiet round at one cursor. */
+  async converge() {
+    await Promise.all(this.devices.map(device => device.connect()));
+    for (let pass = 0; pass < this.devices.length + 3; pass++) {
+      const before = this.devices.map(writes);
+      for (const device of this.devices) await device.sync();
+      const pending = await Promise.all(this.devices.map(device => device.runtime.hasPendingMutations()));
+      if (pending.some(Boolean)) continue;
+      const states = await Promise.all(this.devices.map(snapshot));
+      if (states.some(state => state.cursor !== states[0].cursor)) continue;
+      const quiet = this.devices.every((device, i) => {
+        const after = writes(device);
+        return before[i].commits === after.commits && before[i].uploads === after.uploads;
+      });
+      if (!quiet) continue;
+      for (const state of states.slice(1)) expect(state).toEqual(states[0]);
+      return;
+    }
+    throw new Error("Sync failed to converge after reconnecting all devices");
+  }
+
+  /** Read-only. Check paths, bytes, identity and cursor on every replica. */
+  async expectFiles(expected: Files) {
+    const files = Object.fromEntries(Object.entries(expected).map(([path, bytes]) =>
+      [path, Buffer.from(bytes).toString("base64")]));
+    const reference = await snapshot(this.a);
+    expect(reference.files).toEqual(files);
+    const ids = new Map<string, string>();
+    for (const [path, id] of Object.entries(reference.ids)) {
+      if (!id) throw new Error(`Missing entry ID for ${path}`);
+      ids.set(path, id);
+    }
+    expect(new Set(ids.values()).size).toBe(ids.size);
+    for (const device of this.devices) {
+      if (device !== this.a) expect(await snapshot(device)).toEqual(reference);
+      // Both watchers can miss the same save or delete on matching disks.
+      // Only visible local paths count. Tombstones can retain their old name.
+      const [entries] = await device.store.readEntries(["all"]);
+      for (const { localPathKey, entryId, localHash } of entries) {
+        if (localPathKey == null) continue;
+        if (ids.get(localPathKey) !== entryId) {
+          throw new Error(`${device.name}: unexpected local entry at ${localPathKey}`);
+        }
+        // Legacy entries may lack a digest.
+        if (localHash != null && createHash("sha256").update(reference.files[localPathKey], "base64").digest("hex") !== localHash) {
+          throw new Error(`${device.name}: stale file contents at ${localPathKey}`);
+        }
+      }
+      expect(await device.runtime.hasPendingMutations()).toBe(false);
+      expect(device.errors).toEqual([]);
+    }
+    return ids;
+  }
+
+  /** A clean device must restore the vault entirely from the server. */
+  async join() {
+    const expected = await snapshot(this.a);
+    const device = await this.add(`Fresh ${this.devices.length - 1}`, await this.remote.unlock());
+    await device.connect();
+    await settle(device);
+    expect(writes(device)).toEqual({ uploads: 0, commits: 0 });
+    expect(await snapshot(device)).toEqual(expected);
+    return device;
+  }
+
+  // Legacy conflict copies can be device-local. Check each device against
+  // its own prior state, independently of the cross-device assertion above.
+  async expectStable() {
+    const states = () => Promise.all(this.devices.map(async device => ({
+      ...await snapshot(device), ...writes(device),
+    })));
+    const before = await states();
+    await settle(...this.devices, this.a);
+    expect(await states()).toEqual(before);
+    for (const device of this.devices) await device.disconnect();
+    for (const device of this.devices) await device.connect();
+    await settle(...this.devices, this.a);
+    expect(await states()).toEqual(before);
+  }
+
+  async debug() { return Promise.all(this.devices.map(device => device.debug())); }
+
+  async close() {
+    const devices = this.devices.splice(0);
+    await Promise.all(devices.map(device => device.close()));
+  }
+}

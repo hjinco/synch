@@ -218,20 +218,6 @@ pub fn valid(peers: usize, events: &[Timed]) -> bool {
     events.len() <= 64 && Model::default().plan(peers, events).is_some()
 }
 
-fn settle(world: &World, peers: usize) -> Result<()> {
-    // A pull can queue a conflict copy or free a name for a deferred
-    // installation. The latter advances no server writes on its own.
-    for _ in 0..=peers + 2 {
-        let before = world.writes();
-        world.pull_all()?;
-        world.push_all()?;
-        if world.writes() == before && world.cursors_aligned() {
-            return Ok(());
-        }
-    }
-    Err("sync did not settle after healing".into())
-}
-
 fn verify_moves(expected: &BTreeMap<String, String>, ids: &BTreeMap<String, String>) -> Result<()> {
     for (path, original) in expected {
         if ids.get(path) != Some(original) {
@@ -250,43 +236,17 @@ pub fn execute(
 ) -> Result<Files> {
     let mut model = Model::default();
     let steps = model.plan(peers, events).ok_or("invalid timeline")?;
-    for path in SHARED {
-        world.write(0, path, BASE.as_bytes().to_vec())?;
-    }
-    world.push(0)?;
-    world.pull_all()?;
-    let initial = world.verify_store(0)?;
+    let initial = world.seed(&SHARED.map(|path| (path, BASE.as_bytes())))?;
     let moved = world.play(steps, activity, race_edits)?;
-    settle(&world, peers)?;
+    let ids = world.converge()?;
     let files = world.files(0);
-    let ids = world.verify_store(0)?;
     verify_moves(&moved, &ids)?;
     for path in SHARED {
         if !files.contains_key(path) || ids.get(path) != initial.get(path) {
             return Err(format!("shared note identity lost: {path}").into());
         }
     }
-    let before = world.writes();
-    let fresh = world.join()?;
-    world.pull(fresh)?;
-    for i in 0..=fresh {
-        let replica = world.files(i);
-        if let Some(path) = files
-            .keys()
-            .chain(replica.keys())
-            .find(|path| files.get(*path) != replica.get(*path))
-        {
-            return Err(format!("peers 0 and {i} diverged at {path} after healing").into());
-        }
-        if world.verify_store(i)? != ids {
-            return Err(format!("peer {i} has different file identities after healing").into());
-        }
-        world.scan(i)?;
-        world.push(i)?;
-        if world.files(i) != files || world.verify_store(i)? != ids || world.writes() != before {
-            return Err(format!("peer {i} rescan not stable").into());
-        }
-    }
+    world.expect_stable()?;
     model.verify(&files)?;
     Ok(files)
 }
@@ -341,15 +301,7 @@ mod tests {
             .iter()
             .map(|&(peer, action)| step(peer, 1, action))
             .collect();
-        let run = |race| {
-            execute(
-                World::new(2, |ready| ready[0])?,
-                2,
-                &steps,
-                &mut Activity::default(),
-                race,
-            )
-        };
+        let run = |race| execute(World::pair()?, 2, &steps, &mut Activity::default(), race);
         run(false)?;
         run(true)
     }
@@ -420,13 +372,10 @@ mod tests {
 
     #[test]
     fn reusing_a_published_name_keeps_history_on_the_moved_file() -> Result<()> {
-        let mut world = World::new(2, |ready| ready[0])?;
+        let mut world = World::pair()?;
         let from = "personal-0.md";
         let to = "moved/personal-0.md";
-        world.write(0, from, b"existing".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        let original = world.verify_store(0)?[from].clone();
+        let original = world.seed(&[(from, b"existing")])?[from].clone();
         let event = |event| Step {
             peer: 0,
             delay: 2,
@@ -445,7 +394,7 @@ mod tests {
             true,
         )?;
         assert_eq!(activity.faults.len(), 1);
-        settle(&world, 2)?;
+        world.converge()?;
         let ids = world.verify_store(0)?;
         assert_eq!(ids, world.verify_store(1)?);
         assert_eq!(ids[to], original);
@@ -465,18 +414,16 @@ mod tests {
 
     #[test]
     fn a_quiet_round_can_still_have_a_deferred_name_to_install() -> Result<()> {
-        let world = World::new(2, |ready| ready[0])?;
-        world.write(0, "note.md", b"old".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
+        let world = World::pair()?;
+        world.seed(&[("note.md", b"old")])?;
         world.rename(0, "note.md", "temp.md")?;
         world.push(0)?;
-        world.write(0, "note.md", b"new".to_vec())?;
+        world.write(0, "note.md", b"new")?;
         world.push(0)?;
         world.delete(0, "temp.md")?;
         world.push(0)?;
         let before = world.writes();
-        settle(&world, 2)?;
+        world.converge()?;
         assert_eq!(world.writes(), before);
         assert_eq!(world.verify_store(1)?, world.verify_store(0)?);
         assert_eq!(

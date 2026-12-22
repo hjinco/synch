@@ -6,13 +6,13 @@ pub(super) fn race(s: &Scenario, world: &World, expected: &mut Files) -> Result<
     match s.race {
         DeleteFirst => world.delete(a, NOTE)?,
         RenameFirst => world.rename(a, NOTE, MOVED)?,
-        _ => world.write(a, NOTE, REMOTE.to_vec())?,
+        _ => world.write(a, NOTE, REMOTE)?,
     }
     match s.race {
         EditBeforeDelete => world.delete(b, NOTE)?,
         EditBeforeRename => world.rename(b, NOTE, MOVED)?,
-        Overlap => world.write(b, NOTE, b"competing\n\nbody\n".to_vec())?,
-        _ => world.write(b, NOTE, LOCAL.to_vec())?,
+        Overlap => world.write(b, NOTE, b"competing\n\nbody\n")?,
+        _ => world.write(b, NOTE, LOCAL)?,
     }
     let before = world.cursor();
     if matches!(s.race, ConcurrentMerge) {
@@ -22,12 +22,10 @@ pub(super) fn race(s: &Scenario, world: &World, expected: &mut Files) -> Result<
         if world.stale_rejections() != 1 {
             return Err("expected one stale base rejection".into());
         }
+        world.pull_all()?;
     } else {
-        world.push(a)?;
-        world.pull(b)?;
-        world.push(b)?;
+        world.sync_in_order(a, b)?;
     }
-    world.pull_all()?;
     let commits = if matches!(s.race, EditBeforeDelete) {
         1
     } else {
@@ -59,16 +57,11 @@ mod tests {
 
     #[test]
     fn first_revision_without_a_retained_base_keeps_a_conflict_copy() -> Result<()> {
-        let world = World::new(2, |ready| ready[0])?;
-        world.write(0, NOTE, ORIGINAL.to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        world.write(0, NOTE, REMOTE.to_vec())?;
-        world.write(1, NOTE, LOCAL.to_vec())?;
-        world.push(0)?;
-        world.pull(1)?;
-        world.push(1)?;
-        world.pull_all()?;
+        let world = World::pair()?;
+        world.seed(&[(NOTE, ORIGINAL)])?;
+        world.write(0, NOTE, REMOTE)?;
+        world.write(1, NOTE, LOCAL)?;
+        world.sync_in_order(0, 1)?;
         let mut files = world.files(0);
         assert_eq!(files, world.files(1));
         assert_eq!(world.verify_store(0)?, world.verify_store(1)?);

@@ -67,6 +67,12 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     this.localVaultId = await this.runtime.attachVault(this.store, remote.id);
     this.runtime.registerVaultEvents();
   }
+  copySettingsFrom(device: VaultDevice<V>) {
+    this.configRules = { ...device.configRules };
+    this.fileRules = { ...device.fileRules };
+    this.conflictPolicy = device.conflictPolicy;
+    this.offline = device.offline;
+  }
   updateConfigRules(changes: Partial<typeof this.configRules>) {
     this.configRules = { ...this.configRules, ...changes };
     this.runtime.invalidateDeviceFileRules();
@@ -94,8 +100,9 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   }
   async write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    const operation = await this.vault.exists(path) ? "modify" : "create";
     await this.vault.writeBinary(path, bytes);
-    await this.change({ operation: "modify", path, file: await this.changedFile(path) });
+    await this.change({ operation, path, file: await this.changedFile(path) });
   }
   async rename(from: string, to: string) {
     await this.vault.rename(from, to);

@@ -2,11 +2,8 @@
 use super::*;
 
 fn published() -> Result<(World, String)> {
-    let world = World::new(2, |ids| ids[0])?;
-    world.write(0, "a.md", b"before".to_vec())?;
-    world.push(0)?;
-    world.pull_all()?;
-    let original = world.verify_store(0)?["a.md"].clone();
+    let world = World::pair()?;
+    let original = world.seed(&[("a.md", b"before")])?["a.md"].clone();
     Ok((world, original))
 }
 

@@ -593,9 +593,7 @@ mod tests {
                 ready[0]
             }
         })?;
-        world.write(0, "other.md", b"before".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
+        world.seed(&[("other.md", b"before")])?;
         let save = |delay, path: &str, bytes: &[u8]| Step {
             peer: 0,
             delay,
@@ -612,16 +610,13 @@ mod tests {
             true,
         )?;
         world.pull_all()?;
-        for peer in 0..2 {
-            assert_eq!(world.files(peer)["note.md"], b"final");
-            assert_eq!(world.files(peer)["other.md"], b"other note");
-        }
+        world.expect_files(&[("note.md", b"final"), ("other.md", b"other note")])?;
         Ok(())
     }
 
     #[test]
     fn a_save_does_not_hide_another_peers_stale_scan_commit() -> Result<()> {
-        let mut world = World::new(2, |ready| ready[0])?;
+        let mut world = World::pair()?;
         let clock = world.clock.clone();
         let mut schedule = Schedule {
             world: &mut world,
@@ -645,8 +640,8 @@ mod tests {
     #[test]
     fn a_save_during_backoff_is_not_a_concurrent_transfer_edit() -> Result<()> {
         // Wake the editor before the newly scheduled retry timer.
-        let mut world = World::new(2, |ready| ready[0])?;
-        world.write(0, "shared.md", b"published".to_vec())?;
+        let mut world = World::pair()?;
+        world.write(0, "shared.md", b"published")?;
         world.push(0)?;
         let mut activity = Activity::default();
         let step = |event| Step {
@@ -673,11 +668,8 @@ mod tests {
 
     #[test]
     fn a_missed_move_has_a_history_check_until_the_match_becomes_ambiguous() -> Result<()> {
-        let world = World::new(2, |ids| ids[0])?;
-        world.write(0, "a.md", b"published".to_vec())?;
-        world.push(0)?;
-        world.pull_all()?;
-        let original = world.verify_store(0)?["a.md"].clone();
+        let world = World::pair()?;
+        let original = world.seed(&[("a.md", b"published")])?["a.md"].clone();
         let d = &world.devices[0];
         let mut history = History::default();
         let rename = Event::Rename("a.md".into(), "b.md".into());

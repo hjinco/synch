@@ -4,12 +4,8 @@ use super::*;
 use Boundary::{Commit, Upload};
 
 fn published() -> Result<(World, String, String)> {
-    let world = World::new(2, |ids| ids[0])?;
-    world.write(0, "a.md", b"original".to_vec())?;
-    world.write(0, "c.md", b"incoming".to_vec())?;
-    world.push(0)?;
-    world.pull_all()?;
-    let ids = world.verify_store(0)?;
+    let world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"original"), ("c.md", b"incoming")])?;
     let (a, c) = (ids["a.md"].clone(), ids["c.md"].clone());
     Ok((world, a, c))
 }
@@ -56,7 +52,7 @@ fn a_published_file_waits_for_the_old_owners_receipt() -> Result<()> {
     for at in [Upload, Commit] {
         let (mut world, _, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
-        world.write(0, "b.md", b"edited".to_vec())?;
+        world.write(0, "b.md", b"edited")?;
         world.stop_upload(at)?;
         world.clock.run(world.devices[0].vault.remove("b.md"))?;
         world.rename(0, "c.md", "b.md")?;
@@ -72,7 +68,7 @@ fn a_recreated_file_can_move_back_over_an_unconfirmed_rename() -> Result<()> {
         let (mut world, _, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
         if edited {
-            world.write(0, "b.md", b"edited".to_vec())?;
+            world.write(0, "b.md", b"edited")?;
         }
         world.interrupt(0, Fault::AfterCommit)?;
         world.clock.run(world.devices[0].vault.remove("b.md"))?;
@@ -88,7 +84,7 @@ fn a_missing_move_of_the_occupant_survives_its_own_receipt() -> Result<()> {
     for accepted in [false, true] {
         let (mut world, a, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
-        world.write(0, "b.md", b"edited".to_vec())?;
+        world.write(0, "b.md", b"edited")?;
         if accepted {
             world.interrupt(0, Fault::AfterCommit)?;
         } else {
@@ -111,7 +107,7 @@ fn the_occupant_cannot_take_a_new_save_or_another_rename() -> Result<()> {
         let (world, _, c) = published()?;
         world.clock.run(world.devices[0].vault.remove("a.md"))?;
         world.rename(0, "c.md", "a.md")?;
-        world.write(0, "a.md", b"latest".to_vec())?;
+        world.write(0, "a.md", b"latest")?;
         let path = if moved {
             world.rename(0, "a.md", "d.md")?;
             "d.md"
@@ -130,12 +126,12 @@ fn the_occupant_cannot_take_a_new_save_or_another_rename() -> Result<()> {
 #[test]
 fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     let (world, _, c) = published()?;
-    world.write(0, "d.md", b"separate".to_vec())?;
+    world.write(0, "d.md", b"separate")?;
     world.push(0)?;
     world.pull_all()?;
     let third = world.verify_store(0)?["d.md"].clone();
     world.rename(0, "a.md", "b.md")?;
-    world.write(0, "b.md", b"edited".to_vec())?;
+    world.write(0, "b.md", b"edited")?;
     world.stop_upload(Upload)?;
     world.rename(0, "c.md", "x.md")?;
     world.rename(0, "d.md", "c.md")?;
@@ -160,7 +156,7 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
 fn two_missed_deletions_cannot_detach_a_chain_of_moves() -> Result<()> {
     for via_empty_name in [false, true] {
         let (mut world, _, c) = published()?;
-        world.write(0, "d.md", b"third".to_vec())?;
+        world.write(0, "d.md", b"third")?;
         world.push(0)?;
         world.pull_all()?;
         let d = &world.devices[0];

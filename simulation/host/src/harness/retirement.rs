@@ -7,11 +7,8 @@ use sync_runtime::{
 };
 
 fn setup(length: usize) -> Result<(World, String)> {
-    let world = World::new(2, |ids| ids[0])?;
-    world.write(0, "a.md", b"published".to_vec())?;
-    world.push(0)?;
-    world.pull_all()?;
-    let original = world.verify_store(0)?["a.md"].clone();
+    let world = World::pair()?;
+    let original = world.seed(&[("a.md", b"published")])?["a.md"].clone();
     world.write(0, "b.md", vec![1; length])?;
     Ok((world, original))
 }
@@ -58,7 +55,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
         remote(&world, &status)?;
         world.clock.run(device.vault.remove("b.md"))?;
         world.rename(0, "a.md", "b.md")?;
-        world.write(0, "b.md", b"latest".to_vec())?;
+        world.write(0, "b.md", b"latest")?;
         device.clock.1.armed.set(Some((Fault::NetworkError, 0)));
         assert_eq!(world.push(0), Err(Error::Injected(Fault::NetworkError)));
         assert!(remote(&world, &status).is_ok());
@@ -68,7 +65,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
             let other = &world.devices[1];
             other.store.copy_from(&device.store);
             other.vault.copy_from(&device.vault);
-            world.write(1, "other.md", b"independent".to_vec())?;
+            world.write(1, "other.md", b"independent")?;
             world.push(1)?;
             assert!(remote(&world, &status).is_ok());
             assert!(world.verify_store(1)?.contains_key("other.md"));
