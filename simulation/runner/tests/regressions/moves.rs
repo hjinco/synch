@@ -30,3 +30,30 @@ fn edited_move_keeps_history_at_a_deleted_name_after_restart() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn an_interrupted_pull_combines_an_offline_edit_and_a_move_after_restart() -> Result<()> {
+    let moved = "archive/note.md";
+    for edit_first in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("note.md", b"before")])?;
+        world.rename(0, "note.md", moved)?;
+        world.write(1, "note.md", b"offline edit")?;
+        let (first, second) = if edit_first { (1, 0) } else { (0, 1) };
+        world.push(first)?;
+
+        // The new contents reached the destination before the crash.
+        // Check the reopened disk before recovery can repair either path.
+        world.cancel_after_install(second, moved)?;
+        world.reopen(second)?;
+        let files = world.files(second);
+        assert_eq!(files.len(), 1, "edit first={edit_first}");
+        assert_eq!(files[moved], b"offline edit", "edit first={edit_first}");
+
+        world.sync_in_order(second, first)?;
+        let ids = world.expect_files(&[(moved, b"offline edit")])?;
+        assert_eq!(ids[moved], original["note.md"], "edit first={edit_first}");
+        world.expect_stable()?;
+    }
+    Ok(())
+}

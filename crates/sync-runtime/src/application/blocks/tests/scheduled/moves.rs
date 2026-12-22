@@ -23,48 +23,63 @@ fn restart(client: &Client) -> Client {
     next
 }
 
+fn independent_changes(edit_first: bool) -> (Client, Client) {
+    let (a, b) = pair();
+    if edit_first {
+        a.push(1, b"new contents").unwrap();
+        b.change(Some((TO, b"initial")));
+    } else {
+        a.change(Some((TO, b"initial")));
+        assert_eq!(push(&a), 1);
+        b.edit(b"new contents");
+    }
+    (a, b)
+}
+
+// The shared cases cover the final vault in both orders. Inspect the
+// intermediate block state and the exact next request while they are visible.
+fn assert_single_rebase(a: &Client, b: &Client, edit_first: bool) {
+    let remote = a.state().remote.unwrap();
+    pull(b).unwrap();
+    let state = b.state();
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
+    assert_eq!(state.base.revision, 2);
+    assert_eq!(state.base.v3, remote.v3);
+    assert_eq!(state.local.unwrap().path.as_deref(), Some(TO));
+    let pending = state.dirty.unwrap();
+    assert!(pending.queued_block());
+    assert_eq!(pending.base_revision, 2);
+    assert_eq!(pending.v3 == remote.v3, edit_first);
+
+    assert_eq!(push(b), 1);
+    let server = &a.0.server;
+    let commit = server.commit.borrow();
+    assert_eq!(commit["entryId"], json!(id(2)));
+    assert_eq!(commit["baseRevision"], 2);
+    assert_eq!(commit.get("transferId").is_none(), edit_first);
+    assert_eq!(server.puts.get(), 2);
+    assert_eq!(b.state().base.path.as_deref(), Some(TO));
+    assert_eq!(b.writer().files.borrow().len(), 1);
+    assert_eq!(b.writer().files.borrow()[TO], b"new contents");
+}
+
 #[test]
-fn independent_edits_and_moves_rebase_once_even_after_publication_interruption() {
+fn only_a_pending_content_edit_requires_a_transfer_after_rebase() {
     for edit_first in [false, true] {
-        for interrupt in [false, true] {
-            let (a, mut b) = pair();
-            let server = &a.0.server;
-            if edit_first {
-                a.push(1, b"new contents").unwrap();
-                b.change(Some((TO, b"initial")));
-            } else {
-                a.change(Some((TO, b"initial")));
-                assert_eq!(push(&a), 1);
-                b.edit(b"new contents");
-            }
-            let remote = a.state().remote.unwrap();
-            if interrupt {
-                b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
-                assert!(pull(&b).is_err());
-                assert_eq!(b.writer().files.borrow()[TO], b"new contents");
-                assert_eq!(b.state().base.revision, 1);
-                b = restart(&b);
-            }
-            pull(&b).unwrap();
-            let state = b.state();
-            assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
-            assert_eq!(state.base.revision, 2);
-            assert_eq!(state.base.v3, remote.v3);
-            assert_eq!(state.local.unwrap().path.as_deref(), Some(TO));
-            let pending = state.dirty.unwrap();
-            assert!(pending.queued_block());
-            assert_eq!(pending.base_revision, 2);
-            assert_eq!(pending.v3 == remote.v3, edit_first);
-            assert_eq!(push(&b), 1);
-            let commit = server.commit.borrow();
-            assert_eq!(commit["entryId"], json!(id(2)));
-            assert_eq!(commit["baseRevision"], 2);
-            assert_eq!(commit.get("transferId").is_none(), edit_first);
-            assert_eq!(server.puts.get(), 2);
-            assert_eq!(b.state().base.path.as_deref(), Some(TO));
-            assert_eq!(b.writer().files.borrow().len(), 1);
-            assert_eq!(b.writer().files.borrow()[TO], b"new contents");
-        }
+        let (a, b) = independent_changes(edit_first);
+        assert_single_rebase(&a, &b, edit_first);
+    }
+}
+
+#[test]
+fn an_interrupted_entry_commit_rebases_once_from_the_previous_revision() {
+    for edit_first in [false, true] {
+        let (a, b) = independent_changes(edit_first);
+        b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+        assert!(pull(&b).is_err());
+        assert_eq!(b.writer().files.borrow()[TO], b"new contents");
+        assert_eq!(b.state().base.revision, 1);
+        assert_single_rebase(&a, &restart(&b), edit_first);
     }
 }
 

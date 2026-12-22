@@ -182,6 +182,8 @@ impl Vault {
                     return Ok(false);
                 }
                 self.files.borrow_mut().insert(path.into(), original);
+                #[cfg(feature = "correctness")]
+                self.clock.1.published(path).await;
             } else {
                 self.captures.borrow_mut().insert(key, original);
             }
