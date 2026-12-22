@@ -18,6 +18,7 @@ import {
   type StatusValue,
 } from "../components/common";
 import {
+  ChangeVaultPasswordDialog,
   CreateVaultDialog,
   DeleteVaultDialog,
   loadVaultCrypto,
@@ -62,8 +63,7 @@ function deletionMessage(status: string) {
   }
 }
 
-const isDeleting = (vault: Vault) =>
-  Boolean(vault.deletionStatus);
+const isDeleting = (vault: Vault) => Boolean(vault.deletionStatus);
 
 function planLabel(plan: OrganizationPlan, t: PageProps<"vaults">["t"]): string {
   switch (plan.id) {
@@ -96,23 +96,26 @@ function QuotaSummaryBar({
   const label = planLabel(plan, t);
   const vaultLimit = plan.limits.syncedVaults;
   const storageLimitBytes = plan.limits.storageLimitBytes;
-  const vaultSummary = vaultLimit > 0
-    ? t(vaultLimit === 1 ? "vaultCount" : "vaultCountPlural", {
-        used: activeVaultCount,
-        limit: vaultLimit,
-      })
-    : t(activeVaultCount === 1 ? "vaultCountUnlimited" : "vaultCountUnlimitedPlural", {
-        used: activeVaultCount,
-      });
-  const storagePercent = storageLimitBytes > 0
-    ? Math.min(100, Math.max(0, Math.round((totalStorageUsedBytes / storageLimitBytes) * 100)))
-    : 0;
-  const storageSummary = storageLimitBytes > 0
-    ? t("storageOf", {
-        used: formatBytes(totalStorageUsedBytes),
-        limit: formatBytes(storageLimitBytes),
-      })
-    : t("storageUsed", { used: formatBytes(totalStorageUsedBytes) });
+  const vaultSummary =
+    vaultLimit > 0
+      ? t(vaultLimit === 1 ? "vaultCount" : "vaultCountPlural", {
+          used: activeVaultCount,
+          limit: vaultLimit,
+        })
+      : t(activeVaultCount === 1 ? "vaultCountUnlimited" : "vaultCountUnlimitedPlural", {
+          used: activeVaultCount,
+        });
+  const storagePercent =
+    storageLimitBytes > 0
+      ? Math.min(100, Math.max(0, Math.round((totalStorageUsedBytes / storageLimitBytes) * 100)))
+      : 0;
+  const storageSummary =
+    storageLimitBytes > 0
+      ? t("storageOf", {
+          used: formatBytes(totalStorageUsedBytes),
+          limit: formatBytes(storageLimitBytes),
+        })
+      : t("storageUsed", { used: formatBytes(totalStorageUsedBytes) });
   const upgradeable = isUpgradeablePlan(plan);
 
   return (
@@ -130,12 +133,7 @@ function QuotaSummaryBar({
         >
           {label}
         </span>
-        <span
-          className={cn(
-            typeClass("caption", "compact"),
-            "text-muted-foreground tabular-nums",
-          )}
-        >
+        <span className={cn(typeClass("caption", "compact"), "text-muted-foreground tabular-nums")}>
           {vaultSummary}
         </span>
         <span className="hidden select-none text-border sm:inline" aria-hidden="true">
@@ -158,10 +156,7 @@ function QuotaSummaryBar({
             </div>
           )}
           <span
-            className={cn(
-              typeClass("caption", "compact"),
-              "text-muted-foreground tabular-nums",
-            )}
+            className={cn(typeClass("caption", "compact"), "text-muted-foreground tabular-nums")}
           >
             {storageSummary}
           </span>
@@ -203,6 +198,7 @@ function VaultRow({
   storageLabel,
   t,
   actionsDisabled,
+  onChangePassword,
   onDelete,
 }: {
   index: number;
@@ -211,13 +207,12 @@ function VaultRow({
   storageLabel: string | null;
   t: PageProps<"vaults">["t"];
   actionsDisabled: boolean;
+  onChangePassword: () => void;
   onDelete: () => void;
 }) {
   const { ref, isActive } = useFluidListItem(index);
   const iconTone = vault.deletionStatus ? "warning" : "default";
-  const [copyFeedback, setCopyFeedback] = useState<
-    "idle" | "id" | "cli" | "failed"
-  >("idle");
+  const [copyFeedback, setCopyFeedback] = useState<"idle" | "id" | "cli" | "failed">("idle");
   const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -227,9 +222,10 @@ function VaultRow({
   }, []);
 
   async function copyText(text: string, kind: "id" | "cli") {
-    const copied = await navigator.clipboard
-      ?.writeText(text)
-      .then(() => true, () => false);
+    const copied = await navigator.clipboard?.writeText(text).then(
+      () => true,
+      () => false,
+    );
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     setCopyFeedback(copied ? kind : "failed");
     copyTimer.current = window.setTimeout(() => setCopyFeedback("idle"), 2000);
@@ -250,20 +246,11 @@ function VaultRow({
           {vault.name}
         </h2>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <p
-            className={cn(
-              typeClass("caption", "compact"),
-              "text-muted-foreground tabular-nums",
-            )}
-          >
+          <p className={cn(typeClass("caption", "compact"), "text-muted-foreground tabular-nums")}>
             {storageLabel ? `${createdLabel} · ${storageLabel}` : createdLabel}
           </p>
           {vault.deletionStatus && (
-            <Badge
-              variant="dot"
-              size="compact"
-              color="amber"
-            >
+            <Badge variant="dot" size="compact" color="amber">
               {t(deletionMessage(vault.deletionStatus))}
             </Badge>
           )}
@@ -277,9 +264,7 @@ function VaultRow({
             className={cn(
               typeClass("caption", "compact"),
               "inline-flex items-center gap-1 whitespace-nowrap",
-              copyFeedback === "failed"
-                ? "text-destructive"
-                : "text-[color:var(--success)]",
+              copyFeedback === "failed" ? "text-destructive" : "text-[color:var(--success)]",
             )}
           >
             {copyFeedback !== "failed" && (
@@ -304,6 +289,7 @@ function VaultRow({
           onCopyCliCommand={() =>
             void copyText(`synch vault connect --vault-id ${vault.id}`, "cli")
           }
+          onChangePassword={onChangePassword}
           onDelete={onDelete}
         />
       </div>
@@ -368,6 +354,7 @@ export function VaultsPage({
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<StatusValue>({ message: "" });
   const [creating, setCreating] = useState<OrganizationSummary | null>(null);
+  const [changingPassword, setChangingPassword] = useState<Vault | null>(null);
   const [deleting, setDeleting] = useState<Vault | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
@@ -407,10 +394,7 @@ export function VaultsPage({
             organizationId: selected.id,
             includeDeleting: "true",
           });
-          const { vaults } = await request<{ vaults: Vault[] }>(
-            `/v1/vaults?${query}`,
-            options,
-          );
+          const { vaults } = await request<{ vaults: Vault[] }>(`/v1/vaults?${query}`, options);
           if (controller.signal.aborted) return;
           const visibleVaults = vaults.filter((vault) => vault.organizationId === selected.id);
           const visibleIds = new Set(visibleVaults.map((vault) => vault.id));
@@ -427,7 +411,11 @@ export function VaultsPage({
         }
         setLoaded(true);
         setRefreshRequired(false);
-        setStatus(completedMessage ? { message: completedMessage, tone: "success" } : feedback ?? { message: "" });
+        setStatus(
+          completedMessage
+            ? { message: completedMessage, tone: "success" }
+            : (feedback ?? { message: "" }),
+        );
       } catch (error) {
         if (!controller.signal.aborted) {
           if (feedback) setRefreshRequired(true);
@@ -473,10 +461,16 @@ export function VaultsPage({
     };
   }, [t, locale, loadVaults, retry]);
 
-  const dialogOpen = Boolean(creating || deleting || deletingAccount || connecting !== null);
-  const refreshDelay = vaults.some((vault) => isDeleting(vault) && vault.deletionStatus !== "failed")
+  const dialogOpen = Boolean(
+    creating || changingPassword || deleting || deletingAccount || connecting !== null,
+  );
+  const refreshDelay = vaults.some(
+    (vault) => isDeleting(vault) && vault.deletionStatus !== "failed",
+  )
     ? 2500
-    : vaults.some(isDeleting) ? 60_000 : null;
+    : vaults.some(isDeleting)
+      ? 60_000
+      : null;
   useEffect(() => {
     if (!user || !loaded || loading || dialogOpen) return;
     const refresh = () => void loadVaults(user, undefined, true);
@@ -490,8 +484,7 @@ export function VaultsPage({
   }, [user, loaded, loading, dialogOpen, refreshDelay, loadVaults]);
 
   const organization = organizations.find((item) => item.id === organizationId);
-  const firstVault =
-    loaded && organization && organizations.length === 1 && vaults.length === 0;
+  const firstVault = loaded && organization && organizations.length === 1 && vaults.length === 0;
   const showSkeleton = loading && !loaded;
   const activeVaults = vaults.filter((vault) => !isDeleting(vault));
   const activeVaultCount = activeVaults.length;
@@ -586,10 +579,7 @@ export function VaultsPage({
         >
           {status.message && (
             <div
-              className={cn(
-                "flex flex-wrap items-center gap-2.5",
-                firstVault && "justify-center",
-              )}
+              className={cn("flex flex-wrap items-center gap-2.5", firstVault && "justify-center")}
             >
               <Status {...status} />
               {status.tone === "error" && !loading && (
@@ -598,11 +588,7 @@ export function VaultsPage({
                   variant="tertiary"
                   size="compact"
                   leadingIcon={RefreshCw01}
-                  onClick={() =>
-                    user
-                      ? void loadVaults(user)
-                      : setRetry((value) => value + 1)
-                  }
+                  onClick={() => (user ? void loadVaults(user) : setRetry((value) => value + 1))}
                 >
                   {t("retry")}
                 </Button>
@@ -624,11 +610,7 @@ export function VaultsPage({
         )}
 
         {!firstVault && (
-          <section
-            id="vault-list"
-            className="grid min-w-0 gap-6 sm:gap-8"
-            aria-busy={loading}
-          >
+          <section id="vault-list" className="grid min-w-0 gap-6 sm:gap-8" aria-busy={loading}>
             {showSkeleton && <LoadingSkeleton />}
             {organization &&
               loaded &&
@@ -643,9 +625,11 @@ export function VaultsPage({
                         createdLabel={createdDate(vault)}
                         storageLabel={vaultStorageLabel(vault)}
                         t={t}
-                        actionsDisabled={
-                          loading || refreshRequired || isDeleting(vault)
-                        }
+                        actionsDisabled={loading || refreshRequired || isDeleting(vault)}
+                        onChangePassword={() => {
+                          setChangingPassword(vault);
+                          void loadVaultCrypto().catch(() => {});
+                        }}
                         onDelete={() => setDeleting(vault)}
                       />
                     ))}
@@ -698,29 +682,35 @@ export function VaultsPage({
         >
           <div className="mb-4 grid min-w-0 gap-3">
             <div className="grid gap-1.5 pr-7">
-              <DialogTitle>
-                {t("setupConnectTitle", { name: connecting })}
-              </DialogTitle>
+              <DialogTitle>{t("setupConnectTitle", { name: connecting })}</DialogTitle>
               <p className={cn(typeClass("body", "compact"), "text-muted-foreground")}>
                 {t("setupConnectIntro")}
               </p>
             </div>
-            <VaultSetup
-              t={t}
-              email={user?.email ?? ""}
-              vaultName={connecting}
-            />
+            <VaultSetup t={t} email={user?.email ?? ""} vaultName={connecting} />
           </div>
           <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setConnecting(null)}
-            >
+            <Button type="button" variant="secondary" onClick={() => setConnecting(null)}>
               {t("setupClose")}
             </Button>
           </DialogFooter>
         </Modal>
+      )}
+
+      {changingPassword && user && (
+        <ChangeVaultPasswordDialog
+          t={t}
+          vault={changingPassword}
+          userId={user.id}
+          onClose={() => setChangingPassword(null)}
+          onSuccess={(name) => {
+            setChangingPassword(null);
+            setStatus({
+              message: t("passwordChanged", { name }),
+              tone: "success",
+            });
+          }}
+        />
       )}
 
       {deleting && user && (
@@ -732,7 +722,10 @@ export function VaultsPage({
             if (result !== "deleted") pendingDeletions.current.set(deleting.id, name);
             setDeleting(null);
             const message = result === "deleted" ? "vaultDeleted" : "vaultDeletionInProgress";
-            void loadVaults(user, { message: t(message, { name }), tone: result === "deleted" ? "success" : undefined });
+            void loadVaults(user, {
+              message: t(message, { name }),
+              tone: result === "deleted" ? "success" : undefined,
+            });
           }}
         />
       )}

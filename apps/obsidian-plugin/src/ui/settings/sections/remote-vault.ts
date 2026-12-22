@@ -24,6 +24,20 @@ export function populateVaultManageSetting(
   );
 }
 
+export function populateChangeVaultPasswordSetting(
+  setting: Setting,
+  controller: SynchSettingsController,
+): void {
+  setting
+    .setName(t("vault.changePassword"))
+    .setDesc(t("vault.changePasswordDesc"))
+    .addButton((button) =>
+      button.setButtonText(t("vault.changePassword")).onClick(() => {
+        void controller.changeVaultPassword();
+      }),
+    );
+}
+
 export function populateRemoteVaultSetting(
   setting: Setting,
   app: App,

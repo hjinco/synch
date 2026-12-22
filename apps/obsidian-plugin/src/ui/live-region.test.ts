@@ -324,6 +324,7 @@ describe("live region announcements across plugin surfaces", () => {
       },
       organizationName: "Team",
       sharingEnabled: true,
+      hasOtherAdmin: false,
     };
     const request = { status: "pending", expiresAt: Date.now() + 60_000 } as VaultKeyRequest;
     const flow = {

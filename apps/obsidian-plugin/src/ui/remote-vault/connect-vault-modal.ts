@@ -10,6 +10,7 @@ import { focusScreenEntry, isFocusInside } from "../focus";
 import { LiveRegionAnnouncer } from "../live-region";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 import { addPasswordRevealToggle } from "./password-field";
+import { createPasswordRulesChecklist } from "./password-ui";
 
 export function openConnectVaultModal(
   app: App,
@@ -258,6 +259,16 @@ export class ConnectVaultModal extends Modal {
       const { vault } = item;
       if (vault.status === "active") {
         this.passwordForm(vault.id, false, showMergeWarning);
+        if (!item.sharingEnabled || !item.hasOtherAdmin) {
+          this.bodyEl.createEl("p", {
+            text: t(
+              item.sharingEnabled
+                ? "vault.recoveryUnavailableSolo"
+                : "vault.recoveryUnavailablePlan",
+            ),
+            cls: "synch-connect-notice",
+          });
+        }
         return;
       }
       if (!item.sharingEnabled) {
@@ -352,6 +363,7 @@ export class ConnectVaultModal extends Modal {
           });
         });
     }
+    let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
     let passwordInputEl!: HTMLInputElement;
     const passwordRow = this.row("synch-connect-field").setName(
       t(enrollment ? "sharing.setPassword" : "vault.password"),
@@ -364,11 +376,13 @@ export class ConnectVaultModal extends Modal {
       this.errorRegion.linkControl(text.inputEl);
       text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
         password = value;
+        checklist?.update(value);
       });
       submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
     });
     addPasswordRevealToggle(passwordRow, passwordInputEl);
     if (enrollment) {
+      checklist = createPasswordRulesChecklist(this.bodyEl);
       let confirmInputEl!: HTMLInputElement;
       const confirmRow = this.row("synch-connect-field").setName(t("vault.confirmPassword"));
       confirmRow.addText((text) => {

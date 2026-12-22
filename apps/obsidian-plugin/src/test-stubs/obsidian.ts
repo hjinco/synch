@@ -26,6 +26,7 @@ interface CreatedElementRecord {
   text: string;
   classes: string[];
   attributes: Record<string, string>;
+  click: () => void;
 }
 
 interface StoredElementRecord extends CreatedElementRecord {

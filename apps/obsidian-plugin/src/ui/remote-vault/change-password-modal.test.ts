@@ -1,0 +1,97 @@
+import { App } from "obsidian";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
+
+import {
+  findButton,
+  getCreatedElementTexts,
+  getCreatedElements,
+  getExtraButtonComponents,
+  getOpenModals,
+  getTextComponents,
+  resetObsidianMocks,
+} from "../../test-stubs/obsidian";
+import { t } from "../../i18n";
+import { openChangeVaultPasswordModal } from "./change-password-modal";
+
+beforeEach(resetObsidianMocks);
+
+describe("change vault password modal", () => {
+  it("renders visibility toggles, live 7-rule checklist, and solo warning", async () => {
+    void openChangeVaultPasswordModal(
+      new App(),
+      vi.fn(async () => {}),
+    );
+
+    const [currentInput, newInput, confirmInput] = getTextComponents();
+    const toggles = getExtraButtonComponents();
+    const rules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+
+    expect(toggles).toHaveLength(3);
+    expect(rules).toHaveLength(7);
+    expect(getCreatedElementTexts()).toContain(t("vault.soloPasswordWarning"));
+    expect(findButton(t("vault.updatePassword"))?.disabled).toBe(true);
+
+    expect(currentInput?.inputEl.type).toBe("password");
+    expect(newInput?.inputEl.type).toBe("password");
+    expect(confirmInput?.inputEl.type).toBe("password");
+
+    await toggles[1]?.click();
+    expect(newInput?.inputEl.type).toBe("text");
+    expect(toggles[1]?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(currentInput?.inputEl.type).toBe("password");
+  });
+
+  it("updates rule checklist live and enables submit only when all fields are valid", async () => {
+    const onSubmit = vi.fn(async () => {});
+    const result = openChangeVaultPasswordModal(new App(), onSubmit);
+
+    const [currentInput, newInput, confirmInput] = getTextComponents();
+    const submitButton = findButton(t("vault.updatePassword"));
+
+    await currentInput?.change("old correct horse battery staple");
+    await newInput?.change("vault-password");
+    await confirmInput?.change("vault-password");
+    expect(submitButton?.disabled).toBe(true);
+
+    await newInput?.change("new correct horse battery staple");
+    await confirmInput?.change("mismatch");
+    expect(submitButton?.disabled).toBe(true);
+
+    await confirmInput?.change("new correct horse battery staple");
+    expect(submitButton?.disabled).toBe(false);
+
+    const rules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+    expect(rules.every((el) => el.attributes["data-passed"] === "true")).toBe(true);
+
+    await submitButton?.click();
+    expect(onSubmit).toHaveBeenCalledWith({
+      currentPassword: "old correct horse battery staple",
+      newPassword: "new correct horse battery staple",
+      confirmPassword: "new correct horse battery staple",
+    });
+    await expect(result).resolves.toBe(true);
+  });
+
+  it("keeps the modal open and displays inline error when current password is wrong", async () => {
+    const onSubmit = vi.fn().mockRejectedValueOnce(new Error(t("vault.currentPasswordIncorrect")));
+    const result = openChangeVaultPasswordModal(new App(), onSubmit);
+
+    const [currentInput, newInput, confirmInput] = getTextComponents();
+    await currentInput?.change("wrong current password");
+    await newInput?.change("new correct horse battery staple");
+    await confirmInput?.change("new correct horse battery staple");
+    await findButton(t("vault.updatePassword"))?.click();
+
+    expect(getOpenModals()).toHaveLength(1);
+    expect(
+      getCreatedElements().some(
+        (el) =>
+          el.classes.includes("synch-modal-error") &&
+          el.text === t("vault.currentPasswordIncorrect"),
+      ),
+    ).toBe(true);
+
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBe(false);
+  });
+});

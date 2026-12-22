@@ -14,6 +14,7 @@ import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
   populateAuthenticationSetting,
+  populateChangeVaultPasswordSetting,
   populateDeletedFilesSetting,
   populateFolderRuleRow,
   populateFolderRuleSetting,
@@ -345,6 +346,13 @@ export function buildSynchSettingDefinitions(
   }
 
   if (hasConnectedRemoteVault) {
+    definitions.push({
+      name: t("vault.changePassword"),
+      desc: t("vault.changePasswordDesc"),
+      render: (setting) => {
+        populateChangeVaultPasswordSetting(setting, controller);
+      },
+    });
     definitions.push({
       name: t("deleted.header"),
       aliases: [t("vault.viewDeletedFiles")],

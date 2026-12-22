@@ -413,23 +413,35 @@ export const en = {
     "Sync is paused, but Obsidian couldn’t save the change. Sync may resume after a restart.",
   "sync.retryPauseSave": "Retry saving pause",
   "sync.stop": "Stop sync",
+  "vault.backupAcknowledge": "I backed up this vault",
   "vault.backupConfirm": "I backed up, create vault",
   "vault.backupHeader": "Back Up Your Vault",
   "vault.backupHint": "Back up your vault before continuing.",
   "vault.backupRisk":
     "Creating a remote vault can affect this local Obsidian vault's file structure or sync state.",
+  "vault.changePassword": "Change vault password",
+  "vault.changePasswordDesc":
+    "Update the password that encrypts this vault on your devices without re-uploading files.",
+  "vault.changePasswordHeader": "Change vault password",
+  "vault.changePasswordHint":
+    "Update the password that encrypts this vault on your devices. Your synced files stay untouched.",
   "vault.limitReachedHeader": "Vault limit reached",
   "vault.limitReachedDesc": ({ plan, limit }: { plan: string; limit: number }) =>
     `Your ${plan} plan allows up to ${limit} synced ${limit === 1 ? "vault" : "vaults"}. Upgrade your plan or delete an existing remote vault to create a new one.`,
   "vault.limitReachedMultiOrgDesc":
     "All organizations you can create vaults in have reached their synced vault limit. Upgrade a plan or delete an existing remote vault to create a new one.",
+  "vault.confirmNewPassword": "Confirm new password",
   "vault.confirmPassword": "Confirm password",
   "vault.confirmPasswordDesc": "Repeat the same password.",
   "vault.connect": "Connect vault",
   "vault.create": "Create vault",
-  "vault.createHeader": "Create Vault",
+  "vault.createHeader": "Create vault",
   "vault.createHint":
-    "Encrypt your notes on this device with a vault password. Keep this password safe because a forgotten password cannot be recovered.",
+    "Your vault is encrypted on this device with your password before anything is uploaded. Only your devices can decrypt it.",
+  "vault.currentPassword": "Current password",
+  "vault.currentPasswordIncorrect": "Current password is incorrect.",
+  "vault.currentPasswordPlaceholder": "Enter current password",
+  "vault.currentPasswordRequired": "Current password is required.",
   "vault.disconnect": "Disconnect vault",
   "vault.disconnectConfirmTitle": "Disconnect vault?",
   "vault.disconnectConfirm":
@@ -442,12 +454,16 @@ export const en = {
   "vault.nameDesc": "A display name for this vault.",
   "vault.namePlaceholder": "Personal",
   "vault.nameRequired": "Vault name is required.",
+  "vault.newPassword": "New vault password",
+  "vault.newPasswordPlaceholder": "Enter new vault password",
+  "vault.noConnectedVaultForPasswordChange": "Connect a remote vault before changing its password.",
   "vault.noVaults": "No vault exists yet for this account.",
   "vault.hidePassword": "Hide password",
   "vault.password": "Password",
+  "vault.passwordChanged": "Vault password updated.",
   "vault.passwordConfirmPlaceholder": "Repeat vault password",
   "vault.passwordDescCreate":
-    "At least 12 characters. If you forget this password, Synch cannot recover your encrypted data.",
+    "Encrypts your vault on this device. Your password never leaves your device.",
   "vault.passwordMismatch": "Passwords do not match.",
   "vault.passwordRequired": "Password is required.",
   "vault.passwordNoOuterSpaces": "Password cannot start or end with spaces.",
@@ -458,9 +474,24 @@ export const en = {
   "vault.passwordTooWeak": "Password is too easy to guess. Use a longer passphrase.",
   "vault.passwordRepeated": "Password cannot be one repeated character.",
   "vault.passwordSequence": "Password cannot be a simple sequence.",
+  "vault.passwordRulesLabel": "Password requirements",
+  "vault.passwordRuleRequired": "Password entered",
+  "vault.passwordRuleOuterSpaces": "No leading or trailing spaces",
+  "vault.passwordRuleMinLength": ({ count }: { count: number }) => `At least ${count} characters`,
+  "vault.passwordRuleMaxLength": ({ count }: { count: number }) => `At most ${count} characters`,
+  "vault.passwordRuleTooWeak": "Not a common phrase",
+  "vault.passwordRuleRepeated": "Not one repeated character",
+  "vault.passwordRuleSequence": "Not a simple sequence",
   "vault.passwordPlaceholder": "Enter vault password",
+  "vault.recoveryUnavailablePlan":
+    "Forgot your password? Passwords cannot be reset on this plan because only your devices can decrypt this vault.",
+  "vault.recoveryUnavailableSolo":
+    "Forgot your password? No other active vault administrator has access to this vault, so a forgotten password cannot be reset.",
   "vault.setting": "Vault",
   "vault.showPassword": "Show password",
+  "vault.soloPasswordWarning":
+    "Solo vault: If you forget this password, it cannot be reset because only your devices can decrypt your vault.",
+  "vault.updatePassword": "Update password",
   "vault.viewDeletedFiles": "View deleted files",
   "vault.deletedFilesDesc": "Review synced files that were deleted from this vault.",
   "vault.disconnected": ({ label }: { label: string }) =>
@@ -578,6 +609,7 @@ export const en = {
   "error.vaultConnection": "Vault connection failed",
   "error.vaultCreation": "Vault creation failed",
   "error.vaultDisconnect": "Vault disconnect failed",
+  "error.vaultPasswordChange": "Vault password update failed",
   "error.vaultRestore": "Vault restore failed",
   videos: "Videos",
 } as const;
