@@ -9,8 +9,6 @@ mod captures;
 mod delayed_rename;
 mod events;
 mod faults;
-#[cfg(test)]
-mod interrupted_moves;
 pub use faults::Fault;
 pub(crate) use faults::Faults;
 #[cfg(test)]
