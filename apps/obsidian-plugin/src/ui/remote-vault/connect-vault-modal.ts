@@ -20,7 +20,6 @@ export class ConnectVaultModal extends Modal {
   private errorEl!: HTMLElement;
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
-  private recovering = false;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -132,7 +131,6 @@ export class ConnectVaultModal extends Modal {
       for (const item of group) {
         const button = this.addButton(this.row("synch-connect-choice"), item.vault.name, async () => {
           this.selectedId = item.vault.id;
-          this.recovering = false;
           await this.refresh();
         });
         const el = button.buttonEl;
@@ -155,7 +153,6 @@ export class ConnectVaultModal extends Modal {
     this.resetScreen();
     this.addButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
       this.selectedId = null;
-      this.recovering = false;
       await this.refresh();
     });
     if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
@@ -167,18 +164,10 @@ export class ConnectVaultModal extends Modal {
       return;
     }
     const { vault } = item;
-    if (vault.status === "active" && !this.recovering) {
+    if (vault.status === "active") {
       this.passwordForm(vault.id, false);
-      if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
-        this.recovering = true;
-        await this.refresh();
-      });
       return;
     }
-    if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
-      this.recovering = false;
-      await this.refresh();
-    });
     if (!item.sharingEnabled) {
       this.bodyEl.createEl("p", { text: t("sharing.suspended"), cls: "synch-connect-notice" });
       return;

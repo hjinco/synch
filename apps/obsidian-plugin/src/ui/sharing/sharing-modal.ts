@@ -143,14 +143,12 @@ export class SharingModal extends Modal {
     }
     const requests = await this.manager.client.requests(vault.id);
     if (this.closed) return;
-    let visibleRequests = 0;
-    for (const request of requests) {
-      if (request.userId !== this.manager.userId && request.status === "pending" && vault.canManage) {
-        visibleRequests++;
-        this.approvalForm(access, vault, request, key);
-      }
-    }
-    if (!visibleRequests && vault.status === "active") {
+    const pending = requests.filter((request) =>
+      vault.canManage && request.userId !== this.manager.userId &&
+      request.status === "pending" && request.purpose === "enrollment",
+    );
+    for (const request of pending) this.approvalForm(access, vault, request, key);
+    if (!pending.length && vault.status === "active") {
       const empty = access.createDiv({ cls: "synch-sharing-empty" });
       setIcon(empty.createSpan(), "users");
       empty.createEl("p", { text: t("sharing.noRequests") });
@@ -167,7 +165,7 @@ export class SharingModal extends Modal {
     );
     const setting = new Setting(parent)
       .setName(
-        `${member?.email ?? request.userId} · ${t(request.purpose === "recovery" ? "sharing.recovery" : "sharing.setup")}`,
+        `${member?.email ?? request.userId} · ${t("sharing.setup")}`,
       )
       .setDesc(t(key ? "sharing.approveHelp" : "sharing.connectFirst"));
     if (!key) return;
