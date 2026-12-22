@@ -4,7 +4,7 @@
 
 ## Changed
 
-- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once.
+- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once. On desktop, large batches of notes also spend less time waiting for slow network round trips.
 
 ## Fixed
 

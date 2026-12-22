@@ -368,7 +368,7 @@ pub fn run(input: Input) -> Result<Value> {
         || (workload == Workload::Priority && entries.len() < 100)
         || (workload == Workload::Resume && entries.len() < 100)
         || !(1..=32).contains(&config.host.concurrency)
-        || !(1..=32).contains(&config.host.batch_size)
+        || !(1..=256).contains(&config.host.batch_size)
         || !(1..=64).contains(&config.host.readers)
         || !(32..=512).contains(&config.host.memory_mib)
     {

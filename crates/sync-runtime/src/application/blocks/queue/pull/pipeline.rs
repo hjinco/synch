@@ -137,7 +137,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 request.target_cursor = Some(page.target_cursor);
                 request.after = page.next_after.clone();
-                request.limit = if direct { self.listing_window() } else { PAGE };
+                request.limit = if direct { self.pull_window() } else { PAGE };
                 let next = page.has_more.then_some(request);
                 Ok(Some((
                     ListedPage {

@@ -15,6 +15,12 @@ pub struct SchedulingTargets {
 }
 
 impl ResourceLimits {
+    /// Ten pages of 100 compact files at the same 48 MiB per page
+    /// allowance used by the listing planner.
+    pub fn wide_batches(self) -> bool {
+        self.bytes >= 480 << 20
+    }
+
     pub(super) fn initial_targets(self, profile: super::ResourceProfile) -> SchedulingTargets {
         // Leave room for a waiting request when more block slots can be opened.
         let window = self.initial_blocks + self.lookahead;
@@ -53,10 +59,12 @@ impl SchedulingTargets {
             .saturating_mul(2)
             .saturating_add(2)
             .saturating_mul(group);
-        // Eight full groups still leave headroom for the protected lane
-        // on mobile. Every payload also needs its own byte reservation.
+        // Mobile has at most eight HTTP slots. On wider pipelines allow
+        // another eight groups to upload while the commit queue drains.
+        // Each payload still needs its own byte reservation.
+        let groups = if self.http_requests > 8 { 16 } else { 8 };
         self.file_window()
-            .saturating_add(extra.min(8 * ResourceProfile::MAX_BATCH_ITEMS as u64))
+            .saturating_add(extra.min(groups * ResourceProfile::MAX_BATCH_ITEMS as u64))
     }
 
     pub(super) fn max_batch_window(self) -> u64 {
@@ -94,7 +102,14 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     pub fn preparation_window(&self) -> Option<u64> {
         let ledger = self.inner.borrow();
         let schedule = ledger.schedule.as_ref()?;
-        Some(schedule.flow.window(schedule.targets))
+        let window = schedule.flow.window(schedule.targets);
+        // A host can have a wide HTTP pool but limited memory.
+        let ceiling = schedule.targets.file_window() + 8 * ResourceProfile::MAX_BATCH_ITEMS as u64;
+        Some(if schedule.limits.wide_batches() {
+            window
+        } else {
+            window.min(ceiling)
+        })
     }
 
     /// Live active and queued stages, independent of metrics collection.

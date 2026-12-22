@@ -619,3 +619,25 @@ fn a_manual_disk_change_preserves_the_cpu_trial() {
     drop((first, run_immediate(waiting).unwrap()));
     idle(&memory);
 }
+
+#[test]
+fn compact_batches_respect_mobile_width_and_server_limits() {
+    for (profile, groups) in [
+        (ResourceProfile::ObsidianMobile, 8),
+        (ResourceProfile::ObsidianDesktop, 16),
+    ] {
+        let budget = Memory::for_sync(profile, Default::default(), str::to_owned).unwrap();
+        let targets = budget.scheduling_targets().unwrap();
+        let base = targets.file_window();
+        assert_eq!(targets.batch_window(1), base);
+        assert_eq!(targets.batch_window(256), base + groups * 100);
+        assert_eq!(
+            targets.batch_window(2),
+            base + (targets.http_requests * 2 + 2) * 2
+        );
+        assert_eq!(
+            budget.resource_limits().unwrap().wide_batches(),
+            groups == 16
+        );
+    }
+}

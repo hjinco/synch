@@ -752,7 +752,7 @@ fn a_large_page_can_pause_for_saves_after_a_durable_prefix() {
     queue.schedule = Some(&schedule);
     run_ready(queue.pull(None)).unwrap();
     assert_eq!(server.requests.borrow()[0]["limit"], 100);
-    assert_eq!(server.requests.borrow()[1]["limit"], 500);
+    assert_eq!(server.requests.borrow()[1]["limit"], 1000);
     assert!(schedule.borrow().pull_paused());
     assert_eq!(reader.0.cursor.get(), 200);
     let files = reader.writer().files.borrow();
@@ -949,7 +949,7 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     idle(&reader);
 }
 
-// A scheduled unfiltered pull starts at 100, then asks for up to 500.
+// The mobile profile and older servers use at most 500 rows after the first page.
 fn paged_notes(server: &Rc<Server>, last: u32) {
     note_page(server, last);
     let mut pages = server.pages.borrow_mut();
@@ -970,6 +970,30 @@ fn paged_notes(server: &Rc<Server>, last: u32) {
         limit = 500;
     }
     server.batch_get.set(true);
+}
+
+#[test]
+fn desktop_accepts_legacy_continuations_without_skipping_the_tail() {
+    let server = Rc::default();
+    paged_notes(&server, 702);
+    let reader = Client::with_budget(
+        &server,
+        ByteBudget::adaptive(
+            crate::memory::ResourceProfile::ObsidianDesktop,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap(),
+    );
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    run_ready(queue.pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 702);
+    assert_eq!(reader.writer().files.borrow().len(), 701);
+    assert_eq!(server.requests.borrow()[1]["limit"], 1000);
+    idle(&reader);
 }
 
 fn mobile_reader(server: &Rc<Server>) -> Client {

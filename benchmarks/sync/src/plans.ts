@@ -6,6 +6,7 @@ const link = (afterMs: number, up: number, down: number) =>
 const networks = {
   local: { rttMs: 0, links: [link(0, 1024, 1024)] },
   broadband: { rttMs: 20, links: [link(0, 20, 100)] },
+  satellite: { rttMs: 600, links: [link(0, 20, 100)] },
   mobile: { rttMs: 120, links: [link(0, 2, 10)] },
   unstable: { rttMs: 40, links: [link(0, 2, 2), link(1000, 0.5, 0.5), link(2500, 4, 4)] },
 };
@@ -45,7 +46,7 @@ type Network = keyof typeof networks;
 type Disk = keyof typeof disks;
 
 const limits = {
-  concurrency: [1, 32], readers: [1, 64], batchSize: [1, 32], memoryMiB: [32, 512],
+  concurrency: [1, 32], readers: [1, 64], batchSize: [1, 256], memoryMiB: [32, 512],
 } as const;
 type Knob = keyof typeof limits;
 const defaults = { concurrency: 32, readers: 8, batchSize: 32, memoryMiB: 512 };
