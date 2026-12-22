@@ -30,6 +30,8 @@ interface ScrollAreaProps extends ComponentPropsWithoutRef<"div"> {
   viewportClassName?: string;
   /** Which axes get scrollbars. Defaults to `"vertical"`. */
   orientation?: Orientation;
+  /** Whether the scroll viewport is keyboard-focusable. Set to `false` inside ARIA menu or listbox containers. Defaults to `true`. */
+  focusableViewport?: boolean;
 }
 
 const ScrollArea = forwardRef<
@@ -42,6 +44,7 @@ const ScrollArea = forwardRef<
       children,
       viewportClassName,
       orientation = "vertical",
+      focusableViewport = true,
       ...props
     },
     ref
@@ -53,9 +56,9 @@ const ScrollArea = forwardRef<
         {isTouch ? (
           <div
             ref={ref}
-            role="group"
+            role={focusableViewport ? "group" : undefined}
             data-slot="scroll-area"
-            aria-roledescription="scroll area"
+            aria-roledescription={focusableViewport ? "scroll area" : undefined}
             className={cn("relative overflow-hidden", className)}
             {...props}
           >
@@ -68,7 +71,7 @@ const ScrollArea = forwardRef<
                 orientation === "both" && "overflow-auto",
                 viewportClassName
               )}
-              tabIndex={0}
+              tabIndex={focusableViewport ? 0 : undefined}
             >
               {children}
             </div>
@@ -83,6 +86,7 @@ const ScrollArea = forwardRef<
             <ScrollAreaPrimitive.Viewport
               data-slot="scroll-area-viewport"
               className={cn("size-full rounded-[inherit] focus-visible:outline-offset-[-1px]", viewportClassName)}
+              {...(!focusableViewport && { tabIndex: undefined })}
             >
               {/* Content gives Base UI an intrinsic size to measure
                   horizontal overflow against. */}
@@ -90,8 +94,18 @@ const ScrollArea = forwardRef<
                 {children}
               </ScrollAreaPrimitive.Content>
             </ScrollAreaPrimitive.Viewport>
-            {orientation !== "horizontal" && <ScrollBar orientation="vertical" />}
-            {orientation !== "vertical" && <ScrollBar orientation="horizontal" />}
+            {orientation !== "horizontal" && (
+              <ScrollBar
+                orientation="vertical"
+                {...(!focusableViewport && { "aria-hidden": true })}
+              />
+            )}
+            {orientation !== "vertical" && (
+              <ScrollBar
+                orientation="horizontal"
+                {...(!focusableViewport && { "aria-hidden": true })}
+              />
+            )}
             {orientation === "both" && <ScrollAreaPrimitive.Corner />}
           </ScrollAreaPrimitive.Root>
         )}
