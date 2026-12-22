@@ -283,6 +283,7 @@ interface MockKeyboardEvent {
 class MockTextAreaComponent extends MockTextComponent {}
 
 export class MockToggleComponent {
+  toggleEl = new MockSettingElement();
   value = false;
   disabled = false;
   private changeCallback: ((value: boolean) => void | Promise<void>) | null = null;

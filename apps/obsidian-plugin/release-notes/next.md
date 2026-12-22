@@ -35,3 +35,4 @@
 - Improved automatic three-way Markdown merging to use a linear-space Myers diff so long notes (> 1,413 lines) merge cleanly and quickly without hitting capacity limits.
 - Preserve a captured original when replacing a binary file on mobile storage that overwrites occupied copy destinations. Recover it after an interrupted write and keep an edit that appeared at the original path before publication.
 - Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
+- Preserve keyboard focus and scroll position across rerenders and screen transitions in folder selection, deleted files, conflicts, version history, and vault connection views.

@@ -1,6 +1,7 @@
 import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
+import { focusScreenEntry, isFocusInside } from "../focus";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 
 export function openConnectVaultModal(
@@ -21,6 +22,8 @@ export class ConnectVaultModal extends Modal {
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
   private recovering = false;
+  private screenTransitionPending = false;
+  private hadFocusBeforeTransition = false;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -94,18 +97,39 @@ export class ConnectVaultModal extends Modal {
     });
   }
 
+  private hasModalFocus(): boolean {
+    return isFocusInside(this.modalEl) || isFocusInside(this.contentEl);
+  }
+
+  private finishScreenTransition(): void {
+    if (!this.screenTransitionPending) return;
+    const shouldFocus = this.hadFocusBeforeTransition;
+    this.screenTransitionPending = false;
+    this.hadFocusBeforeTransition = false;
+    if (shouldFocus) {
+      focusScreenEntry(this.bodyEl);
+    }
+  }
+
   private resetScreen(): void {
+    if (!this.busy) {
+      this.hadFocusBeforeTransition = this.hasModalFocus();
+    }
+    this.screenTransitionPending = true;
     this.controls = [];
     this.bodyEl.empty();
   }
 
   private title(title: string, description?: string): void {
-    this.bodyEl.createEl("h2", { text: title });
+    const heading = this.bodyEl.createEl("h2", { text: title });
+    heading.setAttribute("tabindex", "-1");
     if (description) this.bodyEl.createEl("p", { text: description, cls: "synch-connect-hint" });
   }
 
   private async run(action: () => Promise<void> | void, button?: ButtonComponent): Promise<void> {
     if (this.busy || this.closed) return;
+    this.hadFocusBeforeTransition = this.hasModalFocus();
+    this.screenTransitionPending = false;
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
     this.errorEl.setText("");
@@ -119,7 +143,11 @@ export class ConnectVaultModal extends Modal {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
       this.syncControlDisabledState();
-      if (this.connected) this.close();
+      if (this.connected) {
+        this.close();
+      } else if (!this.closed) {
+        this.finishScreenTransition();
+      }
     }
   }
 
@@ -171,77 +199,86 @@ export class ConnectVaultModal extends Modal {
     help.createEl("summary", { text: t("vault.missingShared") });
     help.createEl("p", { text: t("vault.acceptOnWeb") });
     this.addButton(this.row("synch-connect-secondary"), t("sharing.refresh"), () => this.refresh());
+    if (!this.busy) {
+      this.finishScreenTransition();
+    }
   }
 
   private async renderAccess(item: ConnectableVault): Promise<void> {
     this.resetScreen();
-    this.addButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
-      this.selectedId = null;
-      this.recovering = false;
-      await this.refresh();
-    });
-    if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
-    this.title(item.vault.name);
-    const blocked = await this.flow.blockingReason(item);
-    this.flow.assertCurrentAccount();
-    if (blocked) {
-      this.bodyEl.createEl("p", { text: blocked, cls: "synch-connect-notice" });
-      return;
-    }
-    const showMergeWarning = await this.flow.needsMergeWarning(item);
-    this.flow.assertCurrentAccount();
-    const { vault } = item;
-    if (vault.status === "active" && !this.recovering) {
-      this.passwordForm(vault.id, false, showMergeWarning);
-      if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
-        this.recovering = true;
+    try {
+      this.addButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
+        this.selectedId = null;
+        this.recovering = false;
         await this.refresh();
       });
-      return;
-    }
-    if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
-      this.recovering = false;
-      await this.refresh();
-    });
-    if (!item.sharingEnabled) {
-      this.bodyEl.createEl("p", { text: t("sharing.suspended"), cls: "synch-connect-notice" });
-      return;
-    }
-    let request;
-    try {
-      request = await this.flow.localRequest(vault.id);
-    } catch (error) {
-      this.renderRestart(vault.id);
-      throw error;
-    }
-    if (request && request.status !== "canceled" && request.expiresAt > Date.now()) {
-      if (request.status === "approved" || request.status === "completed") {
-        this.bodyEl.createEl("p", { text: t("vault.accessApproved"), cls: "synch-connect-hint" });
-        this.passwordForm(vault.id, true, showMergeWarning);
+      if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
+      this.title(item.vault.name);
+      const blocked = await this.flow.blockingReason(item);
+      this.flow.assertCurrentAccount();
+      if (blocked) {
+        this.bodyEl.createEl("p", { text: blocked, cls: "synch-connect-notice" });
         return;
       }
-      this.bodyEl.createEl("h3", { text: t("sharing.waiting"), cls: "synch-connect-status" });
-      this.bodyEl.createEl("p", { text: t("sharing.yourCode"), cls: "synch-connect-hint" });
-      const code = await this.flow.verificationCode(vault.id);
-      this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
-      this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
-        await navigator.clipboard.writeText(code);
+      const showMergeWarning = await this.flow.needsMergeWarning(item);
+      this.flow.assertCurrentAccount();
+      const { vault } = item;
+      if (vault.status === "active" && !this.recovering) {
+        this.passwordForm(vault.id, false, showMergeWarning);
+        if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
+          this.recovering = true;
+          await this.refresh();
+        });
+        return;
+      }
+      if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
+        this.recovering = false;
+        await this.refresh();
       });
-      this.primary(t("vault.checkApproval"), () => this.refresh());
-      const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
-      help.createEl("summary", { text: t("vault.requestHelp") });
-      this.renderRestart(vault.id, help);
-      return;
+      if (!item.sharingEnabled) {
+        this.bodyEl.createEl("p", { text: t("sharing.suspended"), cls: "synch-connect-notice" });
+        return;
+      }
+      let request;
+      try {
+        request = await this.flow.localRequest(vault.id);
+      } catch (error) {
+        this.renderRestart(vault.id);
+        throw error;
+      }
+      if (request && request.status !== "canceled" && request.expiresAt > Date.now()) {
+        if (request.status === "approved" || request.status === "completed") {
+          this.bodyEl.createEl("p", { text: t("vault.accessApproved"), cls: "synch-connect-hint" });
+          this.passwordForm(vault.id, true, showMergeWarning);
+          return;
+        }
+        this.bodyEl.createEl("h3", { text: t("sharing.waiting"), cls: "synch-connect-status" });
+        this.bodyEl.createEl("p", { text: t("sharing.yourCode"), cls: "synch-connect-hint" });
+        const code = await this.flow.verificationCode(vault.id);
+        this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
+        this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
+          await navigator.clipboard.writeText(code);
+        });
+        this.primary(t("vault.checkApproval"), () => this.refresh());
+        const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
+        help.createEl("summary", { text: t("vault.requestHelp") });
+        this.renderRestart(vault.id, help);
+        return;
+      }
+      if (request) {
+        this.renderRestart(vault.id);
+        return;
+      }
+      this.bodyEl.createEl("p", { text: t("sharing.requestHelp"), cls: "synch-connect-hint" });
+      this.primary(t("sharing.request"), async () => {
+        await this.flow.request(vault.id);
+        await this.refresh();
+      });
+    } finally {
+      if (!this.busy) {
+        this.finishScreenTransition();
+      }
     }
-    if (request) {
-      this.renderRestart(vault.id);
-      return;
-    }
-    this.bodyEl.createEl("p", { text: t("sharing.requestHelp"), cls: "synch-connect-hint" });
-    this.primary(t("sharing.request"), async () => {
-      await this.flow.request(vault.id);
-      await this.refresh();
-    });
   }
 
   private renderRestart(vaultId: string, parent = this.bodyEl): void {

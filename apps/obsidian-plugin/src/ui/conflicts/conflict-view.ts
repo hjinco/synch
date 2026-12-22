@@ -7,6 +7,7 @@ import type { SynchConflictFile } from "../contracts";
 import { createNativeButton } from "../native-button";
 import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
+import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
 import type { ConflictPreview } from "./conflict-preview";
 
@@ -126,35 +127,44 @@ export class SynchConflictView extends ItemView {
 
   private render(): void {
     const root = this.contentEl;
-    root.empty();
-    root.addClass("synch-conflict-view");
+    withPreservedFocus(
+      root,
+      () => {
+        root.empty();
+        root.addClass("synch-conflict-view");
 
-    this.renderHeader(root);
+        this.renderHeader(root);
 
-    if (!this.loading && this.restoreRefreshFocus && this.refreshButton) {
-      this.restoreRefreshFocus = false;
-      this.refreshButton.focus();
-    }
+        if (!this.loading && this.restoreRefreshFocus && this.refreshButton) {
+          this.restoreRefreshFocus = false;
+          this.refreshButton.focus();
+        }
 
-    if (this.loadError) {
-      root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
-      return;
-    }
+        if (this.loadError) {
+          root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
+          return;
+        }
 
-    if (this.loading && this.conflicts.length === 0) {
-      root.createEl("p", { text: t("conflict.loading"), cls: "synch-conflict-muted" });
-      return;
-    }
+        if (this.loading && this.conflicts.length === 0) {
+          root.createEl("p", { text: t("conflict.loading"), cls: "synch-conflict-muted" });
+          return;
+        }
 
-    if (this.conflicts.length === 0) {
-      root.createEl("p", { text: t("conflict.empty"), cls: "synch-conflict-muted" });
-      return;
-    }
+        if (this.conflicts.length === 0) {
+          root.createEl("p", { text: t("conflict.empty"), cls: "synch-conflict-muted" });
+          return;
+        }
 
-    const list = root.createDiv({ cls: "synch-conflict-list" });
-    for (const conflict of this.conflicts) {
-      this.renderRow(list, conflict);
-    }
+        const list = root.createDiv({ cls: "synch-conflict-list" });
+        for (const conflict of this.conflicts) {
+          this.renderRow(list, conflict);
+        }
+      },
+      {
+        rowSelector: ".synch-conflict-row",
+        fallbackSelector: `[${FOCUS_KEY_ATTR}="conflict:refresh"]`,
+      },
+    );
   }
 
   /** Title, count, and refresh share one line so the list starts high in a narrow sidebar. */
@@ -182,6 +192,7 @@ export class SynchConflictView extends ItemView {
         void this.refresh();
       },
     });
+    refresh.setAttribute(FOCUS_KEY_ATTR, "conflict:refresh");
     this.refreshButton = refresh;
   }
 
@@ -195,7 +206,7 @@ export class SynchConflictView extends ItemView {
     if (!conflict.originalExists) row.addClass("is-missing-original");
 
     const top = row.createDiv({ cls: "synch-conflict-row-top" });
-    createNativeButton(top, {
+    const name = createNativeButton(top, {
       ariaLabel: conflict.originalPath,
       text: basename(conflict.originalPath),
       cls: "synch-conflict-row-name",
@@ -205,7 +216,8 @@ export class SynchConflictView extends ItemView {
       },
     });
 
-    createNativeButton(top, {
+    name.setAttribute(FOCUS_KEY_ATTR, `conflict:open:${conflict.copyPath}`);
+    const dismiss = createNativeButton(top, {
       ariaLabel: t("conflict.dismiss"),
       cls: "clickable-icon synch-conflict-dismiss",
       icon: "x",
@@ -216,6 +228,7 @@ export class SynchConflictView extends ItemView {
       },
     });
 
+    dismiss.setAttribute(FOCUS_KEY_ATTR, `conflict:dismiss:${conflict.copyPath}`);
     const location = [parentPath(conflict.originalPath), formatConflictTime(conflict.modifiedAt)]
       .filter((part): part is string => Boolean(part));
     row.createDiv({ text: location.join(" · "), cls: "synch-conflict-row-meta" });
@@ -237,7 +250,8 @@ export class SynchConflictView extends ItemView {
     }
 
     const actions = row.createDiv({ cls: "synch-conflict-row-actions" });
-    this.addButton(actions, `${t("conflict.resolve")}…`, () => this.openPreview(conflict));
+    const resolveButton = this.addButton(actions, `${t("conflict.resolve")}…`, () => this.openPreview(conflict));
+    resolveButton.setAttribute(FOCUS_KEY_ATTR, `conflict:resolve:${conflict.copyPath}`);
   }
 
   private addButton(
