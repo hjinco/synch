@@ -61,6 +61,8 @@ impl sync_runtime::operations::ScanHost for Run {
         let stages =
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
         let index = self.scans.current();
+        // A transient edit gets a fresh listing before we defer individual reads.
+        let listed = std::cell::Cell::new(false);
         Ok((options, async move || {
             let protocol = self.edit_protocol().await?;
             let listing = stages
@@ -79,6 +81,7 @@ impl sync_runtime::operations::ScanHost for Run {
             .with_source(
                 crate::local::ScanSource {
                     listing,
+                    retrying: listed.replace(true),
                     index: index.clone(),
                 },
                 stages.clone(),

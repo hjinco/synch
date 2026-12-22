@@ -20,7 +20,6 @@ export class ConnectVaultModal extends Modal {
   private errorEl!: HTMLElement;
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
-  private recovering = false;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -39,8 +38,9 @@ export class ConnectVaultModal extends Modal {
     this.bodyEl = this.contentEl.createDiv();
     this.errorEl = this.contentEl.createEl("p", { cls: "synch-modal-error" });
     this.errorEl.setAttribute("role", "alert");
-    this.renderList([], true);
-    void this.run(() => this.refresh());
+    this.title(t("vault.choose"));
+    const loading = this.bodyEl.createEl("p", { text: t("loading"), cls: "synch-connect-hint" });
+    void this.run(() => this.refresh()).finally(() => loading.remove());
   }
 
   close(): void {
@@ -119,7 +119,7 @@ export class ConnectVaultModal extends Modal {
     await this.renderAccess(selected);
   }
 
-  private renderList(items: ConnectableVault[], loading = false): void {
+  private renderList(items: ConnectableVault[]): void {
     this.resetScreen();
     this.title(t("vault.choose"));
     for (const owned of [true, false]) {
@@ -131,7 +131,6 @@ export class ConnectVaultModal extends Modal {
       for (const item of group) {
         const button = this.addButton(this.row("synch-connect-choice"), item.vault.name, async () => {
           this.selectedId = item.vault.id;
-          this.recovering = false;
           await this.refresh();
         });
         const el = button.buttonEl;
@@ -147,18 +146,13 @@ export class ConnectVaultModal extends Modal {
         arrow.setAttribute("aria-hidden", "true");
       }
     }
-    if (!items.length) this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
-    const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
-    help.createEl("summary", { text: t("vault.missingShared") });
-    help.createEl("p", { text: t("vault.acceptOnWeb") });
-    this.addButton(this.row("synch-connect-secondary"), t("sharing.refresh"), () => this.refresh());
+    if (!items.length) this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
   }
 
   private async renderAccess(item: ConnectableVault): Promise<void> {
     this.resetScreen();
     this.addButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
       this.selectedId = null;
-      this.recovering = false;
       await this.refresh();
     });
     if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
@@ -170,18 +164,10 @@ export class ConnectVaultModal extends Modal {
       return;
     }
     const { vault } = item;
-    if (vault.status === "active" && !this.recovering) {
+    if (vault.status === "active") {
       this.passwordForm(vault.id, false);
-      if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
-        this.recovering = true;
-        await this.refresh();
-      });
       return;
     }
-    if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
-      this.recovering = false;
-      await this.refresh();
-    });
     if (!item.sharingEnabled) {
       this.bodyEl.createEl("p", { text: t("sharing.suspended"), cls: "synch-connect-notice" });
       return;

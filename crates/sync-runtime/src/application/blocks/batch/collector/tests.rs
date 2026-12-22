@@ -215,3 +215,37 @@ fn the_final_partial_group_can_leave_while_two_requests_are_stalled() {
     drop((first, second));
     assert_eq!(pool.waiting(), 0);
 }
+
+#[test]
+fn cancelled_host_turn_does_not_drop_a_later_journal_write() {
+    let pool = Pool::default();
+    let limit = Limit {
+        max_active: 1,
+        coalesce_at: 0,
+        ..LIMIT
+    };
+    let mut leader = Box::pin(pool.run(
+        1,
+        1,
+        limit,
+        str::to_owned,
+        std::future::pending(),
+        async |_| panic!("cancelled leader sent a write"),
+    ));
+    assert!(leader.as_mut().now_or_never().is_none());
+    let mut follower = Box::pin(pool.run(
+        2,
+        1,
+        limit,
+        str::to_owned,
+        std::future::pending(),
+        async |items| {
+            assert_eq!(items, [2]);
+            Ok(vec![Ok(2)])
+        },
+    ));
+    assert!(follower.as_mut().now_or_never().is_none());
+    drop(leader);
+    assert_eq!(run_ready(follower), Ok(2));
+    assert_eq!(pool.waiting(), 0);
+}

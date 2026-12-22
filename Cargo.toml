@@ -2,6 +2,9 @@
 members = ["crates/*"]
 resolver = "3"
 
+[workspace.metadata]
+name = "synch-rust"
+
 [profile.test]
 # Keep file and line numbers in backtraces without full debug symbols.
 debug = "line-tables-only"

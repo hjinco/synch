@@ -341,18 +341,23 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
         check: &check,
         report: &|progress| engine.report_progress(run.progress(), activity, progress),
     };
+    let scan = async || {
+        crate::operations::queue_scan(files.clone())?
+            .await
+            .map(drop)
+    };
     match work {
         Drain::Push {
             generation,
             priority,
         } => {
             return queue
-                .push(priority, || policy.should_yield(generation))
+                .push_with_scan(priority, || policy.should_yield(generation), scan)
                 .await;
         }
-        Drain::Pull(PullMode::Recover(ids)) => queue.pull(Some(ids)).await?,
+        Drain::Pull(PullMode::Recover(ids)) => queue.pull_with_scan(Some(ids), scan).await?,
         Drain::Pull(PullMode::Scheduled) => {
-            queue.pull(None).await?;
+            queue.pull_with_scan(None, scan).await?;
             check()?;
             if !engine.core.scheduler.schedule.borrow().pull_paused()
                 && engine.core.pending_config(&files)?
@@ -366,7 +371,9 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
                     .await?;
             }
         }
-        Drain::Pull(PullMode::History) | Drain::Replica(_) => queue.pull(None).await?,
+        // History already holds the local queue ticket, and a replica
+        // cannot authorize local edits. Leave receipt scans for normal sync.
+        Drain::Pull(PullMode::History) | Drain::Replica(_) => queue.pull_without_scan(None).await?,
     }
     Ok(PushResult::default())
 }

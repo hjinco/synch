@@ -9,9 +9,11 @@ mod private {
     impl<T> Sealed for super::ById<T> {}
     impl Sealed for super::States<'_> {}
     impl Sealed for super::EntryAt {}
+    impl Sealed for super::OwnersAt<'_> {}
     impl Sealed for super::Pending {}
     impl Sealed for super::Remotes {}
     impl Sealed for super::ReconcileStates {}
+    impl Sealed for super::ObservedMoves {}
 }
 
 /// A store-defined query and its result.
@@ -28,6 +30,22 @@ mod private {
 pub trait Read: private::Sealed {
     type Output;
     async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error>;
+}
+
+/// Entries that no longer describe the same upload are only eligible
+/// for conditional cleanup. They must not influence path ownership.
+#[derive(Default)]
+pub struct MoveHistory {
+    pub active: Vec<crate::ObservedMove>,
+    pub stale: Vec<String>,
+}
+
+pub struct ObservedMoves(pub sync_content::v3::Id);
+impl Read for ObservedMoves {
+    type Output = MoveHistory;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        crate::ops::moves::load(store, self.0).await
+    }
 }
 
 pub struct ById<T> {
@@ -100,11 +118,43 @@ impl Read for EntryAt {
     }
 }
 
+/// A remote name can be hidden from EntryAt by a pending local move or
+/// deletion. Read both claims from the same snapshot before creating an ID.
+pub struct OwnersAt<'a>(pub &'a str);
+
+pub struct PathOwners {
+    pub visible: Option<String>,
+    pub remote: Option<RemoteRow>,
+}
+
+impl PathOwners {
+    pub fn claimed_by_other(&self, entry_id: &str) -> bool {
+        self.visible.as_deref().is_some_and(|id| id != entry_id)
+            || self.remote.as_ref().is_some_and(|r| r.entry_id != entry_id)
+    }
+}
+
+impl Read for OwnersAt<'_> {
+    type Output = PathOwners;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let rows = read_checked(store, &super::query::entry_lookups(self.0)).await?;
+        let remote = rows[1].first().and_then(Record::remote);
+        let visible = super::query::entry_at(self.0, &mut rows.into_iter()).map(|r| r.entry_id);
+        Ok(PathOwners { visible, remote })
+    }
+}
+
 pub struct Pending(Vec<Lookup>);
 pub fn pending() -> Pending {
+    Pending(vec![Lookup::pending(None, vec![])])
+}
+pub fn pending_owners(hash: Option<&str>) -> Pending {
     Pending(vec![Lookup::Pending {
         limit: None,
         exclude: vec![],
+        event: Some(super::PendingEvent {
+            hash: hash.map(str::to_owned),
+        }),
     }])
 }
 pub fn all_blocked() -> Pending {

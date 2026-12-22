@@ -23,23 +23,36 @@ fn independent_path(state: &StateRow) -> Option<&str> {
     .then_some(path)
 }
 
-// Only gather extra local pages for independent V3 edits. The last
-// page alone may require legacy lookups, each capped at PAGE entries.
+fn direct_candidate(state: &StateRow) -> bool {
+    independent_path(state).is_some()
+        && state
+            .dirty
+            .as_ref()
+            .and_then(|p| p.v3.as_ref()?.length)
+            .is_some_and(|n| n <= pricing::BATCH_BYTES && upload::fresh_direct(state, n))
+}
+
 fn batch_candidate(state: &StateRow) -> bool {
+    // The first scan can precede protocol negotiation. Group unsent
+    // creates as well, retaining each ID lookup and conversion check.
     fresh_metadata(state)
-        || independent_path(state).is_some()
+        || direct_candidate(state)
+        || state.base.revision == 0
+            && state.remote.is_none()
+            && independent_path(state).is_some()
             && state
                 .dirty
                 .as_ref()
-                .and_then(|p| p.v3.as_ref()?.length)
-                .is_some_and(|n| n <= pricing::BATCH_BYTES && upload::direct_create(state, n))
+                .is_some_and(|p| p.queued_v2() && p.v3.is_none())
+            && state
+                .local
+                .as_ref()
+                .and_then(pricing::previous_length)
+                .is_some_and(|size| size <= pricing::BATCH_BYTES)
 }
 
 fn pending_page(skip: &HashSet<String>) -> Lookup {
-    Lookup::Pending {
-        limit: Some(PAGE as u32),
-        exclude: skip.iter().cloned().collect(),
-    }
+    Lookup::pending(Some(PAGE as u32), skip.iter().cloned().collect())
 }
 
 fn fresh_metadata(state: &StateRow) -> bool {
@@ -76,14 +89,56 @@ impl WindowPaths {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
-    pub(in crate::application::blocks) async fn push(
+    pub(in crate::application::blocks) async fn push_with_scan(
         &self,
         priority: Vec<String>,
         should_yield: impl Fn() -> bool,
+        scan: impl AsyncFn() -> Result<(), H::Error>,
     ) -> Result<PushResult, H::Error> {
-        self.blocks
+        self.reconcile_dispatches(&scan).await?;
+        let mut result = self
+            .blocks
             .guarded(self.push_inner(priority, should_yield))
+            .await?;
+        result.has_more |= self.reconcile_dispatches(scan).await?;
+        Ok(result)
+    }
+
+    // Do this before starting any transfers. A watcher can retire an
+    // upload offline, and the original name may now be excluded or gone.
+    async fn cancel_retired_uploads(&self) -> Result<(), H::Error> {
+        let blocks = &self.blocks;
+        let vault = blocks.vault;
+        let transfers = store::upload_cancellations(blocks.tables, vault)
             .await
+            .map_err(Into::into)?;
+        for transfer in transfers {
+            let _guard = Coordinator::transfer(vault, transfer).await;
+            self.check()?;
+            let request = http::Upload::cancel_transfer(transfer);
+            let host = blocks.host.clone();
+            let generation = blocks.generation;
+            let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
+                Blocks::<'_, H, T>::check_http(&host, generation)?;
+                host.cancellation_session()
+            });
+            match blocks.control(ResourceStage::Http, send).await {
+                Ok(_) => {}
+                Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
+                // Another editor can open this local vault. Keep the ID for
+                // the original uploader without blocking unrelated files.
+                Err(e) if H::transfer_forbidden(&e) => continue,
+                Err(e) => return Err(e),
+            }
+            self.check()?;
+            store::run(
+                blocks.tables,
+                Op::ConfirmUploadCancellation { vault, transfer },
+            )
+            .await
+            .map_err(Into::into)?;
+        }
+        Ok(())
     }
 
     async fn push_inner(
@@ -92,6 +147,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         should_yield: impl Fn() -> bool,
     ) -> Result<PushResult, H::Error> {
         self.check()?;
+        self.cancel_retired_uploads().await?;
         let cursor = self.store.cursor().await?;
         let mut checkpoint = PushCheckpoint::new(cursor);
         let mut result = PushResult::default();
@@ -205,6 +261,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         break;
                     }
                 }
+                // Keep the network busy across local pages, without loading
+                // the whole vault before the first upload. Bound the number
+                // of path claims and re-enter the ordinary drain regularly.
+                let full_window = regular
+                    && metadata
+                    && jobs.len() == self.listing_window()
+                    && remaining.is_empty();
+                let wide = self.blocks.wide_batches();
+                let refill_metadata =
+                    full_window && wide && jobs.iter().all(|job| fresh_metadata(&job.state));
+                if let Some(batches) = &self.blocks.batches {
+                    batches.set_bulk_metadata(refill_metadata);
+                }
+                let mut refill = if refill_metadata {
+                    // Metadata releases its payload slot while waiting for a
+                    // receipt. Bound the live journals independently of bytes.
+                    (LARGE_LIST - jobs.len()) / PAGE
+                } else if full_window && jobs.iter().all(|job| direct_candidate(&job.state)) {
+                    // Amortize the final upload and commit drain across more
+                    // independent pages on desktop. Only path claims grow.
+                    let windows = if wide { 24 } else { MAX_REFILLS + 1 };
+                    (windows - 1) * jobs.len() / PAGE
+                } else {
+                    0
+                };
                 let stopped = &stop;
                 let yield_now = &should_yield;
                 let start = |job: Job| async move {
@@ -226,7 +307,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .filter(|_| regular && parallel && !paths.claimed.0.is_empty())
                     .map(|s| s.borrow_mut().watch_saves());
                 let mut published = Vec::new();
-                self.run_window(&stop, signal.as_deref(), jobs, start, async |event| {
+                let saves = signal.as_deref();
+                self.run_window(Direction::Put, &stop, saves, jobs, start, async |event| {
                     self.check()?;
                     // A save hint can arrive while the original commit is
                     // in flight. Resolve its ownership before promotion.
@@ -240,7 +322,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 &mut published,
                                 &mut skip,
                                 &mut paths,
-                                signal.is_some(),
+                                saves.is_some(),
                             )
                             .await?;
                     }
@@ -260,7 +342,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             }
                             // Don't wait behind a slow peer for an independent save.
                             // Bound extra work per page so regular jobs still advance.
-                            if signal.is_some()
+                            if saves.is_some()
                                 && urgent < PAGE
                                 && let Some(schedule) = self.schedule
                                 && schedule.borrow().has_saves()
@@ -277,7 +359,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 )
                                 .await?;
                             }
-                            *may_start |= waiting.front().is_some_and(|job| job.interactive);
+                            let interactive = waiting.front().is_some_and(|job| job.interactive);
+                            if interactive
+                                && refill_metadata
+                                && let Some(batches) = &self.blocks.batches
+                            {
+                                batches.set_bulk_metadata(false);
+                            }
+                            *may_start |= interactive;
+                            if *may_start
+                                && !interactive
+                                && waiting.len() < PAGE
+                                && refill > 0
+                                && urgent < PAGE
+                            {
+                                refill -= 1;
+                                if !self
+                                    .refill_page(
+                                        waiting,
+                                        &mut paths,
+                                        &mut skip,
+                                        &mut claims,
+                                        refill_metadata,
+                                    )
+                                    .await?
+                                {
+                                    refill = 0;
+                                }
+                            }
                             if *may_start && !waiting.is_empty() {
                                 progress.total_entries += 1;
                                 (self.report)(progress)?;
@@ -359,6 +468,53 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         progress.total_known = !result.has_more;
         (self.report)(progress)?;
         Ok(result)
+    }
+
+    // A mixed page or a name dependency needs the usual ordered handling.
+    // Keep the independent prefix and stop refilling at the first dependency.
+    async fn refill_page(
+        &self,
+        waiting: &mut VecDeque<Job>,
+        paths: &mut WindowPaths,
+        skip: &mut HashSet<String>,
+        claims: &mut Option<HashSet<String>>,
+        metadata: bool,
+    ) -> Result<bool, H::Error> {
+        if !metadata
+            && self
+                .blocks
+                .preparation_window(Direction::Put)
+                .is_none_or(|w| w <= PAGE)
+        {
+            return Ok(false);
+        }
+        let Some(more) = self.pending(&[pending_page(skip)], skip, claims).await? else {
+            return Ok(false);
+        };
+        let full = more.len() == PAGE;
+        let mut more = more.into_iter();
+        let eligible = if metadata {
+            fresh_metadata
+        } else {
+            direct_candidate
+        };
+        while let Some(state) = more.next() {
+            if !eligible(&state) || !paths.claim(&state, metadata) {
+                // Every claimed name stays promotable in the waiting queue.
+                // Return the unclaimed suffix to the next ordered drain.
+                skip.remove(&state.entry_id);
+                for later in more {
+                    skip.remove(&later.entry_id);
+                }
+                return Ok(false);
+            }
+            waiting.push_back(Job {
+                state,
+                head: None,
+                interactive: false,
+            });
+        }
+        Ok(full)
     }
 
     // Re-read after reporting progress. A late save during acknowledgement
@@ -572,7 +728,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     self.blocks.verification_cost(path, length)
                 } else {
                     self.blocks
-                        .attempt_cost(path, length, upload::direct_create(&state, length))
+                        .attempt_cost(path, length, upload::fresh_direct(&state, length))
                 };
                 if cost.is_none() {
                     continue;

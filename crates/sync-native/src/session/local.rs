@@ -138,6 +138,9 @@ impl<S> Events for LocalIo<S> {
     fn protect_legacy(&self) -> bool {
         self.edits.protect_legacy(self.engine.active_protocol())
     }
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
+        self.access.vault.parse().map(Some).map_err(invalid)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         store::local_at(&self.store, path).await
     }
@@ -146,7 +149,10 @@ impl<S> Events for LocalIo<S> {
     }
     async fn commit(&self, op: Op) -> Result<()> {
         self.stages.check()?;
-        store::run(&self.store, op).await.map(drop)
+        store::run(&self.store, op)
+            .await?
+            .then_some(())
+            .ok_or(Error::StaleLocal)
     }
 }
 pub struct Listing {

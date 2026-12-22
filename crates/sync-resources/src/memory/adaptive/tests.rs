@@ -173,7 +173,7 @@ fn resolved_caps_apply_to_seed_and_probes() {
     };
     for (profile, seed, limit) in [
         (ResourceProfile::Cli, 12, 32),
-        (ResourceProfile::ObsidianDesktop, 12, 32),
+        (ResourceProfile::ObsidianDesktop, 24, 32),
         (ResourceProfile::ObsidianMobile, 8, 8),
     ] {
         for (host, caller) in [(50, 50), (20, 50), (5, 7), (7, 5), (1, 2), (2, 1)] {

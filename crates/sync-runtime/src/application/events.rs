@@ -69,6 +69,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn invalidate_file_rules(&self) {
         self.core.invalidate()
     }
+    pub fn scan_pending(&self) -> bool {
+        !self.core.scanned()
+    }
     pub fn event_gate(&self) -> &EventGate {
         &self.core.event_gate
     }

@@ -9,6 +9,7 @@ mod dispatch;
 mod download;
 mod legacy;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
+mod ownership;
 mod pricing;
 mod rescan;
 use rescan::{Installation, Rescan};
@@ -74,6 +75,37 @@ impl<T> Comparison<T> {
 
 pub use crate::scheduler::status::InstallDeferral;
 
+/// A transfer observed a different local edit or owner than the one it
+/// admitted. Callers must still decide whether the operation can retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferChange {
+    UploadSource,
+    UploadEdit,
+    UploadPlan,
+    LocalMetadata,
+    RenameSource,
+    PathOwner,
+    Destination,
+    RemoteEdit,
+    Authorization,
+}
+
+impl TransferChange {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::UploadSource => sync_content::crypto::UPLOAD_SOURCE_CHANGED,
+            Self::UploadEdit => "Upload edit changed",
+            Self::UploadPlan => "Upload edit changed before planning",
+            Self::LocalMetadata => "Local metadata edit changed",
+            Self::RenameSource => "Rename source reappeared",
+            Self::PathOwner => "Block path ownership changed",
+            Self::Destination => "Changed block destination",
+            Self::RemoteEdit => "Remote edit snapshot changed",
+            Self::Authorization => "Queued edit changed during authorization",
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
     type Error: Clone;
@@ -83,6 +115,9 @@ pub trait Host: Clone + 'static {
     type Writer: Writer<Bytes = Self::Bytes, Error = Self::Error>;
 
     fn invalid(message: &str) -> Self::Error;
+    fn invalidated(change: TransferChange) -> Self::Error {
+        Self::invalid(change.message())
+    }
     async fn list(&self, request: &crate::pull::Request) -> Result<Page, Self::Error>;
     async fn versions(
         &self,
@@ -96,6 +131,9 @@ pub trait Host: Clone + 'static {
     }
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        Self::server_code(error).as_deref() == Some("upload_forbidden")
+    }
     fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
     fn rejected(&self, error: ServerRejection) -> Self::Error;
     /// An individual HTTP error has no transport status and must not be
@@ -127,6 +165,8 @@ pub trait Host: Clone + 'static {
         Ok(true)
     }
     fn cipher(&self) -> &Cipher<Self::Crypto>;
+    /// Recheck the attached vault and socket for a transfer without a live file.
+    fn cancellation_session(&self) -> Result<NegotiatedSession, Self::Error>;
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
     /// Byte-preserving comparison is required for conditional text updates.
     fn comparison(
@@ -157,6 +197,19 @@ pub trait Host: Clone + 'static {
     /// Verify a buffered destination within the admitted limit. Snapshot adapters
     /// check size before the read and reject growth after allocation.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// A direct replacement prices the installed length before downloading.
+    /// A larger live file needs a rescan, not a larger allocation under lock.
+    async fn replacement_source(
+        &self,
+        path: &str,
+        limit: u64,
+    ) -> Result<Option<Self::Bytes>, Self::Error> {
+        if !self.fits_verification(path).await? {
+            return Ok(None);
+        }
+        let bytes = self.source(path).await?;
+        Ok((bytes.len() as u64 <= limit).then_some(bytes))
+    }
     /// A stat-checked whole-file read may discover growth after allocation.
     /// Hosts with a hard read limit can use their block reader here.
     async fn snapshot(
@@ -195,6 +248,12 @@ pub trait Host: Clone + 'static {
     async fn local_digest(&self, path: &str) -> Result<(String, u64), Self::Error> {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
+    }
+    /// Atomic renames never hide a source between capture and publication.
+    /// Adapters that stage a move must report an unconsumed capture even
+    /// if a different file has appeared at either name.
+    async fn has_displacement_capture(&self, _mutation: Id) -> Result<bool, Self::Error> {
+        Ok(false)
     }
     /// The default uses the same vault writer as v2. Native hosts may
     /// provide stronger guarantees such as exclusive moves and local trash.
@@ -241,6 +300,30 @@ pub trait Host: Clone + 'static {
             return Ok(false);
         }
         Ok(!writer.exists(from).await?)
+    }
+    /// The merge move may already have retained a protected capture for
+    /// this revision. Its subsequent conflict move must be replayable too.
+    async fn move_aligned_conflict(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        self.move_checked(from, to, hash, revision).await
+    }
+    /// Roll back a conflict move into a vacant name. Hosts that retain a
+    /// capture even after a successful move need a separate, replayable
+    /// operation for the reverse direction.
+    async fn undo_conflict_move(
+        &self,
+        copy: &str,
+        destination: &str,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        self.move_checked(copy, Some(destination), hash, revision)
+            .await
     }
     /// An interrupted replacement may have captured a local rename before
     /// installing any bytes. Equal paths request recovery into a vacant
@@ -454,13 +537,6 @@ fn installed(row: RemoteRow) -> StateInput {
     }
 }
 
-// A preceding change may still hold a path that this entry will reuse.
-// Distinguish that dependency from a missing entry and a failed store read.
-struct Ownership {
-    state: Option<StateRow>,
-    has_other_owner: bool,
-}
-
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     fn grant(&self) -> Result<&Grant<H>, H::Error> {
         self.grant
@@ -515,6 +591,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         request: &http::Request,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        let hold = self.http_hold(request, body)?;
+        self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
+            .await
+    }
+
+    fn http_hold(
+        &self,
+        request: &http::Request,
+        body: Option<&H::Bytes>,
+    ) -> Result<Hold, H::Error> {
         // A scheduled PUT already owns the transport copy. Give the
         // transport the permit too, including across detached retries.
         let hold = match (self.pipeline.is_some(), body, request.download_limit()) {
@@ -523,8 +609,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
             _ => Hold::current(),
         };
-        self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
-            .await
+        Ok(hold)
+    }
+
+    // Keep the reservation guard with the HTTP body, including when a
+    // cancelled Rust future leaves a browser promise running.
+    async fn begin_upload(
+        &self,
+        path: &str,
+        request: http::Request,
+        body: Option<&H::Bytes>,
+        sending: Hold,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
+        self.stage(ResourceStage::Http, async {
+            let hold = Hold::group(vec![self.http_hold(&request, body)?, sending]);
+            self.dispatch_http(vec![path.to_owned()], true, &request, body, hold)
+                .await
+        })
+        .await
+    }
+
+    fn check_http(host: &H, generation: Option<u64>) -> Result<(), H::Error> {
+        host.budget().check()?;
+        if let Some(queue) = host.stages() {
+            queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
+        }
+        Ok(())
     }
 
     async fn dispatch_http(
@@ -545,10 +655,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .then(|| self.host.now());
         let reply = request
             .send_held(self.host.http(), body, hold, move || {
-                host.budget().check()?;
-                if let Some(queue) = host.stages() {
-                    queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
-                }
+                Self::check_http(&host, generation)?;
                 let mut session = None;
                 for path in &paths {
                     let current = host.session(path, upload)?;
@@ -579,68 +686,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         Ok(reply)
-    }
-
-    async fn snapshot(&self, id: Id, path: &str) -> Result<Option<StateRow>, H::Error> {
-        self.owned(id, &[path]).await
-    }
-
-    async fn owned(&self, id: Id, paths: &[&str]) -> Result<Option<StateRow>, H::Error> {
-        let owner = self.ownership(id, paths).await?;
-        if owner.has_other_owner {
-            return Err(H::invalid("Block path ownership changed"));
-        }
-        Ok(owner.state)
-    }
-
-    async fn ownership(&self, id: Id, paths: &[&str]) -> Result<Ownership, H::Error> {
-        let entry = id.to_string();
-        let mut lookups = vec![Lookup::Id(entry.clone())];
-        for &path in paths {
-            lookups.extend([
-                Lookup::LocalPath(path.into()),
-                Lookup::RemotePath(path.into()),
-            ]);
-        }
-        let mut rows = self.read_owners(lookups).await?.into_iter();
-        let mut matches = rows.next().unwrap();
-        let record = matches.pop();
-        if !matches.is_empty() || record.as_ref().is_some_and(|r| r.entry_id != entry) {
-            return Err(H::invalid("Mismatched block owner"));
-        }
-        if record.as_ref().is_some_and(|r| {
-            r.dirty && !r.has_pending()
-                || [
-                    r.local_path.as_deref(),
-                    r.remote_path.as_deref().filter(|_| !r.remote_deleted),
-                    // Once a move has durably detached the source, a
-                    // pending create owns only the remote destination.
-                    r.base_path.as_deref().filter(|_| {
-                        r.local_known
-                            || r.dirty
-                            || r.remote_v3.is_none()
-                            || r.remote_revision <= r.base_revision
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|p| !paths.contains(&p))
-        }) {
-            return Err(H::invalid("Block path ownership changed"));
-        }
-        Ok(Ownership {
-            state: record.map(|r| r.state()),
-            has_other_owner: rows.flatten().any(|r| r.entry_id != entry),
-        })
-    }
-
-    // A durable journal can yield to a store change. Check the identity
-    // again at publication, before the host compares the actual bytes.
-    async fn still_owned(&self, expected: &StateRow, paths: &[&str]) -> Result<bool, H::Error> {
-        let id = expected.entry_id.parse().map_err(H::invalid)?;
-        let owner = self.ownership(id, paths).await?;
-        self.check_generation()?;
-        Ok(!owner.has_other_owner && owner.state.as_ref() == Some(expected))
     }
 
     async fn persist(&self, expected: Option<StateRow>, next: StateInput) -> Result<(), H::Error> {

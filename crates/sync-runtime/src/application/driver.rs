@@ -204,12 +204,7 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
         bound
             .watch
             .during(H::Store::changed, async || {
-                let record = store::by_id(bound.store.tables(), id)
-                    .await
-                    .map_err(Into::into)?;
-                Ok(record
-                    .and_then(|row| row.pending())
-                    .map(|pending| pending.base_revision))
+                pending_base(&bound.store, id).await
             })
             .await
     }
@@ -218,13 +213,7 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
         bound
             .watch
             .during(H::Store::changed, async || {
-                let flags = bound.store.marked(&[id.into()]).await?;
-                match flags.as_slice() {
-                    [marked] => Ok(*marked),
-                    _ => Err(<H as Host>::invalid(
-                        "Deferred file lookup returned the wrong number of entries",
-                    )),
-                }
+                deferred(&bound.store, id, <H as Host>::invalid).await
             })
             .await
     }
@@ -233,5 +222,29 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
     }
     fn stale(&self) -> Self::Error {
         self.stale_revision()
+    }
+}
+
+pub(super) async fn pending_base<S: SessionStore>(
+    store: &S,
+    id: &str,
+) -> Result<Option<u64>, S::Error> {
+    let record = store::by_id(store.tables(), id).await.map_err(Into::into)?;
+    Ok(record
+        .and_then(|row| row.pending())
+        .map(|pending| pending.base_revision))
+}
+
+pub(super) async fn deferred<S: SessionStore>(
+    store: &S,
+    id: &str,
+    invalid: impl FnOnce(&'static str) -> S::Error,
+) -> Result<bool, S::Error> {
+    let flags = store.marked(&[id.into()]).await?;
+    match flags.as_slice() {
+        [marked] => Ok(*marked),
+        _ => Err(invalid(
+            "Deferred file lookup returned the wrong number of entries",
+        )),
     }
 }

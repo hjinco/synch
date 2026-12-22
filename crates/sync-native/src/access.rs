@@ -340,6 +340,9 @@ impl v3::Host for Access {
             && request.path().starts_with("/v1/sync/transfers/")
         {
             probe.upload();
+            if body.is_some() {
+                probe.hold("upload");
+            }
         }
         let method = Method::from_bytes(request.method().as_bytes())
             .map_err(|_| Self::invalid("Invalid transfer method"))?;

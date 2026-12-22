@@ -10,6 +10,17 @@ export class SharedBudget {
     readonly resourceLimits: import('../../src/content/runtime').ResourceLimits | undefined;
 }
 
+export class SyncCipher {
+    free(): void;
+    [Symbol.dispose](): void;
+    decryptBlob(envelope: Uint8Array, blob_id: string): Promise<Uint8Array>;
+    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('../../src/store/entries').SyncedEntryMetadata>;
+    encryptBlob(plaintext: Uint8Array, blob_id: string): Promise<Uint8Array>;
+    encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;
+    constructor(host: import('../../src/crypto/web-crypto').CryptoHost, secret: Uint8Array);
+    v3Vectors(): Promise<string>;
+}
+
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
@@ -77,6 +88,12 @@ export function blobError(direction: import('../../src/diagnostics/types').SyncD
 
 export function blobPath(vault: string, blob: string): string;
 
+export function checkPlanIndex(index: import('../../src/store/ports').PlanIndex): Promise<void>;
+
+export function checkPlanScan(index: import('../../src/store/ports').PlanIndex): Promise<void>;
+
+export function checkPriorPlan(index: import('../../src/store/ports').PlanScratch): Promise<void>;
+
 export function countEntryProgress(rows: import('../../src/store/entry-record').EntryRecord[]): import('../../src/store/records').SyncProgressCounts;
 
 /**
@@ -122,8 +139,6 @@ export function isSyncableVaultPath(name: string, rules: import('../../src/rules
 
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
-export function minimumApiVersion(): string | undefined;
-
 export function normalizeSyncConflictPolicy(value: unknown): import('../../src/rules/types').SyncConflictPolicy;
 
 export function normalizeSyncFileRules(value: unknown, dir?: string | null): import('../../src/rules/types').SyncFileRules;
@@ -131,6 +146,8 @@ export function normalizeSyncFileRules(value: unknown, dir?: string | null): imp
 export function normalizeVaultConfigSyncRules(value: unknown): import('../../src/rules/types').VaultConfigSyncRules;
 
 export function normalizeVaultPath(path: string): string;
+
+export function partitionV3(bytes: Uint8Array | number[], fragment: number): Uint32Array;
 
 export function queryEntries(tables: import('../../src/store/ports').SyncEntryTables, query: import('../../src/store/ports').EntryQueryInput): Promise<unknown>;
 
@@ -157,10 +174,14 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_sharedbudget_free: (a: number, b: number) => void;
+    readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
+    readonly checkPlanIndex: (a: unknown) => unknown;
+    readonly checkPlanScan: (a: unknown) => unknown;
+    readonly checkPriorPlan: (a: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly createAdaptiveBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
@@ -179,11 +200,11 @@ export interface InitOutput {
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
     readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
-    readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
     readonly normalizeVaultConfigSyncRules: (a: unknown) => [number, number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
+    readonly partitionV3: (a: number, b: number, c: number) => [number, number, number, number];
     readonly queryEntries: (a: unknown, b: unknown) => [number, number, number];
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly serverUpgradeDeadline: () => [number, number];
@@ -197,6 +218,12 @@ export interface InitOutput {
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
+    readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
+    readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
+    readonly synccipher_encryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
+    readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
+    readonly synccipher_new: (a: unknown, b: unknown) => number;
+    readonly synccipher_v3Vectors: (a: number) => unknown;
     readonly syncruntime_admissionMetrics: (a: number) => [number, number, number];
     readonly syncruntime_attachVault: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly syncruntime_clearPresence: (a: number) => [number, number];

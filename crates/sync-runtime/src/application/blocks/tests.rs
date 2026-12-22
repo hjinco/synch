@@ -54,6 +54,7 @@ struct Server {
     lose_ack: Cell<bool>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
+    save_on_get: Cell<Option<&'static [u8]>>,
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
@@ -100,6 +101,7 @@ struct Device {
     selection: Rc<crate::pull::SelectionCache<(u64, u32)>>,
     excluded: RefCell<Vec<String>>,
     markers: RefCell<Vec<crate::pull::Marker>>,
+    deferred: Cell<bool>,
     snapshot_reads: Cell<usize>,
     digest_limit: Cell<u64>,
     upload_limit: Cell<u64>,
@@ -143,6 +145,7 @@ impl Client {
             selection: Rc::default(),
             excluded: RefCell::default(),
             markers: RefCell::default(),
+            deferred: Cell::new(true),
             snapshot_reads: Cell::default(),
             digest_limit: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
@@ -306,6 +309,9 @@ impl Host for Client {
         &self.0.cipher
     }
     fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession, String> {
+        self.cancellation_session()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession, String> {
         Ok(NegotiatedSession {
             capabilities: Capabilities {
                 block_put_batch: self.0.server.batch_put.enabled.get().then_some(
@@ -676,6 +682,9 @@ impl http::Host for Client {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
+                if let Some(save) = s.save_on_get.take() {
+                    self.write(save);
+                }
                 if let Some(bytes) = s.retained.take() {
                     return Ok((200, Reply::Ciphertext(bytes)));
                 }

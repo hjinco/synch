@@ -31,13 +31,13 @@ pub struct Limits {
 
 impl Limits {
     pub fn new(direction: Direction, server: BlockBatch, profile: ResourceProfile) -> Self {
-        let (items, frame) = match profile {
-            ResourceProfile::ObsidianMobile => (16, 512 * 1024),
-            _ => (32, 1024 * 1024),
+        let frame = match profile {
+            ResourceProfile::ObsidianMobile => 512 * 1024,
+            _ => 1024 * 1024,
         };
         Self {
             direction,
-            items: items.min(server.max_items),
+            items: ResourceProfile::MAX_BATCH_ITEMS.min(server.max_items),
             item_bytes: server
                 .max_item_cipher_bytes
                 .min(BlockBatch::MAX_ITEM_CIPHER_BYTES),

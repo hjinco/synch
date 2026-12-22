@@ -8,7 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('../../src/crypto/web-crypto').CryptoHost")]
+    #[wasm_bindgen(typescript_type = "import('../crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
     fn js_derive_aes_key(
@@ -138,8 +138,5 @@ impl Crypto for CryptoHost {
 }
 
 pub fn error(error: crypto::Error<JsValue>) -> JsValue {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => Error::new(&message).into(),
-    }
+    error.into_host(|message| Error::new(message).into())
 }

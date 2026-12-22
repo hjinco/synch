@@ -1,6 +1,6 @@
-//! Share store round trips only between already runnable note attempts.
-//! Callers keep their path locks through the read or conditional write.
-//! A leader never waits for a new reader, stage permit or host timer.
+//! Share store round trips between independent note attempts. Callers keep
+//! their path locks. While one transaction runs, collect the next group
+//! instead of queuing individual transactions behind it in IndexedDB.
 use super::*;
 
 type Rows = Vec<Vec<store::Record>>;
@@ -24,11 +24,25 @@ impl<E> Default for Journal<E> {
 const LIMIT: Limit = Limit {
     items: 32,
     bytes: 96,
-    max_active: usize::MAX,
+    max_active: 1,
     coalesce_at: 0,
 };
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // Wasm file and crypto completions arrive in separate host callbacks.
+    // Let peers join before opening an IndexedDB transaction. A single
+    // save should never wait for another turn when it has no peers.
+    async fn journal_turn(&self) -> Result<(), H::Error> {
+        if self
+            .host
+            .stages()
+            .is_some_and(|queue| queue.pipeline_usage().protected > 1)
+        {
+            self.host.batch_turn().await?;
+        }
+        Ok(())
+    }
+
     fn journal(&self) -> Option<&Journal<H::Error>> {
         self.batches
             .as_ref()
@@ -46,6 +60,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await
                 .map_err(Into::into);
         };
+        let _prepared = self.pipeline.as_ref().and_then(|p| p.batch_slot());
         journal
             .reads
             .run(
@@ -53,7 +68,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 length,
                 LIMIT,
                 H::invalid,
-                std::future::ready(Ok(())),
+                self.journal_turn(),
                 async |jobs| {
                     self.check_generation()?;
                     let lengths: Vec<_> = jobs.iter().map(Vec::len).collect();
@@ -80,6 +95,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await
                 .map_err(Into::into);
         };
+        let _prepared = self.pipeline.as_ref().and_then(|p| p.batch_slot());
         journal
             .writes
             .run(
@@ -87,7 +103,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 1,
                 LIMIT,
                 H::invalid,
-                std::future::ready(Ok(())),
+                self.journal_turn(),
                 async |jobs| {
                     self.check_generation()?;
                     let count = jobs.len();

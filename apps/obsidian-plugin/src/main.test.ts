@@ -10,7 +10,6 @@ import { SyncController } from "./app/sync-controller";
 import { createDexieSyncStore } from "./adapters/dexie-store";
 import { storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
-import * as syncRuntime from "@synch/sync-runtime";
 import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
@@ -350,15 +349,14 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
   }
 });
 
-it("asks for the latest server version without exposing the runtime minimum", async () => {
-  vi.spyOn(syncRuntime, "minimumApiVersion").mockReturnValue("2026.12.13");
+it("asks for the latest server version without exposing the minimum sent by the server", async () => {
   const app = await loadPlugin();
   try {
     app.layout.resolve();
     await app.peer.helloSent;
     expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     const socket = app.peer.sockets[0]!;
-    socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server to 2026.12.13" });
     await app.noticeHidden;
     expect(getNotices()).toEqual([{
       message: t("plugin.serverUpdateRequired"), timeout: 0,

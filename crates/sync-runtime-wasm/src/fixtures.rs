@@ -1,15 +1,9 @@
 //! Test peers use the same envelope implementation and JS primitives as production.
-#[path = "../src/crypto_host.rs"]
-mod crypto_host;
-use crypto_host::{CryptoHost, JsBytes, error};
+use crate::crypto_host::{CryptoHost, JsBytes, error};
+use crate::plan_index;
 use js_sys::{Error, Object, Reflect, Uint8Array};
 use sync_runtime::{Operation, crypto::Cipher, mutation::Context, mutation::Metadata};
 use wasm_bindgen::prelude::*;
-
-#[wasm_bindgen(js_name = encryptedBlobSize)]
-pub fn encrypted_blob_size(plaintext: f64) -> f64 {
-    plaintext + sync_runtime::crypto::encrypted_blob_size(0) as f64
-}
 
 #[wasm_bindgen]
 pub struct SyncCipher(Cipher<CryptoHost>);
@@ -69,7 +63,7 @@ impl SyncCipher {
 
     #[wasm_bindgen(
         js_name = decryptMetadata,
-        unchecked_return_type = "import('../../src/store/entries').SyncedEntryMetadata"
+        unchecked_return_type = "import('../store/entries').SyncedEntryMetadata"
     )]
     pub async fn decrypt_metadata(
         &self,
@@ -160,9 +154,6 @@ pub fn partition_v3(bytes: &[u8], fragment: usize) -> Result<Vec<u32>, JsValue> 
     )?;
     Ok(lengths)
 }
-
-#[path = "../src/plan_index.rs"]
-mod plan_index;
 
 #[wasm_bindgen(js_name = checkPlanIndex)]
 pub async fn check_plan_index(mut index: plan_index::PlanIndex) -> Result<(), JsValue> {

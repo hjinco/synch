@@ -52,7 +52,7 @@ export function createTestPlugin(
                 type: "file",
                 ctime: 1,
                 mtime: 1,
-                size: typeof file === "string" ? file.length : file.byteLength,
+                size: typeof file === "string" ? new TextEncoder().encode(file).byteLength : file.byteLength,
               };
             }
 

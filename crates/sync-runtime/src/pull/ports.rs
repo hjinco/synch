@@ -87,6 +87,7 @@ pub enum LocalFailure {
     Other,
     Stale,
     FilesChanged,
+    Snapshot,
 }
 
 pub trait Listing: Store {

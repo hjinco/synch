@@ -43,8 +43,15 @@ impl Default for ResourceLimits {
 }
 
 impl ResourceProfile {
-    pub(super) fn initial_http(self) -> u64 {
-        if self == Self::ObsidianMobile { 8 } else { 12 }
+    /// Prepare at most one socket commit's worth of direct blocks per request.
+    pub const MAX_BATCH_ITEMS: usize = 100;
+
+    pub(super) fn initial_http(self, limits: ResourceLimits) -> u64 {
+        match self {
+            Self::ObsidianMobile => 8,
+            Self::ObsidianDesktop if limits.wide_batches() => 24,
+            _ => 12,
+        }
     }
 
     pub(super) fn resolve(
@@ -55,7 +62,16 @@ impl ResourceProfile {
     ) -> Result<ResourceLimits, &'static str> {
         let mobile = self == Self::ObsidianMobile;
         let mut limits = ResourceLimits {
-            bytes: budget(total_memory_bytes, mobile) as u64,
+            // Obsidian supplies the resolved byte budget rather than total RAM.
+            // An unspecified host cap is not evidence of a high-memory device.
+            bytes: if self == Self::ObsidianDesktop
+                && total_memory_bytes.is_none()
+                && host.bytes != MAX_SAFE_INTEGER
+            {
+                super::DESKTOP_MAX_BYTES
+            } else {
+                budget(total_memory_bytes, mobile) as u64
+            },
             protected_bytes: if mobile { 8 * MIB } else { 24 * MIB },
             initial_blocks: if mobile { 2 } else { 4 },
             max_blocks: if mobile { 2 } else { 8 },

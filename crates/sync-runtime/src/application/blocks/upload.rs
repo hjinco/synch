@@ -1,3 +1,4 @@
+use super::attempt::EditCheck;
 use super::*;
 use crate::realtime::V3Proof;
 use manifest::Source;
@@ -73,24 +74,39 @@ enum BlockUpload<B> {
     Resume(BlockStatus),
 }
 
-// At or below the minimum partition size a new file has exactly one
-// block, including an empty file. There is no prior content to reuse.
-pub(super) fn direct_create(draft: &StateRow, length: u64) -> bool {
-    length <= MIN_BLOCK as u64
-        && draft.base.revision == 0
-        && draft.base.v3.is_none()
-        && draft.remote.is_none()
-        && draft.dirty.as_ref().is_some_and(|p| {
-            p.queued_block()
-                && p.upload_attempt().is_none()
-                && matches!(
-                    p.v3.as_ref().and_then(|v| v.content_ref),
-                    Some(ContentRef::Block(_))
-                )
-        })
+// A file up to the minimum partition size has exactly one block, including
+// an empty file. A changed single-block base has nothing to reuse either.
+// Leave manifests, moves, unchanged content and retries to the planner.
+pub(super) fn fresh_direct(draft: &StateRow, length: u64) -> bool {
+    let Some(pending) = &draft.dirty else {
+        return false;
+    };
+    if length > MIN_BLOCK as u64
+        || !pending.queued_block()
+        || pending.upload_attempt().is_some()
+        || !matches!(
+            pending.v3.as_ref().and_then(|v| v.content_ref),
+            Some(ContentRef::Block(_))
+        )
+    {
+        return false;
+    }
+    if draft.base.revision == 0 {
+        return draft.base.v3.is_none() && draft.remote.is_none();
+    }
+    draft.remote_matches_live_v3_base()
+        && draft
+            .local
+            .as_ref()
+            .is_some_and(|l| l.path == draft.base.path)
+        && draft.base.hash != pending.hash
+        && matches!(
+            draft.base.v3.as_ref().and_then(|v| v.content_ref),
+            Some(ContentRef::Block(_))
+        )
 }
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     /// Publish one stable edit. Never reinterpret an ambiguous v2 request as
     /// a fresh v3 upload. Both the file digest and the edit base are pinned.
     pub async fn push(
@@ -124,7 +140,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let direct = verified.is_some_and(|draft| direct_create(draft, expected.length));
+        let direct = verified.is_some_and(|draft| fresh_direct(draft, expected.length));
         let Some(cost) = self.attempt_cost(path, expected.length, direct) else {
             return Ok(None);
         };
@@ -147,10 +163,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .grant()?
             .hold(0)?
             .scope(Box::pin(
-                attempt.push_reserved(entry, path, base, expected, verified),
+                attempt.push_reserved(entry, path, base, expected, verified, direct),
             ))
             .await
-            .map(Some)
     }
 
     async fn push_reserved(
@@ -160,19 +175,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
         verified: Option<&StateRow>,
-    ) -> Result<u64, H::Error> {
+        direct: bool,
+    ) -> Result<Option<u64>, H::Error> {
         if self.coordinator.recovery_pending(&entry.to_string()) {
             return Err(H::invalid("Finish local recovery before uploading"));
         }
         // The queue authenticated this draft. start_plan checks the exact
         // entry and path ownership under lock before the first local write.
-        let create = verified.filter(|draft| direct_create(draft, expected.length));
-        let mut old = match create {
+        let mut old = match verified
+            .filter(|s| (direct || s.base.revision == 0) && s.editable_v3(self.version))
+        {
             Some(draft) => Some(draft.clone()),
             None => {
-                let current = self.edit_snapshot(entry, path, verified).await?;
+                let current = self
+                    .edit_snapshot(entry, path, verified, EditCheck::Recover)
+                    .await?;
                 if verified.is_some() && current.as_ref() != verified {
-                    return Err(H::invalid("Queued edit changed during authorization"));
+                    return Err(H::invalidated(TransferChange::Authorization));
                 }
                 current
             }
@@ -232,6 +251,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 root: *reference.root_id(),
             };
             let state = old.as_mut().unwrap();
+            if state.sending() {
+                // A detached begin may still be heading to the server.
+                // Wait before interpreting a missing upload as a lost reply.
+                drop(Coordinator::transfer(self.vault, transfer.transfer).await);
+            }
             let target = target(reference);
             let recovered = match reference {
                 ContentRef::Manifest(_) => {
@@ -242,28 +266,40 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 _ => return Err(H::invalid("Invalid dispatched root")),
             };
             if let Some(cursor) = recovered {
-                return Ok(cursor);
+                return Ok(Some(cursor));
             }
         }
-        let mut snapshot = self
+        let Some(mut snapshot) = self
             .start_plan(entry, path, expected, old, verified.is_some())
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let mut source = self
             .stage(
                 ResourceStage::Disk,
                 self.host.upload_source(self.grant()?, path, expected),
             )
             .await?;
-        let (target, origin) = if create.is_some() {
+        let (target, origin) = if direct {
             // seal_block checks the actual bytes against the authenticated
             // digest before encryption. Always give the ciphertext a fresh ID.
-            (target(ContentRef::Block(self.host.uuid()?)), Origin::Fresh)
+            let root = ContentRef::Block(self.host.uuid()?);
+            if snapshot
+                .base
+                .v3
+                .as_ref()
+                .is_some_and(|v| v.content_ref == Some(root))
+            {
+                return Err(H::invalid("Duplicate block ID"));
+            }
+            (target(root), Origin::Fresh)
         } else {
             let plan = self
                 .plan_upload(path, scope, Some(&snapshot), &mut source)
                 .await?;
             if plan.file() != expected {
-                return Err(H::invalid("Upload source changed"));
+                return Err(H::invalidated(TransferChange::UploadSource));
             }
             let target = target(plan.reference());
             match plan {
@@ -272,7 +308,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 } => {
                     return self
                         .push_manifest(target, snapshot, manifest, origins, source)
-                        .await;
+                        .await
+                        .map(Some);
                 }
                 Root::Block(assignment) => (target, assignment.origin),
             }
@@ -280,6 +317,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (sealed, body) = self.prepare(&target, origin, &source).await?;
         self.push_block(&target, sealed, body, source, &mut snapshot)
             .await?
+            .map(Some)
             .ok_or_else(|| H::invalid("Unresolved fresh upload"))
     }
 
@@ -305,12 +343,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     /// Only a confirmed change returns None. Preserve confirmed transfer
     /// progress on a transient read, scratch-space or admission failure.
-    pub(super) async fn resume_source(
-        &self,
-        target: &File,
+    pub(super) async fn resume_source<'a>(
+        &'a self,
+        target: &'a File,
+        pending: &StateRow,
         scope: Scope,
-    ) -> Result<Option<impl Source<Error = H::Error, Bytes = H::Bytes>>, H::Error> {
+    ) -> Result<Option<impl Source<Error = H::Error, Bytes = H::Bytes> + use<'h, 'a, H, T>>, H::Error>
+    {
         let path = &target.path;
+        if let Some(base) = pending.base.path.as_deref().filter(|&p| p != path) {
+            self.admit(base, true).await?;
+            if self.host.writer().exists(base).await? {
+                let owner = self
+                    .rename_snapshot(target.revision.entry_id, base, path)
+                    .await?;
+                if owner.state.as_ref() != Some(pending) {
+                    return Err(H::invalidated(TransferChange::UploadEdit));
+                }
+                if !owner.recreated_source() {
+                    return Ok(None);
+                }
+            }
+        }
         let mut source = match self
             .stage(
                 ResourceStage::Disk,
@@ -365,7 +419,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if status == BlockStatus::Open && snapshot.committing() {
             return Err(H::invalid("Unexpected open transfer after commit"));
         }
-        let Some(source) = self.resume_source(target, scope).await? else {
+        let Some(source) = self.resume_source(target, snapshot, scope).await? else {
             let fresh = (status == BlockStatus::Open || snapshot.sending())
                 .then_some(Fresh { legacy: None });
             return self
@@ -392,9 +446,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Option<u64>, H::Error> {
         let mutation = snapshot.upload_id().map_err(H::invalid)?;
         source.release_bytes();
+        let sending = Coordinator::transfer(self.vault, mutation).await;
         let resources = target.edit_resources(Some(snapshot));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.verify_plan(target, snapshot).await?;
+        self.verify_edit(target, snapshot, EditCheck::Publish)
+            .await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
         let fresh = if let BlockUpload::Resume(status) = &body {
             (*status == BlockStatus::Open || snapshot.sending()).then_some(Fresh { legacy: None })
@@ -416,14 +472,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .path
                 .as_ref()
                 .is_none_or(|p| p == &target.path);
-        let state = self.upload(target, transfer, &sealed, body).await?;
+        let state = self
+            .upload(target, transfer, &sealed, body, Hold::retain(sending))
+            .await?;
         if matches!(state, UploadState::Cancelled) {
             return Ok(None);
         }
         let published = if direct && let Some(commits) = self.commit_queue(target)? {
-            self.prepare_commit(target, transfer, snapshot, &source, fresh)
-                .await?;
+            {
+                let _slot = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
+                self.prepare_commit(target, transfer, snapshot, &source, fresh)
+                    .await?;
+            }
             let result = commits.submit(self, mutation, sealed, snapshot).await?;
+            let _slot = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
             self.record_rejection(snapshot, &result).await?;
             self.apply_commit(target, snapshot, result).await?
         } else {
@@ -467,7 +529,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Publish)
+            .await?;
         if let Err(e) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
             drop(guard);
             if let Some(fresh) = fresh {
@@ -514,7 +577,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         pending: &StateRow,
         fresh: Option<Fresh>,
     ) -> Result<Option<u64>, H::Error> {
-        let error = H::invalid("Upload source changed");
+        let error = H::invalidated(TransferChange::UploadSource);
         if let Some(fresh) = fresh {
             self.cancel_fresh(target, transfer, pending, fresh).await?;
             return Err(error);
@@ -526,10 +589,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         else {
             return Err(error);
         };
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Recover)
+            .await?;
         self.send(&target.path, true, transfer.cancel(), None)
             .await?;
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Recover)
+            .await?;
         if !self.receipt_valid(p.created_at) {
             return Err(error);
         }
@@ -647,6 +712,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         fresh: Fresh,
     ) -> Result<(), H::Error> {
         let path = &target.path;
+        let _guard = Coordinator::transfer(self.vault, transfer.transfer).await;
         match self.send(path, true, transfer.cancel(), None).await {
             Ok(_) => {}
             Err(e) if pending.sending() && (H::transfer_missing(&e) || H::transfer_closed(&e)) => {}
@@ -666,7 +732,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         if self
-            .edit_snapshot(target.revision.entry_id, path, Some(pending))
+            .edit_snapshot(
+                target.revision.entry_id,
+                path,
+                Some(pending),
+                EditCheck::Recover,
+            )
             .await?
             .as_ref()
             == Some(pending)
@@ -678,9 +749,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let restore = Op::Restore(vec![(pending.entry_id.clone(), Some(*legacy))]);
                 store::run(self.tables, restore).await.map_err(Into::into)?;
             } else {
-                let write =
-                    PushWrite::observed(Some(pending.clone()), pending.clone().into(), false);
-                self.write_block(write.queue_block()).await?;
+                self.reopen_dispatch(pending).await?;
             }
         }
         Ok(())
@@ -718,6 +787,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         transfer: http::Upload,
         sealed: &SealedRevision,
         body: BlockUpload<H::Bytes>,
+        sending: Hold,
     ) -> Result<UploadState, H::Error> {
         let path = &target.path;
         let vault = self.vault.to_string();
@@ -781,7 +851,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .map_err(H::invalid)?;
             let reply = self
-                .send(path, true, request, retry.bytes.as_deref())
+                .begin_upload(path, request, retry.bytes.as_deref(), sending.clone())
                 .await?;
             if !confirmed(reply, transfer, length) {
                 return Err(H::invalid("Block transfer is not sealed for this edit"));
@@ -798,7 +868,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 base,
                 checksum,
             };
-            self.send_direct_put(path, item, retry, single).await?
+            self.send_direct_put(path, item, retry, sending.clone(), single)
+                .await?
         } else {
             single(retry).await?
         };

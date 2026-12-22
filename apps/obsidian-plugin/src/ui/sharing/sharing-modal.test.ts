@@ -109,6 +109,16 @@ it("leaves personal requests and password setup to Connect vault", async () => {
   expect(buttonTexts()).not.toContain(t("sharing.save"));
 });
 
+it("does not offer password recovery approval to administrators", async () => {
+  const { manager, modal } = setup(true);
+  manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending", purpose: "recovery" }]);
+  modal.open();
+  await tick();
+  expect(getTextComponents()).toHaveLength(0);
+  expect(buttonTexts()).not.toContain(t("sharing.approve"));
+  expect(getCreatedElementTexts()).toContain(t("sharing.noRequests"));
+});
+
 it("keeps member approval available to connected administrators", async () => {
   const { manager, modal } = setup(true);
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);

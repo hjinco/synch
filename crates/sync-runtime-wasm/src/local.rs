@@ -60,6 +60,8 @@ extern "C" {
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
     fn can_snapshot(this: &Listing) -> bool;
+    #[wasm_bindgen(method, js_name=deferHash)]
+    fn defer_hash(this: &Listing, error: &JsValue, retrying: bool) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
     async fn yield_if_needed(this: &Listing) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -286,11 +288,26 @@ impl<P> Paths for Io<P> {
 }
 
 impl<P> Events for Io<P> {
+    fn unresolved(pending: events::Unresolved) -> JsValue {
+        // Watchers can distinguish a deferred edit from a failed file read
+        // without interpreting the diagnostic or a server's error code.
+        let error = Self::invalid(pending.message());
+        let kind = match pending {
+            events::Unresolved::Revision => "revision",
+            events::Unresolved::Deletion => "deletion",
+        };
+        let _ = js_sys::Reflect::set(&error, &"unresolvedEdit".into(), &kind.into());
+        error
+    }
+
     fn protect_legacy(&self) -> bool {
         match &self.engine {
             Some(engine) => self.edits.protect_legacy(engine.active_protocol()),
             None => self.edits.protocol != Some(SyncProtocol::V2),
         }
+    }
+    async fn upload_vault(&self) -> Result<Option<Id>, JsValue> {
+        self.draft_vault().await.map(Some)
     }
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, JsValue> {
         self.tables.local_at(path).await
@@ -300,12 +317,17 @@ impl<P> Events for Io<P> {
     }
     async fn commit(&self, op: Op) -> Result<(), JsValue> {
         self.stages.check()?;
-        self.tables.run(op).await.map(drop)
+        self.tables
+            .run(op)
+            .await?
+            .then_some(())
+            .ok_or_else(|| self.host.stale())
     }
 }
 
 pub(crate) struct ScanSource {
     pub(crate) listing: Listing,
+    pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
 }
 
@@ -373,6 +395,9 @@ impl Scan for Scanner {
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget {
         self.budget.clone()
+    }
+    fn defer_hash(&self, error: &JsValue) -> bool {
+        self.source.listing.defer_hash(error, self.source.retrying)
     }
     fn can_hash(&self, file: &Listed) -> bool {
         (self.snapshot.is_none() || self.source.listing.can_snapshot())
@@ -488,6 +513,9 @@ pub(super) struct EventSource {
 
 impl Observer for Io<EventSource> {
     type Reservation = (f64, ContentReservation);
+    fn scan_pending(&self) -> bool {
+        self.source.run.engine.scan_pending()
+    }
     async fn prepare_local(&mut self) -> Result<(), JsValue> {
         self.set_protocol(self.source.run.edit_protocol().await?);
         Ok(())

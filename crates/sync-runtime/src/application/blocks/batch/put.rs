@@ -17,6 +17,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         item: wire::Put,
         retry: RetryBody<H::Bytes, H::Error>,
+        sending: Hold,
         single: impl AsyncFnOnce(RetryBody<H::Bytes, H::Error>) -> Result<Outcome, H::Error>,
     ) -> Result<Outcome, H::Error> {
         let size = retry
@@ -35,7 +36,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 path: path.into(),
                 item,
                 retry,
-                buffers,
+                buffers: Hold::group(vec![buffers, sending]),
             };
             let prepared = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
             let mut window: Limit = limits.into();

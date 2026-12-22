@@ -68,7 +68,11 @@ fn sbt2_descriptors_precede_all_ciphertext_and_contain_only_the_public_plan() {
 #[test]
 fn batch_limits_use_ciphertext_and_include_framing() {
     let put_limits = limits(Direction::Put);
-    assert_eq!(put_limits.max_items(), 32);
+    assert_eq!(put_limits.max_items(), 100);
+    let empty = vec![0; OVERHEAD];
+    let items: Vec<_> = (1..=101).map(|n| (upload(n), &empty)).collect();
+    assert!(put(put_limits, &items[..100]).is_ok());
+    assert!(put(put_limits, &items).is_err());
     let mobile = Limits::new(
         Direction::Get,
         BlockBatch {
@@ -77,10 +81,10 @@ fn batch_limits_use_ciphertext_and_include_framing() {
         },
         ResourceProfile::ObsidianMobile,
     );
-    assert_eq!(mobile.max_items(), 16);
+    assert_eq!(mobile.max_items(), 100);
     assert_eq!(mobile.payload_limit(), 512 * 1024 - 6);
-    assert!(get(mobile, &[download(1); 16]).is_ok());
-    assert!(get(mobile, &[download(1); 17]).is_err());
+    assert!(get(mobile, &[download(1); 100]).is_ok());
+    assert!(get(mobile, &[download(1); 101]).is_err());
     assert!(get(mobile, &[download(1)]).is_err());
     let small = Limits::new(
         Direction::Get,

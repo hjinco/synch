@@ -115,11 +115,21 @@ impl<E: Clone> Commits<E> {
             .map_err(|_| H::invalid("Invalid commit item"))?
             .len()
             + 1;
-        // Only compact transfers replace preparation work. The independent
-        // metadata lane never holds back a short final dispatch.
+        // Wide pipelines can fill a commit while earlier groups are on the
+        // wire. A metadata-only group never needs a payload reservation.
+        let wide = blocks.wide_batches();
         let prepared = blocks.pipeline.as_ref().and_then(|p| p.transfer_slot());
-        let limit = if prepared.is_some() && !metadata {
+        let coalesce = if metadata {
+            blocks
+                .batches
+                .as_ref()
+                .is_some_and(|b| b.bulk_metadata.get())
+        } else {
+            prepared.is_some()
+        };
+        let limit = if coalesce {
             Limit {
+                max_active: if wide { 16 } else { LIMIT.max_active },
                 coalesce_at: LIMIT.items,
                 ..LIMIT
             }

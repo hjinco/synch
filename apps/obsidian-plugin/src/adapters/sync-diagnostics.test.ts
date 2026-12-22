@@ -1,8 +1,38 @@
 import { describe, expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncDiagnostics } from "./sync-diagnostics";
+import { checkCopy, digest } from "./replacements/files";
 
 describe("persistent sync diagnostics", () => {
+  it("keeps successful ctime rechecks across restarts and omits storage probes", async () => {
+    const plugin = createTestPlugin();
+    const storage = plugin.app.vault.adapter;
+    await storage.write("photo.bin", "private");
+    const stat = storage.stat.bind(storage);
+    let clock = 10;
+    vi.spyOn(storage, "stat").mockImplementation(async path => {
+      const current = await stat(path);
+      return current?.type === "file" ? { ...current, ctime: clock++ } : current;
+    });
+    const logs = new ObsidianSyncDiagnostics(plugin);
+    await logs.initialize();
+    const hash = await digest(storage, "photo.bin");
+    await checkCopy(storage);
+    await logs.close();
+
+    const reopened = new ObsidianSyncDiagnostics(plugin);
+    try {
+      await reopened.initialize();
+      const text = reopened.getSnapshot().text;
+      expect(text.match(/file_snapshot_reverified/g)).toHaveLength(1);
+      expect(text).toContain('INFO file_snapshot_reverified path="photo.bin" stage="attachment" expectedCtime=10 actualCtime=11 hashMatched=true');
+      expect(text).not.toContain("private");
+      expect(text).not.toContain(hash!);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("persists formatted records in order alongside JS events", async () => {
     const plugin = createTestPlugin();
     const logs = new ObsidianSyncDiagnostics(plugin);

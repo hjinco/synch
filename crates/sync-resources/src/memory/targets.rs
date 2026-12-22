@@ -1,6 +1,6 @@
 //! Policies read a shared snapshot and return targets. The scheduler owns
 //! validation, admission, fairness and the lifetime of existing grants.
-use super::{ByteBudget, PipelineUsage, ResourceLimits, ResourceUsage};
+use super::{ByteBudget, PipelineUsage, ResourceLimits, ResourceProfile, ResourceUsage};
 use sync_platform::Bytes;
 
 /// Desired concurrency for new work. Byte ceilings and protected capacity
@@ -15,6 +15,16 @@ pub struct SchedulingTargets {
 }
 
 impl ResourceLimits {
+    /// Ten pages of 100 compact files at the same 48 MiB per page
+    /// allowance used by the listing planner.
+    pub fn wide_batches(self) -> bool {
+        self.bytes >= 480 << 20
+    }
+
+    pub fn large_desktop_budget(self) -> bool {
+        self.bytes >= super::DESKTOP_MAX_BYTES
+    }
+
     pub(super) fn initial_targets(self, profile: super::ResourceProfile) -> SchedulingTargets {
         // Leave room for a waiting request when more block slots can be opened.
         let window = self.initial_blocks + self.lookahead;
@@ -28,7 +38,7 @@ impl ResourceLimits {
             lookahead: self.lookahead,
             cpu_jobs: self.cpu_jobs,
             disk_reads: self.disk_reads,
-            http_requests: self.http_requests.min(profile.initial_http()).min(seed),
+            http_requests: self.http_requests.min(profile.initial_http(self)).min(seed),
         }
     }
 }
@@ -40,19 +50,29 @@ impl SchedulingTargets {
         self.blocks.saturating_add(self.lookahead)
     }
 
-    /// Limit prepared files to one transfer group per HTTP slot and
+    /// A completed transfer can still hold its grants while publishing
+    /// or committing. Leave room for the next group per HTTP slot and
     /// two more to expose demand as requests finish together.
     pub fn batch_window(self, items: u64) -> u64 {
         if self.blocks == 1 || items < 2 {
             return self.file_window();
         }
-        let group = items.min(self.lookahead.saturating_add(self.disk_reads));
-        let extra = self.http_requests.saturating_add(2).saturating_mul(group);
-        self.file_window().saturating_add(extra.min(512))
+        let group = items.min(ResourceProfile::MAX_BATCH_ITEMS as u64);
+        let extra = self
+            .http_requests
+            .saturating_mul(2)
+            .saturating_add(2)
+            .saturating_mul(group);
+        // Mobile has at most eight HTTP slots. On wider pipelines allow
+        // extra groups to upload while the commit queue drains.
+        // Each payload still needs its own byte reservation.
+        let groups = if self.http_requests > 8 { 32 } else { 8 };
+        self.file_window()
+            .saturating_add(extra.min(groups * ResourceProfile::MAX_BATCH_ITEMS as u64))
     }
 
     pub(super) fn max_batch_window(self) -> u64 {
-        self.batch_window(self.lookahead + self.disk_reads)
+        self.batch_window(ResourceProfile::MAX_BATCH_ITEMS as u64)
     }
 
     fn fits(self, limits: ResourceLimits) -> bool {
@@ -86,7 +106,18 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     pub fn preparation_window(&self) -> Option<u64> {
         let ledger = self.inner.borrow();
         let schedule = ledger.schedule.as_ref()?;
-        Some(schedule.flow.window(schedule.targets))
+        let window = schedule.flow.window(schedule.targets);
+        // A host can have a wide HTTP pool but limited memory.
+        let groups = if schedule.limits.large_desktop_budget() {
+            32
+        } else if schedule.limits.wide_batches() {
+            16
+        } else {
+            8
+        };
+        let ceiling =
+            schedule.targets.file_window() + groups * ResourceProfile::MAX_BATCH_ITEMS as u64;
+        Some(window.min(ceiling))
     }
 
     /// Live active and queued stages, independent of metrics collection.

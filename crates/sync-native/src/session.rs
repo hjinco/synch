@@ -34,10 +34,7 @@ fn invalid(s: &str) -> Error {
     Error::Local(s.into())
 }
 fn cipher_error(e: sync_runtime::crypto::Error<Error>) -> Error {
-    match e {
-        sync_runtime::crypto::Error::Format(m) => Error::Local(m),
-        sync_runtime::crypto::Error::Host(e) => e,
-    }
+    e.into_host(invalid)
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)

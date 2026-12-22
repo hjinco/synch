@@ -12,6 +12,7 @@ use sync_vault_store::{self as store, Row};
 pub(in crate::push) enum UploadResult<T = ()> {
     Ready(T),
     Quota,
+    Deferred,
     Changed { hash: String, sizes: WholeV2Sizes },
 }
 
@@ -19,6 +20,7 @@ impl<T> UploadResult<T> {
     pub(super) fn map_ready<U>(self, f: impl FnOnce(T) -> U) -> UploadResult<U> {
         match self {
             Self::Ready(value) => UploadResult::Ready(f(value)),
+            Self::Deferred => UploadResult::Deferred,
             Self::Quota => UploadResult::Quota,
             Self::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
         }
@@ -67,6 +69,7 @@ impl<
         let watch = self.state.watch();
         let result = match upload.await {
             Ok(UploadResult::Ready(value)) => return Ok(success(value)),
+            Ok(UploadResult::Deferred) => Ok(Staged::Deferred),
             Ok(UploadResult::Quota) => Ok(Staged::Quota),
             Ok(UploadResult::Changed { hash, sizes }) => {
                 self.changed(&watch, input, hash, sizes).await

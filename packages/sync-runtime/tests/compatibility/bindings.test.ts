@@ -4,10 +4,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
+function trackWasmDecoding() {
   vi.resetModules();
   const bytes = Uint8Array as Uint8ArrayConstructor & { fromBase64(text: string): Uint8Array };
-  const decode = vi.spyOn(bytes, "fromBase64");
+  return vi.spyOn(bytes, "fromBase64");
+}
+
+it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
+  const decode = trackWasmDecoding();
   const { isImagePath } = await import("@synch/sync-runtime/rules");
   const { SyncRuntime } = await import("@synch/sync-runtime");
   const { testPlatform } = await import("../support/platform");
@@ -17,6 +21,15 @@ it.each(["function", "constructor"])("loads the embedded module once on first %s
   const runtime = new SyncRuntime(testPlatform());
   await runtime.dispose();
   expect(isImagePath("note.md")).toBe(false);
+  expect(decode).toHaveBeenCalledTimes(1);
+});
+
+it("shares one Wasm instance between the test runtime and crypto fixtures", async () => {
+  const decode = trackWasmDecoding();
+  const { createEmptyEntryRecord } = await import("@synch/sync-runtime/testing");
+  const { encryptSyncBlob } = await import("@synch/sync-runtime/testing/crypto");
+  createEmptyEntryRecord("note");
+  await encryptSyncBlob(new Uint8Array(32), Uint8Array.of(1), { blobId: "blob" });
   expect(decode).toHaveBeenCalledTimes(1);
 });
 
