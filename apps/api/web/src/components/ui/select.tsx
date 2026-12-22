@@ -36,7 +36,6 @@ import {
   popupViewportClass,
   isDisabledRow,
 } from "@/lib/popup";
-import { useKeyboardNavGate } from "@/hooks/use-keyboard-nav-gate";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
 
@@ -231,12 +230,12 @@ Select.displayName = "Select";
 
 const triggerVariants = cva(
   [
-    "group inline-flex items-center justify-between outline-none cursor-pointer",
+    "group inline-flex items-center justify-between cursor-pointer",
     // Listed, never `all`: a size change snaps instead of easing the
     // trigger's height and padding.
     "transition-[color,background-color,border-radius,box-shadow,opacity] duration-80",
     "disabled:opacity-50 disabled:pointer-events-none",
-    "focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
+    "focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring,#6B97FF)] focus-visible:outline-offset-2",
   ],
   {
     variants: {
@@ -368,11 +367,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
       remeasure,
     } = hover;
 
-    const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-
-    // Keyboard focus ring gate: seeded from the trigger's :focus-visible at
-    // open, earned by navigation keys inside the popup.
-    const { keyboardNavRef, trackKeyboardNav } = useKeyboardNavGate(open);
     const [checkedIndex, setCheckedIndex] = useState<number | undefined>(
       undefined
     );
@@ -444,7 +438,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
       if (!open) {
         setCheckedIndex(undefined);
         setActiveIndex(null);
-        setFocusedIndex(null);
       }
     }
 
@@ -453,8 +446,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
     // row, and the correcting pass then springs it across the list.
     const checkedRect =
       isMeasured && checkedIndex != null ? itemRects[checkedIndex] : null;
-    const focusRect =
-      isMeasured && focusedIndex !== null ? itemRects[focusedIndex] : null;
 
     const contentCtx = useMemo(
       () => ({ registerItem, activeStore, checkedIndex }),
@@ -494,13 +485,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     ref={ref}
                   />
                 }
-                // Capture phase: the primitive moves focus during its own keydown
-                // handling, so the nav flag must be set before then.
-                onKeyDownCapture={trackKeyboardNav}
-                onMouseEnter={() => {
-                  handlers.onMouseEnter();
-                  setFocusedIndex(null);
-                }}
+                onMouseEnter={handlers.onMouseEnter}
                 onMouseMove={handlers.onMouseMove}
                 onMouseLeave={handlers.onMouseLeave}
                 onClick={handlers.onClick}
@@ -509,14 +494,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     .closest("[data-fluid-hover-index]")
                     ?.getAttribute("data-fluid-hover-index");
                   if (indexAttr != null) {
-                    const idx = Number(indexAttr);
-                    setActiveIndex(idx);
-                    setFocusedIndex(
-                      keyboardNavRef.current &&
-                        (e.target as HTMLElement).matches(":focus-visible")
-                        ? idx
-                        : null
-                    );
+                    setActiveIndex(Number(indexAttr));
                   }
                 }}
                 onBlur={(e) => {
@@ -524,7 +502,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                   // departure from the whole popup ends the hover session.
                   if (e.currentTarget.contains(e.relatedTarget as Node))
                     return;
-                  setFocusedIndex(null);
                   setActiveIndex(null);
                 }}
                 className={cn(
@@ -583,29 +560,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                   hidden={!open}
                   className={shape.bg}
                 />
-
-                {/* Focus ring */}
-                {open && (
-                  <AnimatePresence>
-                    {focusRect && (
-                      <motion.div
-                        className={`absolute ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
-                        initial={false}
-                        animate={{
-                          left: focusRect.left - 2,
-                          top: focusRect.top - 2,
-                          width: focusRect.width + 4,
-                          height: focusRect.height + 4,
-                        }}
-                        exit={{ opacity: 0, transition: spring.fast.exit }}
-                        transition={{
-                          ...spring.fast,
-                          opacity: { duration: 0.08 },
-                        }}
-                      />
-                    )}
-                  </AnimatePresence>
-                )}
 
                 {children}
                   </div>
@@ -686,7 +640,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
               // the text-box trim on the item text doesn't shrink the row.
               // shrink-0: the popup is a max-height flex column, so without it
               // a long list compresses rows to fit instead of scrolling.
-              `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} ${sizeClasses.text} cursor-pointer outline-none select-none`,
+              `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} ${sizeClasses.text} cursor-pointer focus-visible-inset select-none`,
               "transition-[color] duration-80",
               isActive || isChecked
                 ? "text-foreground"
