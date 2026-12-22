@@ -1,0 +1,586 @@
+//! In-process peer for the V3 operations exercised by the scenarios. It sees
+//! public revisions and encrypted objects only. Unexpected routes fail closed.
+use crate::{Device, Error, Result, clock::Lane, digest};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Bound::{Excluded, Included},
+};
+use sync_content::v3::{FileDigest, Id};
+use sync_runtime::{
+    application::blocks::Page,
+    memory::Hold,
+    pull,
+    push::commit::BatchReply,
+    realtime::V3Mutation,
+    transport::v3::{self as http, Reply},
+};
+
+#[derive(Default)]
+pub struct Remote {
+    pub cursor: u64,
+    #[cfg(feature = "correctness")]
+    pub(crate) engine: Option<crate::server::Server>,
+    #[cfg(feature = "correctness")]
+    pub stale_rejections: usize,
+    #[cfg(feature = "correctness")]
+    pub(crate) subscribers: crate::session::network::Subscribers,
+    by_entry: HashMap<String, u64>,
+    heads: BTreeMap<u64, Value>,
+    objects: HashMap<String, Vec<u8>>,
+    transfers: HashMap<String, Value>,
+    members: HashMap<String, Vec<Value>>,
+}
+
+#[cfg(feature = "correctness")]
+fn broadcast_cursor(reply: &Value) -> Result<Option<u64>> {
+    match reply.get("broadcastCursor") {
+        Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "invalid broadcast cursor".into()),
+        None => Err("missing broadcast cursor".into()),
+    }
+}
+
+fn json_size(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).expect("valid JSON").len()
+}
+
+impl Remote {
+    #[cfg(feature = "correctness")]
+    pub(crate) fn simulation(clock: crate::clock::Clock) -> Result<Self> {
+        Ok(Self {
+            engine: Some(crate::server::Server::open(clock)?),
+            ..Self::default()
+        })
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn heads(&self) -> Result<Vec<Value>> {
+        self.engine.as_ref().ok_or("missing server")?.heads()
+    }
+
+    pub fn insert_seed(&mut self, entry: Id, root: Id, encrypted: String, bytes: Vec<u8>) -> u64 {
+        self.cursor += 1;
+        let seq = self.cursor;
+        let reference = sync_content::ContentRef::Block(root);
+        self.heads.insert(seq, json!({
+            "entryId":entry, "updatedSeq":seq, "updatedAt":seq, "revision":1, "deleted":false,
+            "contentRef":reference, "rootCipherBytes":bytes.len(), "encryptedMetadata":encrypted,
+        }));
+        self.objects.insert(root.to_string(), bytes);
+        self.by_entry.insert(entry.to_string(), seq);
+        seq
+    }
+
+    fn page(&self, req: &pull::Request) -> Result<Value> {
+        let target = req.target_cursor.unwrap_or(self.cursor);
+        let after = req
+            .after
+            .as_ref()
+            .map_or(req.since_cursor, |a| a.updated_seq);
+        if after > target || target > self.cursor {
+            return Err("Invalid cursor".into());
+        }
+        let mut rows: Vec<&Value> = if let Some(ids) = &req.entry_ids {
+            let mut seq: Vec<_> = ids
+                .iter()
+                .filter_map(|id| self.by_entry.get(id))
+                .filter(|n| **n > after && **n <= target)
+                .collect();
+            seq.sort_unstable();
+            seq.into_iter().map(|n| &self.heads[n]).collect()
+        } else {
+            self.heads
+                .range((Excluded(after), Included(target)))
+                .take(req.limit + 1)
+                .map(|(_, head)| head)
+                .collect()
+        };
+        let more = rows.len() > req.limit;
+        rows.truncate(req.limit);
+        let next = more.then(|| {
+            let last = rows.last().unwrap();
+            json!({"entryId":last["entryId"],"updatedSeq":last["updatedSeq"]})
+        });
+        Ok(json!({"entries":rows, "targetCursor":target, "hasMore":more, "nextAfter":next}))
+    }
+
+    fn revision(&self, id: &str) -> u64 {
+        self.by_entry
+            .get(id)
+            .map_or(0, |n| self.heads[n]["revision"].as_u64().unwrap())
+    }
+
+    fn commit(&mut self, mutation: &Value) -> Result<Value> {
+        let id = mutation["entryId"].as_str().ok_or("Invalid entry ID")?;
+        let old = self.by_entry.get(id).copied();
+        let base = self.revision(id);
+        if mutation["baseRevision"] != base {
+            return Ok(
+                json!({"status":"rejected","code":"stale_revision","entryId":id,
+                "mutationId":mutation["mutationId"],"expectedBaseRevision":base,
+                "receivedBaseRevision":mutation["baseRevision"]}),
+            );
+        }
+        let reference = &mutation["contentRef"];
+        let deleted = mutation["op"] == "delete";
+        let bytes = if deleted {
+            if old.is_none_or(|n| self.heads[&n]["deleted"] == true)
+                || !reference.is_null()
+                || mutation.get("transferId").is_some()
+            {
+                return Err("Invalid deletion".into());
+            }
+            None
+        } else {
+            let root = reference["rootId"]
+                .as_str()
+                .ok_or("Missing content reference")?;
+            if let Some(transfer) = mutation["transferId"].as_str() {
+                let status = self.transfers.remove(transfer).ok_or("Missing transfer")?;
+                if status["phase"] != "sealed" || status["root"]["blobId"] != root {
+                    return Err("Invalid transfer reference".into());
+                }
+            } else if old.is_none_or(|n| &self.heads[&n]["contentRef"] != reference) {
+                return Err("Metadata-only commit changed content".into());
+            }
+            Some(self.object(root)?.len())
+        };
+        self.cursor += 1;
+        let next = json!({
+            "entryId": id, "revision": base + 1, "updatedSeq":self.cursor, "updatedAt": self.cursor,
+            "contentRef":reference, "rootCipherBytes":bytes, "deleted":deleted,
+            "encryptedMetadata":mutation["encryptedMetadata"],
+        });
+        if let Some(seq) = old {
+            self.heads.remove(&seq).unwrap();
+        }
+        self.by_entry.insert(id.into(), self.cursor);
+        self.heads.insert(self.cursor, next);
+        let reply = json!({"status":"accepted", "entryId":id, "mutationId":mutation["mutationId"],
+            "revision":base + 1, "cursor":self.cursor});
+        Ok(reply)
+    }
+
+    fn object(&self, id: &str) -> Result<&[u8]> {
+        self.objects
+            .get(id)
+            .map(Vec::as_slice)
+            .ok_or("Missing encrypted object".into())
+    }
+
+    fn put_batch(&mut self, frame: &[u8]) -> Result<Value> {
+        if frame.get(..4) != Some(b"SBT2") {
+            return Err("Invalid frame".into());
+        }
+        let count =
+            u16::from_be_bytes(frame.get(4..6).ok_or("Short header")?.try_into().unwrap()) as usize;
+        let mut offset = 6 + 108 * count;
+        let mut results = Vec::with_capacity(count);
+        for header in frame
+            .get(6..offset)
+            .ok_or("Invalid table")?
+            .as_chunks::<108>()
+            .0
+        {
+            let id = |pos: usize| {
+                Id::from_bytes(header[pos..pos + 16].try_into().unwrap()).map(|id| id.to_string())
+            };
+            let transfer = id(0)?;
+            let root = id(48)?;
+            let size = u32::from_be_bytes(header[72..76].try_into().unwrap()) as usize;
+            let bytes = frame.get(offset..offset + size).ok_or("Short ciphertext")?;
+            if transfer != id(16)? || FileDigest::of(bytes).sha256 != header[76..] {
+                return Err("Invalid batch item".into());
+            }
+            offset += size;
+            self.objects.insert(root.clone(), bytes.to_vec());
+            self.transfers
+                .insert(transfer.clone(), sealed(&transfer, &root, size));
+            results.push(json!({"transferId":transfer,"mutationId":transfer,"status":"sealed","expiresAt":900000}));
+        }
+        if offset != frame.len() {
+            return Err("Trailing ciphertext".into());
+        }
+        Ok(json!({"results":results}))
+    }
+
+    fn get_batch(&self, request: &Value) -> Result<Vec<u8>> {
+        let items = request["items"].as_array().ok_or("Missing batch items")?;
+        let mut frame = b"SGB1".to_vec();
+        frame.extend_from_slice(&(items.len() as u16).to_be_bytes());
+        for (i, item) in items.iter().enumerate() {
+            let seq = self
+                .by_entry
+                .get(item["entryId"].as_str().ok_or("Invalid ID")?)
+                .ok_or("Missing entry")?;
+            let head = &self.heads[seq];
+            if item["revision"] != head["revision"]
+                || item["rootId"] != head["contentRef"]["rootId"]
+            {
+                return Err("Stale download".into());
+            }
+            let data = self.object(item["rootId"].as_str().ok_or("Missing root")?)?;
+            frame.extend_from_slice(&(i as u16).to_be_bytes());
+            frame.extend_from_slice(&0u16.to_be_bytes());
+            frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            frame.extend_from_slice(data);
+        }
+        Ok(frame)
+    }
+
+    fn route(&mut self, req: &http::Request, body: Option<&Vec<u8>>) -> Result<Reply<Vec<u8>>> {
+        let path = req
+            .path()
+            .strip_prefix("/v1/sync/")
+            .ok_or("Unexpected endpoint")?;
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let params: HashMap<_, _> = query.split('&').filter_map(|s| s.split_once('=')).collect();
+        let parts = path.split('/').collect::<Vec<_>>();
+        let headers = req.headers();
+        let input = || {
+            serde_json::from_str::<Value>(req.json_body().unwrap_or("")).map_err(|e| e.to_string())
+        };
+        if let Some(checksum) = headers.get("x-synch-cipher-sha256")
+            && &digest(body.ok_or("Missing body")?) != checksum
+        {
+            return Err("Bad ciphertext checksum".into());
+        }
+        let value = match (req.method(), parts.as_slice()) {
+            ("PUT", ["transfers", "batch"]) => self.put_batch(body.ok_or("Expected batch")?)?,
+            ("POST", ["roots", "batch"]) => {
+                return Ok(Reply::Ciphertext(self.get_batch(&input()?)?));
+            }
+            ("GET", ["roots", _, "objects", id]) => {
+                return Ok(Reply::Ciphertext(self.object(id)?.to_vec()));
+            }
+            ("PUT", ["transfers", transfer]) => {
+                let root = &headers["x-synch-root-id"];
+                let status = if headers["x-synch-root-kind"] == "manifest" {
+                    json!({"transferId": transfer, "phase":"open", "missingCount":1, "declaredMembers":0,
+                        "expectedMembers":headers["x-synch-expected-members"].parse::<usize>().unwrap(),
+                        "root":{"kind":"manifest","blobId":root,"state":"missing",
+                        "sizeBytes":headers["x-synch-cipher-bytes"].parse::<usize>().unwrap()}})
+                } else {
+                    if let Some(bytes) = body {
+                        self.objects.insert(root.clone(), bytes.clone());
+                    }
+                    sealed(transfer, root, self.object(root)?.len())
+                };
+                self.transfers.insert(transfer.to_string(), status.clone());
+                status
+            }
+            ("PUT", ["transfers", transfer, "members", parent, batch]) => {
+                let batch = batch.parse::<usize>().map_err(|e| e.to_string())?;
+                let status = self
+                    .transfers
+                    .get_mut(*transfer)
+                    .ok_or("Unknown transfer")?;
+                let records = self.members.entry(parent.to_string()).or_default();
+                if records.len() != batch * 256 {
+                    return Err("Unexpected declaration order".into());
+                }
+                let mut missing = Vec::new();
+                for child in input()?["children"]
+                    .as_array()
+                    .ok_or("No manifest children")?
+                {
+                    let id = child["blobId"].as_str().ok_or("Missing child")?.to_owned();
+                    if !self.objects.contains_key(&id) {
+                        missing.push(id);
+                        status["missingCount"] =
+                            json!(status["missingCount"].as_u64().unwrap() + 1);
+                    }
+                    records.push(child.clone());
+                }
+                if status["root"]["blobId"] == *parent {
+                    status["declaredMembers"] = json!(records.len());
+                }
+                json!({"nextBatch":batch+1,"missingIds":missing})
+            }
+            ("PUT", ["transfers", transfer, "objects", id]) => {
+                let status = self
+                    .transfers
+                    .get_mut(*transfer)
+                    .ok_or("Unknown transfer")?;
+                if self
+                    .objects
+                    .insert(id.to_string(), body.ok_or("Missing block")?.clone())
+                    .is_none()
+                {
+                    status["missingCount"] = json!(
+                        status["missingCount"]
+                            .as_u64()
+                            .unwrap()
+                            .checked_sub(1)
+                            .ok_or("Undeclared block")?
+                    );
+                }
+                if status["root"]["blobId"] == *id {
+                    status["root"]["state"] = json!("live");
+                }
+                let mut reply = status.clone();
+                reply["objectState"] = json!("live");
+                reply
+            }
+            ("POST", ["transfers", transfer, "seal"]) => {
+                let status = self
+                    .transfers
+                    .get_mut(*transfer)
+                    .ok_or("Unknown transfer")?;
+                if status["missingCount"] != 0 {
+                    return Err("Unfinished manifest".into());
+                }
+                status["phase"] = json!("sealed");
+                status.clone()
+            }
+            ("DELETE", ["transfers", transfer]) => {
+                self.transfers.remove(*transfer);
+                return Ok(Reply::Empty);
+            }
+            ("GET", ["transfers", transfer]) => self
+                .transfers
+                .get(*transfer)
+                .ok_or_else(|| Error::Http("upload_not_found".into()))?
+                .clone(),
+            ("PUT", ["roots", _, "reads", _]) => json!({}),
+            ("DELETE", ["roots", _, "reads", _]) => return Ok(Reply::Empty),
+            ("GET", ["roots", root, "members"]) => {
+                let parent = params.get("parentId").copied().unwrap_or(root);
+                let records = self.members.get(parent).ok_or("Unknown manifest")?;
+                let batch = params.get("after").map_or(0, |v| {
+                    v.rsplit('.').next().unwrap().parse::<usize>().unwrap() + 1
+                });
+                let after =
+                    (records.len() > (batch + 1) * 256).then(|| format!("{root}.{parent}.{batch}"));
+                let children: Vec<_> = records.iter().skip(batch*256).take(256)
+                    .map(|item| json!({"blobId":item["blobId"],"kind":item["kind"],"sizeBytes":item["sizeBytes"]})).collect();
+                json!({"parentId":parent,"children":children,"after":after})
+            }
+            _ => return Err(format!("Unsupported {} endpoint", req.method()).into()),
+        };
+        Ok(Reply::Json(value))
+    }
+}
+
+fn sealed(transfer: &str, root: &str, size: usize) -> Value {
+    json!({"transferId":transfer,"phase":"sealed","root":{"kind":"block","blobId":root,"sizeBytes":size,"state":"live"}})
+}
+
+impl Device {
+    fn page_reply(&self, request: &pull::Request) -> Result<Value> {
+        let remote = self.remote.borrow();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            return server.call(self.peer, json!({"op":"list","data":request}));
+        }
+        remote.page(request)
+    }
+
+    fn commit_reply(&self, messages: &Value) -> Result<Value> {
+        let mut remote = self.remote.borrow_mut();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            let reply = server.call(
+                self.peer,
+                json!({"op":"commit","data":{"mutations":messages}}),
+            )?;
+            // A receipt replay acknowledges its original cursor even if a
+            // different device has committed a newer head in the meantime.
+            let acknowledged = reply["cursor"].as_u64().ok_or("missing server cursor")?;
+            remote.cursor = remote.cursor.max(acknowledged);
+            // Follow the server's broadcast decision independently of the
+            // sender's receipt, even if the reply is lost in transit.
+            if let Some(cursor) = broadcast_cursor(&reply)? {
+                remote.subscribers.publish(self.peer, cursor);
+            }
+            remote.stale_rejections += stale(&reply);
+            return Ok(reply);
+        }
+        let results = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| remote.commit(m))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"results":results}))
+    }
+
+    fn transfer_reply(
+        &self,
+        request: &http::Request,
+        body: Option<&Vec<u8>>,
+    ) -> Result<(u16, Reply<Vec<u8>>)> {
+        let mut remote = self.remote.borrow_mut();
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &remote.engine {
+            let reply = server.http(self.peer, request, body);
+            remote.stale_rejections += match &reply {
+                Ok((_, Reply::Json(value))) => stale(value),
+                Err(e) if e.code() == Some("stale_revision") => 1,
+                _ => 0,
+            };
+            return reply;
+        }
+        let reply = remote.route(request, body)?;
+        Ok((
+            if matches!(reply, Reply::Empty) {
+                204
+            } else {
+                200
+            },
+            reply,
+        ))
+    }
+
+    pub async fn list_page(&self, request: &pull::Request) -> Result<Page> {
+        self.stats().borrow_mut().page_requests += 1;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let page = self.page_reply(request)?;
+        self.clock
+            .request(json_size(request), json_size(&page))
+            .await;
+        serde_json::from_value(page).map_err(|e| e.to_string().into())
+    }
+
+    pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        #[cfg(feature = "correctness")]
+        self.clock.1.pause(crate::harness::Boundary::Commit).await;
+        let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
+        self.clock.request(json_size(&messages), 0).await;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let note = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| self.store.note(item["entryId"].as_str().unwrap()));
+        let result = self.commit_reply(&messages)?;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::AfterCommit)
+            .await?;
+        self.clock
+            .wait(Lane::Download, json_size(&result) as f64)
+            .await;
+        let mut stats = self.stats().borrow_mut();
+        stats.commits.push(items.len());
+        if note {
+            stats
+                .first_note_commit_ack_ms
+                .get_or_insert(self.clock.elapsed());
+        }
+        serde_json::from_value(result).map_err(|e| e.to_string().into())
+    }
+}
+
+impl http::Host for Device {
+    type Bytes = Vec<u8>;
+    type Error = Error;
+    fn invalid(message: &'static str) -> Error {
+        message.into()
+    }
+    async fn execute(
+        &self,
+        request: &http::Request,
+        body: Option<&Vec<u8>>,
+        _hold: Hold,
+        check: Box<dyn Fn() -> Result<()>>,
+    ) -> Result<(u16, Reply<Vec<u8>>)> {
+        check()?;
+        // Count requests at dispatch, including work cancelled by a restart.
+        // Only complete ciphertext bodies contribute to the byte counters.
+        {
+            let mut stats = self.stats().borrow_mut();
+            stats.http_requests += 1;
+            if body.is_some() {
+                stats.upload_requests += 1;
+            } else if request.path().ends_with("/roots/batch")
+                || request.method() == "GET" && request.path().contains("/objects/")
+            {
+                stats.download_requests += 1;
+            }
+        }
+        #[cfg(feature = "correctness")]
+        if body.is_some() {
+            self.clock.1.pause(crate::harness::Boundary::Upload).await;
+        }
+        let upload = body.map_or_else(|| request.json_body().map_or(0, str::len), Vec::len);
+        self.clock.request(upload, 0).await;
+        #[cfg(feature = "correctness")]
+        self.clock
+            .boundary(crate::harness::Fault::NetworkError)
+            .await?;
+        let (status, reply) = self.transfer_reply(request, body)?;
+        #[cfg(feature = "correctness")]
+        if matches!(reply, Reply::Ciphertext(_)) {
+            self.clock.1.pause(crate::harness::Boundary::Download).await;
+        }
+        #[cfg(all(test, feature = "correctness"))]
+        if body.is_some() {
+            self.clock.1.pause(crate::harness::Boundary::Uploaded).await;
+        }
+        let size = match &reply {
+            Reply::Empty => 0,
+            Reply::Ciphertext(bytes) => bytes.len(),
+            Reply::Json(value) => json_size(value),
+        };
+        self.clock.wait(Lane::Download, size as f64).await;
+        let mut stats = self.stats().borrow_mut();
+        if let Some(data) = body {
+            stats.uploaded_bytes += data.len();
+            stats
+                .transfers
+                .push(if request.path().ends_with("/transfers/batch") {
+                    u16::from_be_bytes(data[4..6].try_into().unwrap()) as usize
+                } else {
+                    1
+                });
+        }
+        if let Reply::Ciphertext(bytes) = &reply {
+            stats.downloaded_bytes += bytes.len();
+            stats
+                .transfers
+                .push(if request.path().ends_with("/roots/batch") {
+                    u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize
+                } else {
+                    1
+                });
+        }
+        Ok((status, reply))
+    }
+}
+
+#[cfg(feature = "correctness")]
+fn stale(reply: &Value) -> usize {
+    reply["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["code"] == "stale_revision")
+        .count()
+}
+
+#[cfg(all(test, feature = "correctness"))]
+#[test]
+fn acknowledgements_and_broadcasts_have_independent_cursors() -> Result<()> {
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": null}))?,
+        None
+    );
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": 3}))?,
+        Some(3)
+    );
+    assert!(broadcast_cursor(&json!({"cursor": 3})).is_err());
+    assert!(broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": false})).is_err());
+    Ok(())
+}

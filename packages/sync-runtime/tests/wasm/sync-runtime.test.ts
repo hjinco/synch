@@ -1,4 +1,4 @@
-import { SyncContentRuntime, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createAdaptiveBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
@@ -29,6 +29,39 @@ function mockLegacySession() {
 }
 
 describe("SyncRuntime", () => {
+  it("measures scheduled whole-file scans within the mobile cap", async ({ store }) => {
+    const vault = Object.assign(new InMemoryVaultAdapter(), {
+      blockReader: "snapshot" as const,
+      async statFile(path: string) { return { size: await vault.getFileSize(path), mtime: 1 }; },
+    });
+    for (let i = 0; i < 8; i++) vault.seedText(`note-${i}.md`, "test");
+    const oversized = vi.fn(async () => new Uint8Array());
+    const listed = await vault.listFiles();
+    vi.spyOn(vault, "listFiles").mockResolvedValue([
+      ...listed, { path: "oversized.md", mtime: 1, size: 2 ** 32, readBytes: oversized },
+    ]);
+    const byteBudget = createAdaptiveBudget(true, undefined, {}, {});
+    byteBudget.tuneLocal(true, true);
+    const contentRuntime = new SyncContentRuntime({ byteBudget });
+    const { syncRuntime } = createTestRuntime(vault, { contentRuntime });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      syncRuntime.enableAdmissionMetrics();
+      expect(await syncRuntime.reconcileOnce()).toMatchObject({ filesScanned: 9, filesQueuedForUpsert: 8 });
+      const metrics = syncRuntime.admissionMetrics()!;
+      expect(metrics.local).toMatchObject({ scanFiles: 8, scanBytes: 32, cpuChanges: 0, diskChanges: 0 });
+      expect(metrics.local!.scanReadMs + metrics.local!.scanDigestMs).toBeGreaterThan(0);
+      expect(metrics.scheduling).toMatchObject({ peakCpuJobs: 4, peakDiskReads: 4 });
+      expect(oversized).not.toHaveBeenCalled();
+      expect(metrics.peakChargedBytes).toBe(32); // Four four-byte snapshots plus bridge copies.
+      expect(metrics.peakChargedBytes).toBeLessThanOrEqual(byteBudget.limit!);
+    } finally {
+      await syncRuntime.dispose();
+      await contentRuntime.dispose();
+      byteBudget.dispose();
+    }
+  });
+
   it.for([
     { problem: "no pages", totals: [] },
     { problem: "a missing page", totals: [2] },
@@ -728,7 +761,7 @@ describe("SyncRuntime", () => {
     const sealed = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
     await applyRemoteState(store, { entryId: "entry-config", path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
     for (const limit of [64, 8 * 1024 ** 2 + 160, 9 * 1024 ** 2]) {
-      const byteBudget = createFixedBudget(true, undefined, {}, { bytes: limit });
+      const byteBudget = createAdaptiveBudget(true, undefined, {}, { bytes: limit });
       const contentRuntime = new SyncContentRuntime({ byteBudget });
       const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
         contentRuntime,

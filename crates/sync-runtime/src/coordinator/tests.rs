@@ -50,6 +50,35 @@ fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
 }
 
 #[test]
+fn releasing_both_names_wakes_independent_waiters_in_request_order() {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+
+    let c = Coordinator::default();
+    let rename = keys(&["a", "b"], &["old", "new"]);
+    let before = keys(&["b"], &["new"]);
+    let after = keys(&["a"], &["old"]);
+    for requests in [[&before, &after], [&after, &before]] {
+        let guard = lock(&c, &rename);
+        let mut waiting = FuturesUnordered::new();
+        for request in requests {
+            let store = &c;
+            waiting.push(async move {
+                let _lock = store.acquire(request, &[]).await.unwrap();
+                &request.entries[0]
+            });
+        }
+        assert!(waiting.next().now_or_never().is_none());
+        drop(guard);
+        for request in requests {
+            assert_eq!(
+                waiting.next().now_or_never(),
+                Some(Some(&request.entries[0]))
+            );
+        }
+    }
+}
+
+#[test]
 fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
     let c = Coordinator::default();
     let a = keys(&["a"], &[]);
@@ -164,6 +193,87 @@ fn stale_preparation_returns_immediately_and_continuous_edits_have_a_bound() {
 }
 
 #[test]
+fn a_cancelled_or_superseded_scan_cannot_clear_another_receipt() {
+    let state = Coordinator::default();
+    state.request_rescan();
+    let cancelled = state.rescan_if_needed(async || std::future::pending::<Result<(), ()>>().await);
+    assert!(cancelled.now_or_never().is_none());
+    let another = state.rescan_if_needed(async || {
+        state.request_rescan();
+        Ok::<_, ()>(())
+    });
+    assert_eq!(another.now_or_never(), Some(Ok(true)));
+    let retry = || {
+        state
+            .rescan_if_needed(async || Ok::<_, ()>(()))
+            .now_or_never()
+    };
+    assert_eq!(retry(), Some(Ok(true)));
+    assert_eq!(retry(), Some(Ok(false)));
+}
+
+#[test]
+fn a_deferred_move_wakes_once_after_its_owner_is_released() {
+    for timing in ["before", "during", "after"] {
+        let state = Coordinator::default();
+        let scan = || {
+            state
+                .rescan_if_needed(async || Ok::<_, ()>(()))
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+        };
+        let watch = state.watch();
+        let owner = keys(&["original"], &["file.md"]);
+        if timing == "before" {
+            watch.defer_move("original", "final.md", "saved");
+        }
+        drop(lock(&state, &keys(&["unrelated"], &["other.md"])));
+        let guard = lock(&state, &owner);
+        if timing == "during" {
+            watch.defer_move("original", "final.md", "saved");
+        }
+        assert!(!scan());
+        drop(guard);
+        if timing == "after" {
+            watch.defer_move("original", "final.md", "saved");
+        }
+        assert!(state.awaiting_scan("final.md", "saved"));
+        assert!(!state.awaiting_scan("other.md", "saved"));
+        assert!(!state.awaiting_scan("final.md", "changed"));
+        assert!(scan());
+        assert!(!state.awaiting_scan("final.md", "saved"));
+        drop(lock(&state, &owner));
+        assert!(!scan());
+    }
+}
+
+#[test]
+fn an_old_move_receipt_cannot_forget_a_newer_move_to_the_same_path() {
+    let state = Coordinator::default();
+    state.watch().defer_move("old", "final.md", "a");
+    state.rescan_path("final.md", "b");
+    drop(lock(&state, &keys(&["old"], &["old.md"])));
+    assert!(state.awaiting_scan("final.md", "b"));
+    assert!(!state.awaiting_scan("final.md", "other"));
+    assert_eq!(
+        state
+            .rescan_if_needed(async || Err::<(), _>("failed"))
+            .now_or_never(),
+        Some(Err("failed"))
+    );
+    assert!(state.awaiting_scan("final.md", "b"));
+    assert_eq!(
+        state
+            .rescan_if_needed(async || Ok::<_, ()>(()))
+            .now_or_never(),
+        Some(Ok(true))
+    );
+    assert!(!state.awaiting_scan("final.md", "a"));
+    assert!(!state.awaiting_scan("final.md", "b"));
+}
+
+#[test]
 fn retry_is_bounded_and_preserves_non_state_errors() {
     for (error, expected) in [("stale", 3), ("storage", 1)] {
         let mut attempts = 0;
@@ -214,14 +324,17 @@ fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
     use crate::test_support::run_ready;
     use futures_util::future::join;
     use sync_resources::memory::{
-        ByteBudget, FixedProfile, PipelineUsage, Priority, Purpose, Stage, Work,
+        ByteBudget, PipelineUsage, Priority, Purpose, ResourceProfile, Stage, Work,
     };
 
     for already_locked in [false, true] {
-        let memory = ByteBudget::<Vec<u8>, String>::fixed(
-            FixedProfile::ObsidianMobile,
+        let memory = ByteBudget::<Vec<u8>, String>::adaptive(
+            ResourceProfile::ObsidianMobile,
             None,
-            Default::default(),
+            sync_resources::memory::ResourceLimits {
+                max_blocks: 1,
+                ..Default::default()
+            },
             Default::default(),
             str::to_owned,
         )

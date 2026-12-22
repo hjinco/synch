@@ -1,5 +1,5 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { OrganizationApiUnavailableError } from "../sharing/client";
+import { OrganizationApiUnavailableError, type SharingOrganizationSummary } from "../sharing/client";
 import { RemoteVaultClient } from "./client";
 import { type BootstrapRemoteVaultInput, type CreateRemoteVaultInput, validateCreateInput } from "./input";
 import { findPasswordWrapper, unwrapRemoteVaultKey } from "./keys";
@@ -116,7 +116,7 @@ export class RemoteVaultManager {
     return listed.vaults;
   }
 
-  async listCreatableOrganizations(): Promise<{ id: string; name: string }[]> {
+  async listCreatableOrganizations(): Promise<SharingOrganizationSummary[]> {
     this.ensureAuthenticated();
     try {
       return (await this.remoteVaultClient.listOrganizations(
@@ -175,6 +175,28 @@ export class RemoteVaultManager {
     return this.reportConnection("connected");
   }
 
+  async connectRemoteVaultWithKey(
+    input: { vaultId: string; remoteVaultKey: Uint8Array },
+    beforeActivate?: () => Promise<void>,
+  ): Promise<RemoteVaultSessionSummary> {
+    this.ensureAuthenticated();
+
+    const vaultId = input.vaultId.trim();
+    if (!vaultId) {
+      throw new Error("Vault selection is required.");
+    }
+
+    if (input.remoteVaultKey.byteLength !== 32) {
+      throw new Error("Vault key must be 32 bytes.");
+    }
+
+    const bootstrap = await this.fetchBootstrap(vaultId);
+    const remoteVaultKey = new Uint8Array(input.remoteVaultKey);
+    await this.activateBootstrapSession(bootstrap, remoteVaultKey, beforeActivate);
+
+    return this.reportConnection("connected");
+  }
+
   private fetchBootstrap(vaultId: string) {
     return this.remoteVaultClient.getRemoteVaultBootstrap(
       this.deps.getApiBaseUrl(),
@@ -193,6 +215,14 @@ export class RemoteVaultManager {
       vaultId: bootstrap.vault.id,
       userId: wrapper.userId ?? "",
     });
+    await this.activateBootstrapSession(bootstrap, remoteVaultKey, beforeActivate);
+  }
+
+  private async activateBootstrapSession(
+    bootstrap: RemoteVaultBootstrapResponse,
+    remoteVaultKey: Uint8Array,
+    beforeActivate?: () => Promise<void>,
+  ): Promise<void> {
     // Network and password derivation may take time. Let the host revalidate
     // local-vault safety and account identity before storing a key or syncing.
     try {

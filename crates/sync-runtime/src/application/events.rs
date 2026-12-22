@@ -69,6 +69,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn invalidate_file_rules(&self) {
         self.core.invalidate()
     }
+    pub fn scan_pending(&self) -> bool {
+        !self.core.scanned()
+    }
     pub fn event_gate(&self) -> &EventGate {
         &self.core.event_gate
     }
@@ -84,6 +87,24 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn request_pull(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.core.scheduler.request_pull(host).await
     }
+    /// Isolate one direction for transfer benchmarks and fault injection.
+    /// End-to-end scenarios enter through the normal application commands.
+    #[cfg(feature = "test-support")]
+    pub async fn schedule_transfer(
+        &self,
+        host: &impl SessionHost<S>,
+        upload: bool,
+    ) -> Result<(), S::Error> {
+        use crate::scheduler::Work;
+        self.start(host).await?;
+        let scheduler = &self.core.scheduler;
+        scheduler
+            .schedule
+            .borrow_mut()
+            .queue(if upload { Work::Push } else { Work::Pull });
+        scheduler.run_scheduled(host).await
+    }
+
     pub async fn wait_for_transfers(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.core.scheduler.wait_sync(host).await
     }

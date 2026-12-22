@@ -10,7 +10,7 @@ on:
         default: before
         options: [before, after]
       skip_sync_e2e:
-        description: Skip Sync E2E before deployment.
+        description: Skip sync integration and CLI E2E checks before deployment.
         type: boolean
         default: false
 
@@ -28,87 +28,83 @@ jobs:
       contents: write
     outputs:
       revision: ${{ steps.commit.outputs.revision || github.sha }}
+      publish: ${{ steps.commit.outcome == 'success' }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
+          bun-version-file: .bun-version
       - id: commit
         if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
-        run: pnpm --config.verify-deps-before-run=false exec node .github/scripts/promote-api-image-commit.mjs
+        run: bun --no-env-file .github/scripts/promote-api-image-commit.mjs
 
-  sync-e2e:
+  api:
     needs: release
-    if: ${{ !inputs.skip_sync_e2e }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/api-ci.yml
     with:
       ref: ${{ needs.release.outputs.revision }}
-    uses: ./.github/workflows/sync-e2e.yml
+
+  bindings:
+    needs: release
+    if: ${{ !inputs.skip_sync_e2e && needs.release.outputs.publish == 'true' }}
+    uses: ./.github/workflows/sync-bindings.yml
+    with:
+      ref: ${{ needs.release.outputs.revision }}
+
+  wasm:
+    needs: [release, bindings]
+    if: >-
+      !cancelled() && !inputs.skip_sync_e2e && needs.release.result == 'success' &&
+      (needs.release.outputs.publish != 'true' || needs.bindings.result == 'success')
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      ref: ${{ needs.release.outputs.revision }}
+      shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
+      runners: '["wasm"]'
+
+  adaptive:
+    needs: release
+    if: ${{ !inputs.skip_sync_e2e }}
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      ref: ${{ needs.release.outputs.revision }}
+      runners: '["adaptive"]'
 
   docker-upgrade:
     needs: release
+    if: needs.release.outputs.publish == 'true'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/sync-docker-upgrade.yml
     with:
       ref: ${{ needs.release.outputs.revision }}
-    if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/sync-docker-upgrade.yml
+      shared: ${{ !inputs.skip_sync_e2e && needs.release.outputs.attempt == github.run_attempt }}
 
   deploy:
-    needs: [release, sync-e2e]
+    needs: [release, api, wasm, adaptive, docker-upgrade]
     if: |
-      !cancelled() &&
-      needs.release.result == 'success' &&
-      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped'))
+      !cancelled() && needs.release.result == 'success' && needs.api.result == 'success' &&
+      needs.wasm.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
+      needs.adaptive.result == (inputs.skip_sync_e2e && 'skipped' || 'success') &&
+      needs.docker-upgrade.result == (needs.release.outputs.publish == 'true' && 'success' || 'skipped')
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.release.outputs.revision }}
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-js
         with:
-          node-version: 24
-          cache: pnpm
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
-
-      - uses: ./.github/actions/setup-sync-wasm
-        with:
-          build: "true"
-
-      - run: pnpm check:api-lockfile
-
-      - run: pnpm -C apps/api check:vault-crypto
-
-      - run: pnpm -C apps/api typecheck
-
-      - run: pnpm -C apps/api test:web
-
-      - run: pnpm -C apps/api test:unit
-
-      - run: pnpm -C apps/api test:e2e:bun
-
-      - run: pnpm -C apps/api test:integration:cloudflare
-        env:
-          BETTER_AUTH_URL: http://127.0.0.1:8787
-          BETTER_AUTH_SECRET: ci-better-auth-secret-that-is-long-enough
-          SYNC_TOKEN_SECRET: ci-sync-token-secret-that-is-long-enough
-
-      - name: Build Bun artifact
-        run: pnpm -C apps/api build:bun
-
-      - name: Build Cloudflare community artifact
-        run: pnpm -C apps/api build:cloudflare:community
-
-      - name: Build Cloudflare managed artifact
-        run: pnpm -C apps/api build:cloudflare:managed
+          cache-scope: api
+      - run: pnpm install --frozen-lockfile --filter @synch/api...
 
       - name: Validate deployment configuration
         run: |
@@ -145,9 +141,14 @@ jobs:
 
   publish-image:
     needs: [release, deploy, docker-upgrade]
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      needs.deploy.result == 'success' && needs.docker-upgrade.result == 'success'
     with:
       revision: ${{ needs.release.outputs.revision }}
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/api-image.yml

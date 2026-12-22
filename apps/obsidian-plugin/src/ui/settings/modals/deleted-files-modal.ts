@@ -10,6 +10,8 @@ import type {
   SynchVersionPreview,
 } from "../../contracts";
 import { openConfirmModal } from "../../modals/confirm-modal";
+import { FOCUS_KEY_ATTR, isFocusInside } from "../../focus";
+import { LiveRegionAnnouncer } from "../../live-region";
 import { VersionPreviewModal } from "../../version-history/version-preview-modal";
 import { formatDeletedFileTimestamp } from "../format";
 
@@ -33,6 +35,7 @@ export class DeletedFilesModal extends Modal {
   private previewingEntryId: string | null = null;
   private error: string | null = null;
   private restoreErrors: string[] = [];
+  private announcer: LiveRegionAnnouncer | null = null;
 
   private errorEl!: HTMLElement;
   private hintRowEl!: HTMLElement;
@@ -68,6 +71,8 @@ export class DeletedFilesModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.mountLayout();
     void this.loadDeletedFiles();
   }
@@ -77,6 +82,8 @@ export class DeletedFilesModal extends Modal {
     this.rowControls.clear();
     this.loadMoreSetting = null;
     this.loadMoreButton = null;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
   }
 
@@ -95,7 +102,9 @@ export class DeletedFilesModal extends Modal {
       cls: "synch-deleted-files-footer",
     });
 
-    new Setting(headerEl).setName(t("deleted.header")).setHeading();
+    const heading = new Setting(headerEl).setName(t("deleted.header")).setHeading();
+    heading.settingEl.setAttribute("tabindex", "-1");
+    heading.settingEl.setAttribute(FOCUS_KEY_ATTR, "deleted:heading");
     this.errorEl = headerEl.createEl("p", {
       cls: "synch-modal-error",
     });
@@ -112,6 +121,7 @@ export class DeletedFilesModal extends Modal {
     selectAll.settingEl.addClass("synch-deleted-files-select-all");
     selectAll.addToggle((toggle) => {
       this.selectAllToggle = toggle;
+      toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, "deleted:select-all");
       toggle.onChange((value) => {
         this.handleSelectAllToggle(value);
       });
@@ -124,12 +134,14 @@ export class DeletedFilesModal extends Modal {
     actions
       .addButton((button) => {
         this.refreshButton = button;
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:refresh");
         button.setButtonText(t("refresh")).onClick(() => {
           void this.loadDeletedFiles();
         });
       })
       .addButton((button) => {
         this.restoreButton = button;
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:restore");
         button
           .setButtonText(t("deleted.restoreSelected"))
           .setCta()
@@ -139,6 +151,7 @@ export class DeletedFilesModal extends Modal {
       })
       .addButton((button) => {
         this.purgeButton = button;
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:purge");
         button
           .setButtonText(t("deleted.purgeSelected"))
           .setDestructive()
@@ -147,6 +160,7 @@ export class DeletedFilesModal extends Modal {
           });
       })
       .addButton((button) => {
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:close");
         button.setButtonText(t("close")).onClick(() => {
           this.close();
         });
@@ -155,7 +169,6 @@ export class DeletedFilesModal extends Modal {
     this.syncHeader();
     this.syncFooter();
   }
-
   private async loadDeletedFiles(restoreErrors: string[] = []): Promise<void> {
     const requestId = ++this.requestId;
     this.restoreErrors = restoreErrors;
@@ -211,6 +224,7 @@ export class DeletedFilesModal extends Modal {
 
     const requestId = this.requestId;
     const before = this.nextBefore;
+    const hadFocus = isFocusInside(this.contentEl);
     this.loadingMore = true;
     this.error = null;
     this.syncHeader();
@@ -228,11 +242,20 @@ export class DeletedFilesModal extends Modal {
       this.hasMore = page.hasMore;
       this.nextBefore = page.nextBefore;
       this.appendDeletedFileRows(page.files);
+      if (hadFocus) {
+        const firstNew = page.files[0];
+        const focusTarget =
+          firstNew !== undefined
+            ? this.rowControls.get(firstNew.entryId)?.previewButton.buttonEl
+            : this.loadMoreButton?.buttonEl ?? this.refreshButton.buttonEl;
+        focusTarget?.focus();
+      }
     } catch (error) {
       if (requestId !== this.requestId) {
         return;
       }
       this.error = error instanceof Error ? error.message : String(error);
+      this.announcer?.assertive(this.error);
     } finally {
       if (requestId === this.requestId) {
         this.loadingMore = false;
@@ -255,7 +278,16 @@ export class DeletedFilesModal extends Modal {
       }
     }
 
+    const assertiveErrors = [
+      ...(this.error ? [this.error] : []),
+      ...(!this.loading ? this.restoreErrors : []),
+    ];
+    if (assertiveErrors.length > 0) {
+      this.announcer?.assertive(assertiveErrors.join(" "));
+    }
+
     if (this.loading) {
+      this.announcer?.polite(t("deleted.loading"));
       this.listEl.createEl("p", {
         cls: "synch-modal-empty",
         text: t("deleted.loading"),
@@ -264,6 +296,7 @@ export class DeletedFilesModal extends Modal {
     }
 
     if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
+      this.announcer?.polite(t("deleted.empty"));
       this.listEl.createEl("p", {
         cls: "synch-modal-empty",
         text: t("deleted.empty"),
@@ -301,10 +334,15 @@ export class DeletedFilesModal extends Modal {
           deletedAt: formatDeletedFileTimestamp(file.deletedAt),
         }),
       );
+    setting.settingEl.addClass("synch-deleted-files-row");
 
     let previewButton!: ButtonComponent;
     setting.addButton((button) => {
       previewButton = button;
+      button.buttonEl.setAttribute(
+        FOCUS_KEY_ATTR,
+        `deleted:preview:${file.entryId}`,
+      );
       button
         .setButtonText(previewing ? t("preview.loading") : t("preview"))
         .setDisabled(this.loading || previewing)
@@ -316,6 +354,10 @@ export class DeletedFilesModal extends Modal {
     let toggleControl!: ToggleComponent;
     setting.addToggle((toggle) => {
       toggleControl = toggle;
+      toggle.toggleEl.setAttribute(
+        FOCUS_KEY_ATTR,
+        `deleted:toggle:${file.entryId}`,
+      );
       toggle
         .setValue(selected)
         .setDisabled(
@@ -339,6 +381,7 @@ export class DeletedFilesModal extends Modal {
     loadMore.settingEl.addClass("synch-deleted-files-load-more");
     loadMore.addButton((button) => {
       this.loadMoreButton = button;
+      button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:load-more");
       button
         .setButtonText(this.loadingMore ? t("loading") : t("loadMore"))
         .setDisabled(this.loading || this.loadingMore)

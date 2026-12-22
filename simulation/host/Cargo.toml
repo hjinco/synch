@@ -1,0 +1,24 @@
+[package]
+name = "sync-simulation-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+correctness = ["dep:base64", "dep:rustix"]
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"], optional = true }
+
+[dependencies]
+base64 = { version = "0.22", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "async-await", "async-await-macro"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sync-content = { path = "../../crates/sync-content" }
+sync-platform = { path = "../../crates/sync-platform", features = ["native-crypto"] }
+sync-runtime = { path = "../../crates/sync-runtime", features = ["test-support"] }
+sync-vault-io = { path = "../../crates/sync-vault-io" }
+sync-vault-store = { path = "../../crates/sync-vault-store", features = ["test-support"] }
+zeroize = "1"

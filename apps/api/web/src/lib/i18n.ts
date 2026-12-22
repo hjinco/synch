@@ -3,8 +3,9 @@ import english from "../locales/en.json";
 
 export type Page = Exclude<keyof typeof english, "account">;
 type AccountKey = keyof typeof english.account;
+type AuthenticatedPage = "vaults" | "organizations" | "invitations" | "device";
 export type MessageKey<P extends Page> = P extends Page
-  ? (keyof (typeof english)[P] & string) | (P extends "vaults" | "organizations" ? AccountKey : never)
+  ? (keyof (typeof english)[P] & string) | (P extends AuthenticatedPage ? AccountKey : never)
   : never;
 export type Translator<P extends Page> = (
   key: MessageKey<P>,
@@ -23,8 +24,10 @@ export function isLocalizedPath(pathname: string): boolean {
   return isOrganizationVaultsPath(pathname) || (page !== "account" && Object.hasOwn(english, page));
 }
 
+const AUTHENTICATED_PAGES = new Set<Page>(["vaults", "organizations", "invitations", "device"]);
+
 function catalog(page: Page, messages: Record<string, Record<string, string>>) {
-  return page === "vaults" || page === "organizations"
+  return AUTHENTICATED_PAGES.has(page)
     ? { ...messages.account, ...messages[page] }
     : messages[page];
 }

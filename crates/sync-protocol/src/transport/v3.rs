@@ -1,5 +1,6 @@
-//! Individual v3 HTTP operations. Only the small request description crosses
+//! V3 HTTP operations. Only the small request description crosses
 //! the JSON bridge. Ciphertext stays in the caller's native buffer.
+pub mod batch;
 mod download;
 mod whole;
 pub use whole::Whole;
@@ -42,6 +43,8 @@ pub struct Request {
     json: Option<String>,
     #[serde(skip)]
     upload: Option<usize>,
+    #[serde(skip)]
+    accepts_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     download_limit: Option<usize>,
 }
@@ -54,6 +57,7 @@ impl Request {
             headers: BTreeMap::new(),
             json: None,
             upload: None,
+            accepts_pending: false,
             download_limit: None,
         }
     }
@@ -126,7 +130,7 @@ impl Request {
             }
             (204, Reply::Empty, None) => self.method == "DELETE",
             (200, Reply::Json(Value::Object(_)), None) => self.method != "DELETE",
-            (202, Reply::Json(Value::Object(_)), None) => self.upload.is_some(),
+            (202, Reply::Json(Value::Object(_)), None) => self.accepts_pending,
             _ => false,
         };
         valid

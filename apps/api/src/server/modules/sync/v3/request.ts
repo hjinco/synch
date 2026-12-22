@@ -61,9 +61,9 @@ export async function bounded(request: Request, maxBytes: number, signal = reque
 	}
 }
 
-export async function readBounded(
+async function readBounded(
 	reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal, maxBytes: number,
-	overflow: string, declared: number | null, prefix?: Uint8Array,
+	overflow: string, declared: number | null,
 ) {
 	const limit = declared ?? maxBytes;
 	let bytes = new Uint8Array();
@@ -81,7 +81,6 @@ export async function readBounded(
 		bytes.set(value, offset);
 		offset = end;
 	}
-	if (prefix) append(prefix);
 	for (;;) {
 		const chunk = await reader.read();
 		if (signal.aborted) invalid();

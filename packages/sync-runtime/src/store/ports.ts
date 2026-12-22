@@ -49,7 +49,14 @@ export type EntryLookup =
   /** V3 remote revisions ahead of their installed base, ordered by entry ID. */
   | { installing: { after: string; limit: number } }
   /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
-  | { pending: { limit: number | null; exclude: string[] } }
+  | {
+    pending: {
+      limit: number | null;
+      exclude: string[];
+      /** Optional watcher hint. Return all deletes, displacements and matching hashes, or the full queue. */
+      event?: { hash: string | null };
+    };
+  }
   /** Status "blocked" with this `pendingBlockedReason`. */
   | { blocked: PendingMutationBlockedReason }
   | "all";

@@ -17,9 +17,9 @@ export function initialJobDeadline(key: MaintenanceJobKey, dueAt: number, now: n
 export function runMaintenance(
 	scheduler: Pick<MaintenanceRunner, "drain">,
 	gc: Pick<BlobGc, "runScheduledGc">,
-	health: Pick<HealthService, "flushSummary">,
+	health: Pick<HealthService, "runScheduledFlush">,
 	sockets: Pick<VaultConnections, "listSocketSessions">,
-	now: number,
+	readTime: () => number,
 	recoverWrites: MaintenanceJobHandler,
 ): Promise<void> {
 	return scheduler.drain({
@@ -38,8 +38,8 @@ export function runMaintenance(
 		},
 		blob_gc: gc.runScheduledGc,
 		blob_io: recoverWrites,
-		health_summary_flush: (now) => health.flushSummary({ now, throwOnError: true }),
-	}, now);
+		health_summary_flush: (now) => health.runScheduledFlush(now),
+	}, readTime);
 }
 
 /** Save deadlines alongside the entry writes that created them. */

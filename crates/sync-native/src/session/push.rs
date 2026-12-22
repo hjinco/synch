@@ -134,7 +134,7 @@ impl Run {
 impl TransferHost for Run {
     type Store = Store;
     type Files<'a> = Run;
-    type Workspace = PullWorkspace<pull::Pull>;
+
     fn runtime(&self) -> &Rc<SyncRuntime<Socket, Store>> {
         &self.engine
     }
@@ -144,6 +144,17 @@ impl TransferHost for Run {
     fn progress(&self) -> &impl activity::Host<Store, Error = Error> {
         self
     }
+    async fn quota_exceeded(&self) -> Result<()> {
+        self.terminal
+            .send_replace(Some(invalid("Remote vault storage quota exceeded")));
+        Ok(())
+    }
+    fn stale_revision(&self) -> Error {
+        invalid("Unresolved stale revision")
+    }
+}
+impl sync_runtime::application::LegacyHost for Run {
+    type Workspace = PullWorkspace<pull::Pull>;
     fn pull_workspace(
         &self,
         store: Store,
@@ -187,13 +198,5 @@ impl TransferHost for Run {
             policy: u.policy,
             socket: socket.clone(),
         })
-    }
-    async fn quota_exceeded(&self) -> Result<()> {
-        self.terminal
-            .send_replace(Some(invalid("Remote vault storage quota exceeded")));
-        Ok(())
-    }
-    fn stale_revision(&self) -> Error {
-        invalid("Unresolved stale revision")
     }
 }

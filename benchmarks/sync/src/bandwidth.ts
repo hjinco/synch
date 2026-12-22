@@ -3,8 +3,15 @@ import type { HttpRequestInput } from "@synch/sync-transport/http";
 // A single block travels in the initial transfer PUT. Manifest declarations,
 // transfer status and renewals are control requests on the same route.
 export function isContentTransfer({ method, url, body }: HttpRequestInput) {
+  if (method === "POST") return url.endsWith("/roots/batch");
   if (method === "PUT") return body instanceof ArrayBuffer;
   return (!method || method === "GET") && (url.includes("/blobs/") || url.includes("/objects/"));
+}
+
+export function transferItems({ url, body }: HttpRequestInput): number {
+  if (url.endsWith("/transfers/batch") && body instanceof ArrayBuffer) return new DataView(body).getUint16(4);
+  if (url.endsWith("/roots/batch") && typeof body === "string") return (JSON.parse(body) as { items: unknown[] }).items.length;
+  return 1;
 }
 
 export interface BandwidthStep { afterMs: number; bytesPerSecond: number }

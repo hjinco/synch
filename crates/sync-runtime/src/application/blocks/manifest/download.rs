@@ -1,5 +1,5 @@
 //! Verify each parent's edges and each occurrence before publishing a file.
-//! Hold only one page of records and one plaintext block at a time.
+//! Reuse authenticated runs within one page, never across leases or parents.
 use super::*;
 use lease::Lease;
 use sha2::{Digest, Sha256};
@@ -340,7 +340,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let mut scratch = [0u8; 16 * 1024];
-        for &block in records {
+        let mut repeated = None;
+        for (i, &block) in records.iter().enumerate() {
             if output.remaining != output.length {
                 engine.boundary(self.path, false).await?;
             }
@@ -348,10 +349,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
             if sizes.get(&block.id) != Some(&limit) {
                 return Err(H::invalid("Incorrect block membership size"));
             }
-            let bytes = self.object(block.id, page, limit).await?;
-            let plain = engine.crypto(cipher.open_block(block, &bytes)).await?;
-            let _plain = engine.grant()?.hold(plain.capacity_bytes())?;
-            drop(bytes);
+            let verified = match repeated.take() {
+                Some(plain) => {
+                    // A long run can outlive the lease even without further GETs.
+                    self.renew().await?;
+                    self.ensure_active()?;
+                    plain
+                }
+                None => {
+                    let bytes = self.object(block.id, page, limit).await?;
+                    let plain = engine.crypto(cipher.open_block(block, &bytes)).await?;
+                    engine.grant()?.track(plain)?
+                }
+            };
+            // Compare the complete authenticated descriptor (ID, length and
+            // digest). The stage owns each append, so charge its independent
+            // copy against the space vacated by the ciphertext. Move the
+            // original on the last occurrence, including every unique block.
+            let next = if records.get(i + 1) == Some(&block) {
+                let copy = engine.grant()?.allocate(block.length.into(), || {
+                    Ok(verified.copy_range(0, verified.len()))
+                })?;
+                repeated = Some(verified);
+                copy
+            } else {
+                verified
+            };
+            let (plain, _hold) = next.into_parts();
             output.remaining = output
                 .remaining
                 .checked_sub(plain.len() as u64)

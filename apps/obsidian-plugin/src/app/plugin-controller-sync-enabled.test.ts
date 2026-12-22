@@ -224,4 +224,81 @@ describe("SynchPluginController sync enabled setting", () => {
       await controller.stop();
     }
   });
+
+  it("keeps a pending-initial-sync vault paused across restart and focus, persists rule edits locally, and starts sync on Start sync", async () => {
+    const plugin = await createConnectedPlugin({
+      syncEnabled: false,
+      pendingInitialSync: true,
+    });
+    Object.assign(plugin.app, {
+      vault: {
+        configDir: ".obsidian",
+      },
+    });
+    mockOnlineReadinessRequests();
+    mockStoredConnection();
+    vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
+    const ensureAutoSyncState = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
+    const resumeAutoSync = vi.spyOn(controllerPrototype, "resumeAutoSync").mockResolvedValue();
+    const reconcileAfterFileRuleChange = vi.spyOn(controllerPrototype, "reconcileAfterFileRuleChange").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      controller.queueAutoSyncResume();
+      await Promise.resolve();
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(controller.isPendingInitialSync()).toBe(true);
+      expect(ensureAutoSyncState).not.toHaveBeenCalled();
+      expect(resumeAutoSync).not.toHaveBeenCalled();
+
+      // Editing file rules, excluded folders, sync frequency, and conflict policy persists locally while paused
+      await controller.updateSyncFileRule("includeVideos", false);
+      await controller.updateExcludedFolders(["Archives"]);
+      await controller.setSyncIntervalMs(300_000);
+      await controller.setConflictPolicy("prefer-remote");
+      expect(ensureAutoSyncState).not.toHaveBeenCalled();
+      expect(reconcileAfterFileRuleChange).not.toHaveBeenCalled();
+      expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({
+        syncEnabled: false,
+        pendingInitialSync: true,
+        syncIntervalMs: 300_000,
+        conflictPolicy: "prefer-remote",
+        fileRules: expect.objectContaining({
+          includeVideos: false,
+          excludedFolders: ["Archives"],
+        }),
+      });
+
+      // Clicking Start sync clears pendingInitialSync and starts auto sync with saved rules
+      await controller.setSyncEnabled(true);
+      expect(controller.isSyncEnabled()).toBe(true);
+      expect(controller.isPendingInitialSync()).toBe(false);
+      expect(ensureAutoSyncState).toHaveBeenCalledTimes(1);
+      expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({
+        syncEnabled: true,
+        pendingInitialSync: false,
+      });
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("continues syncing automatically on startup for upgraded connected vaults without pendingInitialSync", async () => {
+    const plugin = await createConnectedPlugin({
+      syncEnabled: true,
+    });
+    mockOnlineReadinessRequests();
+    mockStoredConnection();
+    vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
+    const ensureAutoSyncState = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      expect(controller.isSyncEnabled()).toBe(true);
+      expect(controller.isPendingInitialSync()).toBe(false);
+      expect(ensureAutoSyncState).toHaveBeenCalledTimes(1);
+    } finally {
+      await controller.stop();
+    }
+  });
 });

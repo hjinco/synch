@@ -1,7 +1,7 @@
 import { decodeBase64 } from "@synch/vault-crypto";
 import { expect, it } from "bun:test";
 import { webCryptoHost } from "../../src/crypto/web-crypto";
-import { SyncCipher, partitionV3 } from "../wasm/crypto-fixtures.js";
+import { SyncCipher, partitionV3 } from "../wasm/bindings.js";
 import vectors from "../fixtures/v3.json";
 
 it("reproduces v3 revision, block, manifest and page vectors through WebCrypto", async () => {

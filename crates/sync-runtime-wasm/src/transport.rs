@@ -17,12 +17,6 @@ pub fn socket_defaults() -> Result<JsValue, JsValue> {
     encode(&transport::SOCKET)
 }
 
-// Global handshake floor, independent of the self-hosted notice.
-#[wasm_bindgen(js_name = minimumApiVersion)]
-pub fn minimum_api_version() -> Option<String> {
-    sync_runtime::realtime::MIN_SUPPORTED_API_VERSION.map(str::to_owned)
-}
-
 #[wasm_bindgen(js_name = serverUpgradeDeadline)]
 pub fn server_upgrade_deadline() -> Option<String> {
     sync_runtime::realtime::server_upgrade_deadline().map(str::to_owned)

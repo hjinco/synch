@@ -25,7 +25,7 @@ import {
 import type { OidcProviderConfig } from "./oidc/config";
 import { defaultOrganizationSlug } from "./policies/organization";
 
-import type { EmailSender } from "../../platform/email";
+import { escapeHtml, type EmailSender } from "../../platform/email";
 
 export type AuthFeatureConfig = {
 	baseURL: string;
@@ -278,25 +278,6 @@ function createEmailVerificationConfig(config: AuthFeatureConfig) {
 			});
 		},
 	};
-}
-
-function escapeHtml(value: string): string {
-	return value.replace(/[&<>"']/g, (char) => {
-		switch (char) {
-			case "&":
-				return "&amp;";
-			case "<":
-				return "&lt;";
-			case ">":
-				return "&gt;";
-			case '"':
-				return "&quot;";
-			case "'":
-				return "&#39;";
-			default:
-				return char;
-		}
-	});
 }
 
 function getDeviceVerificationUri(baseURL: string): string {

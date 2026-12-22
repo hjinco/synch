@@ -1,24 +1,33 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { App } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../i18n";
 import {
+  findButton,
   findLatestButton,
   getButtonComponents,
+  getCreatedElements,
   getCreatedElementTexts,
   getNotices,
   getSettingDescriptions,
   getSettingNames,
+  getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import type { SynchDeletedFile, SynchDeletedFilesPage } from "../contracts";
 import {
+  buildFolderTree,
   DeletedFilesModal,
-  ExcludedFoldersModal,
-  IncludedHiddenFoldersModal,
+  FolderSelectionModal,
+  IgnorePatternsModal,
   findCoveringParent,
+  parsePatternLines,
 } from "../../ui/settings/modals";
+
+afterEach(() => {
+  resetObsidianMocks();
+});
 
 const sortByDepthAsc = (folders: string[]): string[] =>
   [...folders].sort((left, right) => left.length - right.length);
@@ -270,68 +279,162 @@ describe("DeletedFilesModal", () => {
   });
 });
 
-describe("FolderSelectionModal", () => {
-  beforeEach(resetObsidianMocks);
+describe("buildFolderTree", () => {
+  it("builds a sorted nested hierarchy from flat folder paths", () => {
+    const roots = buildFolderTree([
+      "Projects/Alpha/Assets",
+      "Archive",
+      "Projects",
+      "Projects/Alpha",
+      "Projects/Beta",
+    ]);
 
-  it.each([
-    {
-      name: "ExcludedFoldersModal",
-      create: (onSubmit: (paths: string[]) => Promise<void>) =>
-        new ExcludedFoldersModal(new App(), {
-          availableFolders: ["Projects", "Projects/Alpha", "Notes"],
-          initialSelection: [],
-          onSubmit,
-        }),
-      inheritedLabel: (parent: string) => t("excluded.inherited", { parent }),
-    },
-    {
-      name: "IncludedHiddenFoldersModal",
-      create: (onSubmit: (paths: string[]) => Promise<void>) =>
-        new IncludedHiddenFoldersModal(new App(), {
-          availableFolders: [".config", ".config/sub", ".git"],
-          initialSelection: [],
-          onSubmit,
-        }),
-      inheritedLabel: (parent: string) => t("hiddenFolders.inherited", { parent }),
-    },
-  ])("$name updates inherited child rows in place without emptying contentEl", async ({ create, inheritedLabel }) => {
+    expect(roots.map((n) => n.path)).toEqual(["Archive", "Projects"]);
+    expect(roots[1]!.children.map((n) => n.path)).toEqual([
+      "Projects/Alpha",
+      "Projects/Beta",
+    ]);
+    expect(roots[1]!.children[0]!.children.map((n) => n.path)).toEqual([
+      "Projects/Alpha/Assets",
+    ]);
+    expect(roots[1]!.children[0]!.children[0]!.depth).toBe(2);
+  });
+});
+
+describe("FolderSelectionModal", () => {
+  const labels = {
+    header: "Excluded folders",
+    selectHint: "Select folders",
+    availableEmpty: "No folders",
+    inherited: (parent: string) => `Inherited from ${parent}`,
+  };
+
+  it("updates selection and inherited descriptions in place without emptying contentEl on toggle", async () => {
     const onSubmit = vi.fn(async () => {});
-    const modal = create(onSubmit);
-    const contentEmptySpy = vi.spyOn(modal.contentEl, "empty");
+    const modal = new FolderSelectionModal(new App(), {
+      availableFolders: ["Projects", "Projects/Alpha", "Notes"],
+      initialSelection: [],
+      labels,
+      onSubmit,
+    });
+    const emptySpy = vi.spyOn(modal.contentEl, "empty");
 
     modal.open();
-    expect(contentEmptySpy).toHaveBeenCalledTimes(1);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
 
-    const [parentToggle, childToggle, siblingToggle] = getToggleComponents();
-    expect(parentToggle?.value).toBe(false);
-    expect(childToggle?.value).toBe(false);
-    expect(childToggle?.disabled).toBe(false);
-    expect(siblingToggle?.value).toBe(false);
+    const toggles = getToggleComponents();
+    // Sorted order: Notes, Projects, Projects/Alpha
+    expect(toggles).toHaveLength(3);
 
     // Selecting child first, then selecting parent should mark child inherited in place.
-    await childToggle!.change(true);
-    expect(contentEmptySpy).toHaveBeenCalledTimes(1);
-    expect(childToggle!.value).toBe(true);
+    await toggles[2]!.change(true);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+    expect(toggles[2]!.value).toBe(true);
 
-    const parentName = getSettingNames()[1]!;
-    await parentToggle!.change(true);
-    expect(contentEmptySpy).toHaveBeenCalledTimes(1);
-    expect(parentToggle!.value).toBe(true);
-    expect(childToggle!.value).toBe(true);
-    expect(childToggle!.disabled).toBe(true);
-    expect(getSettingDescriptions()).toContain(inheritedLabel(parentName));
+    // Toggle "Projects" on — should inherit to "Projects/Alpha" without re-rendering modal
+    await toggles[1]!.change(true);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+    expect(toggles[2]!.value).toBe(true);
+    expect(toggles[2]!.disabled).toBe(true);
+    expect(getSettingDescriptions()).toContain(labels.inherited("Projects"));
 
     // Unselecting parent clears child's inherited state and description in place.
-    await parentToggle!.change(false);
-    expect(contentEmptySpy).toHaveBeenCalledTimes(1);
-    expect(parentToggle!.value).toBe(false);
-    expect(childToggle!.value).toBe(false);
-    expect(childToggle!.disabled).toBe(false);
-    expect(getSettingDescriptions()).not.toContain(inheritedLabel(parentName));
+    await toggles[1]!.change(false);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+    expect(toggles[2]!.value).toBe(false);
+    expect(toggles[2]!.disabled).toBe(false);
+    expect(getSettingDescriptions()).not.toContain(labels.inherited("Projects"));
 
-    // Selecting sibling and submitting reports only the selected folder.
-    await siblingToggle!.change(true);
-    await findLatestButton(t("done"))!.click();
-    expect(onSubmit).toHaveBeenCalledWith([getSettingNames()[3]!]);
+    // Re-select Projects and submit.
+    await toggles[1]!.change(true);
+    const doneBtn = findButton("Done");
+    await doneBtn?.click();
+    expect(onSubmit).toHaveBeenCalledWith(["Projects"]);
+  });
+
+  it("filters rows via live search and reveals empty state when no folders match", async () => {
+    const modal = new FolderSelectionModal(new App(), {
+      availableFolders: ["Projects", "Projects/Alpha", "Notes"],
+      initialSelection: [],
+      labels,
+      onSubmit: async () => {},
+    });
+
+    modal.open();
+    const searchInput = getTextComponents()[0]!;
+    await searchInput.change("alpha");
+
+    const rows = getCreatedElements().filter((el) =>
+      el.classes.includes("synch-folder-row"),
+    );
+    const notesRow = rows.find((el) => el.attributes["data-folder-path"] === "Notes")!;
+    const projectsRow = rows.find((el) => el.attributes["data-folder-path"] === "Projects")!;
+    const alphaRow = rows.find((el) => el.attributes["data-folder-path"] === "Projects/Alpha")!;
+
+    expect(notesRow.classes).toContain("is-hidden");
+    expect(projectsRow.classes).not.toContain("is-hidden");
+    expect(alphaRow.classes).not.toContain("is-hidden");
+
+    await searchInput.change("does-not-exist");
+    const emptyEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-folder-empty-search"),
+    )!;
+    expect(emptyEl.classes).not.toContain("is-hidden");
+  });
+});
+
+describe("parsePatternLines and IgnorePatternsModal", () => {
+  it("validates pattern lines and reports 1-based line numbers for invalid syntax", () => {
+    const valid = parsePatternLines("*.tmp\n\nexports/**\n");
+    expect(valid.errors).toEqual([]);
+    expect(valid.patterns).toEqual(["*.tmp", "exports/**"]);
+
+    const invalid = parsePatternLines("*.tmp\nfoo**bar\n");
+    expect(invalid.errors).toHaveLength(1);
+    expect(invalid.errors[0]!.line).toBe(2);
+    expect(invalid.patterns).toEqual(["*.tmp"]);
+  });
+
+  it("disables Done on invalid pattern syntax and shows live preview of matched files", async () => {
+    const onSubmit = vi.fn(async () => {});
+    const modal = new IgnorePatternsModal(new App(), {
+      initialPatterns: ["*.tmp"],
+      vaultFilePaths: ["notes/a.md", "notes/draft.tmp", "exports/report.pdf"],
+      onSubmit,
+    });
+
+    modal.open();
+    const doneBtn = findButton("Done")!;
+    expect(doneBtn.disabled).toBe(false);
+
+    const countEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-ignore-patterns-count"),
+    )!;
+    expect(countEl.text).toContain("1 matching vault file");
+
+    // Enter invalid pattern -> disables Done and shows error
+    const textarea = getTextComponents()[0]!;
+    await textarea.change("*.tmp\n../escape");
+    expect(doneBtn.disabled).toBe(true);
+    const errorEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-ignore-patterns-error"),
+    )!;
+    expect(errorEl.classes).not.toContain("is-hidden");
+    expect(errorEl.text).toContain("Line 2:");
+
+    // Fix pattern -> enables Done, updates preview to 2 files, and submits
+    await textarea.change("*.tmp\nexports/**");
+    expect(doneBtn.disabled).toBe(false);
+    const updatedErrorEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-ignore-patterns-error"),
+    )!;
+    const updatedCountEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-ignore-patterns-count"),
+    )!;
+    expect(updatedErrorEl.classes).toContain("is-hidden");
+    expect(updatedCountEl.text).toContain("2 matching vault files");
+
+    await doneBtn.click();
+    expect(onSubmit).toHaveBeenCalledWith(["*.tmp", "exports/**"]);
   });
 });

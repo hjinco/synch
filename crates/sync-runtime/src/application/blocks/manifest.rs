@@ -1,5 +1,6 @@
 //! Transfer one manifest revision. The durable mutation covers receipt replay.
 //! Declaration records survive restarts. Retry ciphertext remains evictable.
+use super::attempt::EditCheck;
 use super::*;
 use sync_content::v3::{
     MAX_INDEX_CIPHER, Manifest, Members, OVERHEAD, Page, SealedRevision,
@@ -49,12 +50,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Err(error);
             }
         };
+        let sending = Coordinator::transfer(self.vault, transfer.transfer).await;
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.verify_plan(&target, &old).await?;
+        self.verify_edit(&target, &old, EditCheck::Publish).await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
         self.write_block(write).await?;
         drop(guard);
-        let result = Box::pin(upload.run(plan)).await;
+        let result = Box::pin(upload.run(plan, Hold::retain(sending))).await;
         source.release_bytes();
         if let Err(error) = result {
             if self
@@ -133,12 +135,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         } else {
             None
         };
-        let Some(mut source) = self.resume_source(target, scope).await? else {
+        let Some(mut source) = self.resume_source(target, pending, scope).await? else {
             return self
                 .recover_changed(target, transfer, &sealed, pending, rollback)
                 .await;
         };
-        self.verify_plan(target, pending).await?;
+        self.verify_edit(target, pending, EditCheck::Publish)
+            .await?;
         if let Some(status) = unfinished {
             let result = if let Some((manifest, saved)) = saved {
                 let upload = Transfer::new(self, target, transfer, &manifest, journal, &source);

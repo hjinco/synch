@@ -188,7 +188,15 @@ impl<H: Host> Transfer for Upload<H> {
             },
             mode,
         };
-        match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {
+        // A snapshot mismatch is also a stale-local error. Classify it before
+        // admission can immediately requeue the same unstable file.
+        let prepared = match upload::prepare(&self.host, request, &self.reservation, &self.transfer)
+            .await
+        {
+            Err(error) if self.host.deferred_snapshot(&error) => return Ok(UploadResult::Deferred),
+            result => result?,
+        };
+        match prepared {
             Prepared::Encrypted(bytes) => {
                 *self.bytes.borrow_mut() = Some(bytes);
                 Ok(UploadResult::Ready(()))

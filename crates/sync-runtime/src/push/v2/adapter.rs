@@ -244,7 +244,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
         // Reprice pending edits from the current stat. Unknown or unsupported
         // snapshots stay pending without blocking the rest of the drain.
         let budget = self.host.uploads().retry_cache().budget();
-        if (budget.fixed_limits().is_some() || self.host.uploads().uses_snapshot())
+        if (budget.resource_limits().is_some() || self.host.uploads().uses_snapshot())
             && !source
                 .bytes
                 .is_some_and(|size| payload::upload_fits(budget, size.0))
@@ -276,8 +276,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
             plan.reuse_base,
             plan.retain_ciphertext,
         );
-        let outcome = self
-            .workspace()
+        self.workspace()
             .stage(
                 input,
                 staged,
@@ -287,12 +286,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
                 },
                 || self.release(file),
             )
-            .await;
-        let outcome = match outcome {
-            Err(error) if self.host.uploads().deferred_snapshot(&error) => Staged::Deferred,
-            result => result?,
-        };
-        Ok(outcome)
+            .await
     }
     async fn upload(&self, file: &Item<H>, put: PendingPut) -> Result<Staged, H::Error> {
         let input = file.input()?;

@@ -1,14 +1,10 @@
 import { BLOCK_OVERHEAD, BLOCK_PUT_BATCH, SyncCoordinatorApplicationError } from "../../../engine";
 import { uuid } from "../../../platform/uuid";
-import { readBounded } from "./request";
 import { decimal } from "./headers";
 
 const HEADER_BYTES = 6;
 const DESCRIPTOR_BYTES = 108;
 const MAX_FRAME_BYTES = HEADER_BYTES + BLOCK_PUT_BATCH.maxItems * (DESCRIPTOR_BYTES + BLOCK_PUT_BATCH.maxItemCipherBytes);
-
-const LEGACY = { maxItems: 32, maxItemCipherBytes: 65568, maxBodyBytes: 1048576 };
-type Limits = { maxItems: number; maxItemCipherBytes: number };
 
 function requireFrame(condition: unknown, code = "invalid_batch"): asserts condition {
 	if (!condition) throw new SyncCoordinatorApplicationError(code);
@@ -16,7 +12,7 @@ function requireFrame(condition: unknown, code = "invalid_batch"): asserts condi
 
 // All descriptors precede the ciphertexts. Validate the entire table before
 // admitting any transfer, even when the body is delivered one byte at a time.
-function descriptors(frame: Buffer, count: number, limits: Limits) {
+function descriptors(frame: Buffer, count: number) {
 	const columns = Array.from({ length: 4 }, () => new Set<string>());
 	function id(start: number, column: number) {
 		const at = start + column * 16;
@@ -32,7 +28,7 @@ function descriptors(frame: Buffer, count: number, limits: Limits) {
 		const baseRevision = Number(frame.readBigUInt64BE(start + 64));
 		const sizeBytes = frame.readUInt32BE(start + 72);
 		requireFrame(Number.isSafeInteger(baseRevision) && sizeBytes >= BLOCK_OVERHEAD);
-		requireFrame(sizeBytes <= limits.maxItemCipherBytes, "batch_too_large");
+		requireFrame(sizeBytes <= BLOCK_PUT_BATCH.maxItemCipherBytes, "batch_too_large");
 		return {
 			transferId: id(start, 0), mutationId: id(start, 1), entryId: id(start, 2), baseRevision,
 			root: { kind: "block" as const, blobId: id(start, 3), sizeBytes },
@@ -79,15 +75,7 @@ function frameReader(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
 		}
 		return bytes;
 	}
-	// Legacy requests validate EOF before the first reservation. Read at
-	// most the original frame limit, including for a misdeclared length.
-	async function legacyBody(declared?: number) {
-		const remaining = declared === undefined ? null : declared - HEADER_BYTES;
-		const bytes = await readBounded(reader, signal, LEGACY.maxBodyBytes - HEADER_BYTES, "batch_too_large", remaining, rest);
-		close();
-		return bytes;
-	}
-	return { take, close, legacyBody };
+	return { take, close };
 }
 
 export async function readBlockBatch(request: Request, signal: AbortSignal) {
@@ -103,28 +91,17 @@ export async function readBlockBatch(request: Request, signal: AbortSignal) {
 	requireFrame(request.body && !signal.aborted);
 	const reader = frameReader(request.body, signal);
 	try {
-		const magic = Buffer.from(await reader.take(4)).toString("latin1");
-		if (magic !== "SBT2") requireFrame((declared ?? 0) <= LEGACY.maxBodyBytes, "batch_too_large");
+		requireFrame(Buffer.from(await reader.take(4)).toString("latin1") === "SBT2");
 		const count = Buffer.from(await reader.take(2)).readUInt16BE();
-		if (magic !== "SBT1" && magic !== "SBT2") {
-			// Preserve the legacy size error for oversized, unrecognized frames.
-			if (declared === undefined) await reader.legacyBody();
-			throw new SyncCoordinatorApplicationError("invalid_batch");
-		}
-		const limits = magic === "SBT1" ? LEGACY : BLOCK_PUT_BATCH;
 		requireFrame(count >= 2);
-		requireFrame(count <= limits.maxItems, "batch_too_large");
+		requireFrame(count <= BLOCK_PUT_BATCH.maxItems, "batch_too_large");
 		const tableSize = count * DESCRIPTOR_BYTES;
 		requireFrame(declared === undefined || declared >= HEADER_BYTES + tableSize + count * BLOCK_OVERHEAD);
-		requireFrame(declared === undefined || declared <= HEADER_BYTES + tableSize + count * limits.maxItemCipherBytes, "batch_too_large");
-		const legacy = magic === "SBT1" ? await reader.legacyBody(declared) : undefined;
-		const table = legacy ?? await reader.take(tableSize);
-		requireFrame(table.length >= tableSize);
-		const plans = descriptors(Buffer.from(table.buffer, table.byteOffset, tableSize), count, limits);
+		requireFrame(declared === undefined || declared <= HEADER_BYTES + tableSize + count * BLOCK_PUT_BATCH.maxItemCipherBytes, "batch_too_large");
+		const table = await reader.take(tableSize);
+		const plans = descriptors(Buffer.from(table.buffer, table.byteOffset, tableSize), count);
 		const size = tableSize + plans.reduce((sum, p) => sum + p.root.sizeBytes, 0);
-		if (legacy) requireFrame(size === legacy.length);
 		requireFrame(declared === undefined || declared === HEADER_BYTES + size);
-		let offset = tableSize;
 		let next = 0;
 		return {
 			plans,
@@ -132,17 +109,12 @@ export async function readBlockBatch(request: Request, signal: AbortSignal) {
 				const i = next++;
 				requireFrame(plans[i]?.transferId === transferId);
 				const plan = plans[i];
-				const length = plan.root.sizeBytes;
-				const bytes = legacy ? legacy.subarray(offset, offset + length) : await reader.take(length, i === count - 1);
-				offset += length;
+				const bytes = await reader.take(plan.root.sizeBytes, i === count - 1);
 				return { plan, bytes };
 			},
 		};
 	} catch (error) {
 		reader.close();
-		if (error instanceof SyncCoordinatorApplicationError && error.code === "invalid_request") {
-			throw new SyncCoordinatorApplicationError("invalid_batch");
-		}
 		throw error;
 	}
 }

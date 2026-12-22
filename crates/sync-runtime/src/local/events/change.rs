@@ -38,6 +38,10 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    /// A file moved while the vault was closed may have no pending edit.
+    fn scan_pending(&self) -> bool {
+        false
+    }
     /// Load local admission policy after registering deletes, before reserving bytes.
     async fn prepare_local(&mut self) -> Result<(), Self::Error> {
         Ok(())
@@ -151,6 +155,17 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         gate,
         check,
     } = observation;
+    // Capture this before admission. A concurrent scan can finish after
+    // skipping our locked path but before the watcher reads the file.
+    let source = match change {
+        Change::Create
+        | Change::Rename {
+            from_included: false,
+            ..
+        } => Source::Create,
+        Change::Modify if io.scan_pending() => Source::PossibleMove,
+        _ => Source::Edit,
+    };
     let plan = change.plan(path);
     enum Admission {
         Skip(Outcome),
@@ -227,7 +242,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                                 hash,
                                 stat,
                                 old_path: p.rename_from.clone(),
-                                during_pull: false,
+                                source,
                             };
                             break (p, guard, Some(reservation), event);
                         }
@@ -239,7 +254,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             return Ok(p.skipped());
         }
         check()?;
-        if !record(&io, &p.path, event, check).await? {
+        if !record(&io, &p.path, event, &state, check).await? {
             return Ok(p.skipped());
         }
         Ok(Outcome::Queued {
@@ -276,12 +291,12 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
                 hash,
                 stat: None,
                 old_path: None,
-                during_pull: true,
+                source: Source::Pull,
             },
             None => Event::Delete { local_only: true },
         };
         check()?;
-        record(&io, &path, event, &check).await
+        record(&io, &path, event, &state, &check).await
     }
 }
 

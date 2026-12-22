@@ -18,6 +18,7 @@ export const LEGACY_PROGRESS_SNAPSHOT_VERSION = 1;
 export const PROGRESS_SNAPSHOT_VERSION = 2;
 
 const entriesV4 = "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]";
+const entriesV8 = "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId";
 
 // A sparse index keeps each incremental pull independent of vault size.
 type IndexedEntry = EntryRecord & { installingId?: string };
@@ -94,7 +95,7 @@ export class SyncDexieDatabase extends Dexie {
     // Older Dexie clients restore the standalone index on open, even if
     // a running instance reopens after a version change without initializing.
     this.version(8).stores({
-      entries: "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId",
+      entries: entriesV8,
       scanPages: "[last+after]",
     }).upgrade(enableScanPages);
     this.version(9).stores({}).upgrade(async tx => {
@@ -115,6 +116,9 @@ export class SyncDexieDatabase extends Dexie {
           delete row.pendingBlockedMaxFileSizeBytes;
         });
     });
+    // IndexedDB maintains these sparse indexes even for writes by an
+    // earlier plugin version. No new per-entry flags need backfilling.
+    this.version(10).stores({ entries: entriesV8 + ",pendingOp,pendingHash,v3Displacement.slot" });
     this.on("populate", enableScanPages);
   }
 }

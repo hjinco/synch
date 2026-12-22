@@ -150,6 +150,10 @@ export const coordinatorState = sqliteTable("coordinator_state", {
 	syncPausedAt: integer("sync_paused_at"),
 	syncPauseReason: text("sync_pause_reason"),
 	usageEpoch: integer("usage_epoch").notNull().default(0),
+	// NULL until the first health snapshot initializes both counters and
+	// their triggers. Reset both when rebuilding entries or blobs.
+	entryCount: integer("entry_count"),
+	liveBlobCount: integer("live_blob_count"),
 }, (table) => [
 	uuidCheck(table.vaultId),
 	check("check_usage_epoch", sql`typeof(${table.usageEpoch}) = 'integer' AND ${table.usageEpoch} >= 0`),

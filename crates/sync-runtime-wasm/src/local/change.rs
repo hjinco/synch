@@ -11,7 +11,11 @@ use wasm_bindgen_futures::future_to_promise;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch, js_name=openEvent)]
-    fn open_event(this: &crate::platform::Vault, file: JsValue) -> Result<EventFile, JsValue>;
+    fn open_event(
+        this: &crate::platform::Vault,
+        file: JsValue,
+        path: &str,
+    ) -> Result<EventFile, JsValue>;
 
     pub type Event;
     #[wasm_bindgen(method, getter)]
@@ -96,6 +100,9 @@ impl EventHost for Run {
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
         let purpose = super::upload_purpose(&path);
+        let file = self
+            .vault
+            .open_event(file.unwrap_or(JsValue::NULL), &path)?;
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
@@ -104,7 +111,7 @@ impl EventHost for Run {
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
                             run: self.clone(),
-                            file: source.open_event(file.unwrap_or(JsValue::NULL))?,
+                            file,
                             purpose,
                         },
                         super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),

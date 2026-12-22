@@ -59,6 +59,8 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
     readonly rename?: boolean;
     readonly remove?: boolean;
   };
+  /** Required if a rename can leave an unpublished file outside the vault listing. */
+  hasMoveCapture?(operation: string): Promise<boolean>;
   /** Capture the original and verify the outcome, including after a restart.
    * Equal paths restore a verified capture only if the live name is absent. */
   moveVerifiedFile?(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean>;
@@ -77,6 +79,9 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   replaceBinaryIfUnchanged?(path: string, expected: string, bytes: Uint8Array, operation: string, sourceLimit: number): Promise<boolean>;
   /** Install recovery bytes only if the destination still has no file. */
   writeBytesIfAbsent?(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
+  /** Create and verify a bounded readback against the authenticated SHA-256.
+   * Return undefined only if no write was attempted and the caller should use writeBytesIfAbsent. */
+  writeVerifiedBytesIfAbsent?(path: string, bytes: Uint8Array, sha256: string): Promise<boolean | undefined>;
   discardStagedWrite?(operationId: string): Promise<void>;
   statKind?(path: string): Promise<"file" | "folder" | null>;
   /** A text-only host may decode different source bytes to the same string. */

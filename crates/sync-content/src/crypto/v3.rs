@@ -368,7 +368,9 @@ impl<C: Crypto> VaultCipher<'_, C> {
         block: Block,
         plain: &C::Bytes,
     ) -> Result<C::Bytes, Error<C::Error>> {
-        verify_block(block, plain).map_err(format)?;
+        // Stale local bytes must stop the upload before encryption. Only
+        // the read side is checking bytes from a remote encrypted block.
+        verify_block(block, plain, || Error::UploadSourceChanged)?;
         self.seal(Role::Block, block.id, plain).await
     }
 
@@ -381,7 +383,7 @@ impl<C: Crypto> VaultCipher<'_, C> {
             return Err(format("Unexpected v3 block length"));
         }
         let plain = self.open(Role::Block, block.id, sealed).await?;
-        verify_block(block, &plain).map_err(format)?;
+        verify_block(block, &plain, || format("Wrong block digest"))?;
         Ok(plain)
     }
 
@@ -456,12 +458,16 @@ impl<C: Crypto> VaultCipher<'_, C> {
 
 // WebCrypto owns the buffer on Wasm. Never copy a full attachment into
 // linear memory just to verify the authenticated length and SHA-256.
-fn verify_block(block: Block, plain: &impl Bytes) -> Result<(), &'static str> {
+fn verify_block<E>(
+    block: Block,
+    plain: &impl Bytes,
+    digest_mismatch: impl FnOnce() -> Error<E>,
+) -> Result<(), Error<E>> {
     if plain.len() > MAX_BLOCK || plain.len() != block.length as usize {
-        return Err("Wrong block length");
+        return Err(format("Wrong block length"));
     }
     if FileDigest::from_buffer(plain).sha256 != block.sha256 {
-        return Err("Wrong block digest");
+        return Err(digest_mismatch());
     }
     Ok(())
 }

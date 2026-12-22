@@ -10,7 +10,7 @@ export class Worker {
   get processId() { return this.child.pid!; }
   private nextId = 0;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-  constructor(nativeRoot?: string) {
+  constructor(nativeRoot?: string, private readonly timeoutMs = 300_000) {
     if (nativeRoot) {
       const name = process.platform === "win32" ? "sync-benchmark-worker.exe" : "sync-benchmark-worker";
       this.child = spawn(join(nativeRoot, "target", "release", "examples", name), [], { stdio: "pipe" });
@@ -22,8 +22,8 @@ export class Worker {
     } else {
       this.child = fork(fileURLToPath(new URL("sample-worker.ts", import.meta.url)), [], {
         cwd: fileURLToPath(new URL("../", import.meta.url)),
-        // The lifecycle suite runs in Bun. The measured worker always runs in Node.
-        execPath: process.versions.bun ? "node" : process.execPath,
+        // Keep the node-wasm measurement on Node regardless of the runner.
+        execPath: "node",
         execArgv: ["--import", "tsx", "--import", "./src/wasm.mjs"],
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });
@@ -43,7 +43,7 @@ export class Worker {
     else waiter.resolve("value" in message ? message.value : undefined);
   }
   private fail(error: Error) { for (const waiter of this.pending.values()) waiter.reject(error); this.pending.clear(); }
-  async call<T = void>(command: Command | { type: "init"; directory: string; baseUrl: string; vaultId: string; token: string; key: number[] }, timeoutMs = 300_000): Promise<T> {
+  async call<T = void>(command: Command | { type: "init"; directory: string; baseUrl: string; vaultId: string; token: string; key: number[] }, timeoutMs = this.timeoutMs): Promise<T> {
     if (!this.child.connected && !this.child.stdin?.writable) throw new Error("Client worker disconnected");
     const id = ++this.nextId;
     let timer: ReturnType<typeof setTimeout>;

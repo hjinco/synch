@@ -14,6 +14,24 @@ use crate::{
     scheduler::StopReason,
 };
 
+impl queue::Queue<'_, Client, Memory, Client> {
+    pub(super) async fn pull(&self, ids: Option<Vec<String>>) -> Result<(), String> {
+        self.pull_with_scan(ids, async || scan::rescan(self.store).await)
+            .await
+    }
+
+    pub(super) async fn push(
+        &self,
+        priority: Vec<String>,
+        should_yield: impl Fn() -> bool,
+    ) -> Result<crate::scheduler::PushResult, String> {
+        self.push_with_scan(priority, should_yield, async || {
+            scan::rescan(self.store).await
+        })
+        .await
+    }
+}
+
 impl SessionStore for Client {
     async fn has_write_journals(&self) -> Result<bool, String> {
         Ok(false)
@@ -29,7 +47,7 @@ impl SessionStore for Client {
         &self.0.tables
     }
     fn deferred(&self) -> bool {
-        true
+        self.0.deferred.get()
     }
     async fn cursor(&self) -> Result<u64, String> {
         Ok(self.0.cursor.get())
@@ -92,6 +110,7 @@ impl Client {
     pub(super) fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
         queue::Queue {
             read_only: false,
+            schedule: None,
             events: &self.0.events,
             blocks: self.blocks(),
             store: self,
@@ -146,6 +165,34 @@ impl Client {
     }
     pub(crate) fn received(&self) -> Vec<u8> {
         self.writer().files.borrow()[PATH].clone()
+    }
+}
+
+// Drain ordinary sync requests, then verify the published contents using a
+// client with no local files, cached blocks or knowledge of pending edits.
+pub(super) fn verify_publication(client: &Client, expected: Option<(&str, &[u8])>) {
+    let server = &client.0.server;
+    let more = || {
+        block_on(client.queue().push(vec![], || false))
+            .unwrap()
+            .has_more
+    };
+    assert!((0..8).any(|_| !more()), "edits did not settle");
+    let committed = server.commits.borrow().len();
+    assert!(!more());
+    assert_eq!(server.commits.borrow().len(), committed);
+    let fresh = Client::new(server);
+    // Start a separate listing for the new reader, independent of any
+    // unused lookup responses from the previous session.
+    server.pages.borrow_mut().clear();
+    server.page(100, true);
+    block_on(fresh.queue().pull(None)).unwrap();
+    for replica in [client, &fresh] {
+        let files = replica.writer().files.borrow();
+        assert_eq!(files.len(), usize::from(expected.is_some()));
+        if let Some((path, bytes)) = expected {
+            assert_eq!(files[path], bytes);
+        }
     }
 }
 

@@ -1,8 +1,10 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
-mod fixed;
-pub use fixed::{FixedProfile, ResourceLimits};
+mod adaptive;
+pub use adaptive::HttpSample;
+mod profile;
+pub use profile::{ResourceLimits, ResourceProfile};
 mod schedule;
 use schedule::{Kind, Schedule, Waiter};
 pub use schedule::{Priority, Purpose, ResourceUsage, Stage, Work};
@@ -10,16 +12,20 @@ mod targets;
 pub use targets::{SchedulingSnapshot, SchedulingTargets};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
+mod tuning;
+pub use tuning::{LocalMetrics, LocalTuning, PlanningMetrics, PlanningReads};
 mod local;
 pub use local::LocalStages;
 mod stages;
 pub use stages::{StageGrant, StageQueue};
 mod admission;
 use admission::{Lease, SharedBudget};
+mod waiting;
+use waiting::Waiting;
 mod buffer;
 pub use buffer::{Charged, Hold};
 mod shared;
-pub use shared::{ByteBudget, CiphertextCache, ContentReservation, ReadWindow};
+pub use shared::{ByteBudget, CiphertextCache, ContentReservation};
 mod cache;
 use cache::Cache;
 use cache::CacheId;
@@ -36,8 +42,17 @@ pub trait Reservation {
     fn release(&self);
 }
 
+pub(crate) const DESKTOP_MAX_BYTES: u64 = 1 << 30;
+
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
-    let ceiling = if mobile { 128.0 } else { 512.0 } * 1024.0 * 1024.0;
+    // Keep the conservative fallback when Electron cannot report RAM.
+    let ceiling = if mobile {
+        256 << 20
+    } else if total.is_some_and(|n| n.is_finite() && n >= (8_u64 << 30) as f64) {
+        DESKTOP_MAX_BYTES
+    } else {
+        512 << 20
+    } as f64;
     match total.filter(|n| n.is_finite() && *n > 0.0) {
         Some(total) => (total * if mobile { 0.1 } else { 0.2 })
             .floor()
@@ -52,7 +67,7 @@ enum Policy {
     LegacyV2,
     /// A strict grant, independent of whether the host can stream the input.
     Bounded,
-    /// A scheduled note or control job must remain small across growth.
+    /// A scheduled note or control job that fits within the protected byte allowance.
     Protected,
     /// A strict grant that also leaves the protected allowance available.
     Bulk,
@@ -176,6 +191,10 @@ pub struct AdmissionMetrics {
     /// Omitted until stage activity or a target change is observed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<SchedulingMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<PlanningMetrics>,
 }
 
 /// K identifies the scope in which V can be reused.
@@ -185,11 +204,11 @@ struct Budget<K, V> {
     default_policy: Policy,
     mode: Mode,
     bulk_reserved: f64,
-    fixed: Option<Box<Schedule>>,
+    schedule: Option<Box<Schedule>>,
     reserved: f64,
     retained: f64,
     active: usize,
-    waiting: VecDeque<Waiter>,
+    waiting: Waiting,
     caches: HashMap<CacheId, Cache<K, V>>,
     metrics: Option<Box<AdmissionMetrics>>,
     next: u64,
@@ -208,11 +227,11 @@ impl<K: PartialEq, V> Budget<K, V> {
             default_policy: policy,
             mode: Mode::Bounded,
             bulk_reserved: 0.,
-            fixed: None,
+            schedule: None,
             reserved: 0.0,
             retained: 0.0,
             active: 0,
-            waiting: VecDeque::new(),
+            waiting: Waiting::default(),
             caches: HashMap::new(),
             metrics: None,
             next: 0,
@@ -220,8 +239,8 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn bulk_limit(&self) -> f64 {
-        self.fixed.as_ref().map_or(self.limit, |fixed| {
-            (fixed.limits.bytes - fixed.limits.protected_bytes) as f64
+        self.schedule.as_ref().map_or(self.limit, |schedule| {
+            (schedule.limits.bytes - schedule.limits.protected_bytes) as f64
         })
     }
 
@@ -269,7 +288,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn record_schedule(&mut self) {
-        if let (Some(metrics), Some(schedule)) = (&mut self.metrics, &self.fixed)
+        if let (Some(metrics), Some(schedule)) = (&mut self.metrics, &self.schedule)
             && (schedule.used != ResourceUsage::default()
                 || schedule.flow.usage != PipelineUsage::default())
         {
@@ -291,7 +310,7 @@ mod budget_tests;
 mod bounded_tests;
 
 #[cfg(test)]
-mod fixed_tests;
+mod profile_tests;
 
 #[cfg(test)]
 mod metrics_tests;

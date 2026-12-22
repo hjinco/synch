@@ -63,6 +63,7 @@ impl SyncRuntime {
             live,
             engine: engine.clone(),
             rules: Default::default(),
+            scans: Default::default(),
             app,
             vault: io.vault(),
             io,
@@ -82,6 +83,9 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=closeStore, unchecked_return_type="Promise<void>")]
     pub fn close_store(&self) -> Promise {
+        if let Ok(run) = self.run() {
+            run.scans.reset();
+        }
         let engine = self.engine.clone();
         crate::connection::start(async move {
             engine.close_store().await?;
