@@ -200,7 +200,7 @@ describe("vault safety", () => {
     expect(queuedActions.getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(queuedActions);
     expect(queuedActions.getAttribute("aria-expanded") === "true").toBe(false);
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     expect((await screen.findByRole("menuitemradio", { name: organization.name })).getAttribute("aria-checked")).toBe("true");
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
     await userEvent.click(screen.getByRole("menuitemradio", { name: other.name }));
