@@ -29,3 +29,4 @@
 - Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.
 - Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds when remote presence has not changed.
 - Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.
+- Improved automatic three-way Markdown merging to use a linear-space Myers diff so long notes (> 1,413 lines) merge cleanly and quickly without hitting capacity limits.
