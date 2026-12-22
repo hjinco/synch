@@ -67,7 +67,6 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     this.localVaultId = await this.runtime.attachVault(this.store, remote.id);
     this.runtime.registerVaultEvents();
   }
-  get changeSourceContext() { return this.events; }
   copySettingsFrom(device: VaultDevice<V>) {
     this.configRules = { ...device.configRules };
     this.fileRules = { ...device.fileRules };

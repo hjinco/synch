@@ -234,7 +234,13 @@
     },
     "@synch/sync-tests#integration:adaptive": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
-      "inputs": ["integration/adaptive/**"],
+      "inputs": [
+        "integration/adaptive/**",
+        "$TURBO_ROOT$/apps/obsidian-plugin/src/{app,settings,i18n}/**",
+        "$TURBO_ROOT$/apps/obsidian-plugin/src/config.ts",
+        "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*",
+        "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/__tests__/**"
+      ],
       "cache": false
     },
     "@synch/sync-tests#integration:native": {

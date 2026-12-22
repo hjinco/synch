@@ -18,10 +18,15 @@ wasm-bindgen, and cargo-nextest. The upgrade suite also needs Docker.
 | End to end | [Obsidian](e2e/obsidian/) | Synchrun in desktop Obsidian and the Android app, using a fresh profile and vault |
 | Simulation | [Rust host and runner](../simulation/README.md) | Fixed cases, generated schedules, fault injection, reduction and replay |
 
-The [plugin cases](integration/adaptive/platform.test.ts) deliver synthetic
-events to the plugin's actual change handler. They reopen Dexie over
-fake-indexeddb and exercise Wasm against a local server. They cannot verify
-event delivery by the installed Obsidian application or OS-level durability.
+The [plugin cases](integration/adaptive/platform.test.ts) run the same
+[sync application](../apps/obsidian-plugin/src/app/sync-application.ts) as
+the installed plugin. A [test vault](../apps/obsidian-plugin/src/test-support/plugin-vault.ts)
+provides files, the Obsidian index, events and device-local settings and secrets.
+Each load verifies its saved session against a local server, opens Dexie over
+fake-indexeddb and runs the production Wasm client. A reload retains the
+vault and database. Use `pnpm test:integration:adaptive -t "plugin lifecycle"`
+to exercise startup, offline edits, path changes and unload. Event delivery
+by the installed Obsidian application and OS-level durability require E2E tests.
 
 ## Run a suite
 
