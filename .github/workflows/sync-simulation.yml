@@ -40,6 +40,8 @@ jobs:
       - name: Check seed selection and replay boundaries
         run: bash .github/scripts/test-sync-simulation.sh
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
       - run: pnpm install --frozen-lockfile --filter @synch/api...
         id: dependencies
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

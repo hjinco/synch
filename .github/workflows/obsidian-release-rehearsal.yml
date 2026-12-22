@@ -14,5 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: obsidian-release
       - uses: ./.github/actions/setup-sync-wasm
       - run: pnpm ci:rehearsal

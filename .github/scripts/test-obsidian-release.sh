@@ -48,7 +48,31 @@ for (const file of ["main.js", "manifest.json", "styles.css"]) {
 }
 writeFileSync(env.GITHUB_STEP_SUMMARY, "**Inconclusive:** 0\n");
 MOCK
-  bash "$prepare" patch
+  local before commit
+  before=$(git ls-remote origin)
+  bash "$prepare" patch || return 1
+  [[ $(git ls-remote origin) == "$before" ]] || return 1
+  commit=$(sed -n 's/^commit=//p' "$GITHUB_OUTPUT" | tail -1)
+  git clone -q --no-local "$tmp/remote" "$RUNNER_TEMP/publisher"
+  (
+    cd "$RUNNER_TEMP/publisher"
+    git switch -q --detach "$GITHUB_SHA"
+    push=.github/scripts/push-obsidian-release.sh
+    if [[ $1 == first ]]; then
+      cp "$RUNNER_TEMP/obsidian-assets/main.js" "$tmp/original.js"
+      echo changed >> "$RUNNER_TEMP/obsidian-assets/main.js"
+      if bash "$push" "$commit"; then exit 1; fi
+      mv "$tmp/original.js" "$RUNNER_TEMP/obsidian-assets/main.js"
+      if GITHUB_RUN_ID=456 bash "$push" "$commit"; then exit 1; fi
+      [[ $(git ls-remote origin) == "$before" ]]
+    fi
+    bash "$push" "$commit"
+    # Retry just the publishing job with the same verified artifact.
+    git fetch -q origin --tags
+    bash "$push" "$commit"
+    cmp "$RUNNER_TEMP/release-source.json" "$RUNNER_TEMP/obsidian-source/release-source.json"
+  )
+  git fetch -q origin --tags
 }
 
 export FAKE_RELEASE="$tmp/github/$version"

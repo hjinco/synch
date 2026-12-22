@@ -24,6 +24,8 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
       - run: pnpm install --frozen-lockfile --filter .
       - uses: ./.github/actions/setup-sync-wasm
         with:

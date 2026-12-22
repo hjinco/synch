@@ -27,6 +27,8 @@ jobs:
       # Start rustup while pnpm and Bun install. Turbo reads Cargo metadata.
       - run: rustup show active-toolchain > "$RUNNER_TEMP/toolchain.log" 2>&1 &
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
       - run: pnpm install --frozen-lockfile --filter .
       - name: Select affected suites with Turbo
         id: plan
@@ -57,6 +59,8 @@ jobs:
           tar -xzf actionlint.tar.gz -C "$RUNNER_TEMP" actionlint
           PATH="$RUNNER_TEMP:$PATH" bash .github/scripts/lint-actions.sh
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
       - run: pnpm install --frozen-lockfile --filter .
       - run: pnpm ci:automation
 
@@ -89,6 +93,8 @@ jobs:
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root-api
         if: steps.writable.outputs.enabled == 'true'
 
       - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...

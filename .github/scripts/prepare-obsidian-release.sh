@@ -94,16 +94,11 @@ if [[ $retry == true ]]; then
 else
   release=$(git commit-tree "$tree" -p "$previous" -m "Release Obsidian plugin $version" \
     -m "$(printf 'Source-Commit: %s\nRelease-Run: %s\nArtifact-Digest: %s' "$metadata" "$GITHUB_RUN_ID" "$digest")")
-  git push --atomic origin "$metadata:refs/heads/main" "$release:refs/heads/$branch" "$release:$tag"
 fi
 
-repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-{
-  cat "$source/$notes"
-  printf '\n[Plugin source](%s/tree/%s) · [Original commit](%s/commit/%s)\n' \
-    "$repo" "$release" "$repo" "$metadata"
-} > "$RUNNER_TEMP/obsidian-notes.md"
-
-echo "version=$version" >> "$GITHUB_OUTPUT"
+# Transfer only the two verified commits and their new objects to the publishing runner.
+git update-ref refs/verified/metadata "$metadata"
+git update-ref refs/verified/release "$release"
+git bundle create "$RUNNER_TEMP/verified.bundle" refs/verified/metadata refs/verified/release \
+  "^$metadata^" "^$release^"
 echo "commit=$release" >> "$GITHUB_OUTPUT"
-echo "Release $version points to $release, built from main commit $metadata."

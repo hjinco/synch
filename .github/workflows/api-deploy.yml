@@ -102,6 +102,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
       - run: pnpm install --frozen-lockfile --filter @synch/api...
 
       - name: Validate deployment configuration
