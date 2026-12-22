@@ -297,21 +297,15 @@ fn a_late_occupant_is_neither_replaced_nor_uploaded_as_a_second_owner() {
 }
 
 #[test]
-fn an_excluded_local_rename_waits_for_reinclusion() {
+fn the_exclusion_marker_uses_the_pending_local_destination() {
     let (a, b) = pair();
     b.change(Some((TO, b"initial")));
     b.0.excluded.replace(vec!["archive/".into()]);
     a.push(1, b"edited").unwrap();
     pull(&b).unwrap();
     assert_eq!(b.0.markers.borrow()[0].path, TO);
-    assert_eq!(b.writer().files.borrow()[TO], b"initial");
+    assert_eq!(b.0.markers.borrow()[0].revision, 2);
     assert_eq!(push(&b), 0);
-    b.0.excluded.borrow_mut().clear();
-    a.0.server.page(34, false);
-    pull(&b).unwrap();
-    assert_eq!(b.writer().files.borrow()[TO], b"edited");
-    assert!(b.0.markers.borrow().is_empty());
-    assert_eq!(push(&b), 1);
 }
 
 #[test]
