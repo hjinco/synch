@@ -3,7 +3,7 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
-unset GITHUB_TOKEN GH_TOKEN
+unset GITHUB_TOKEN GH_TOKEN SKIP_OBSIDIAN_REVIEW
 export GITHUB_REF=refs/heads/main GITHUB_RUN_ID=123 GITHUB_OUTPUT="$tmp/output"
 export API_BASE_URL=https://api.synch.run
 export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/synch
@@ -33,6 +33,21 @@ attempt() {
   git switch -q --detach "$GITHUB_SHA"
   export RUNNER_TEMP="$tmp/$1"
   mkdir "$RUNNER_TEMP"
+  # Exercise the review boundary without fetching external scanner dependencies.
+  cat > "$RUNNER_TEMP/obsidian-workflows.mjs" <<'MOCK'
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+const env = process.env;
+assert.equal(env.GITHUB_TOKEN, undefined);
+assert.equal(env.INPUT_MODE, "pr");
+assert.equal(env.INPUT_BUILD, "false");
+assert.equal(env.INPUT_STRICT, "true");
+assert.equal(env["INPUT_SCANNER-LINT"], "true");
+for (const file of ["main.js", "manifest.json", "styles.css"]) {
+  assert.deepEqual(readFileSync(file), readFileSync("../obsidian-assets/" + file));
+}
+writeFileSync(env.GITHUB_STEP_SUMMARY, "**Inconclusive:** 0\n");
+MOCK
   bash "$prepare" patch
 }
 
@@ -65,6 +80,7 @@ MOCK
 chmod +x "$tmp/bin/gh"
 
 attempt first
+[[ -s "$RUNNER_TEMP/obsidian-review.md" ]]
 git fetch -q origin --tags
 release=$(git rev-parse "refs/tags/$version")
 metadata=$(git rev-parse origin/main)
@@ -143,7 +159,8 @@ bash "$publish" "$version" true "$release"
 bash "$publish" "$version" true "$release"
 
 # A published prerelease also counts as complete.
-GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456 attempt next
+SKIP_OBSIDIAN_REVIEW=true GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456 attempt next
+[[ ! -e "$RUNNER_TEMP/obsidian-review.md" ]]
 [[ $(git rev-parse origin/main^) == "$next_sha" ]]
 [[ $(git rev-parse origin/release/obsidian^) == "$release" ]]
 echo "Obsidian release rehearsal passed."

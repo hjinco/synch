@@ -70,6 +70,12 @@ fi
 unset GITHUB_TOKEN
 bun --no-env-file scripts/obsidian-release/export.mjs --check --artifacts "$assets" "$source"
 
+if [[ ${SKIP_OBSIDIAN_REVIEW:-false} == true ]]; then
+  echo "::warning::Skipping the official Obsidian review."
+else
+  bash .github/scripts/review-obsidian-release.sh
+fi
+
 # Build a tree from exactly the exported files, including deletions since the last release.
 tree=$(
   export GIT_INDEX_FILE="$RUNNER_TEMP/obsidian.index"
