@@ -1,6 +1,7 @@
 import { App, Setting } from "obsidian";
 import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
+import { confirmDisconnectVault } from "../../modals/confirm-modal";
 import type { SynchSettingsController } from "../controller";
 import { DeletedFilesModal } from "../modals";
 import { RefreshSettings } from "./shared";
@@ -34,17 +35,36 @@ export function populateVaultManageSetting(
   );
 }
 
+export function populateRemoteVaultSetting(
+  setting: Setting,
+  app: App,
+  controller: SynchSettingsController,
+  refresh: RefreshSettings,
+): void {
+  setting
+    .setName(t("vault.remote"))
+    .setDesc(controller.getRemoteVaultStatusLabel());
+  addVaultDisconnectButton(setting, app, controller, refresh);
+}
+
 export function addVaultDisconnectButton(
   setting: Setting,
+  app: App,
   controller: SynchSettingsController,
   refresh: RefreshSettings,
 ): void {
   setting
     .addButton((button) =>
-      button.setButtonText(t("sync.disconnect")).onClick(async () => {
-        await controller.disconnectRemoteVault();
-        refresh();
-      }),
+      button
+        .setButtonText(t("sync.disconnect"))
+        .setDestructive()
+        .onClick(async () => {
+          if (!(await confirmDisconnectVault(app))) {
+            return;
+          }
+          await controller.disconnectRemoteVault();
+          refresh();
+        }),
     );
 }
 

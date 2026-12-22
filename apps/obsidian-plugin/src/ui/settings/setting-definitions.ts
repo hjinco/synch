@@ -25,6 +25,7 @@ import {
   populateSyncStatusSetting,
   populateVaultConnectSetting,
   addVaultDisconnectButton,
+  populateRemoteVaultSetting,
   populateVaultManageSetting,
   type ApiBaseUrlSettingOptions,
 } from "./sections";
@@ -137,6 +138,7 @@ export function buildSynchSettingDefinitions(
           render: (setting) => {
             populateAuthenticationSetting(
               setting,
+              host.app,
               controller,
               isDeviceLoginInProgress,
               requestRefresh,
@@ -187,7 +189,7 @@ export function buildSynchSettingDefinitions(
               .setButtonText(t("plugin.retryServer"))
               .onClick(() => controller.syncNow()));
           }
-          addVaultDisconnectButton(setting, controller, requestRefresh);
+          addVaultDisconnectButton(setting, host.app, controller, requestRefresh);
         }
       },
     });
@@ -202,10 +204,9 @@ export function buildSynchSettingDefinitions(
   } else {
     definitions.push({
       name: t("sync.label"),
-      aliases: [t("sync.start"), t("sync.stop"), t("sync.now"), t("sync.disconnect"), t("vault.disconnect")],
+      aliases: [t("sync.start"), t("sync.stop"), t("sync.now")],
       render: (setting) => {
         void controller.ensureVaultSettings();
-        addVaultDisconnectButton(setting, controller, requestRefresh);
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));
       },
     });
@@ -225,9 +226,11 @@ export function buildSynchSettingDefinitions(
   if (!hasConnectedRemoteVault) {
     definitions.push({
       name: t("authentication"),
+      aliases: [t("auth.signOut")],
       render: (setting) => {
         populateAuthenticationSetting(
           setting,
+          host.app,
           controller,
           isDeviceLoginInProgress,
           requestRefresh,
@@ -236,6 +239,33 @@ export function buildSynchSettingDefinitions(
     });
     return definitions;
   }
+
+  definitions.push({
+    type: "group",
+    heading: t("account"),
+    items: [
+      {
+        name: t("authentication"),
+        aliases: [t("auth.signOut")],
+        render: (setting) => {
+          populateAuthenticationSetting(
+            setting,
+            host.app,
+            controller,
+            isDeviceLoginInProgress,
+            requestRefresh,
+          );
+        },
+      },
+      {
+        name: t("vault.remote"),
+        aliases: [t("sync.disconnect"), t("vault.disconnect")],
+        render: (setting) => {
+          populateRemoteVaultSetting(setting, host.app, controller, requestRefresh);
+        },
+      },
+    ],
+  });
 
   const organizationRole = controller.getOrganizationRole();
 

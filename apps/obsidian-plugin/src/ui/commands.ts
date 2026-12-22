@@ -1,6 +1,7 @@
 import type { Plugin } from "obsidian";
 
 import { t } from "../i18n";
+import { confirmDisconnectVault, confirmSignOut } from "./modals/confirm-modal";
 
 export interface SynchCommandController {
   showAuthStatus(): Promise<void>;
@@ -57,7 +58,12 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
   plugin.addCommand({
     id: "sign-out-on-this-device",
     name: t("auth.signOut"),
-    callback: () => controller.signOutDevice(),
+    callback: async () => {
+      if (!(await confirmSignOut(plugin.app))) {
+        return;
+      }
+      await controller.signOutDevice();
+    },
   });
   plugin.addCommand({
     id: "create-vault",
@@ -72,6 +78,11 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
   plugin.addCommand({
     id: "disconnect-vault",
     name: t("vault.disconnect"),
-    callback: () => controller.disconnectRemoteVault(),
+    callback: async () => {
+      if (!(await confirmDisconnectVault(plugin.app))) {
+        return;
+      }
+      await controller.disconnectRemoteVault();
+    },
   });
 }
