@@ -11,6 +11,7 @@ import type {
 } from "../../contracts";
 import { openConfirmModal } from "../../modals/confirm-modal";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../../focus";
+import { LiveRegionAnnouncer } from "../../live-region";
 import { VersionPreviewModal } from "../../version-history/version-preview-modal";
 import { formatDeletedFileTimestamp } from "../format";
 
@@ -27,6 +28,7 @@ export class DeletedFilesModal extends Modal {
   private error: string | null = null;
   private restoreErrors: string[] = [];
   private pendingFocusKey: string | null = null;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     app: App,
@@ -51,7 +53,15 @@ export class DeletedFilesModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     void this.loadDeletedFiles();
+  }
+
+  onClose(): void {
+    this.announcer?.destroy();
+    this.announcer = null;
+    this.contentEl.empty();
   }
 
   private async loadDeletedFiles(restoreErrors: string[] = []): Promise<void> {
@@ -190,12 +200,21 @@ export class DeletedFilesModal extends Modal {
             listEl.createEl("p", { cls: "synch-modal-error", text });
           }
         }
+        const assertiveErrors = [
+          ...(this.error ? [this.error] : []),
+          ...(!this.loading ? this.restoreErrors : []),
+        ];
+        if (assertiveErrors.length > 0) {
+          this.announcer?.assertive(assertiveErrors.join(" "));
+        }
         if (this.loading) {
+          this.announcer?.polite(t("deleted.loading"));
           listEl.createEl("p", {
             cls: "synch-modal-empty",
             text: t("deleted.loading"),
           });
         } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
+          this.announcer?.polite(t("deleted.empty"));
           listEl.createEl("p", {
             cls: "synch-modal-empty",
             text: t("deleted.empty"),

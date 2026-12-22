@@ -7,6 +7,7 @@ import {
 } from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
 import { focusScreenEntry, isFocusInside } from "../focus";
+import { LiveRegionAnnouncer } from "../live-region";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 
 export function openConnectVaultModal(
@@ -29,6 +30,7 @@ export class ConnectVaultModal extends Modal {
   private recovering = false;
   private screenTransitionPending = false;
   private hadFocusBeforeTransition = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -44,6 +46,8 @@ export class ConnectVaultModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("synch-connect-modal");
     this.contentEl.addClass("synch-connect");
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.bodyEl = this.contentEl.createDiv();
     this.errorRegion = createFormErrorRegion(this.contentEl, { cls: "synch-modal-error" });
     this.renderList([], true);
@@ -56,6 +60,8 @@ export class ConnectVaultModal extends Modal {
 
   onClose(): void {
     this.closed = true;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
     this.resolve?.(this.connected);
     this.resolve = null;
@@ -261,7 +267,12 @@ export class ConnectVaultModal extends Modal {
         const code = await this.flow.verificationCode(vault.id);
         this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
         this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
-          await navigator.clipboard.writeText(code);
+          try {
+            await navigator.clipboard.writeText(code);
+            this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
+          } catch {
+            this.announcer?.assertive(t("vault.codeCopyFailed"), { repeat: true });
+          }
         });
         this.primary(t("vault.checkApproval"), () => this.refresh());
         const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });

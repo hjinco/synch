@@ -7,7 +7,6 @@
 - Added Command Palette commands to stop/start sync, view and copy sync logs, and open deleted files.
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
-
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 
 ## Changed
@@ -20,6 +19,7 @@
 - Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
+- Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
 
 ## Fixed
 

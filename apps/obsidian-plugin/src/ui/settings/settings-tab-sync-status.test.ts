@@ -612,7 +612,8 @@ function getBlockedFileWarningGlyphElements() {
 }
 
 function getBlockedFileWarningStatusTextElements() {
-  return getCreatedElements().filter((element) =>
-    element.classes.includes("synch-sr-only"),
+  return getCreatedElements().filter(
+    (element) =>
+      element.tag === "span" && element.classes.includes("synch-sr-only"),
   );
 }

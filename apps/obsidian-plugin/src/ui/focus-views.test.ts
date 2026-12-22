@@ -194,11 +194,12 @@ class DomModal {
 
 class DomItemView {
   contentEl: HTMLDivElement;
-  containerEl = { isShown: () => true };
+  containerEl = Object.assign(document.createElement("div"), { isShown: () => true });
 
   constructor(public leaf: WorkspaceLeaf) {
     this.contentEl = document.createElement("div");
-    document.body.append(this.contentEl);
+    this.containerEl.append(this.contentEl);
+    document.body.append(this.containerEl);
   }
 }
 

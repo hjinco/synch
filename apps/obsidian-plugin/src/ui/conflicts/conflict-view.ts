@@ -8,6 +8,7 @@ import { createNativeButton } from "../native-button";
 import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
+import { LiveRegionAnnouncer } from "../live-region";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
 import type { ConflictPreview } from "./conflict-preview";
 
@@ -43,6 +44,7 @@ export class SynchConflictView extends ItemView {
   private loadError: string | null = null;
   private refreshButton: HTMLButtonElement | null = null;
   private restoreRefreshFocus = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -65,6 +67,8 @@ export class SynchConflictView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.containerEl);
     await this.refresh();
   }
 
@@ -72,6 +76,8 @@ export class SynchConflictView extends ItemView {
     this.closed = true;
     this.requestId++;
     this.cancelQueuedRefresh();
+    this.announcer?.destroy();
+    this.announcer = null;
     return Promise.resolve();
   }
 
@@ -142,22 +148,28 @@ export class SynchConflictView extends ItemView {
 
         if (this.loadError) {
           root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
+          this.announcer?.assertive(this.loadError);
           return;
         }
 
         if (this.loading && this.conflicts.length === 0) {
           root.createEl("p", { text: t("conflict.loading"), cls: "synch-conflict-muted" });
+          this.announcer?.polite(t("conflict.loading"));
           return;
         }
 
         if (this.conflicts.length === 0) {
           root.createEl("p", { text: t("conflict.empty"), cls: "synch-conflict-muted" });
+          this.announcer?.polite(t("conflict.empty"));
           return;
         }
 
         const list = root.createDiv({ cls: "synch-conflict-list" });
         for (const conflict of this.conflicts) {
           this.renderRow(list, conflict);
+        }
+        if (!this.loading) {
+          this.announcer?.polite(t("conflict.count", { count: this.conflicts.length }));
         }
       },
       {
