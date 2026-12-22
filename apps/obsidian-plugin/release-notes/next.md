@@ -8,6 +8,8 @@
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
 
+- Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
+
 ## Changed
 - Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
 - Kept the `Sync now` button available in Settings when Real-time sync is selected.

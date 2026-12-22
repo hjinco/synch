@@ -96,6 +96,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly pluginDataStore = new SynchPluginDataStore(this.plugin);
   private readonly settingsStore = new SynchSettingsStore(this.pluginDataStore);
   private needsMoreStorage = false;
+  private pendingConnectionRetry: Promise<void> | null = null;
   private readonly sessionStore = new SynchPluginSessionStore({
     plugin: this.plugin,
     refreshUi: () => {
@@ -437,6 +438,26 @@ export class SynchPluginController implements SynchSettingsController {
 
   getAuthReadiness(): AuthReadiness | { state: "checking" } {
     return this.startup.isPending ? { state: "checking" } : this.authManager.getReadiness();
+  }
+
+  retryConnection(): Promise<void> {
+    this.pendingConnectionRetry ??= this.runConnectionRetry().finally(() => {
+      this.pendingConnectionRetry = null;
+    });
+    return this.pendingConnectionRetry;
+  }
+
+  private async runConnectionRetry(): Promise<void> {
+    try {
+      const readiness = await this.authManager.refreshReadiness();
+      if (readiness.state === "pending_network") {
+        this.syncController.markOffline();
+        return;
+      }
+      await this.readinessCoordinator.ensureAutoSyncState();
+    } finally {
+      this.refreshUi();
+    }
   }
 
   hasAuthenticatedSession(): boolean {
@@ -802,7 +823,10 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async updateApiBaseUrl(value: string): Promise<void> {
-    if (this.hasAuthenticatedSession()) {
+    if (
+      this.hasAuthenticatedSession() ||
+      this.getAuthReadiness().state === "pending_network"
+    ) {
       throw new Error("Sign out before changing the API server.");
     }
     if (this.isDeviceLoginInProgress()) {
@@ -858,9 +882,17 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async signOutDevice(): Promise<void> {
+    let signedOutLocallyOnly = false;
     try {
-      await this.remoteVaultController.disconnectRemoteVault();
-      await this.authManager.signOutDevice();
+      try {
+        await this.remoteVaultController.disconnectRemoteVault();
+      } finally {
+        try {
+          await this.authManager.signOutDevice();
+        } catch {
+          signedOutLocallyOnly = true;
+        }
+      }
     } finally {
       this.subscriptionService.clearSubscriptionStatus();
       this.clearSyncTokenState();
@@ -869,6 +901,10 @@ export class SynchPluginController implements SynchSettingsController {
       await this.clearPendingInitialSync();
       await this.readinessCoordinator.resetSyncConnection();
       this.clearStorageIssue();
+      this.refreshUi();
+    }
+    if (signedOutLocallyOnly) {
+      new Notice(t("auth.signedOutLocally"));
     }
   }
 
