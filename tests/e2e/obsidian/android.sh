@@ -12,7 +12,7 @@ esac
 
 export ANDROID_SERIAL=emulator-5582
 device_listed() {
-  adb devices | grep -q "^$ANDROID_SERIAL[[:space:]]"
+  adb devices | grep -q "^${ANDROID_SERIAL}[[:space:]]"
 }
 if device_listed; then
   echo "$ANDROID_SERIAL is in use. The test needs port 5582." >&2
