@@ -150,7 +150,13 @@ for (const [workload, dataset, expected] of [
     expect(sample.metrics).toMatchObject(expected);
     if (workload === "watch-create") {
       expect(sample.metrics!.watchMs).toBeGreaterThan(0);
-      expect(sample.metrics!.firstNoteCommitAckMs).toBeGreaterThanOrEqual(sample.metrics!.watchMs!);
+      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThanOrEqual(sample.metrics!.watchMs!);
+      expect(sample.metrics!.firstNoteCommitAckMs).toBeGreaterThanOrEqual(sample.metrics!.firstUploadDispatchMs!);
+    }
+    if (workload === "single-push") {
+      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThan(0);
+      expect(sample.metrics!.lastUploadDispatchMs).toBe(sample.metrics!.firstUploadDispatchMs);
+      expect(sample.metrics!.uploadDispatchGapMaxMs).toBeNull();
     }
     if (workload === "resume") expect(sample.metrics!.resumeToFirstFileMs).toBeGreaterThan(0);
     if (group.scenario.operation !== "reconcile") {

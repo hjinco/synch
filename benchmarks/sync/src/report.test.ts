@@ -15,6 +15,22 @@ function report(): Report {
   };
 }
 describe("durable comparison results", () => {
+  it("checks HTTP handoffs against the sample duration and the dispatch span", () => {
+    const run = report();
+    const metrics = run.scenarios[0].samples[0].metrics!;
+    const valid = { uploadRequests: 3, firstUploadDispatchMs: 20, lastUploadDispatchMs: 70,
+      uploadDispatchGapP95Ms: 35, uploadDispatchGapMaxMs: 35 };
+    Object.assign(metrics, valid);
+    validateReport(run);
+    for (const change of [
+      { firstUploadDispatchMs: null }, { firstUploadDispatchMs: 75 }, { lastUploadDispatchMs: 101 },
+      { uploadDispatchGapMaxMs: 51 }, { uploadDispatchGapP95Ms: 36 }, { uploadRequests: 1 },
+    ]) {
+      Object.assign(metrics, valid, change);
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
+  });
+
   it("defaults to both smoke clients on the self-hosted API and preserves explicit server selection", () => {
     expect(options([])).toMatchObject({ runtime: "self-host", iterations: 1 });
     expect(options([], true).iterations).toBe(3);

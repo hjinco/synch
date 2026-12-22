@@ -21,6 +21,7 @@ export class SyncMetrics {
   private readonly commits: number[] = [];
   private readonly saves = new Map<string, number>();
   private readonly editLatencies: number[] = [];
+  private readonly uploadDispatches: number[] = [];
   private uploadRequests = 0;
   private uploadedBytes = 0;
   private initialRssBytes = 0;
@@ -108,6 +109,12 @@ export class SyncMetrics {
     this.saves.set(path, this.elapsed());
   }
 
+  // Observe the HTTP handoff before the bandwidth model queues the body.
+  // The transport counts requests separately after that delay.
+  uploadDispatched(): void {
+    this.uploadDispatches.push(this.elapsed());
+  }
+
   uploadStarted(bytes: number): void {
     this.uploadRequests += 1;
     this.uploadedBytes += bytes;
@@ -139,6 +146,8 @@ export class SyncMetrics {
 
   snapshot() {
     const all = [...this.completed.values()];
+    const dispatches = this.uploadDispatches;
+    const gaps = dispatches.slice(1).map((time, i) => time - dispatches[i]);
     const notes: number[] = [];
     let attachment: number | undefined;
     for (const [path, time] of this.completed) {
@@ -160,6 +169,10 @@ export class SyncMetrics {
         ? null
         : notes.filter((time) => time < this.uploadCompletedMs!).length,
       uploadCompletedMs: this.uploadCompletedMs,
+      firstUploadDispatchMs: dispatches.at(0) ?? null,
+      lastUploadDispatchMs: dispatches.at(-1) ?? null,
+      uploadDispatchGapP95Ms: percentile(gaps, 0.95),
+      uploadDispatchGapMaxMs: gaps.length ? gaps.reduce((a, b) => Math.max(a, b)) : null,
       uploadRequests: this.uploadRequests,
       uploadedBytes: this.uploadedBytes,
       commitRequests: this.commits.length,

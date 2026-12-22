@@ -197,7 +197,10 @@ export class Device {
       ...deviceTokens(remote, () => this.localId),
       httpClient: { request: async input => {
         const shaped = this.measuring && isContentTransfer(input) ? this.bandwidth : undefined;
-        if (input.method === "PUT" && input.body instanceof ArrayBuffer) await shaped?.transfer(input.body.byteLength);
+        if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
+          if (this.measuring) this.metrics.uploadDispatched();
+          await shaped?.transfer(input.body.byteLength);
+        }
         const response = await this.transport.httpClient.request(input);
         if (input.method !== "PUT" && response.arrayBuffer) await shaped?.transfer(response.arrayBuffer.byteLength);
         return response;

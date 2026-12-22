@@ -212,6 +212,18 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed") {
+        const { firstUploadDispatchMs: first, lastUploadDispatchMs: last,
+          uploadDispatchGapP95Ms: p95, uploadDispatchGapMaxMs: max } = metrics;
+        // Older and non-Wasm reports may omit the entire group.
+        if ([first, last, p95, max].some(t => t != null)) {
+          if (!nonnegative(first) || !nonnegative(last) || last < first || last > Number(metrics.totalMs)
+            || !count(metrics.uploadRequests) || !metrics.uploadRequests) fail();
+          if (metrics.uploadRequests === 1) {
+            if (first !== last || p95 !== null || max !== null) fail();
+          } else if (!nonnegative(p95) || !nonnegative(max) || p95 > max || max > Number(last) - Number(first)) fail();
+        }
+      }
       if (sample.status === "passed" && planned) {
         const fixture = record(sample.fixture);
         const plan = planned.plan!;

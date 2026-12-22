@@ -52,6 +52,8 @@ For initial pushes the initial scan is part of setup. Single pushes include the 
 
 `watch-create` models a folder copy into an open vault while sync is deferred. The files are on disk before timing begins. Events run in order. `watchMs` covers event handling and is included in `totalMs`, which ends after the upload drains. The indexed test store uses the engine's progress deltas and tracks pending deletions and displacements. Both revisions use the same adapter. Older runtimes can read a growing queue on every event, so start at 1k before running larger fixtures.
 
+For Wasm uploads, `firstUploadDispatchMs` and `lastUploadDispatchMs` measure the first and last binary PUT handoffs to the HTTP client from the start of the measured phase, before simulated bandwidth and latency. The p95 and maximum dispatch gaps measure time between consecutive handoffs. Requests can overlap, so a gap can include time spent waiting for a previous response. A single PUT has no gaps. For `initial-push`, the initial scan is timed separately in `scanMs`.
+
 | Planned suite | Coverage |
 | --- | --- |
 | `--backend simulation --suite smoke` | Reopen, single push and initial pull at 1k |
