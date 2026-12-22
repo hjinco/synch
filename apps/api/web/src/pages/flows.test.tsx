@@ -117,6 +117,53 @@ describe("device approval", () => {
       screen.queryByRole("button", { name: "Allow Obsidian sign-in" }),
     ).toBeNull();
   });
+  it("renders terminal-focused copy and hides Obsidian return button for synch-cli", async () => {
+    history.replaceState(
+      null,
+      "",
+      "/device?user_code=k7m2-p9q4&return_uri=obsidian%3A%2F%2Fsynch-device-login",
+    );
+    fetchMock.mockImplementation(async (input) =>
+      requestUrl(input).includes("get-session")
+        ? json(session)
+        : requestUrl(input).includes("?")
+          ? json({ status: "pending", client_id: "synch-cli" })
+          : json({ ok: true }),
+    );
+    render(<DevicePage t={await translator("device", "en")} locale="en" />);
+    const approve = await screen.findByRole("button", {
+      name: "Allow CLI sign-in",
+    });
+    expect(
+      screen.getByRole("heading", { name: "Finish Synch CLI sign-in" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Only continue if you just ran "synch login" in your terminal.'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Obsidian/i)).toBeNull();
+    await userEvent.click(approve);
+    await screen.findByText(
+      "Synch CLI sign-in was allowed. Return to your terminal to finish.",
+    );
+    expect(screen.queryByRole("link", { name: "Return to Obsidian" })).toBeNull();
+    expect(screen.queryByText(/Obsidian/i)).toBeNull();
+  });
+  it("renders generic client copy for unknown clients", async () => {
+    history.replaceState(null, "", "/device?user_code=abcd-efgh");
+    fetchMock.mockImplementation(async (input) =>
+      requestUrl(input).includes("get-session")
+        ? json(session)
+        : requestUrl(input).includes("?")
+          ? json({ status: "pending", client_id: "third-party-client" })
+          : json({ ok: true }),
+    );
+    render(<DevicePage t={await translator("device", "en")} locale="en" />);
+    await screen.findByRole("button", { name: "Allow sign-in" });
+    expect(
+      screen.getByRole("heading", { name: "Finish Synch sign-in" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Obsidian/i)).toBeNull();
+  });
   it("returns unauthenticated device users to sign-in", async () => {
     fetchMock.mockResolvedValue(json(null));
     const redirect = vi
@@ -140,7 +187,7 @@ describe("device approval", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Start sign-in from Synch inside Obsidian, then use the page it opens.",
+        "Start sign-in from Obsidian or the Synch CLI, then open the link it provides.",
       ),
     ).toBeTruthy();
     for (const name of ["Remote vaults", "Go to vaults"]) {

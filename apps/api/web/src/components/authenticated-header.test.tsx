@@ -205,7 +205,7 @@ describe("shared authenticated top navigation bar", () => {
     expect(router.state.location.pathname).toBe("/vaults");
 
     await router.navigate({ to: "/device" });
-    await screen.findByRole("heading", { name: "Finish Synch sign-in in Obsidian" });
+    await screen.findByRole("heading", { name: "Finish Synch sign-in" });
     const devBrand = screen.getByRole("link", { name: "Synch" });
     expect(devBrand.getAttribute("href")).toBe("/vaults?lang=en");
     const devVaults = screen.getByRole("link", { name: "Remote vaults" });

@@ -17,7 +17,26 @@ import { cn } from "@/lib/utils";
 import { useShape } from "@/lib/shape-context";
 import { Elevated } from "@/lib/elevated";
 import { typeClass } from "@/lib/size-context";
-import type { PageProps } from "../lib/i18n";
+import type { MessageKey, PageProps } from "../lib/i18n";
+
+type DeviceClient = "cli" | "obsidian" | "generic";
+
+function resolveDeviceClient(
+  clientId: string | null | undefined,
+  returnUri: string,
+): DeviceClient {
+  if (clientId === "synch-cli") return "cli";
+  if (clientId === "synch-obsidian-plugin") return "obsidian";
+  if (!clientId && returnUri) return "obsidian";
+  return "generic";
+}
+
+function clientKey(
+  client: DeviceClient,
+  keys: Record<DeviceClient, MessageKey<"device">>,
+): MessageKey<"device"> {
+  return keys[client];
+}
 
 export function DevicePage({ t, locale }: PageProps<"device">) {
   const shape = useShape();
@@ -32,11 +51,24 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
   const vaultsUrl = localUrl("/vaults", locale);
   const [user, setUser] = useState<User | null>(null);
   const [identity, setIdentity] = useState("");
+  const [client, setClient] = useState<DeviceClient>(() =>
+    returnUri ? "obsidian" : "generic",
+  );
   const [deviceStatus, setDeviceStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<StatusValue>({
     message: t("checkingSession"),
   });
+
+  useEffect(() => {
+    document.title = t(
+      clientKey(client, {
+        cli: "cliPageTitle",
+        obsidian: "obsidianPageTitle",
+        generic: "pageTitle",
+      }),
+    );
+  }, [client, t]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -55,23 +87,54 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
         setUser(session.user);
         setIdentity(t("loggedInAs", { account }));
         if (!code) {
-          setStatus({ message: t("openFromObsidian") });
+          setStatus({ message: t("openFromClient") });
           return;
         }
         setStatus({ message: t("checkingDevice") });
-        const result = await request<{ status: string }>(
-          `/v1/auth/device?user_code=${encodeURIComponent(code)}`,
-          { fallback: t("invalidCode"), signal: controller.signal },
-        );
+        const result = await request<{
+          status: string;
+          client_id?: string | null;
+        }>(`/v1/auth/device?user_code=${encodeURIComponent(code)}`, {
+          fallback: t("invalidCode"),
+          signal: controller.signal,
+        });
         if (controller.signal.aborted) return;
+        const resolvedClient = resolveDeviceClient(result.client_id, returnUri);
+        setClient(resolvedClient);
         setDeviceStatus(result.status);
         setStatus(
           result.status === "approved"
-            ? { message: t("approved"), tone: "success" }
+            ? {
+                message: t(
+                  clientKey(resolvedClient, {
+                    cli: "cliApproved",
+                    obsidian: "approved",
+                    generic: "genericApproved",
+                  }),
+                ),
+                tone: "success",
+              }
             : result.status === "denied"
-              ? { message: t("denied"), tone: "error" }
+              ? {
+                  message: t(
+                    clientKey(resolvedClient, {
+                      cli: "cliDenied",
+                      obsidian: "denied",
+                      generic: "genericDenied",
+                    }),
+                  ),
+                  tone: "error",
+                }
               : result.status === "pending"
-                ? { message: t("hint") }
+                ? {
+                    message: t(
+                      clientKey(resolvedClient, {
+                        cli: "cliHint",
+                        obsidian: "hint",
+                        generic: "genericHint",
+                      }),
+                    ),
+                  }
                 : { message: t("invalidOrConsumed"), tone: "error" },
         );
       } catch (error) {
@@ -84,12 +147,22 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
     }
     void initialize();
     return () => controller.abort();
-  }, [code, locale, t]);
+  }, [code, locale, returnUri, t]);
 
   async function decide(decision: "approve" | "deny") {
     if (busy || !code || deviceStatus !== "pending") return;
     setBusy(true);
-    setStatus({ message: t(decision === "approve" ? "approving" : "denying") });
+    setStatus({
+      message: t(
+        decision === "approve"
+          ? clientKey(client, {
+              cli: "cliApproving",
+              obsidian: "approving",
+              generic: "genericApproving",
+            })
+          : "denying",
+      ),
+    });
     try {
       await request(`/v1/auth/device/${decision}`, {
         method: "POST",
@@ -98,7 +171,19 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
       });
       setDeviceStatus(decision === "approve" ? "approved" : "denied");
       setStatus({
-        message: t(decision === "approve" ? "approved" : "denied"),
+        message: t(
+          decision === "approve"
+            ? clientKey(client, {
+                cli: "cliApproved",
+                obsidian: "approved",
+                generic: "genericApproved",
+              })
+            : clientKey(client, {
+                cli: "cliDenied",
+                obsidian: "denied",
+                generic: "genericDenied",
+              }),
+        ),
         tone: decision === "approve" ? "success" : "error",
       });
     } catch (error) {
@@ -135,6 +220,20 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
   const checking = !deviceStatus && !status.tone && Boolean(!identity || code);
   const showRecovery =
     !checking && deviceStatus !== "pending" && (!code || status.tone === "error");
+  const title = t(
+    clientKey(client, {
+      cli: "cliTitle",
+      obsidian: "title",
+      generic: "genericTitle",
+    }),
+  );
+  const approveLabel = t(
+    clientKey(client, {
+      cli: "cliApprove",
+      obsidian: "approve",
+      generic: "genericApprove",
+    }),
+  );
 
   return (
     <>
@@ -146,7 +245,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
         disabled={busy}
       />
       <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[432px] justify-center py-8 sm:py-12">
-        <ManagementHeader title={t("title")} />
+        <ManagementHeader title={title} />
       <div className="grid gap-3">
         {identity && (
           <Elevated
@@ -218,7 +317,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
               disabled={busy}
               onClick={() => void decide("approve")}
             >
-              {t("approve")}
+              {approveLabel}
             </BusyButton>
             <Button
               id="deny-button"
@@ -233,7 +332,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
           </div>
         )}
 
-        {deviceStatus === "approved" && returnUri && (
+        {deviceStatus === "approved" && client === "obsidian" && returnUri && (
           <div id="return-panel" className="grid gap-2.5 pt-1">
             <Button
               variant="primary"
