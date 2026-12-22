@@ -80,7 +80,7 @@ impl Work {
     // that a concurrent watcher could invalidate. An explicit scan can run
     // while that timer is still armed.
     fn active(&self, device: &Device) -> bool {
-        matches!(self.operation, Operation::Scan) || device.session.retry_delay().is_none()
+        matches!(self.operation, Operation::Scan) || !device.session.retry_pending()
     }
 
     // Only retry these specific stale reads when a concurrent or
@@ -302,29 +302,56 @@ impl Drop for Schedule<'_> {
 }
 
 impl Schedule<'_> {
-    // Poll all queues with the same waker. A cancelled operation drops its
-    // outstanding tickets before a replacement session can use the store.
     async fn progress(
         &mut self,
         owner: Option<usize>,
         foreground: impl Future<Output = Result<()>>,
     ) -> Result<()> {
-        let mut foreground = Some(Box::pin(foreground));
+        let mut foreground = std::pin::pin!(foreground);
+        self.drive(owner, |_, cx| foreground.as_mut().poll(cx))
+            .await
+    }
+
+    // When no external action is due, the next real ticket should wake us.
+    // Polling every millisecond exhausts the step limit during long backoffs.
+    async fn wait_while(&mut self, busy: impl Fn(&[Actor]) -> bool) -> Result<()> {
+        if !busy(&self.actors) {
+            return Ok(());
+        }
+        self.drive(None, |actors, _| {
+            if busy(actors) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        })
+        .await
+    }
+
+    // Poll all queues with the same waker. A cancelled operation drops its
+    // outstanding tickets before a replacement session can use the store.
+    async fn drive(
+        &mut self,
+        owner: Option<usize>,
+        mut foreground: impl FnMut(&[Actor], &mut Context<'_>) -> Poll<Result<()>>,
+    ) -> Result<()> {
         poll_fn(|cx| {
+            let mut cancelled = false;
             for (i, actor) in self.actors.iter_mut().enumerate() {
                 if actor.restart {
                     self.world.reopen(i)?;
                     actor.restart = false;
                 }
                 let d = &self.world.devices[i];
-                let poll = actor.poll(d, cx, owner == Some(i) && foreground.is_some());
+                let poll = actor.poll(d, cx, owner == Some(i));
                 let hit = d.clock.1.take_hit();
                 if let Some(fault) = hit {
                     self.activity.faults.push((self.step, i, fault));
                     if fault.crashes() {
                         actor.stop(self.activity);
                         actor.restart = true;
-                        if owner == Some(i) && foreground.take().is_some() {
+                        if owner == Some(i) {
+                            cancelled = true;
                             // The save reached the vault, but its watcher
                             // was dropped with the interrupted session.
                             actor.unresolved_edit = true;
@@ -345,22 +372,17 @@ impl Schedule<'_> {
                     cx.waker().wake_by_ref();
                 }
             }
-            foreground
-                .as_mut()
-                .map_or(Poll::Ready(Ok(())), |f| f.as_mut().poll(cx))
+            if cancelled {
+                Poll::Ready(Ok(()))
+            } else {
+                foreground(&self.actors, cx)
+            }
         })
         .await
     }
 
     async fn settle(&mut self, i: usize) -> Result<()> {
-        while self.actors[i].busy() {
-            let clock = self.world.clock.clone();
-            self.progress(None, async {
-                clock.wait(Lane::Timer, 1.).await;
-                Ok(())
-            })
-            .await?;
-        }
+        self.wait_while(|actors| actors[i].busy()).await?;
         self.actors[i].recovering = false;
         Ok(())
     }
@@ -566,15 +588,9 @@ impl World {
             for i in 0..schedule.actors.len() {
                 schedule.resume(i).await?;
             }
-            while schedule.actors.iter().any(Actor::busy) {
-                let tick = schedule.world.clock.clone();
-                schedule
-                    .progress(None, async {
-                        tick.wait(Lane::Timer, 1.).await;
-                        Ok(())
-                    })
-                    .await?;
-            }
+            schedule
+                .wait_while(|actors| actors.iter().any(Actor::busy))
+                .await?;
             Ok(std::mem::take(&mut schedule.history.moved)
                 .into_iter()
                 .map(|(path, moved)| (path, moved.id))
@@ -641,6 +657,29 @@ mod tests {
         });
         let save = Event::Save("mine.md".into(), b"mine".to_vec());
         assert_eq!(clock.run(schedule.edit(1, save)), Err(Error::StaleFile));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_outages_allow_a_download_after_long_retry_delays() -> Result<()> {
+        use super::super::Request;
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("note.md", b"base")])?;
+        for text in ["first", "second"] {
+            world.write(0, "note.md", text)?;
+            world.push(0)?;
+            world.interrupt_on(1, Request::Pull, Fault::NetworkError, 0)?;
+            for _ in 0..5 {
+                world.interrupt_on(1, Request::Retry, Fault::NetworkError, 0)?;
+            }
+            let download = Step {
+                peer: 1,
+                delay: 1,
+                event: Event::Pull,
+            };
+            world.play(vec![download], &mut Activity::default(), false)?;
+            assert_eq!(world.expect_files(&[("note.md", text.as_bytes())])?, ids);
+        }
         Ok(())
     }
 

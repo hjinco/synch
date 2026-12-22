@@ -7,6 +7,7 @@ pub use boundaries::{Transfer, TransferEdit};
 mod captures;
 #[cfg(test)]
 mod delayed_rename;
+mod events;
 mod faults;
 #[cfg(test)]
 mod interrupted_moves;
@@ -142,11 +143,9 @@ impl World {
     }
 
     pub fn write(&self, peer: usize, path: &str, bytes: impl Into<Vec<u8>>) -> Result<()> {
-        self.write_observed(peer, path, bytes.into()).map(drop)
-    }
-
-    fn write_observed(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
-        self.clock.run(self.observe_write(peer, path, bytes))
+        self.clock
+            .run(self.observe_write(peer, path, bytes.into()))
+            .map(drop)
     }
 
     pub async fn observe_write(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {

@@ -1,10 +1,12 @@
 //! In-memory platform for the same vault session as the CLI and Wasm.
 //! Directional drains are reserved for fault injection and benchmarks.
-use crate::{Device, Error, Result, clock::Lane, device::vault_id, store::Store};
+#[cfg(feature = "correctness")]
+pub(crate) mod network;
+mod timers;
+use crate::{Device, Error, Result, device::vault_id, store::Store};
 use futures_util::FutureExt;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
 };
 use sync_runtime::{
@@ -25,7 +27,6 @@ pub enum Request {
     Retry,
     StartWatching,
     LocalChange,
-    CursorChanged,
     ManualSync,
     SyncOnce,
 }
@@ -35,7 +36,9 @@ pub(crate) struct Session {
     pub selection: Rc<FileSelection>,
     pub watching: Cell<bool>,
     links: Lifetimes<Socket, Cancellation>,
-    timers: Rc<RefCell<BTreeMap<Timer, Rc<Tick>>>>,
+    pub(crate) timers: timers::Timers,
+    #[cfg(feature = "correctness")]
+    listener: RefCell<std::rc::Weak<Link>>,
     failure: RefCell<Option<Error>>,
 }
 
@@ -51,15 +54,14 @@ impl Session {
             watching: Cell::new(false),
             links: Default::default(),
             timers: Default::default(),
+            #[cfg(feature = "correctness")]
+            listener: Default::default(),
             failure: Default::default(),
         }
     }
 
-    pub fn retry_delay(&self) -> Option<f64> {
-        self.timers
-            .borrow()
-            .get(&Timer::SyncRetry)
-            .map(|tick| tick.delay())
+    pub fn retry_pending(&self) -> bool {
+        self.timers.armed(Timer::SyncRetry)
     }
 }
 
@@ -87,50 +89,38 @@ impl Device {
             .await
     }
 
-    async fn fire_timer(&self, kind: Timer) -> Result<()> {
-        let Some(tick) = self.session.timers.borrow().get(&kind).cloned() else {
-            return Ok(());
-        };
-        self.clock.wait(Lane::Timer, tick.delay()).await;
-        // A second edit can replace the timer while the first is in flight.
-        // Deliver the original callback, leaving its successor untouched.
-        if !tick.repeats() {
-            self.session
-                .timers
-                .borrow_mut()
-                .retain(|_, current| !Rc::ptr_eq(current, &tick));
-        }
-        self.session.engine.tick(self, (*tick).clone()).await
-    }
-
     pub(crate) fn transfer(&self, request: Request) -> impl Future<Output = Result<()>> + '_ {
         Box::pin(async move {
             let engine = &self.session.engine;
             let complete = match request {
                 Request::Retry => {
-                    if self.session.retry_delay().is_none() {
+                    if !self.session.retry_pending() {
                         return Err("No retry scheduled".into());
                     }
                     self.fire_timer(Timer::SyncRetry).await?;
                     true
                 }
                 Request::StartWatching => {
-                    engine.start_watching(self).await?;
+                    if !self.session.watching.get() || !engine.active() {
+                        // Seeding may have left a transfer-only connection open.
+                        engine.stop_auto_sync(self, true)?;
+                        engine.start_watching(self).await?;
+                    }
                     true
                 }
                 Request::LocalChange => {
                     self.fire_timer(Timer::Push).await?;
                     true
                 }
-                Request::CursorChanged => {
-                    engine.request_pull(self).await?;
-                    true
-                }
                 Request::ManualSync => {
                     engine.sync_now(self).await?;
                     true
                 }
-                Request::SyncOnce => engine.sync_once(self, |_| Ok(())).await?.complete,
+                Request::SyncOnce => {
+                    let result = engine.sync_once(self, |_| Ok(())).await;
+                    self.session.watching.set(false);
+                    result?.complete
+                }
                 Request::Push | Request::Pull => {
                     self.fire_timer(Timer::SyncRetry).await?;
                     self.check_failure()?;
@@ -158,27 +148,31 @@ impl Device {
 }
 
 #[derive(Clone)]
-pub struct Socket {
+pub struct Socket(Rc<Link>);
+
+struct Link {
     cursor: u64,
     policy: NegotiatedSession,
-    closed: Rc<Cell<bool>>,
+    closed: Cell<bool>,
+    #[cfg(feature = "correctness")]
+    events: network::Events,
 }
 
 impl connection::Socket for Socket {
     type Error = Error;
     type Selection = ();
     fn cursor(&self) -> Result<u64> {
-        Ok(self.cursor)
+        Ok(self.0.cursor)
     }
     fn close(&self) -> Result<()> {
-        self.closed.set(true);
+        self.0.closed.set(true);
         Ok(())
     }
     fn negotiated(&self) -> Result<NegotiatedSession> {
-        if self.closed.get() {
+        if self.0.closed.get() {
             return Err("Socket closed".into());
         }
-        Ok(self.policy.clone())
+        Ok(self.0.policy.clone())
     }
     fn protocol_error() -> Error {
         "Expected a V3 connection".into()
@@ -234,10 +228,10 @@ impl Host for Device {
     async fn cursor(&self, auth: &Self::Credentials) -> Result<u64> {
         auth.cursor().await
     }
-    async fn open(&self, _: Self::Credentials, cursor: u64) -> Result<Socket> {
+    async fn open(&self, _auth: Self::Credentials, cursor: u64) -> Result<Socket> {
         // A directional experiment withholds remote notifications until a
         // pull. A normal connection advertises the actual server head.
-        Ok(Socket {
+        let link = Rc::new(Link {
             cursor: if self.directional {
                 cursor
             } else {
@@ -245,7 +239,14 @@ impl Host for Device {
             },
             policy: self.negotiated(),
             closed: Default::default(),
-        })
+            #[cfg(feature = "correctness")]
+            events: network::Events::new(_auth),
+        });
+        #[cfg(feature = "correctness")]
+        if self.session.watching.get() {
+            self.listen(&link);
+        }
+        Ok(Socket(link))
     }
     fn abort(&self) {
         self.session.links.cancel_auto();
@@ -278,21 +279,9 @@ impl Host for Device {
         self.session.engine.scheduled(self)
     }
     fn ready(&self) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.connection_ready();
         Ok(())
-    }
-}
-
-impl scheduler::Clock for Device {
-    fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
-        let timers = self.session.timers.clone();
-        let kind = tick.kind();
-        let tick = Rc::new(tick);
-        timers.borrow_mut().insert(kind, tick.clone());
-        Box::new(move || {
-            timers
-                .borrow_mut()
-                .retain(|_, current| !Rc::ptr_eq(current, &tick));
-        })
     }
 }
 

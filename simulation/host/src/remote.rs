@@ -23,11 +23,25 @@ pub struct Remote {
     pub(crate) engine: Option<crate::server::Server>,
     #[cfg(feature = "correctness")]
     pub stale_rejections: usize,
+    #[cfg(feature = "correctness")]
+    pub(crate) subscribers: crate::session::network::Subscribers,
     by_entry: HashMap<String, u64>,
     heads: BTreeMap<u64, Value>,
     objects: HashMap<String, Vec<u8>>,
     transfers: HashMap<String, Value>,
     members: HashMap<String, Vec<Value>>,
+}
+
+#[cfg(feature = "correctness")]
+fn broadcast_cursor(reply: &Value) -> Result<Option<u64>> {
+    match reply.get("broadcastCursor") {
+        Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "invalid broadcast cursor".into()),
+        None => Err("missing broadcast cursor".into()),
+    }
 }
 
 fn json_size(value: &impl serde::Serialize) -> usize {
@@ -378,6 +392,11 @@ impl Device {
             // different device has committed a newer head in the meantime.
             let acknowledged = reply["cursor"].as_u64().ok_or("missing server cursor")?;
             remote.cursor = remote.cursor.max(acknowledged);
+            // Follow the server's broadcast decision independently of the
+            // sender's receipt, even if the reply is lost in transit.
+            if let Some(cursor) = broadcast_cursor(&reply)? {
+                remote.subscribers.publish(self.peer, cursor);
+            }
             remote.stale_rejections += stale(&reply);
             return Ok(reply);
         }
@@ -548,4 +567,20 @@ fn stale(reply: &Value) -> usize {
         .flatten()
         .filter(|r| r["code"] == "stale_revision")
         .count()
+}
+
+#[cfg(all(test, feature = "correctness"))]
+#[test]
+fn acknowledgements_and_broadcasts_have_independent_cursors() -> Result<()> {
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": null}))?,
+        None
+    );
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": 3}))?,
+        Some(3)
+    );
+    assert!(broadcast_cursor(&json!({"cursor": 3})).is_err());
+    assert!(broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": false})).is_err());
+    Ok(())
 }

@@ -79,6 +79,16 @@ explicitly when a test should let devices catch up.
   scans offline changes and starts the session. A manual command runs a scan
   and a transfer. Use directional `push` and `pull` only for setup, explicit
   catch-up or experiments that require a particular transfer.
+- The [event loop](host/src/harness/events.rs) delivers registered timers and
+  socket events. Use `write`, `rename` or `delete` for a burst of edits, then
+  `advance_by(ms)` to run callbacks due by a deadline or `run_until_idle` to
+  drain them. I/O triggered by a callback runs to completion and can advance
+  the clock past the deadline. `write_online` combines one save and a drain.
+  Waiting never initiates a scan or injects a missing notification.
+- `drop_connection` loses the socket and lets the application schedule a
+  reconnect. `stop_watching` stops a device until `watch` is called again.
+  The server queues a cursor hint for each connected listener on acceptance,
+  even when the writer loses the reply.
 - Rust [interruptions](host/src/harness/faults.rs) target one device and
   operation. After an I/O error, `retry` drives the failed batch.
 - Wasm [network controls](../tests/harness/controls.ts) can hold an
