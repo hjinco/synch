@@ -1,9 +1,11 @@
 /** @jest-environment jsdom */
-import { describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 import { t } from "../../i18n";
+import { getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
+import { getStatusBarIcon, getStatusBarStateClass } from "./status-bar";
 import { SynchMobileStatusIndicator } from "./mobile-status-indicator";
 import type {
   SynchStorageStatus,
@@ -17,24 +19,36 @@ function renderIndicator(state: ReturnType<typeof createState>) {
   indicator.initialize();
   const item = root.firstElementChild;
   if (!(item instanceof HTMLButtonElement)) throw new Error("Missing mobile status button");
-  return { plugin, root, indicator, item };
+  return { plugin, root, indicator, item, state };
 }
 
 describe("SynchMobileStatusIndicator", () => {
-  it("shows the indicator when sync needs attention", () => {
-    const { item } = renderIndicator(createState("attention_needed", 0));
+  beforeEach(resetObsidianMocks);
 
-    expect(item.classList).toContain("synch-mobile-status-indicator");
-    expect(item.classList).toContain("synch-status-attention-needed");
-    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
-    expect(item.getAttribute("aria-label")).toBe(
-      t("sync.status", { label: t("sync.state.attention_needed"), percent: 0 }),
-    );
-    expect(item.getAttribute("data-synch-sync-state")).toBe("attention_needed");
-    expect(item.getAttribute("data-synch-storage-warning")).toBe("false");
-    expect(item.getAttribute("data-synch-storage-state")).toBe("normal");
-    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
-  });
+  it.each([
+    ["offline", 0],
+    ["reconnecting", 0],
+    ["paused", 0],
+    ["syncing", 42],
+    ["reconciling", 100],
+    ["pending", 100],
+    ["attention_needed", 0],
+    ["update_required", 0],
+  ] satisfies Array<[SynchSyncState, number]>)(
+    "shows the indicator with matching icon and class during %s",
+    (syncState, percent) => {
+      const { item } = renderIndicator(createState(syncState, percent));
+
+      expect(item.classList).toContain("synch-mobile-status-indicator");
+      expect(item.classList).toContain(getStatusBarStateClass(syncState));
+      expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+      expect(item.getAttribute("aria-haspopup")).toBe("menu");
+      expect(item.getAttribute("data-synch-sync-state")).toBe(syncState);
+      expect(item.getAttribute("data-synch-storage-warning")).toBe("false");
+      expect(item.getAttribute("data-synch-storage-state")).toBe("normal");
+      expect(item.children[0].getAttribute("data-icon")).toBe(getStatusBarIcon(syncState));
+    },
+  );
 
   it("shows storage warnings even when sync is up to date", () => {
     const { item } = renderIndicator(
@@ -47,6 +61,7 @@ describe("SynchMobileStatusIndicator", () => {
     expect(item.getAttribute("data-synch-sync-state")).toBe("up_to_date");
     expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
     expect(item.getAttribute("data-synch-storage-state")).toBe("near_limit");
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
   });
 
   it("shows when more storage is needed after the quota is exceeded", () => {
@@ -60,50 +75,67 @@ describe("SynchMobileStatusIndicator", () => {
     expect(item.getAttribute("aria-label")).toBe(t("storage.needsMore"));
     expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
     expect(item.getAttribute("data-synch-storage-state")).toBe("needs_more_storage");
-  });
-
-  it("shows the indicator when a plugin update is required", () => {
-    const { item } = renderIndicator(createState("update_required", 0));
-
-    expect(item.classList).toContain("synch-status-update-required");
-    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
-    expect(item.getAttribute("aria-label")).toBe(t("plugin.updateRequiredStatus"));
-    expect(item.getAttribute("data-synch-sync-state")).toBe("update_required");
     expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
   });
 
-  it("hides the indicator for normal states", () => {
-    const { item } = renderIndicator(createState("up_to_date", 100));
+  it.each([
+    ["up_to_date", 100],
+    ["not_ready", 0],
+  ] satisfies Array<[SynchSyncState, number]>)(
+    "hides the indicator for %s with normal storage",
+    (syncState, percent) => {
+      const { item } = renderIndicator(createState(syncState, percent));
 
-    expect(item.classList).toContain("synch-mobile-status-indicator-hidden");
-    expect(item.getAttribute("data-synch-sync-state")).toBe("up_to_date");
-    expect(item.getAttribute("data-synch-sync-percent")).toBe("100");
-  });
+      expect(item.classList).toContain("synch-mobile-status-indicator-hidden");
+      expect(item.getAttribute("data-synch-sync-state")).toBe(syncState);
+      expect(item.getAttribute("data-synch-sync-percent")).toBe(String(percent));
+    },
+  );
 
-  it("opens Synch settings when clicked", () => {
-    const { item, plugin } = renderIndicator(createState("attention_needed", 0));
+  it("opens the native status menu when tapped", async () => {
+    const { item, plugin, state } = renderIndicator(createState("offline", 0));
     item.click();
 
+    const menus = getOpenedMenus();
+    expect(menus).toHaveLength(1);
+    const menu = menus[0]!;
+    expect(menu.items[0]?.disabled).toBe(true);
+    expect(menu.items[0]?.icon).toBe("wifi-off");
+
+    await menu.items[2]!.click();
+    expect(state.syncNow).toHaveBeenCalledTimes(1);
+    await menu.items[3]!.click();
+    expect(state.openSyncLogs).toHaveBeenCalledTimes(1);
+    await menu.items[6]!.click();
     expect(plugin.openedSettings).toEqual(["open", "synch"]);
   });
 
-  it("refreshes classes, attributes, and icon", () => {
+  it("refreshes classes, attributes, and icon across state transitions", () => {
     let syncState: SynchSyncState = "up_to_date";
     let storageStatus: SynchStorageStatus | null = null;
-    const { root, indicator } = renderIndicator({
+    const { root, indicator } = renderIndicator(createState("up_to_date", 37, null, undefined, {
       getSyncState: () => syncState,
       getSyncPercent: () => 37,
       getStorageDisplayState: () => resolveStorageDisplayState(storageStatus, false),
-    });
+    }));
+    const item = root.children[0];
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
+
+    syncState = "offline";
+    indicator.refresh();
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.classList).toContain("synch-status-offline");
+    expect(item.children[0].getAttribute("data-icon")).toBe("wifi-off");
+
     syncState = "attention_needed";
     storageStatus = {
       storageUsedBytes: 95,
       storageLimitBytes: 100,
     };
     indicator.refresh();
-    const item = root.children[0];
 
     expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.classList).not.toContain("synch-status-offline");
     expect(item.classList).toContain("synch-status-storage-warning");
     expect(item.getAttribute("data-synch-sync-state")).toBe("attention_needed");
     expect(item.getAttribute("data-synch-sync-percent")).toBe("37");
@@ -115,11 +147,10 @@ describe("SynchMobileStatusIndicator", () => {
   it("uses one progress reading per refresh and restores the alert after a storage warning", () => {
     let percent = 0;
     let storageWarning = false;
-    const { item, indicator } = renderIndicator({
-      getSyncState: () => "attention_needed",
+    const { item, indicator } = renderIndicator(createState("attention_needed", 0, null, undefined, {
       getSyncPercent: () => ++percent,
       getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
-    });
+    }));
     expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
     storageWarning = true;
     indicator.refresh();

@@ -20,6 +20,13 @@ struct Registration {
 #[derive(Clone)]
 pub struct Tick(Rc<Registration>);
 impl Tick {
+    /// Let a virtual clock select a specific registered callback for fault
+    /// injection. The runtime still validates the registration on delivery.
+    #[cfg(feature = "test-support")]
+    pub fn kind(&self) -> Timer {
+        self.0.timer
+    }
+
     pub fn repeats(&self) -> bool {
         self.0.timer == Timer::Poll
     }

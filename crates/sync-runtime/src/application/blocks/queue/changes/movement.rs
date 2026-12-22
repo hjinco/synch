@@ -1,7 +1,8 @@
 //! Resolve the local side of a move, removal or conflict. Replays use the
 //! journal to verify an existing destination before trusting the vacancy.
 use super::{
-    Action, Apply, Host, Id, Plan, Rescan, ResourceStage, Writer, installed, manifest, resolved,
+    Action, Apply, FileDigest, Host, Plan, Rescan, ResourceStage, Writer, installed, manifest,
+    resolved,
 };
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
 
@@ -45,15 +46,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             if !exists {
                 return Ok(Action::Defer);
             }
-            return blocks.finish_moved(state, row, &paths.source).await;
+            return blocks.finish_moved(state, row, &paths.source, None).await;
         }
-        if matches!(change.plan, Plan::CarryEdit) && paths.source == paths.target {
-            return blocks
-                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
-                .await;
+        if matches!(change.plan, Plan::CarryEdit) {
+            if paths.source == paths.install() {
+                if !exists {
+                    return Ok(Action::Defer);
+                }
+                return self.carry_edit(state, row, &hash).await;
+            }
+            if paths.base == paths.target && exists {
+                // The local name was recreated after planning a legacy replay.
+                return Ok(Action::Defer);
+            }
         }
 
-        let copy = self.conflict_copy(exists).await?;
+        let copy = if let Some((id, name)) = change.conflict {
+            let preserve = host.conflict_policy()?.preserve_copy(true);
+            if (!exists || preserve) && host.exclusion(name).await?.excluded() {
+                return Ok(Action::Defer);
+            }
+            // A previous policy may already have published the copy.
+            // Never discard it if the setting changed during a restart.
+            let published = if !exists && self.replay {
+                blocks.admit(name, false).await?;
+                host.writer().exists(name).await?
+            } else {
+                false
+            };
+            (published || preserve).then_some((id, name))
+        } else {
+            None
+        };
         let destination = copy
             .map(|(_, name)| name)
             .or((!row.deleted && !change.replacing).then_some(paths.target.as_str()));
@@ -89,9 +113,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         }
         // Suppress watcher echoes until the entry write completes, including
         // the conflict copy's new identity. Cancellation drops the hold.
-        let _hold = self
-            .events
-            .hold(change.resources.paths.iter().map(String::as_str));
+        let _hold = self.events.hold(
+            [paths.source.as_str(), paths.install()].into_iter().chain(
+                change
+                    .conflict
+                    .filter(|_| draft.is_some())
+                    .map(|(_, name)| name),
+            ),
+        );
         if !self
             .move_checked(&state, &row, exists, destination, &hash)
             .await?
@@ -102,29 +131,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         }
         (self.check)()?;
         if matches!(change.plan, Plan::CarryEdit) {
-            return blocks
-                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
-                .await;
+            return self.carry_edit(state, row, &hash).await;
         }
         self.finish_move(state, row, draft).await
     }
 
-    async fn conflict_copy(&self, exists: bool) -> Result<Option<(Id, &str)>, H::Error> {
-        let Some((id, name)) = self.change.conflict else {
-            return Ok(None);
+    async fn carry_edit(
+        &self,
+        state: StateRow,
+        row: RemoteRow,
+        hash: &str,
+    ) -> Result<Action, H::Error> {
+        // A metadata-only round trip can leave the authenticated base
+        // at its old name while the verified edit lives at a new one.
+        let path = self.change.paths.install();
+        let mut next = installed(row);
+        let file = FileDigest {
+            length: self.limit,
+            sha256: crate::mutation::parse_digest(hash).map_err(H::invalid)?,
         };
-        // Finish a published copy even when the device policy changed after
-        // a restart. The move still has to verify those bytes.
-        let published = if !exists && self.replay {
-            self.blocks.admit(name, false).await?;
-            self.blocks.host.writer().exists(name).await?
-        } else {
-            false
-        };
-        Ok(
-            (published || self.blocks.host.conflict_policy()?.preserve_copy(true))
-                .then_some((id, name)),
-        )
+        self.blocks
+            .draft_edit(&mut next, self.change.revision.entry_id, path, file)
+            .await?;
+        self.blocks.admit(path, true).await?;
+        self.blocks
+            .write_block(PushWrite::observed(Some(state), next, false).queue_block())
+            .await?;
+        Ok(Action::Done)
     }
 
     fn supported(&self, row: &RemoteRow, exists: bool, destination: Option<&str>) -> bool {
@@ -172,7 +205,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     blocks.admit(to, false).await?;
                 }
                 if !self.supported(row, exists, destination)
-                    || !blocks.still_owned(state, &paths.owned()).await?
+                    || !blocks
+                        .still_owns_files(
+                            state,
+                            &paths.owned(),
+                            &[
+                                &paths.source,
+                                paths.install(),
+                                destination.unwrap_or(&paths.source),
+                            ],
+                        )
+                        .await?
                 {
                     return Ok(false);
                 }
@@ -184,8 +227,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     return Ok(false);
                 }
                 blocks.check(&paths.source, false)?;
-                host.move_checked(&paths.source, destination, hash, self.change.revision)
+                if matches!(self.change.plan, Plan::Conflict(_))
+                    && paths.base != paths.source
+                    && paths.source == paths.target
+                {
+                    host.move_aligned_conflict(
+                        &paths.source,
+                        destination,
+                        hash,
+                        self.change.revision,
+                    )
                     .await
+                } else {
+                    host.move_checked(&paths.source, destination, hash, self.change.revision)
+                        .await
+                }
             })
             .await
     }
@@ -212,18 +268,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             {
                 return Ok(Action::Defer);
             }
-            if let Some(copy) = draft {
-                blocks
-                    .commit_move(state, installed(row), Some(copy))
-                    .await?;
-                return Ok(Action::Done);
-            }
-            return blocks.finish_moved(state, row, install).await;
+            return blocks.finish_moved(state, row, install, draft).await;
         }
         // Moving the edit to a copy or trash only vacates the source.
         // The remote file is installed after this transaction commits.
         let next = resolved(&state, &row, !self.change.replacing);
-        blocks.commit_move(state, next, draft).await?;
+        blocks
+            .commit_move(PushWrite::observed(Some(state), next, false), draft)
+            .await?;
         self.publish(row).await
     }
 }

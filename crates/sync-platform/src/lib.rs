@@ -79,6 +79,18 @@ pub trait Bytes: Sized {
         self.read(offset, &mut bytes);
         Self::from_vec(bytes)
     }
+    /// Join a bounded wire header and host buffers in one allocation.
+    /// Hosts that keep ciphertext outside Rust can override this operation.
+    fn frame(header: &[u8], parts: &[&Self]) -> Self {
+        let mut bytes = vec![0; header.len() + parts.iter().map(|part| part.len()).sum::<usize>()];
+        bytes[..header.len()].copy_from_slice(header);
+        let mut offset = header.len();
+        for part in parts {
+            part.read(0, &mut bytes[offset..offset + part.len()]);
+            offset += part.len();
+        }
+        Self::from_vec(bytes)
+    }
     fn from_vec(bytes: Vec<u8>) -> Self;
     /// Copies the whole buffer. Use only for small values such as metadata.
     fn to_vec(&self) -> Vec<u8>;

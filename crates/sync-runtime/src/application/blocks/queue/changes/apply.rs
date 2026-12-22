@@ -2,10 +2,10 @@
 //! A successful journal write is followed by another ownership check before
 //! moving bytes. Watcher suppression lasts through the final entry write.
 use super::{
-    Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, installed, manifest,
-    replacement, resolved,
+    Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, manifest, replacement,
+    resolved,
 };
-use crate::local::events::EventGate;
+use crate::{application::blocks::TransferChange, local::events::EventGate};
 use replacement::Replacement;
 use sync_vault_io::Writer;
 use sync_vault_store::{RemoteRow, StateRow, Tables};
@@ -24,7 +24,12 @@ pub(super) struct Apply<'a, H: Host, T, M, W> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
     Apply<'_, H, T, M, W>
 {
-    async fn verify_owner(&self, state: &StateRow) -> Result<bool, H::Error> {
+    pub(super) async fn run(
+        self,
+        state: StateRow,
+        row: RemoteRow,
+        envelope: &str,
+    ) -> Result<Action, H::Error> {
         (self.check)()?;
         let paths = &self.change.paths;
         self.blocks.admit(&paths.source, false).await?;
@@ -36,22 +41,39 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .blocks
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
-        if owner.has_other_owner {
-            return Ok(false);
+        if owner.state.as_ref() != Some(&state) {
+            return Err(H::invalidated(TransferChange::RemoteEdit));
         }
-        if owner.state.as_ref() != Some(state) {
-            return Err(H::invalid("Remote edit snapshot changed"));
+        if let Some(moved) = owner.replacing_move() {
+            // A deletion or remote move can release the name. Only install
+            // a live successor at its new, vacant path. The old path already
+            // belongs to a different local file.
+            if row.v3.is_none()
+                || !matches!(self.change.plan, Plan::Acknowledge { .. })
+                || !state
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.queued_block() || dispatch::matches_echo(p, &row, envelope))
+            {
+                return Ok(Action::Defer);
+            }
+            if !row.deleted
+                && (!paths.moved()
+                    || moved.base.path == row.path
+                    || self.ready.is_none()
+                    || self.blocks.host.writer().exists(&paths.target).await?)
+            {
+                return Ok(Action::Defer);
+            }
+            let next = resolved(&state, &row, false);
+            self.blocks.persist(Some(state), next).await?;
+            return self.publish(row).await;
         }
-        Ok(true)
-    }
-
-    pub(super) async fn run(
-        self,
-        state: StateRow,
-        row: RemoteRow,
-        envelope: &str,
-    ) -> Result<Action, H::Error> {
-        if !self.verify_owner(&state).await? {
+        if !owner.permits(&[&paths.source, paths.install()])
+            || paths.keep_name
+                && !owner.recreated_source()
+                && self.blocks.host.writer().exists(&paths.base).await?
+        {
             return Ok(Action::Defer);
         }
         let change = self.change;
@@ -69,9 +91,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let writer = self.blocks.host.writer();
         let paths = &change.paths;
         let exists = writer.exists(&paths.source).await?;
-        if paths.keep_name && writer.exists(&paths.base).await? {
-            return Ok(Action::Defer);
-        }
         let install = paths.install();
         // An unrelated destination must remain untouched, even if it has
         // the same bytes. Only a journal can prove a previous publication.
@@ -83,15 +102,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             return Ok(Action::Defer);
         }
         let recorded = matches!(change.incoming, Incoming::Recorded);
+        // The separate draft at the old name may have been moved or
+        // deleted since the remote bytes were published. Probe the local
+        // destination under the journal even if planning now chose the base.
+        let published = if change.conflict.is_some() && paths.base == paths.target {
+            paths.source.as_str()
+        } else {
+            install
+        };
         if paths.moved()
             && change.replacing
             && !recorded
             && self.replay
-            && (change.conflict.is_none() || paths.source == install)
-            && writer.exists(install).await?
-            && self.blocks.matches_incoming(&row, install).await?
+            && (change.conflict.is_none() || paths.source == published)
+            && writer.exists(published).await?
+            && self.blocks.matches_incoming(&row, published).await?
         {
-            return self.finish_published(state, row).await;
+            return self.finish_published(state, row, published).await;
         }
         if recorded && exists {
             return Ok(Action::Defer);
@@ -102,10 +129,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         self.move_local(state, row, exists).await
     }
 
-    async fn finish_published(&self, state: StateRow, row: RemoteRow) -> Result<Action, H::Error> {
+    async fn finish_published(
+        &self,
+        state: StateRow,
+        row: RemoteRow,
+        path: &str,
+    ) -> Result<Action, H::Error> {
         if let Some((id, name)) = self.change.conflict {
             // A published replacement can be visible at the old local
-            // name while its conflict copy still lacks an entry.
+            // name while its conflict copy still lacks an entry. If the
+            // policy changed after the move, wait for permission to check.
+            if self.blocks.host.exclusion(name).await?.excluded() {
+                return Ok(Action::Defer);
+            }
             self.blocks.admit(name, false).await?;
             if self.blocks.host.writer().exists(name).await? {
                 let Some(hash) = state.local.as_ref().and_then(|l| l.hash.as_deref()) else {
@@ -118,15 +154,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 else {
                     return Ok(Action::Defer);
                 };
-                self.blocks
-                    .commit_move(state, installed(row), Some(copy))
-                    .await?;
-                return Ok(Action::Done);
+                return self.blocks.finish_moved(state, row, path, Some(copy)).await;
             }
         }
-        self.blocks
-            .finish_moved(state, row, self.change.paths.install())
-            .await
+        self.blocks.finish_moved(state, row, path, None).await
     }
 
     async fn accept(
@@ -162,9 +193,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         if paths.moved()
             && let Some(stage) = self.ready.take()
         {
-            let _hold = self
-                .events
-                .hold(self.change.resources.paths.iter().map(String::as_str));
+            let _hold = self.events.hold([path]);
             self.record_head(&mut state, &row, None).await?;
             if !blocks
                 .create_replacement(stage, &row, path, &state, &paths.owned())
@@ -172,7 +201,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             {
                 return Ok(Action::Defer);
             }
-            return blocks.finish_moved(state, row, path).await;
+            return blocks.finish_moved(state, row, path, None).await;
         }
         let next = resolved(&state, &row, same);
         blocks.persist(Some(state), next).await?;

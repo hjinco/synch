@@ -72,6 +72,10 @@ impl blocks::Session for Run {
     }
 }
 
+fn undo_operation(revision: sync_content::v3::Revision) -> String {
+    format!("{}-{}-c", revision.entry_id, revision.revision)
+}
+
 impl Direct {
     async fn read_snapshot(
         &self,
@@ -91,6 +95,44 @@ impl Direct {
         Ok(bytes)
     }
 
+    async fn move_verified(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        operation: &str,
+    ) -> Result<bool> {
+        use blocks::Host as _;
+        if let Some(path) = to {
+            sync_vault_io::parents(self.writer(), path).await?;
+            self.policy.check_block(path, false)?;
+        }
+        self.policy.check_block(from, false)?;
+        self.budget().check()?;
+        if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
+        {
+            return Ok(false);
+        }
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let hold = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing move grant"))?
+            .hold(self.verification_limit)?;
+        crate::platform::boolean(
+            crate::platform::wait_held(
+                files.move_verified(
+                    from,
+                    to.map_or(JsValue::NULL, JsValue::from_str),
+                    hash,
+                    self.verification_limit as u32,
+                    operation,
+                ),
+                hold,
+            )
+            .await?,
+        )
+    }
     fn supports(&self, operation: &str) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         files
@@ -185,6 +227,9 @@ impl blocks::Host for Direct {
             .await?;
         crate::local::decode(response).map(Some)
     }
+    fn http_congested(error: &JsValue) -> bool {
+        sync_resources::transfer::Host::congested(&crate::transfer::Browser, error)
+    }
     fn server_code(error: &JsValue) -> Option<String> {
         js_sys::Reflect::get(error, &"code".into())
             .ok()?
@@ -193,12 +238,20 @@ impl blocks::Host for Direct {
     fn transfer_missing(error: &Self::Error) -> bool {
         transfer_error(error, 404., "upload_not_found")
     }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        transfer_error(error, 403., "upload_forbidden")
+    }
     fn transfer_closed(error: &Self::Error) -> bool {
         transfer_error(error, 409., "upload_closed")
             || transfer_error(error, 409., "upload_expired")
     }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
+    }
+    fn batch_error(code: String) -> JsValue {
+        let error = invalid(&format!("Block transfer failed ({code})"));
+        let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
+        error
     }
     fn rejected(&self, error: ServerRejection) -> JsValue {
         let io: &PushHost = self.policy.host.vault.as_ref();
@@ -241,6 +294,10 @@ impl blocks::Host for Direct {
     }
     fn cipher(&self) -> &Cipher<CryptoHost> {
         self.cipher.inner()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession> {
+        self.policy.check("push")?;
+        self.socket.negotiated()
     }
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
         self.policy.check_block(path, upload)?;
@@ -335,6 +392,11 @@ impl blocks::Host for Direct {
             remove: self.supports("remove"),
         }
     }
+    async fn batch_turn(&self) -> Result<()> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files.yield_batch().await?;
+        self.budget().check()
+    }
     async fn yield_upload(&self) -> Result<()> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         files.yield_upload().await?;
@@ -363,6 +425,12 @@ impl blocks::Host for Direct {
         }
         Ok((hash, u64::from(length)))
     }
+    async fn has_displacement_capture(&self, mutation: Id) -> Result<bool> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        crate::platform::boolean(
+            crate::platform::wait(files.has_move_capture(&format!("{mutation}-0"))).await?,
+        )
+    }
     async fn move_checked(
         &self,
         from: &str,
@@ -370,36 +438,29 @@ impl blocks::Host for Direct {
         hash: &str,
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
-        if let Some(path) = to {
-            sync_vault_io::parents(self.writer(), path).await?;
-            self.policy.check_block(path, false)?;
-        }
-        self.policy.check_block(from, false)?;
-        self.budget().check()?;
-        if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
-        {
-            return Ok(false);
-        }
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
         let operation = format!("{}-{}", revision.entry_id, revision.revision);
-        let hold = self
-            .grant
-            .as_ref()
-            .ok_or_else(|| invalid("Missing move grant"))?
-            .hold(self.verification_limit)?;
-        crate::platform::boolean(
-            crate::platform::wait_held(
-                files.move_verified(
-                    from,
-                    to.map_or(JsValue::NULL, JsValue::from_str),
-                    hash,
-                    self.verification_limit as u32,
-                    &operation,
-                ),
-                hold,
-            )
-            .await?,
-        )
+        self.move_verified(from, to, hash, &operation).await
+    }
+    async fn move_aligned_conflict(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        let operation = format!("{}-{}-f", revision.entry_id, revision.revision);
+        self.move_verified(from, to, hash, &operation).await
+    }
+    async fn undo_conflict_move(
+        &self,
+        copy: &str,
+        destination: &str,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        // Protected storage retains the forward capture for open handles.
+        self.move_verified(copy, Some(destination), hash, &undo_operation(revision))
+            .await
     }
     async fn begin_download(
         &self,

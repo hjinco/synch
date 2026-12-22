@@ -49,9 +49,12 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 
 	async drain(
 		handlers: MaintenanceJobHandlers,
-		now = this.runtime.now(),
+		readTime = this.runtime.now,
 	): Promise<void> {
 		for (let i = 0; i < MAX_DRAINED_JOBS_PER_ALARM; i += 1) {
+			// I/O in the previous job may have made more work due, including
+			// a health flush enqueued by that job.
+			const now = readTime();
 			const job = this.readNextDueJob(now);
 			if (!job) {
 				break;
@@ -68,8 +71,9 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 					this.rescheduleJob(job.key, nextDueAt, now);
 				}
 			} catch (error) {
-				const failedJob = this.rescheduleFailedJob(job, error, now);
-				logMaintenanceJobError(this.runtime.reportError, this.logSource, job, failedJob, error, now);
+				const failedAt = readTime();
+				const failedJob = this.rescheduleFailedJob(job, error, failedAt);
+				logMaintenanceJobError(this.runtime.reportError, this.logSource, job, failedJob, error, failedAt);
 			}
 		}
 

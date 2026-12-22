@@ -2,6 +2,7 @@ use super::*;
 
 mod config;
 mod files;
+mod glob;
 mod portable;
 mod selection;
 
@@ -16,6 +17,7 @@ fn rules() -> PathRules {
             include_other_files: false,
             excluded_folders: vec!["Private".into()],
             included_hidden_folders: vec![".assets".into(), ".settings".into()],
+            excluded_patterns: vec![],
         },
         vault_config_rules: ConfigRules {
             enabled: true,

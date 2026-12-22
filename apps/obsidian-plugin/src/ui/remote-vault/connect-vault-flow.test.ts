@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import type { SharingManager, SharingOrganization } from "@synch/sync-client/remote";
+import type { SharingManager, SharingOrganization, VaultKeyRequest } from "@synch/sync-client/remote";
 import { OrganizationApiUnavailableError } from "@synch/sync-client/remote";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { resetObsidianMocks } from "../../test-stubs/obsidian";
@@ -14,7 +14,7 @@ function setup() {
   };
   const manager = {
     client: { organizations: vi.fn(async () => [organization]) },
-    localRequest: vi.fn(async () => null),
+    localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
     recipientVerificationCode: vi.fn(async () => "verified-code"),
     begin: vi.fn(async () => {}), restart: vi.fn(async () => {}),
     receive: vi.fn(async () => { organization.vaults[0]!.status = "active"; }),
@@ -89,6 +89,24 @@ describe("vault connection safety", () => {
     await flow.connect("vault", "password");
     expect(deps.hasExistingFiles).not.toHaveBeenCalled();
     expect(deps.bootstrap).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("prevents an approval request after access becomes active (restart=%s)", async (restart) => {
+    const { flow, manager, vault } = setup();
+    vault.status = "pending_key";
+    await flow.list();
+    vault.status = "active";
+    await expect(flow.request("vault", restart)).rejects.toThrow(t("vault.remoteAccessUnavailable"));
+    expect(manager.begin).not.toHaveBeenCalled();
+    expect(manager.restart).not.toHaveBeenCalled();
+  });
+
+  it("only resumes local requests for initial enrollment", async () => {
+    const { flow, manager } = setup();
+    const enrollment = { purpose: "enrollment", status: "approved" } as VaultKeyRequest;
+    manager.localRequest.mockResolvedValueOnce({ ...enrollment, purpose: "recovery" }).mockResolvedValueOnce(enrollment);
+    expect(await flow.localRequest("vault")).toBeNull();
+    expect(await flow.localRequest("vault")).toEqual(enrollment);
   });
 
   it("rechecks files after approval completes, before bootstrap", async () => {
@@ -185,5 +203,19 @@ describe("vault connection safety", () => {
     deps.hasExistingFiles.mockResolvedValue(true);
     await expect(flow.request("vault")).rejects.toThrow(t("vault.invitedNeedsEmpty"));
     expect(manager.begin).not.toHaveBeenCalled();
+  });
+
+  it("requires a merge warning only for personal vaults with existing local files", async () => {
+    const { flow, deps, vault } = setup();
+    const item = { vault, organizationName: "Team", sharingEnabled: true };
+
+    deps.hasExistingFiles.mockResolvedValue(true);
+    expect(await flow.needsMergeWarning(item)).toBe(false);
+
+    vault.personal = true;
+    expect(await flow.needsMergeWarning(item)).toBe(true);
+
+    deps.hasExistingFiles.mockResolvedValue(false);
+    expect(await flow.needsMergeWarning(item)).toBe(false);
   });
 });

@@ -6,6 +6,8 @@ use crate::{reconcile::Summary, scheduler::lifecycle::Changes};
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub files_scanned: usize,
+    #[serde(skip)]
+    pub(crate) deferred_reads: bool,
     pub files_queued_for_upsert: usize,
     pub files_queued_for_delete: usize,
 }
@@ -104,7 +106,7 @@ pub(super) async fn history_mutation_with<H: LocalHost, T>(
     let ops = host.operations();
     let epoch = ops.scheduler.store_epoch();
     ops.check_open().map_err(H::invalid)?;
-    ops.ensure_scanned(&host, scan).await?;
+    ops.ensure_scanned(|| host.changed(), scan).await?;
     // The scan may have yielded to shutdown or a different store attachment.
     ops.check_open().map_err(H::invalid)?;
     ops.check_store(&host, epoch, "local work")?;
@@ -131,6 +133,7 @@ pub(super) fn queue_scan_with<H: LocalHost>(
             let summary = scan(host, attachment).await?;
             let result = ScanResult {
                 files_scanned: summary.files_scanned,
+                deferred_reads: summary.deferred_reads,
                 files_queued_for_upsert: summary.files_queued_for_upsert,
                 files_queued_for_delete: summary.queued_deletes.len(),
             };

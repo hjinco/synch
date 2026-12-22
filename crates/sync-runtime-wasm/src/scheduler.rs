@@ -48,6 +48,7 @@ pub(crate) struct Run {
     pub(crate) live: Rc<Live>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) rules: Rc<crate::rules::RuleCache>,
+    pub(crate) scans: Rc<crate::store::ScanCache>,
     pub(crate) app: crate::app::App,
     pub(crate) vault: crate::platform::Vault,
     pub(crate) io: Io,
@@ -175,7 +176,7 @@ impl Control for Run {
 impl sync_runtime::application::TransferHost for Run {
     type Store = crate::operations::Store;
     type Files<'a> = Self;
-    type Workspace = crate::pull::Io;
+
     fn runtime(&self) -> &Rc<Engine> {
         &self.engine
     }
@@ -187,6 +188,15 @@ impl sync_runtime::application::TransferHost for Run {
     ) -> &impl sync_runtime::application::activity::Host<Self::Store, Error = JsValue> {
         &self.app
     }
+    async fn quota_exceeded(&self) -> Result<(), JsValue> {
+        self.notify_quota().await
+    }
+    fn stale_revision(&self) -> JsValue {
+        self.io.stale()
+    }
+}
+impl sync_runtime::application::LegacyHost for Run {
+    type Workspace = crate::pull::Io;
     fn pull_workspace(
         &self,
         store: Self::Store,
@@ -215,12 +225,6 @@ impl sync_runtime::application::TransferHost for Run {
     ) -> Result<impl sync_runtime::push::adapter::Host<Error = JsValue> + 'a, JsValue> {
         let io: &crate::push::PushHost = self.vault.as_ref();
         io.open(self, socket, upload)
-    }
-    async fn quota_exceeded(&self) -> Result<(), JsValue> {
-        self.notify_quota().await
-    }
-    fn stale_revision(&self) -> JsValue {
-        self.io.stale()
     }
 }
 impl scheduler::Runtime for Run {

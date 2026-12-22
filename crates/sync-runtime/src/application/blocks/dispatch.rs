@@ -132,7 +132,3 @@ pub(super) fn metadata_only(state: &StateRow, info: &RevisionInfo) -> bool {
                     .is_some_and(|base| base.content_ref == info.content_ref)
     })
 }
-
-pub(super) fn receipt_valid(created_at: f64, now: f64) -> bool {
-    (0.0..86_400_000.).contains(&(now - created_at))
-}

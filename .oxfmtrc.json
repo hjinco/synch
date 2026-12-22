@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "ignorePatterns": [
+    "apps/api/scripts/update-jsonc-parser.mjs",
+    "apps/api/web/vendor/**",
+    "apps/api/web/src/routeTree.gen.ts",
+    "apps/api/.storybook/public/mockServiceWorker.js",
+    "apps/api/drizzle-do/migrations.js",
+    "apps/api/worker-configuration.d.ts",
+    "packages/sync-runtime/src/wasm/**",
+    "packages/sync-runtime/tests/wasm/bindings.*",
+    "packages/sync-runtime/tests/wasm/crypto-fixtures.*",
+    "packages/vault-crypto/src/wasm/**",
+    "packages/sync-runtime/src/rules/defaults.ts",
+    "apps/obsidian-plugin/main.js",
+    "**/dist/**",
+    "target/**",
+    "node_modules/**",
+    ".turbo/**",
+    ".vitest/**",
+    "benchmark-results/**",
+    "packages/sync-client/benchmarks/fixtures/**",
+    "apps/api/generated/**",
+    "apps/api/public/**",
+    "apps/api/.wrangler/**",
+    "apps/api/storybook-static/**",
+    "**/node_modules/**",
+    "**/.turbo/**"
+  ]
+}

@@ -14,5 +14,5 @@ export interface MaintenanceJobStore {
 
 export interface MaintenanceRunner {
 	ensureArmed(): Promise<void>;
-	drain(handlers: MaintenanceJobHandlers, now?: number): Promise<void>;
+	drain(handlers: MaintenanceJobHandlers, readTime?: () => number): Promise<void>;
 }

@@ -1,34 +1,41 @@
 import type { Setting } from "obsidian";
 
-import { defaultHttpClient, stripTrailingSlash } from "../../adapters/http";
+import { checkServerHealth } from "../../adapters/server-health";
 import { t } from "../../i18n";
 
 async function fetchServerVersion(base: string): Promise<string | null> {
-  try {
-    const response = await defaultHttpClient.request({ url: `${stripTrailingSlash(base)}/health` });
-    if (response.status !== 200) return null;
-    const body = response.json as Record<string, unknown> | null;
-    if (body?.ok !== true || body.service !== "synch-api") return null;
-    const version = body.version;
-    return typeof version === "string" && /^[a-zA-Z0-9.+-]{1,64}$/.test(version)
-      ? version : null;
-  } catch {
-    return null;
-  }
+  const result = await checkServerHealth(base);
+  return result.ok ? result.version : null;
 }
 
 // Share a request across settings re-renders until the tab closes.
 export class ServerVersionRow {
   private current?: { base: string; result: Promise<string | null> };
 
-  render(setting: Setting, base: string): void {
+  private load(base: string): { base: string; result: Promise<string | null> } {
     if (this.current?.base !== base) {
       this.current = { base, result: fetchServerVersion(base) };
     }
-    const request = this.current;
+    return this.current;
+  }
+
+  render(setting: Setting, base: string): void {
+    const request = this.load(base);
     setting.setDesc(t("loading"));
     void request.result.then((version) => {
       if (this.current === request) setting.setDesc(version ?? t("server.versionUnknown"));
+    });
+  }
+
+  renderSummary(setting: Setting, base: string, includeVersion: boolean): void {
+    setting.setDesc(base);
+    if (!includeVersion) return;
+    const request = this.load(base);
+    void request.result.then((version) => {
+      if (this.current === request) {
+        const suffix = version ?? t("server.versionUnknown");
+        setting.setDesc(`${base} (${suffix})`);
+      }
     });
   }
 }

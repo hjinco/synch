@@ -1,3 +1,4 @@
+import { runSharingMaintenance } from "../../../server/composition/sharing";
 import { createVaultPurgeWorker } from "../../../server/composition/vault";
 import { serveStatic } from "hono/bun";
 import { createClient } from "@libsql/client";
@@ -119,7 +120,7 @@ export async function createBunRuntime(config: BunRuntimeConfig) {
 	const purgeWorker = createVaultPurgeWorker(db, coordinator);
 	const workers = new BunTasks();
 	workers.every(5 * 60_000, "vault purge worker", () => purgeWorker.run());
-	workers.every(5 * 60_000, "sharing refresh retry", application.flushSharingRefreshes);
+	workers.every(5 * 60_000, "sharing refresh retry", () => runSharingMaintenance(db, coordinator));
 
 	return {
 		fetch: (request: Request) => application.app.fetch(request),

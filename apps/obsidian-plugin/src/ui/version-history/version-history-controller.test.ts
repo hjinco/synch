@@ -1,17 +1,32 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
-import { describe, expect, it, vi } from "bun:test";
+import { TFile, TFolder, type App, type Plugin, type WorkspaceLeaf } from "obsidian";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../i18n";
+import SynchPlugin from "../../main";
 import {
-  buttonTexts, findLatestButton, getCreatedElementTexts, getNotices, resetObsidianMocks,
+  buttonTexts,
+  createMockPlugin,
+  findCreatedElement,
+  findLatestButton,
+  getCreatedElements,
+  getCreatedElementTexts,
+  getMarkdownRenderCalls,
+  getNotices,
+  getOpenModals,
+  resetObsidianMocks,
 } from "../../test-stubs/obsidian";
-import type { SynchEntryVersion } from "../contracts";
+import type { SynchEntryVersion, SynchVersionPreview } from "../contracts";
 import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
 import {
   SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView, type VersionHistoryViewController,
 } from "./version-history-view";
+import { VersionPreviewModal } from "./version-preview-modal";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("SynchVersionHistoryController", () => {
   it("creates a right-side history leaf once and reuses it on repeated calls", async () => {
@@ -199,7 +214,698 @@ describe("SynchVersionHistoryController", () => {
       text: "old body\n",
     });
   });
+
+  it("populates sizeBytes only for non-manifest upserts with rootCipherBytes and formats row size", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("history");
+    const workspace = createWorkspaceMock([leaf]);
+    const file = Object.assign(new TFile(), { path: "note.md" });
+    workspace.getActiveFile.mockReturnValue(file);
+
+    const wholeVersion = {
+      ...createEntryVersion(),
+      versionId: "whole-1",
+      contentRef: { rootId: "root-1", rootKind: "whole" as const },
+      rootCipherBytes: 4200,
+      reason: "auto" as const,
+    };
+    const manifestVersion = {
+      ...createEntryVersion(),
+      versionId: "manifest-1",
+      contentRef: { rootId: "root-2", rootKind: "manifest" as const },
+      rootCipherBytes: 1200,
+      reason: "before_restore" as const,
+    };
+    const legacyVersion = {
+      ...createEntryVersion(),
+      versionId: "legacy-1",
+      reason: "manual" as const,
+    };
+    const deletedVersion = {
+      ...createEntryVersion(),
+      versionId: "deleted-1",
+      op: "delete" as const,
+      blobId: null,
+      rootCipherBytes: 900,
+      reason: "before_delete" as const,
+    };
+
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({
+        listEntryVersionsForPath: vi.fn(async () => ({
+          path: file.path,
+          dirty: false,
+          versions: [wholeVersion, manifestVersion, legacyVersion, deletedVersion],
+          hasMore: false,
+          nextBefore: null,
+        })),
+      }),
+    });
+    controller.updateStoreAvailability("ready");
+
+    const state = await controller.listActiveFileVersions(null, 25);
+    expect(state.status).toBe("ready");
+    if (state.status !== "ready") return;
+    expect(state.versions.map((version) => version.sizeBytes)).toEqual([
+      4200,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+
+    const view = new SynchVersionHistoryView(leaf, controller);
+    await view.onOpen();
+
+    const rowMetas = getCreatedElements()
+      .filter((element) => element.classes.includes("synch-history-row-meta"))
+      .map((element) => element.text);
+    expect(rowMetas).toEqual([
+      "Auto · 4.2 KB",
+      t("version.beforeRestore"),
+      t("version.manual"),
+      t("version.deletedState"),
+    ]);
+  });
+
+  it("registers file-menu and editor-menu items for TFile targets and opens inactive files", async () => {
+    resetObsidianMocks();
+    const host = createMockPlugin();
+    const plugin = new SynchPlugin(host.app, host.manifest);
+    const activeFile = Object.assign(new TFile(), { path: "active.md" });
+    const clickedFile = Object.assign(new TFile(), { path: "other.md" });
+    const folder = Object.assign(new TFolder(), { path: "Folder" });
+    const openFile = vi.fn(async () => {});
+    const openVersionHistoryPane = vi.fn(async () => {});
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+
+    Object.assign(plugin.app, {
+      workspace: {
+        on: vi.fn((name: string, callback: (...args: unknown[]) => void) => {
+          handlers.set(name, callback);
+          return { name };
+        }),
+        getActiveFile: vi.fn(() => activeFile),
+        getLeaf: vi.fn(() => ({ openFile })),
+      },
+    });
+
+    plugin["registerVersionHistoryMenus"]({
+      openVersionHistoryPane,
+    } as never);
+
+    expect(handlers.has("file-menu")).toBe(true);
+    expect(handlers.has("editor-menu")).toBe(true);
+
+    // Non-TFile targets should not receive a menu item.
+    const folderMenu = createMenuMock();
+    handlers.get("file-menu")!(folderMenu.menu, folder);
+    expect(folderMenu.items).toHaveLength(0);
+
+    const nullEditorMenu = createMenuMock();
+    handlers.get("editor-menu")!(nullEditorMenu.menu, {}, { file: null });
+    expect(nullEditorMenu.items).toHaveLength(0);
+
+    // Clicking file-menu on a non-active TFile opens it, then opens the history pane.
+    const fileMenu = createMenuMock();
+    handlers.get("file-menu")!(fileMenu.menu, clickedFile);
+    expect(fileMenu.items).toHaveLength(1);
+    expect(fileMenu.items[0]).toMatchObject({
+      title: t("version.viewHistory"),
+      icon: "history",
+    });
+    fileMenu.items[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openFile).toHaveBeenCalledTimes(1);
+    expect(openFile).toHaveBeenCalledWith(clickedFile);
+    expect(openVersionHistoryPane).toHaveBeenCalledTimes(1);
+
+    // Clicking editor-menu on the already-active TFile skips openFile.
+    const editorMenu = createMenuMock();
+    handlers.get("editor-menu")!(editorMenu.menu, {}, { file: activeFile });
+    expect(editorMenu.items).toHaveLength(1);
+    expect(editorMenu.items[0]).toMatchObject({
+      title: t("version.viewHistory"),
+      icon: "history",
+    });
+    editorMenu.items[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openFile).toHaveBeenCalledTimes(1);
+    expect(openVersionHistoryPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips automatic fetches and DOM rebuilds while hidden across 10 file switches and fetches once on reveal", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("hidden");
+    const workspace = createWorkspaceMock([leaf]);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    await view.onOpen();
+    for (let i = 1; i <= 10; i++) {
+      const file = Object.assign(new TFile(), { path: `note-${i}.md` });
+      workspace.getActiveFile.mockReturnValue(file);
+      controller.refreshViews();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    expect(listVersions).toHaveBeenCalledTimes(0);
+    expect(emptySpy).toHaveBeenCalledTimes(0);
+
+    // Revealing the pane via tab switch or sidebar expansion triggers one fetch and two renders.
+    isShown.mockReturnValue(true);
+    const refreshSpy = vi.spyOn(view, "refresh");
+    controller.refreshVisibleViewsIfNeeded();
+    await refreshSpy.mock.results[0]?.value;
+
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(listVersions).toHaveBeenCalledWith("note-10.md", null, 25);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+    expect(getCreatedElementTexts()).toContain("note-10.md");
+
+    // Repeated visibility events while already visible and up-to-date do not refetch.
+    controller.refreshVisibleViewsIfNeeded();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes a hidden pane once when revealed through openPane", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("hidden");
+    const workspace = createWorkspaceMock([leaf]);
+    const file = Object.assign(new TFile(), { path: "revealed.md" });
+    workspace.getActiveFile.mockReturnValue(file);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    await view.onOpen();
+    controller.refreshViews();
+    expect(listVersions).toHaveBeenCalledTimes(0);
+    expect(emptySpy).toHaveBeenCalledTimes(0);
+
+    workspace.revealLeaf.mockImplementation(async () => {
+      isShown.mockReturnValue(true);
+    });
+    await controller.openPane();
+
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("revealed.md", null, 25);
+    expect(emptySpy).toHaveBeenCalledTimes(2);
+    expect(getCreatedElementTexts()).toContain("revealed.md");
+  });
+
+  it("continues refreshing on each file-open when the pane is visible", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("visible");
+    const workspace = createWorkspaceMock([leaf]);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+
+    for (const path of ["first.md", "second.md", "third.md"]) {
+      workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path }));
+      const refreshSpy = vi.spyOn(view, "refresh");
+      controller.refreshViews();
+      await refreshSpy.mock.results[0]?.value;
+      refreshSpy.mockRestore();
+    }
+
+    expect(listVersions.mock.calls).toEqual([
+      ["first.md", null, 25],
+      ["second.md", null, 25],
+      ["third.md", null, 25],
+    ]);
+  });
+
+  it.each(["ready", "unavailable"] as const)(
+    "defers store transition from checking to %s while hidden and renders current state on reveal",
+    async (nextStatus) => {
+      resetObsidianMocks();
+      const leaf = createLeaf("transition");
+      const workspace = createWorkspaceMock([leaf]);
+      const file = Object.assign(new TFile(), { path: "startup.md" });
+      workspace.getActiveFile.mockReturnValue(file);
+      const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+        async (path) => ({
+          path,
+          dirty: false,
+          versions: [createEntryVersion()],
+          hasMore: false,
+          nextBefore: null,
+        }),
+      );
+      const controller = createController(workspace, {
+        syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+      });
+      const view = new SynchVersionHistoryView(leaf, controller);
+      leaf.view = view;
+
+      // View opens while visible during startup ("checking"), then becomes hidden.
+      await view.onOpen();
+      expect(getCreatedElementTexts()).toContain(t("version.loadingHistory"));
+      const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+      const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+      controller.updateStoreAvailability(nextStatus);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(listVersions).not.toHaveBeenCalled();
+      expect(emptySpy).not.toHaveBeenCalled();
+
+      // Revealing the pane renders the current store state.
+      isShown.mockReturnValue(true);
+      const refreshSpy = vi.spyOn(view, "refresh");
+      controller.refreshVisibleViewsIfNeeded();
+      await refreshSpy.mock.results[0]?.value;
+
+      if (nextStatus === "ready") {
+        expect(listVersions).toHaveBeenCalledExactlyOnceWith("startup.md", null, 25);
+        expect(getCreatedElementTexts()).toContain("startup.md");
+      } else {
+        expect(listVersions).not.toHaveBeenCalled();
+        expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
+      }
+    },
+  );
+
+  it("refreshes on reveal when active file path became stale without a prior refreshViews call", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("stale-path");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-a.md" }));
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+
+    await view.onOpen();
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("note-a.md", null, 25);
+
+    const isShown = vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "note-b.md" }));
+
+    isShown.mockReturnValue(true);
+    const refreshSpy = vi.spyOn(view, "refresh");
+    controller.refreshVisibleViewsIfNeeded();
+    await refreshSpy.mock.results[0]?.value;
+
+    expect(listVersions.mock.calls).toEqual([
+      ["note-a.md", null, 25],
+      ["note-b.md", null, 25],
+    ]);
+  });
+
+  it("preserves manual refresh even when the view container is hidden", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("manual");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "manual.md" }));
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path) => ({
+        path,
+        dirty: false,
+        versions: [createEntryVersion()],
+        hasMore: false,
+        nextBefore: null,
+      }),
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    vi.spyOn(view.containerEl, "isShown").mockReturnValue(false);
+
+    await view.refresh("manual");
+
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith("manual.md", null, 25);
+  });
+
+  it("invalidates in-flight requests and clears pending state in onClose", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("closing");
+    const workspace = createWorkspaceMock([leaf]);
+    workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "closing.md" }));
+    const deferred = Promise.withResolvers<Awaited<ReturnType<VersionHistorySyncPort["listEntryVersionsForPath"]>>>();
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      () => deferred.promise,
+    );
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    controller.updateStoreAvailability("ready");
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    const emptySpy = vi.spyOn(view.contentEl, "empty");
+
+    const inFlight = view.onOpen();
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+
+    await view.onClose();
+    deferred.resolve({
+      path: "closing.md",
+      dirty: false,
+      versions: [createEntryVersion()],
+      hasMore: false,
+      nextBefore: null,
+    });
+    await inFlight;
+
+    // Late resolution after close must not trigger a post-close render.
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+
+    controller.refreshViews();
+    controller.refreshVisibleViewsIfNeeded();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(listVersions).toHaveBeenCalledTimes(1);
+    expect(emptySpy).toHaveBeenCalledTimes(1);
+  });
 });
+
+describe("VersionPreviewModal", () => {
+  it("toggles between Diff and Full text for Markdown and plain text previews", () => {
+    resetObsidianMocks();
+    const mdPreview: SynchVersionPreview = {
+      status: "text",
+      path: "Projects/Roadmap.md",
+      reason: "auto",
+      capturedAt: 1,
+      text: "# Old Heading\n",
+      currentText: "# Current Heading\n",
+    };
+    const modal = new VersionPreviewModal({} as App, mdPreview, { sizeBytes: 4200 });
+    modal.open();
+
+    // Starts in Diff mode with Diff/Full text toggle and Copy button, no Restore button.
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(true);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(false);
+    expect(getCreatedElements().find((el) => el.classes.includes("synch-preview-meta"))?.text).toContain("4.2 KB");
+    expect(getMarkdownRenderCalls()).toHaveLength(0);
+
+    const fullButton = findCreatedElement(
+      (el) => el.tag === "button" && el.text === t("version.previewFullText"),
+    );
+    const diffButton = findCreatedElement(
+      (el) => el.tag === "button" && el.text === t("version.previewDiff"),
+    );
+    expect(fullButton).toBeDefined();
+    expect(diffButton).toBeDefined();
+
+    // Switch to Full text -> renders Markdown.
+    fullButton!.click();
+    expect(getMarkdownRenderCalls()).toHaveLength(1);
+    expect(getMarkdownRenderCalls()[0]).toMatchObject({
+      markdown: "# Old Heading\n",
+      sourcePath: "Projects/Roadmap.md",
+    });
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(false);
+
+    // Switch back to Diff -> renders line diff again.
+    diffButton!.click();
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(true);
+    modal.close();
+
+    // Plain text file renders <pre> in Full text mode.
+    resetObsidianMocks();
+    const txtModal = new VersionPreviewModal({} as App, {
+      status: "text",
+      path: "notes.txt",
+      reason: "auto",
+      capturedAt: 1,
+      text: "old plain text",
+      currentText: "new plain text",
+    });
+    txtModal.open();
+    findCreatedElement(
+      (el) => el.tag === "button" && el.text === t("version.previewFullText"),
+    )!.click();
+    expect(getMarkdownRenderCalls()).toHaveLength(0);
+    expect(
+      getCreatedElements().some(
+        (el) => el.tag === "pre" && el.classes.includes("synch-preview-raw") && el.text === "old plain text",
+      ),
+    ).toBe(true);
+    txtModal.close();
+  });
+
+  it("hides Diff toggle and Copy button on image and unavailable previews", () => {
+    resetObsidianMocks();
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const imageModal = new VersionPreviewModal({} as App, {
+      status: "image",
+      path: "photo.png",
+      reason: "auto",
+      capturedAt: 1,
+      mimeType: "image/png",
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+    imageModal.open();
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-toolbar"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle"))).toBe(false);
+    imageModal.close();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+
+    resetObsidianMocks();
+    const unavailableModal = new VersionPreviewModal(
+      {} as App,
+      {
+        status: "unavailable",
+        path: "archive.bin",
+        reason: null,
+        capturedAt: null,
+        message: "Preview unavailable.",
+      },
+      { onRestore: vi.fn() },
+    );
+    unavailableModal.open();
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(true);
+    unavailableModal.close();
+  });
+
+  it("copies version text to the clipboard and reports failures via Notice", async () => {
+    resetObsidianMocks();
+    const writeText = vi.fn(async () => {});
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { clipboard: { writeText } },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const modal = new VersionPreviewModal({} as App, {
+        status: "text",
+        path: "note.md",
+        reason: "auto",
+        capturedAt: 1,
+        text: "historical content",
+        currentText: "current content",
+      });
+      modal.open();
+
+      const copyButton = findCreatedElement(
+        (el) => el.tag === "button" && el.classes.includes("synch-preview-copy"),
+      );
+      expect(copyButton).toBeDefined();
+      copyButton!.click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledWith("historical content");
+      expect(getNotices().at(-1)?.message).toBe(t("version.previewCopied"));
+
+      writeText.mockRejectedValueOnce(new Error("clipboard denied"));
+      copyButton!.click();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(getNotices().at(-1)?.message).toBe(t("version.previewCopyFailed"));
+      modal.close();
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, "navigator", originalNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
+
+  it("confirms and dismisses the preview modal on restore, and disables restore when dirty", async () => {
+    resetObsidianMocks();
+    const version: SynchEntryVersion = {
+      versionId: "version-1",
+      sourceRevision: 1,
+      op: "upsert",
+      hasBlob: true,
+      reason: "auto",
+      capturedAt: 1,
+      sizeBytes: 2048,
+    };
+    const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(
+      async () => {},
+    );
+    const preview: SynchVersionPreview = {
+      status: "text",
+      path: "note.md",
+      reason: "auto",
+      capturedAt: 1,
+      text: "old text",
+      currentText: "new text",
+    };
+
+    // Clean state: restore opens confirm modal; Cancel keeps preview open; Confirm restores and closes preview.
+    const cleanView = new SynchVersionHistoryView(createLeaf("history"), {
+      listActiveFileVersions: async () => ({
+        status: "ready",
+        path: "note.md",
+        dirty: false,
+        versions: [version],
+        hasMore: false,
+        nextBefore: null,
+      }),
+      previewActiveFileVersion: async () => preview,
+      restoreActiveFileVersion,
+    });
+    await cleanView.onOpen();
+    await cleanView["previewVersion"](version);
+
+    const previewModal = getOpenModals().find((modal) => modal instanceof VersionPreviewModal);
+    expect(previewModal).toBeDefined();
+
+    const restoreButton = findCreatedElement(
+      (el) => el.tag === "button" && el.classes.includes("synch-preview-restore"),
+    );
+    expect(restoreButton).toBeDefined();
+    expect(restoreButton!.disabled).toBe(false);
+
+    // Cancel confirmation -> modal stays open.
+    restoreButton!.click();
+    await findLatestButton(t("cancel"))!.click();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(restoreActiveFileVersion).not.toHaveBeenCalled();
+    expect(getOpenModals()).toContain(previewModal!);
+    expect(restoreButton!.disabled).toBe(false);
+
+    // Confirm -> restores version and closes preview modal.
+    restoreButton!.click();
+    await findLatestButton(t("version.restore"))!.click();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(restoreActiveFileVersion).toHaveBeenCalledTimes(1);
+    expect(restoreActiveFileVersion).toHaveBeenCalledWith(version.versionId);
+    expect(getOpenModals()).not.toContain(previewModal!);
+
+    // Dirty state: modal Restore button is disabled and labeled "Sync first".
+    resetObsidianMocks();
+    const dirtyView = new SynchVersionHistoryView(createLeaf("history-dirty"), {
+      listActiveFileVersions: async () => ({
+        status: "ready",
+        path: "note.md",
+        dirty: true,
+        versions: [version],
+        hasMore: false,
+        nextBefore: null,
+      }),
+      previewActiveFileVersion: async () => preview,
+      restoreActiveFileVersion,
+    });
+    await dirtyView.onOpen();
+    await dirtyView["previewVersion"](version);
+
+    const dirtyRestoreButton = findCreatedElement(
+      (el) => el.tag === "button" && el.classes.includes("synch-preview-restore"),
+    );
+    expect(dirtyRestoreButton).toBeDefined();
+    expect(dirtyRestoreButton!.disabled).toBe(true);
+    expect(dirtyRestoreButton!.text).toBe(t("version.syncFirst"));
+    dirtyRestoreButton!.click();
+    expect(restoreActiveFileVersion).toHaveBeenCalledTimes(1);
+  });
+});
+
+function createMenuMock() {
+  const items: Array<{ title?: string; icon?: string; click: () => void }> = [];
+  const menu = {
+    addItem(callback: (item: unknown) => void) {
+      let clickHandler: () => void = () => {};
+      const record: { title?: string; icon?: string; click: () => void } = {
+        click: () => clickHandler(),
+      };
+      const itemApi = {
+        setTitle(title: string) {
+          record.title = title;
+          return itemApi;
+        },
+        setIcon(icon: string) {
+          record.icon = icon;
+          return itemApi;
+        },
+        onClick(callbackFn: () => void) {
+          clickHandler = callbackFn;
+          return itemApi;
+        },
+      };
+      callback(itemApi);
+      items.push(record);
+    },
+  };
+  return { menu, items };
+}
 
 async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {
   const activeFile = Object.assign(new TFile(), { path: "Folder/active.md" });

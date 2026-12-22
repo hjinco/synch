@@ -1,7 +1,11 @@
 //! Store writes. Each operation names the records it reads, then decides
 //! all writes from them in one synchronous step.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::Deserialize;
 
@@ -12,8 +16,11 @@ use super::{
 };
 use crate::Row;
 
+mod cancellations;
 mod commit_push;
+pub(crate) mod moves;
 mod reconcile;
+pub use cancellations::upload_cancellations;
 pub use commit_push::PushWrite;
 pub use reconcile::{EditPolicy, Reconcile};
 
@@ -44,6 +51,16 @@ pub enum Op {
         mutation: String,
         deleted: bool,
     },
+    #[serde(skip)]
+    ObservedMoves {
+        vault: sync_content::v3::Id,
+        edit: moves::MoveEdit,
+    },
+    #[serde(skip)]
+    ConfirmUploadCancellation {
+        vault: sync_content::v3::Id,
+        transfer: sync_content::v3::Id,
+    },
     /// A restore has no local upload. Keep its request outside the push queue.
     #[serde(skip)]
     RestoreIntent {
@@ -59,6 +76,9 @@ pub enum Op {
     RestoreSource {
         observed: Box<super::StateRow>,
         previous: Box<RemoteRow>,
+        /// A separately queued create holding the old local name. Compare
+        /// the exact row under the transaction and never modify it.
+        source_draft: Option<Box<Record>>,
     },
     Ensure(String),
     ApplyRemote(RemoteRow),
@@ -94,22 +114,21 @@ pub enum Op {
 struct Draft {
     order: Vec<String>,
     before: HashMap<String, Option<Record>>,
+    // Only explicit changes. A missing key still reads from before,
+    // while an explicit None records a deletion.
     after: HashMap<String, Option<Record>>,
 }
 
 impl Draft {
     fn new(rows: Vec<Vec<Record>>) -> Self {
         let mut draft = Self {
-            order: Vec::new(),
-            before: HashMap::new(),
-            after: HashMap::new(),
+            order: Vec::with_capacity(rows.len()),
+            before: HashMap::with_capacity(rows.len()),
+            after: HashMap::with_capacity(rows.len()),
         };
         for record in rows.into_iter().flatten() {
             if !draft.before.contains_key(&record.entry_id) {
                 draft.order.push(record.entry_id.clone());
-                draft
-                    .after
-                    .insert(record.entry_id.clone(), Some(record.clone()));
                 draft.before.insert(record.entry_id.clone(), Some(record));
             }
         }
@@ -117,7 +136,10 @@ impl Draft {
     }
 
     fn get(&self, id: &str) -> Option<&Record> {
-        self.after.get(id).and_then(Option::as_ref)
+        self.after
+            .get(id)
+            .or_else(|| self.before.get(id))
+            .and_then(Option::as_ref)
     }
 
     fn set(&mut self, id: &str, record: Option<Record>) {
@@ -134,6 +156,21 @@ impl Draft {
                     next.extra.remove(key);
                 }
             }
+        }
+        if let Some(next) = &mut record
+            && next.extra.contains_key(Record::DISPLACEMENT)
+            && (!next.has_pending()
+                || self
+                    .get(id)
+                    .is_none_or(|old| old.pending_mutation_id != next.pending_mutation_id))
+        {
+            next.extra.remove(Record::DISPLACEMENT);
+        }
+        if let Some(next) = &mut record
+            && next.extra.contains_key(Record::MERGE_OUTPUT)
+            && next.state().merge_output().is_none()
+        {
+            next.extra.remove(Record::MERGE_OUTPUT);
         }
         if let Some(next) = &mut record
             && !next.has_pending()
@@ -203,32 +240,41 @@ impl Draft {
             mut after,
         } = self;
         let mut writes = Writes {
+            put: Vec::with_capacity(after.len()),
             blobs,
             ..Writes::default()
         };
-        let mut claimed: Vec<String> = Vec::new();
+        // These are separate unique indexes. A first upload or install
+        // commonly adds the same path on the other side of an existing row.
+        let mut local_claims = HashSet::new();
+        let mut remote_claims = HashSet::new();
         for id in &order {
             let (Some(Some(next)), previous) = (after.get(id), before[id].as_ref()) else {
                 continue;
             };
-            for (key, old) in [
+            for (claims, key, old) in [
                 (
+                    &mut local_claims,
                     &next.local_path_key,
                     previous.and_then(|p| p.local_path_key.as_ref()),
                 ),
                 (
+                    &mut remote_claims,
                     &next.remote_path_key,
                     previous.and_then(|p| p.remote_path_key.as_ref()),
                 ),
             ] {
                 if let Some(key) = key.as_ref().filter(|key| Some(*key) != old) {
-                    claimed.push(key.clone());
+                    claims.insert(key.clone());
                 }
             }
         }
         for id in &order {
+            let Some(change) = after.remove(id) else {
+                continue;
+            };
             let previous = before[id].as_ref();
-            let next = after.get(id).and_then(Option::as_ref);
+            let next = change.as_ref();
             if previous == next {
                 continue;
             }
@@ -239,32 +285,34 @@ impl Draft {
                 }
             }
             writes.progress.add(Progress::delta(previous, next));
-            let Some(previous) = previous else { continue };
-            if let Some(mutation) = &previous.pending_mutation_id
-                && (previous.extra.contains_key(Record::UPLOAD_ATTEMPT)
-                    || matches!(
-                        previous.pending_v3.as_ref().and_then(|v| v.content_ref),
-                        Some(sync_content::ContentRef::Manifest(_))
-                    ))
-                && (next.and_then(|r| r.pending_mutation_id.as_ref()) != Some(mutation)
-                    || next
-                        .and_then(|r| r.extra.get(Record::QUEUED_BLOCK))
-                        .and_then(serde_json::Value::as_str)
-                        == Some(mutation))
-            {
-                writes.retire_uploads.push((id.clone(), mutation.clone()));
+            if let Some(previous) = previous {
+                if let Some(mutation) = &previous.pending_mutation_id
+                    && (previous.extra.contains_key(Record::UPLOAD_ATTEMPT)
+                        || matches!(
+                            previous.pending_v3.as_ref().and_then(|v| v.content_ref),
+                            Some(sync_content::ContentRef::Manifest(_))
+                        ))
+                    && (next.and_then(|r| r.pending_mutation_id.as_ref()) != Some(mutation)
+                        || next
+                            .and_then(|r| r.extra.get(Record::QUEUED_BLOCK))
+                            .and_then(serde_json::Value::as_str)
+                            == Some(mutation))
+                {
+                    writes.retire_uploads.push((id.clone(), mutation.clone()));
+                }
+                let releases = previous
+                    .local_path_key
+                    .as_ref()
+                    .is_some_and(|key| local_claims.contains(key))
+                    || previous
+                        .remote_path_key
+                        .as_ref()
+                        .is_some_and(|key| remote_claims.contains(key));
+                if next.is_none() || releases {
+                    writes.remove.push(id.clone());
+                }
             }
-            let releases = [&previous.local_path_key, &previous.remote_path_key]
-                .into_iter()
-                .flatten()
-                .any(|key| claimed.contains(key));
-            if next.is_none() || releases {
-                writes.remove.push(id.clone());
-            }
-        }
-        for id in &order {
-            let changed = after.get(id).and_then(Option::as_ref) != before[id].as_ref();
-            if let Some(Some(record)) = after.remove(id).filter(|_| changed) {
+            if let Some(record) = change {
                 writes.put.push(record);
             }
         }
@@ -273,6 +321,22 @@ impl Draft {
 }
 
 impl Reads {
+    // During a scan hundreds of ID lookups share a transaction. Deduplicate
+    // borrowed keys in the original order before building the owned plan.
+    fn for_ids<'a>(op: &'static str, ids: impl Iterator<Item = &'a String>) -> Self {
+        let mut unique = HashSet::with_capacity(ids.size_hint().0);
+        let entries = ids
+            .filter(|id| unique.insert(*id))
+            .cloned()
+            .map(Lookup::Id)
+            .collect();
+        Self {
+            op,
+            entries,
+            ..Self::default()
+        }
+    }
+
     // Keep the first occurrence. Hosts return one row group per lookup in this order.
     fn for_entries(op: &'static str, lookups: impl IntoIterator<Item = Lookup>) -> Self {
         let mut reads = Self {
@@ -292,22 +356,48 @@ fn skipped_path(row: &RemoteRow) -> Option<&str> {
     row.path.as_deref().filter(|_| !row.deleted)
 }
 
-pub struct Plan(Op);
+pub struct Plan(Arc<Op>);
 
 impl Plan {
     pub fn new(op: Op) -> Self {
-        Self(op)
+        Self(Arc::new(op))
+    }
+
+    /// Return the original writes only when a snapshot mismatch prevented
+    /// the entire batch from committing. A store error can be ambiguous.
+    pub async fn try_commit_push<S: crate::Tables>(
+        store: &S,
+        writes: Vec<PushWrite>,
+    ) -> Result<Option<Vec<PushWrite>>, S::Error> {
+        let op = Arc::new(Op::CommitPush(writes));
+        if store.transact(Self(op.clone())).await? {
+            return Ok(None);
+        }
+        // A host callback can still own the plan. Only a rejected batch
+        // needs a copy of its snapshots for independent retries.
+        let Op::CommitPush(writes) = op.as_ref() else {
+            unreachable!()
+        };
+        Ok(Some(writes.clone()))
     }
 
     pub fn reads(&self) -> Reads {
         let id = |id: &str| Lookup::Id(id.to_owned());
         let single = |op, key: &str| Reads::for_entries(op, [id(key)]);
-        let mut reads = match &self.0 {
+        let mut reads = match self.0.as_ref() {
             Op::Reconcile(updates) => {
-                Reads::for_entries("reconcile", updates.iter().map(|u| id(&u.entry_id)))
+                Reads::for_ids("reconcile", updates.iter().map(|u| &u.entry_id))
+            }
+            Op::ObservedMoves { vault, edit } => Reads::for_entries(
+                "observedMoves",
+                std::iter::once(id(&moves::key(*vault)))
+                    .chain(edit.entries().iter().map(|k| id(k))),
+            ),
+            Op::ConfirmUploadCancellation { vault, .. } => {
+                single("cancelUpload", &cancellations::key(*vault))
             }
             Op::RestoreIntent { observed, .. } => single("restore", &observed.entry_id),
-            Op::Restore(rows) => Reads::for_entries("restore", rows.iter().map(|(key, _)| id(key))),
+            Op::Restore(rows) => Reads::for_ids("restore", rows.iter().map(|(key, _)| key)),
             Op::RestoreSource { observed, .. } => {
                 let mut keys = vec![id(&observed.entry_id)];
                 if let Some(path) = &observed.base.path {
@@ -329,10 +419,10 @@ impl Plan {
             Op::CancelV2Create(state) => single("cancelV2Create", &state.entry_id),
             Op::FollowV2 { entry, .. } => single("followV2", entry),
             Op::DispatchV2(batch) => {
-                Reads::for_entries("dispatchV2", batch.iter().map(|(entry, _)| id(entry)))
+                Reads::for_ids("dispatchV2", batch.iter().map(|(entry, _)| entry))
             }
             Op::CommitPush(writes) => commit_push::reads(writes),
-            Op::Defer(files) => Reads::for_entries("defer", files.iter().map(|f| id(&f.entry_id))),
+            Op::Defer(files) => Reads::for_ids("defer", files.iter().map(|f| &f.entry_id)),
             Op::Ensure(key) => single("ensure", key),
             Op::ClearRemote(key) => single("clearRemote", key),
             Op::ClearLocal(key) => single("clearLocal", key),
@@ -363,7 +453,7 @@ impl Plan {
 
     /// Only an edit with both a base ID and a hash can require a cached blob.
     fn required_bases(&self) -> impl Iterator<Item = (Cow<'_, str>, &Mutation)> {
-        let (updates, single): (&[Reconcile], _) = match &self.0 {
+        let (updates, single): (&[Reconcile], _) = match self.0.as_ref() {
             Op::Reconcile(updates) => (updates, None),
             Op::MarkDirty {
                 mutation,
@@ -409,7 +499,7 @@ impl Plan {
         }
         let mut draft = Draft::new(entries);
         let mut blobs = Vec::new();
-        match &self.0 {
+        match self.0.as_ref() {
             Op::Reconcile(updates) => {
                 for update in updates {
                     update.validate_v3_entry(draft.get(&update.entry_id))?;
@@ -470,6 +560,14 @@ impl Plan {
                     return Ok(None);
                 }
             }
+            Op::ObservedMoves { vault, edit } => {
+                if !moves::apply(&mut draft, *vault, edit)? {
+                    return Ok(None);
+                }
+            }
+            Op::ConfirmUploadCancellation { vault, transfer } => {
+                cancellations::update(&mut draft, *vault, *transfer, true)?;
+            }
             Op::RestoreIntent { observed, request } => {
                 let key = &observed.entry_id;
                 // A deletion can predate this replica. An empty row only
@@ -489,13 +587,23 @@ impl Plan {
                     draft.set(key, (next != Record::empty(key.clone())).then_some(next));
                 }
             }
-            Op::RestoreSource { observed, previous } => {
+            Op::RestoreSource {
+                observed,
+                previous,
+                source_draft,
+            } => {
                 let key = &observed.entry_id;
                 let Some(record) = draft.get(key) else {
                     return Ok(None);
                 };
+                let mut others = draft
+                    .before
+                    .values()
+                    .flatten()
+                    .filter(|r| &r.entry_id != key);
                 if record.state() != **observed
-                    || draft.before.values().flatten().any(|r| &r.entry_id != key)
+                    || others.next() != source_draft.as_deref()
+                    || others.next().is_some()
                 {
                     return Ok(None);
                 }
@@ -578,7 +686,7 @@ impl Plan {
         draft
             .finish(
                 blobs,
-                matches!(self.0, Op::Restore(_) | Op::RestoreSource { .. }),
+                matches!(self.0.as_ref(), Op::Restore(_) | Op::RestoreSource { .. }),
             )
             .map(Some)
     }

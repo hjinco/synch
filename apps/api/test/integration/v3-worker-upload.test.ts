@@ -113,10 +113,10 @@ it("lets a manifest member correct a bad checksum without losing its declaration
 	expect(await json(client.seal(file))).toMatchObject({ phase: "sealed" });
 });
 
-it.each([1, 2] as const)("isolates R2 rejection in SBT%i and verifies replays without rewriting", async version => {
+it("isolates R2 rejection in SBT2 and verifies replays without rewriting", async () => {
 	const { client, put } = await observedWorker();
 	const items = [plan(), plan()];
-	const body = await batchBody(items, version);
+	const body = await batchBody(items);
 	const send = () => json(client.send("transfers/batch", "PUT", body, batchHeaders));
 	const damaged = { results: [{ status: "sealed" }, { status: "rejected", code: "checksum_mismatch" }] };
 	body[body.length - 1] ^= 1;
@@ -135,7 +135,7 @@ it("starts the first R2 write before the second SBT2 body and can retry a short 
 	const { client, request, put, token } = await observedWorker();
 	const a = plan();
 	const b = plan();
-	const table = await batchTable([a, b], 2);
+	const table = await batchTable([a, b]);
 	let controller!: ReadableStreamDefaultController<Uint8Array>;
 	const body = new ReadableStream<Uint8Array>({
 		start(c) {

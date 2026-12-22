@@ -96,7 +96,7 @@ impl payload::Host for Download {
     }
     fn bulk_window(&self) -> Option<u64> {
         let budget = &self.run.live.budget;
-        budget.fixed_limits().map(|_| budget.bulk_capacity())
+        budget.resource_limits().map(|_| budget.bulk_capacity())
     }
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.run.live.budget.request(n).await
@@ -153,7 +153,7 @@ impl push::Host for Upload {
         self.context.cache.budget().request(n).await
     }
     fn deferred_snapshot(&self, error: &Error) -> bool {
-        self.run.live.budget.fixed_limits().is_some() && matches!(error, Error::StaleLocal)
+        self.run.live.budget.resource_limits().is_some() && matches!(error, Error::StaleLocal)
     }
     async fn read_source(
         &self,
@@ -163,7 +163,7 @@ impl push::Host for Upload {
         hold: Hold,
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
         use sync_content::upload::SourceData;
-        let admitted = if self.run.live.budget.fixed_limits().is_some() {
+        let admitted = if self.run.live.budget.resource_limits().is_some() {
             Some(sync_vault_store::Stat {
                 size: source.bytes.ok_or(Error::StaleLocal)?.0,
                 mtime: source.mtime.ok_or(Error::StaleLocal)?,

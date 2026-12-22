@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import {
   buttonTexts,
+  dispatchCreatedElementEvent,
   findButton,
   getButtonComponents,
   getCreatedElements,
@@ -88,7 +89,11 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getSettingNames()).toEqual([
       t("sync.label"),
+      t("server.heading"),
+      t("subscription.label"),
       t("authentication"),
+      t("diagnostics.groupHeading"),
+      t("diagnostics.header"),
     ]);
   });
 
@@ -182,9 +187,8 @@ describe("SynchSettingTab sync status", () => {
     const setSyncEnabled = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncState: () => "syncing", setSyncEnabled });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.stop"));
-    await getButtonComponents()[1]?.click();
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.stop"));
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(false);
     expect(getExtraButtonComponents()).toEqual([]);
   });
@@ -211,10 +215,10 @@ describe("SynchSettingTab sync status", () => {
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
     expect(getSettingNames().slice(-4)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"), t("checks.title"),
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.header"),
     ]);
-    expect(buttonTexts().slice(-2)).toEqual([t("diagnostics.open"), t("checks.run")]);
-    const dropdown = getDropdownComponents()[0];
+    expect(buttonTexts().at(-1)).toBe(t("diagnostics.open"));
+    const dropdown = getDropdownComponents().find((control) => control.options.has("180000"));
     expect(dropdown?.value).toBe("180000");
     expect([...dropdown?.options.entries() ?? []]).toContainEqual([
       "0",
@@ -290,15 +294,33 @@ describe("SynchSettingTab sync status", () => {
     expect(syncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("hides manual sync while realtime sync is selected", () => {
-    openConnectedSettingsTab({ getSyncIntervalMs: () => 0 });
+  it("keeps manual sync available while realtime sync is selected", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 0, syncNow });
 
-    expect(
-      getButtonComponents().some((button) => button.text === t("sync.now")),
-    ).toBe(false);
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton).toBeDefined();
+    expect(syncNowButton?.disabled).toBe(false);
+    await syncNowButton?.click();
+    expect(syncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a warning tooltip for incompatible paths", async () => {
+  it("disables manual sync in Settings while sync is paused", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getSyncIntervalMs: () => 0,
+      isSyncEnabled: () => false,
+      getSyncState: () => "paused",
+      syncNow,
+    });
+
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton?.disabled).toBe(true);
+    await syncNowButton?.click();
+    expect(syncNow).not.toHaveBeenCalled();
+  });
+
+  it("shows an accessible warning button and visually hidden status text for incompatible paths", async () => {
     openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
       getSyncPercent: () => 99,
@@ -312,20 +334,47 @@ describe("SynchSettingTab sync status", () => {
     });
     await nextTask();
 
+    const expectedMessage = t("sync.incompatiblePathBlockedCount", { count: 1 });
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.up_to_date")} 99% - 4000 / 4001`,
     );
     expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
+        tag: "button",
         attributes: expect.objectContaining({
-          "aria-hidden": "true",
-          "data-icon": "triangle-alert",
-          "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
+          type: "button",
+          "aria-label": expectedMessage,
+          "data-tooltip": expectedMessage,
           "data-tooltip-delay": "1",
           "data-tooltip-placement": "right",
         }),
       }),
     ]);
+    expect(getBlockedFileWarningElements()[0]?.attributes["aria-hidden"]).toBeUndefined();
+    expect(getBlockedFileWarningGlyphElements()).toEqual([
+      expect.objectContaining({
+        tag: "span",
+        attributes: expect.objectContaining({
+          "aria-hidden": "true",
+          "data-icon": "triangle-alert",
+        }),
+      }),
+    ]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([
+      expect.objectContaining({
+        tag: "span",
+        text: ` ${expectedMessage}`,
+      }),
+    ]);
+
+    dispatchCreatedElementEvent(
+      (element) => element.classes.includes("synch-sync-blocked-file-warning-icon"),
+      { type: "keydown", key: "Enter", preventDefault() {}, stopPropagation() {} },
+    );
+    expect(getNotices()).toContainEqual({
+      message: expectedMessage,
+      timeout: undefined,
+    });
   });
 
   it("refreshes the path warning without rerendering the settings tab", async () => {
@@ -337,6 +386,8 @@ describe("SynchSettingTab sync status", () => {
     await nextTask();
 
     expect(getBlockedFileWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningGlyphElements()).toEqual([]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([]);
     const settingNamesAfterDisplay = getSettingNames();
     const settingDescriptionsAfterDisplay = getSettingDescriptions();
 
@@ -351,11 +402,16 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
     expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
+        tag: "button",
         attributes: expect.objectContaining({
+          type: "button",
+          "aria-label": t("sync.incompatiblePathBlockedCount", { count: 1 }),
           "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
         }),
       }),
     ]);
+    expect(getBlockedFileWarningGlyphElements()).toHaveLength(1);
+    expect(getBlockedFileWarningStatusTextElements()).toHaveLength(1);
     tab.handleUiEvent({ type: "sync-status-changed" });
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
@@ -368,6 +424,8 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
     expect(getBlockedFileWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningGlyphElements()).toEqual([]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([]);
   });
 
   it("shows a start button while sync is disabled", async () => {
@@ -379,14 +437,57 @@ describe("SynchSettingTab sync status", () => {
       setSyncEnabled,
     });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.start"));
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.start"));
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.paused")} - 12 / 12`,
     );
-    await getButtonComponents()[1]?.click();
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
     expect(getExtraButtonComponents()).toEqual([]);
+  });
+
+  it("shows the setup-ready banner, primary Start sync CTA, and editable rules before initial sync", async () => {
+    const setSyncEnabled = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getSyncState: () => "paused",
+      isSyncEnabled: () => false,
+      isPendingInitialSync: () => true,
+      getRemoteVaultName: () => "Personal Notes",
+      setSyncEnabled,
+    });
+
+    expect(getSettingClasses()[0]).toContain("synch-initial-sync-banner");
+    expect(getCreatedElements().some((element) => element.text === t("sync.initialSyncBanner"))).toBe(true);
+    expect(getSettingNames()).toContain(t("sync.label"));
+    expect(getSettingNames()).toContain(t("fileSync.header"));
+    expect(getSettingNames()).toContain(t("excluded.header"));
+    expect(getSettingNames()).toContain(t("hiddenFolders.header"));
+    expect(getSettingNames()).toContain(t("configSync.header"));
+    expect(getSettingNames()).toContain(t("sync.frequency"));
+    expect(getSettingNames()).toContain(t("sync.conflictPolicy"));
+
+    expect(getSettingDescriptions()[1]).toBe(
+      t("sync.pausedBeforeInitialSyncNamed", { name: "Personal Notes" }),
+    );
+    const disconnectBtn = findButton(t("sync.disconnect"));
+    const startBtn = findButton(t("sync.start"));
+    expect(disconnectBtn).toBeDefined();
+    expect(startBtn).toBeDefined();
+    expect(startBtn?.buttonEl.classes).toContain("mod-cta");
+
+    await startBtn?.click();
+    expect(setSyncEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("shows a fallback paused-before-initial-sync description when the vault name is not yet loaded", () => {
+    openConnectedSettingsTab({
+      getSyncState: () => "paused",
+      isSyncEnabled: () => false,
+      isPendingInitialSync: () => true,
+      getRemoteVaultName: () => null,
+    });
+
+    expect(getSettingDescriptions()[1]).toBe(t("sync.pausedBeforeInitialSync"));
   });
 
   it("can retry saving a pause without starting sync", async () => {
@@ -503,5 +604,18 @@ function getSyncSpinnerElements() {
 function getBlockedFileWarningElements() {
   return getCreatedElements().filter((element) =>
     element.classes.includes("synch-sync-blocked-file-warning-icon"),
+  );
+}
+
+function getBlockedFileWarningGlyphElements() {
+  return getCreatedElements().filter((element) =>
+    element.classes.includes("synch-blocked-file-icon-glyph"),
+  );
+}
+
+function getBlockedFileWarningStatusTextElements() {
+  return getCreatedElements().filter(
+    (element) =>
+      element.tag === "span" && element.classes.includes("synch-sr-only"),
   );
 }

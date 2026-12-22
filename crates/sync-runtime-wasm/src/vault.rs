@@ -32,6 +32,8 @@ extern "C" {
     async fn remove(this: &Writer, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, getter, js_name = writeBytesIfAbsent)]
     fn create_method(this: &Writer) -> Result<Option<Function>, JsValue>;
+    #[wasm_bindgen(method, catch, getter, js_name = writeVerifiedBytesIfAbsent)]
+    fn verified_create_method(this: &Writer) -> Result<Option<Function>, JsValue>;
     #[wasm_bindgen(method, catch, getter, js_name = writeTextIfUnchanged)]
     fn replace_method(this: &Writer) -> Result<Option<Function>, JsValue>;
 
@@ -114,6 +116,23 @@ impl sync_vault_io::Writer for Writer {
         };
         let result = create.call3(self, &path.into(), &bytes.0, &operation.into())?;
         boolean(wait_held(Ok(Promise::resolve(&result)), hold).await?).map(Some)
+    }
+    async fn create_verified_held(
+        &self,
+        path: &str,
+        bytes: &JsBytes,
+        sha256: &str,
+        hold: Hold,
+    ) -> Result<Option<bool>, JsValue> {
+        let Some(create) = self.verified_create_method()? else {
+            return Ok(None);
+        };
+        let result = create.call3(self, &path.into(), &bytes.0, &sha256.into())?;
+        let value = wait_held(Ok(Promise::resolve(&result)), hold).await?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        boolean(value).map(Some)
     }
     async fn replace(
         &self,

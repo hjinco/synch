@@ -12,7 +12,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('../../src/store/ports').PlanIndex")]
+    #[wasm_bindgen(typescript_type = "import('../store/ports').PlanIndex")]
     #[derive(Clone)]
     pub type PlanIndex;
     #[wasm_bindgen(method, catch, js_name = isEmpty)]
@@ -21,7 +21,7 @@ extern "C" {
     fn lookup(this: &PlanIndex, fingerprint: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = reserve)]
     fn put(this: &PlanIndex, objects: JsValue) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(extends = PlanIndex, typescript_type = "import('../../src/store/ports').PlanScratch")]
+    #[wasm_bindgen(extends = PlanIndex, typescript_type = "import('../store/ports').PlanScratch")]
     pub type PlanScratch;
     #[wasm_bindgen(method, catch, js_name = rememberPage)]
     fn save(this: &PlanScratch, id: &str, records: &Uint8Array) -> Result<Promise, JsValue>;

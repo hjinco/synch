@@ -33,6 +33,11 @@ notify = "8"
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
+# sha2 0.10 gates its ARMv8 runtime detection and hardware path on this
+# feature. Unsupported CPUs still use the portable implementation.
+[target.'cfg(all(unix, target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
@@ -42,4 +47,4 @@ name = "sync-benchmark-worker"
 path = "../../benchmarks/sync/native-worker.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)', 'cfg(synch_legacy_store)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)', 'cfg(synch_legacy_store)', 'cfg(synch_local_tuning)', 'cfg(synch_legacy_profile)'] }

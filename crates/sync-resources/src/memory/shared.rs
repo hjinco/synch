@@ -1,8 +1,8 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
 use super::{
-    AdmissionMetrics, Budget, CacheId, FixedProfile, Kind, Lease, MemoryUsage, Policy, Purpose,
-    Reservation, ResourceLimits, SharedBudget,
+    AdmissionMetrics, Budget, CacheId, Kind, Lease, MemoryUsage, Policy, Purpose, Reservation,
+    ResourceLimits, ResourceProfile, SharedBudget,
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -20,9 +20,13 @@ pub struct ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
+    pub fn resource_profile(&self) -> Option<ResourceProfile> {
+        self.inner.borrow().schedule.as_ref().map(|s| s.profile)
+    }
+
     /// A snapshot of the immutable limits shared by all consumers.
-    pub fn fixed_limits(&self) -> Option<ResourceLimits> {
-        self.inner.borrow().fixed.as_ref().map(|s| s.limits)
+    pub fn resource_limits(&self) -> Option<ResourceLimits> {
+        self.inner.borrow().schedule.as_ref().map(|s| s.limits)
     }
 
     /// Whether a bounded reservation can ever fit, even with v2 admission.
@@ -43,7 +47,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     }
 
     pub(super) fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
-        self.fixed_limits()
+        self.resource_limits()
             .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
     }
 
@@ -52,9 +56,9 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         let ledger = self.inner.borrow();
         let eligible = ledger.default_policy == Policy::LegacyV2
             || ledger
-                .fixed
+                .schedule
                 .as_ref()
-                .is_some_and(|s| s.profile != FixedProfile::Cli);
+                .is_some_and(|s| s.profile != ResourceProfile::Cli);
         if eligible
             && !matches!(purpose, Purpose::Control)
             && ordinary == Policy::Bulk
@@ -99,7 +103,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
             && budget.cached_bytes() == 0.
             && budget.pending() == 0
             && budget
-                .fixed
+                .schedule
                 .as_ref()
                 .is_none_or(|s| s.used == Default::default() && s.flow.usage == Default::default())
     }
@@ -124,6 +128,11 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
                 peak_pending: budget.pending(),
                 ..Default::default()
             }));
+            if let Some(schedule) = &mut budget.schedule
+                && schedule.profile == ResourceProfile::Cli
+            {
+                schedule.planning = Some(Default::default());
+            }
             budget.record_charge();
             budget.record_schedule();
         }
@@ -150,7 +159,15 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
 
     /// Measurements remain readable after cancellation.
     pub fn metrics(&self) -> Option<AdmissionMetrics> {
-        self.inner.borrow().metrics.as_deref().copied()
+        let ledger = self.inner.borrow();
+        let mut metrics = *ledger.metrics.as_deref()?;
+        if let Some(stats) = ledger.schedule.as_ref().and_then(|s| s.planning.as_ref()) {
+            let snapshot = *stats.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.calls != 0 {
+                metrics.planning = Some(snapshot);
+            }
+        }
+        Some(metrics)
     }
 }
 
@@ -161,20 +178,14 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         Self::with_policy(limit, invalid, Policy::LegacyV2)
     }
 
-    /// Resolve the opt-in profile once, before publishing any budget handles.
-    pub fn fixed(
-        profile: FixedProfile,
-        total_memory_bytes: Option<f64>,
-        host: ResourceLimits,
-        overrides: ResourceLimits,
+    pub(super) fn scheduled(
+        profile: ResourceProfile,
+        limits: ResourceLimits,
         invalid: fn(&str) -> E,
     ) -> Result<Self, E> {
-        let limits = profile
-            .resolve(total_memory_bytes, host, overrides)
-            .map_err(invalid)?;
         // Unclassified v2 work cannot draw from the protected share.
         let budget = Self::with_policy(limits.bytes as f64, invalid, Policy::Bulk)?;
-        budget.inner.borrow_mut().fixed = Some(Box::new(super::Schedule::new(profile, limits)));
+        budget.inner.borrow_mut().schedule = Some(Box::new(super::Schedule::new(profile, limits)));
         Ok(budget)
     }
 
@@ -216,11 +227,11 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         self.request_with(bytes as f64, Policy::Bounded)
     }
 
-    /// Standalone readers have no session generation. They share the fixed
+    /// Standalone readers have no session generation. They share the shared
     /// disk and CPU limits and keep the bounded reader's full byte ceiling.
     pub async fn request_hash(&self, bytes: u64) -> Result<ContentReservation<B, E>, E> {
         use super::{Priority, Stage, Work};
-        if self.fixed_limits().is_none() {
+        if self.resource_limits().is_none() {
             return self.request_bounded(bytes).await;
         }
         self.check()?;
@@ -276,7 +287,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         self.request_with(bytes as f64, self.whole_file_policy(bytes, purpose))
     }
 
-    /// V2 admission. Fixed profiles apply the bulk limit until a job
+    /// V2 admission. Scheduled budgets apply the bulk limit until a job
     /// explicitly qualifies for the protected share.
     pub fn request(
         &self,
@@ -308,7 +319,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     }
 
     /// Legacy journal records carry no trustworthy sizes before loading.
-    /// A fixed profile may use its bulk window, never an unpriced overage.
+    /// A scheduled profile may use its bulk window, never an unpriced overage.
     pub async fn request_replay(&self) -> Result<ContentReservation<B, E>, E> {
         if self.inner.borrow().default_policy == Policy::LegacyV2 {
             self.exclusive().await
@@ -341,63 +352,6 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 pub struct ContentReservation<B, E> {
     pub(super) lease: Rc<Lease<Scope, B>>,
     pub(super) budget: ByteBudget<B, E>,
-}
-
-impl<B: Bytes + Clone, E: Clone> ContentReservation<B, E> {
-    /// Try to reserve a total capacity before growing a bounded buffer.
-    /// On contention, leave both the grant and the cache unchanged.
-    pub fn try_grow_to(&self, total: u64) -> Result<bool, E> {
-        self.budget.check()?;
-        self.lease.try_grow_to(total).map_err(self.budget.invalid)
-    }
-
-    /// Pass in all buffers covered by this grant. If the new capacity cannot
-    /// be acquired immediately, drop them and return the old grant before
-    /// joining the FIFO. A missing buffer means the reader must start over.
-    pub fn grow_or_restart<T>(
-        self,
-        total: u64,
-        buffers: T,
-    ) -> impl Future<Output = Result<ReadWindow<T, Self>, E>> {
-        ReadWindow {
-            buffers: Some(buffers),
-            reservation: self,
-        }
-        .grow(total)
-    }
-}
-
-/// Keep the window intact while reading. Fields drop in declaration order:
-/// even an unpolled or cancelled read frees buffers before waking waiters.
-pub struct ReadWindow<T, R> {
-    pub buffers: Option<T>,
-    pub reservation: R,
-}
-
-impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
-    async fn grow(mut self, total: u64) -> Result<Self, E> {
-        if self.reservation.try_grow_to(total)? {
-            return Ok(self);
-        }
-        self.buffers = None;
-        let previous = &self.reservation;
-        if previous.lease.payload {
-            return Err((previous.budget.invalid)(
-                "Restart through pipeline admission.",
-            ));
-        }
-        if Rc::strong_count(&previous.lease) != 1 {
-            return Err((previous.budget.invalid)(
-                "Cannot restart a shared reservation.",
-            ));
-        }
-        previous.lease.release();
-        self.reservation = previous
-            .budget
-            .request_with(total as f64, previous.lease.policy)
-            .await?;
-        Ok(self)
-    }
 }
 
 impl<B: 'static, E> Reservation for ContentReservation<B, E> {

@@ -100,7 +100,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, false).await?;
             let owner = self.ownership(entry, &paths).await?;
-            if owner.has_other_owner
+            if !owner.permits(&[path])
                 || owner.state.as_ref() != Some(&observed)
                 || !self.host.writer().exists(path).await?
             {
@@ -110,6 +110,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let op = Op::RestoreSource {
                     observed: Box::new(observed),
                     previous: Box::new(previous),
+                    source_draft: owner.into_source_draft(),
                 };
                 self.check_generation()?;
                 if !store::run(self.tables, op).await.map_err(Into::into)? {
@@ -155,7 +156,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let owner = attempt
             .ownership(entry, &[path, base.as_deref().unwrap_or(path)])
             .await?;
-        if owner.has_other_owner
+        if !owner.permits(&[path])
             || owner.state.as_ref() != Some(&restored)
             || !attempt.host.writer().exists(path).await?
             || !attempt.host.fits_verification(path).await?

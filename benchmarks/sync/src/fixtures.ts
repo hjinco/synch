@@ -1,3 +1,4 @@
+import { changedFiles, noteCounts } from "./plans";
 import type { FilesystemVault } from "./vault";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -5,15 +6,13 @@ import { dirname, join } from "node:path";
 import type { Scenario, reconcileIds } from "./profiles";
 
 const reconcileNotes = {
-  "initial-notes-1k": 1_000,
-  "initial-notes-10k": 10_000,
-  "initial-notes-50k": 50_000,
+  ...noteCounts,
   "initial-attachments": 0,
   "initial-mixed": 10_000,
   "reopen-unchanged-10k": 10_000,
-} satisfies Record<typeof reconcileIds[number], number>;
+} satisfies Record<typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k", number>;
 
-function isReconcile(kind: Scenario["fixture"]): kind is typeof reconcileIds[number] {
+function isReconcile(kind: Scenario["fixture"]): kind is keyof typeof reconcileNotes {
   return Object.hasOwn(reconcileNotes, kind);
 }
 
@@ -22,10 +21,10 @@ export type Fixture = { version: 1; kind: Scenario["fixture"]; entries: Entry[];
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed: boolean): Uint8Array {
-  if (kind === "mixed") return entry.path.endsWith(".bin")
+  if (kind === "mixed" || kind === "attachment") return entry.path.endsWith(".bin")
     ? new Uint8Array(entry.size).fill(37)
     : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
-  if (kind === "notes" || (isReconcile(kind) && entry.path.endsWith(".md"))) return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
+  if (kind === "notes" || (isReconcile(kind) && entry.path.endsWith(".md"))) return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, changed ? "y" : "x"));
   const ascii = entry.path.endsWith(".md");
   const seed = entry.seed + (changed ? 900_000 : 0);
   const period = ascii ? 95 : 256;
@@ -38,7 +37,7 @@ function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed
 }
 
 /** Plaintext recipe matches the previous workloads; IDs and encryption are per-run. */
-export async function materialize(kind: Scenario["fixture"], directory: string): Promise<Fixture> {
+export function recipesFor(kind: Scenario["fixture"]) {
   const recipes: Omit<Entry, "hash">[] = [];
   if (isReconcile(kind)) {
     const notes = reconcileNotes[kind];
@@ -51,6 +50,8 @@ export async function materialize(kind: Scenario["fixture"], directory: string):
         recipes.push({ path: `attachments/${i}.bin`, size: 10 * 1024 ** 2, seed: i, changed: false });
       }
     }
+  } else if (kind === "attachment") {
+    recipes.push({ path: "attachment.bin", size: 8 * 1024 ** 2, seed: 0, changed: false });
   } else if (kind === "large" || kind === "large-batch") {
     for (let i = 0; i < (kind === "large" ? 1 : 4); i++) {
       recipes.push({ path: `attachments/${i}.bin`, size: 100_000_000, seed: i, changed: false });
@@ -67,16 +68,41 @@ export async function materialize(kind: Scenario["fixture"], directory: string):
     recipes.push({ path: "000-attachment.bin", size: 8 * 1024 ** 2, seed: 0, changed: false });
     for (let i = 0; i < 240; i++) recipes.push({ path: `notes/${String(i).padStart(4, "0")}.md`, size: 4096, seed: i, changed: false });
   }
+  return recipes;
+}
+
+export function scenarioRecipes(scenario: Scenario) {
+  const recipes = recipesFor(scenario.fixture);
+  const workload = scenario.plan?.workload;
+  if (workload && ["single-push", "single-pull", "offline", "move"].includes(workload)) {
+    for (const entry of recipes.slice(0, changedFiles(scenario, recipes.length))) {
+      entry.changed = true;
+      if (workload === "move") entry.path = "source/" + entry.path;
+    }
+  }
+  return recipes;
+}
+
+export function movedPath(path: string) {
+  if (!path.startsWith("source/")) throw new Error("Invalid move source");
+  return "moved/" + path.slice("source/".length);
+}
+
+export async function materialize(input: Scenario["fixture"] | Scenario, directory?: string): Promise<Fixture> {
+  const kind = typeof input === "string" ? input : input.fixture;
+  const recipes = typeof input === "string" ? recipesFor(kind) : scenarioRecipes(input);
   const entries: Entry[] = [];
   const folders = new Set<string>();
   for (const recipe of recipes) {
     const bytes = bytesFor(kind, recipe, false);
-    const folder = dirname(join(directory, recipe.path));
-    if (!folders.has(folder)) {
-      await mkdir(folder, { recursive: true });
-      folders.add(folder);
+    if (directory) {
+      const folder = dirname(join(directory, recipe.path));
+      if (!folders.has(folder)) {
+        await mkdir(folder, { recursive: true });
+        folders.add(folder);
+      }
+      await writeFile(join(directory, recipe.path), bytes);
     }
-    await writeFile(join(directory, recipe.path), bytes);
     entries.push({ ...recipe, hash: hash(bytes) });
   }
   return { version: 1, kind, entries, bytes: entries.reduce((n, e) => n + e.size, 0), fingerprint: hash(JSON.stringify({ version: 1, kind, entries })) };

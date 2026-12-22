@@ -4,12 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { AppLink } from "@/components/app-link";
 import { useEffect, useState } from "react";
 import {
-  Brand,
   BusyButton,
   LoadingSkeleton,
   Status,
   type StatusValue,
 } from "../components/common";
+import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
 import {
@@ -26,7 +26,11 @@ import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
 import { surfaceClasses } from "@/lib/surface-classes";
 import { typeClass } from "@/lib/size-context";
-import type { InvitationStatus, Role } from "../lib/organizations";
+import {
+  canManage,
+  type InvitationStatus,
+  type Role,
+} from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
 
 interface InvitationDetail {
@@ -52,9 +56,10 @@ function statusBadgeColor(status: InvitationStatus) {
 
 export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   const shape = useShape();
-  const [id] = useState(() =>
-    new URLSearchParams(location.search).get("invitationId"),
+  const [id] = useState(
+    () => new URLSearchParams(location.search).get("invitationId")?.trim() || null,
   );
+  const vaultsUrl = localUrl("/vaults", locale);
   const [user, setUser] = useState<User | null>(null);
   const [invitation, setInvitation] = useState<InvitationDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,10 +70,10 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
     const controller = new AbortController();
     async function initialize() {
       try {
-        if (!id) throw new Error(t("missing"));
         const session = await getSession(t("failed"), controller.signal);
         if (controller.signal.aborted) return;
         setUser(session?.user ?? null);
+        if (!id) throw new Error(t("missing"));
         const detail = await request<InvitationDetail>(
           `/v1/invitations/${encodeURIComponent(id)}`,
           { fallback: t("failed"), signal: controller.signal },
@@ -136,43 +141,57 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   }
 
   return (
-    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
-      <div className="mb-5 flex min-h-7 items-center justify-between gap-3">
-        <Brand />
-        <div className="flex min-w-0 items-center gap-3">
-          {user?.email && (
-            <span
-              id="user"
-              className={cn(
-                typeClass("caption", "compact"),
-                "hidden truncate text-muted-foreground sm:inline",
+    <>
+      <AuthenticatedHeader
+        activeRoute="invitations"
+        locale={locale}
+        t={t}
+        user={user}
+        disabled={busy}
+        rightSlot={
+          user ? (
+            <div className="flex min-w-0 items-center gap-3">
+              {user.email && (
+                <span
+                  id="user"
+                  className={cn(
+                    typeClass("caption", "compact"),
+                    "hidden truncate text-muted-foreground sm:inline",
+                  )}
+                >
+                  {user.email}
+                </span>
               )}
-            >
-              {user.email}
-            </span>
-          )}
-          {user && (
-            <Button
-              type="button"
-              variant="tertiary"
-              size="compact"
-              leadingIcon={LogOut01}
-              disabled={busy}
-              onClick={() => void switchAccount()}
-            >
-              {t("switchAccount")}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <ManagementHeader title={t("title")} />
+              <Button
+                type="button"
+                variant="tertiary"
+                size="compact"
+                leadingIcon={LogOut01}
+                disabled={busy}
+                onClick={() => void switchAccount()}
+              >
+                {t("switchAccount")}
+              </Button>
+            </div>
+          ) : undefined
+        }
+      />
+      <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
+        <ManagementHeader title={t("title")} />
 
       <div className="grid max-w-2xl gap-3">
         {loading ? (
           <LoadingSkeleton rows={2} />
         ) : (
           <Status {...status} />
+        )}
+
+        {!loading && !invitation && (
+          <div className="flex items-center pt-1">
+            <Button variant="tertiary" asChild>
+              <AppLink href={vaultsUrl}>{t("goToVaults")}</AppLink>
+            </Button>
+          </div>
         )}
 
         {invitation && (
@@ -262,11 +281,17 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
                   asChild
                 >
                   <AppLink
-                    href={localUrl("/organizations", locale, {
-                      organizationId: invitation.organizationId,
-                    })}
+                    href={
+                      canManage({ role: invitation.role })
+                        ? localUrl("/organizations", locale, {
+                            organizationId: invitation.organizationId,
+                          })
+                        : vaultsUrl
+                    }
                   >
-                    {t("organizations")}
+                    {canManage({ role: invitation.role })
+                      ? t("organizations")
+                      : t("openVaults")}
                   </AppLink>
                 </Button>
               </div>
@@ -275,5 +300,6 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
         )}
       </div>
     </main>
+    </>
   );
 }

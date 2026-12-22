@@ -54,6 +54,12 @@ describe("normalizeSynchPluginSettings", () => {
     expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: "false" }).syncEnabled).toBe(true);
   });
 
+  it("defaults pendingInitialSync to false for upgraded vaults and preserves persisted boolean values", () => {
+    expect(normalize({}).pendingInitialSync).toBe(false);
+    expect(normalize({ pendingInitialSync: true }).pendingInitialSync).toBe(true);
+    expect(normalize({ pendingInitialSync: "true" }).pendingInitialSync).toBe(false);
+  });
+
   it("normalizes vault configuration sync settings", () => {
     expect(
       normalize({
@@ -67,5 +73,39 @@ describe("normalizeSynchPluginSettings", () => {
     for (const [syncIntervalMs, expected] of [[180_000, 180_000], [30 * 60_000, 30 * 60_000], [42_000, 0]]) {
       expect(normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs).toBe(expected);
     }
+  });
+
+  it("defaults missing excludedPatterns for legacy settings", () => {
+    const legacy = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          includeImages: true,
+          includeAudio: false,
+          includeVideos: false,
+          includePdf: true,
+          includeOtherFiles: false,
+          excludedFolders: ["Archive"],
+          includedHiddenFolders: [],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(legacy.fileRules.excludedPatterns).toEqual([]);
+    expect(legacy.fileRules.excludedFolders).toEqual(["Archive"]);
+  });
+
+  it("preserves valid excludedPatterns and rejects invalid patterns", () => {
+    const valid = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          ...DEFAULT_SYNC_FILE_RULES,
+          excludedPatterns: [" *.tmp ", "exports/**/", "*.tmp", ""],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(valid.fileRules.excludedPatterns).toEqual(["*.tmp", "exports/**"]);
   });
 });

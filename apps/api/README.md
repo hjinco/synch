@@ -7,17 +7,19 @@ for ownership and dependency rules.
 ## Self-hosted server
 
 [Docker](DOCKER.md) includes Bun and uses the existing `/data` volume. For a local
-checkout, install the Bun version from `.bun-version` alongside Node and pnpm.
+checkout or standalone template, install Bun 1.5.0 globally alongside Node and
+pnpm. The monorepo pins this version in `.bun-version`.
 Run `pnpm -C apps/api dev:bun` with `apps/api/.env` configured. For production,
 `pnpm -C apps/api build:bun` builds the public assets and server, then
 `pnpm -C apps/api start` runs the bundle using the process environment.
-The web build and Cloudflare tooling still use Node.
+Bun runs the build scripts. Keep Node installed for pnpm and Cloudflare tooling.
 
 For an existing source install, switch `dev:node`, `build:node` and `start:node`
 to `dev:bun`, `build:bun` and `start:bun`. Update any service manager that
 directly starts the bundle to use `bun --no-env-file dist/server.mjs` with the
-same working directory, environment and `DATA_DIR`. Docker supplies this command
-automatically.
+same working directory, environment and `DATA_DIR`. Docker runs a separate
+bytecode-compiled executable with Bun embedded. The image includes the native
+libSQL addon for its target architecture, migrations and public assets.
 
 ## Validation
 

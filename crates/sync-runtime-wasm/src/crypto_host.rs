@@ -8,7 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('../../src/crypto/web-crypto').CryptoHost")]
+    #[wasm_bindgen(typescript_type = "import('../crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
     fn js_derive_aes_key(
@@ -56,6 +56,17 @@ impl Bytes for JsBytes {
     fn copy_range(&self, offset: usize, length: usize) -> Self {
         // Keep block copies out of Wasm linear memory.
         Self(self.0.slice(offset as u32, (offset + length) as u32))
+    }
+    fn frame(header: &[u8], parts: &[&Self]) -> Self {
+        let length = header.len() + parts.iter().map(|part| part.len()).sum::<usize>();
+        let bytes = Uint8Array::new_with_length(length as u32);
+        let mut offset = header.len() as u32;
+        bytes.subarray(0, offset).copy_from(header);
+        for part in parts {
+            bytes.set(&part.0, offset);
+            offset += part.0.length();
+        }
+        Self(bytes)
     }
     fn from_vec(bytes: Vec<u8>) -> Self {
         Self(Uint8Array::from(bytes.as_slice()))
@@ -127,8 +138,5 @@ impl Crypto for CryptoHost {
 }
 
 pub fn error(error: crypto::Error<JsValue>) -> JsValue {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => Error::new(&message).into(),
-    }
+    error.into_host(|message| Error::new(message).into())
 }
