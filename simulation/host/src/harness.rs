@@ -77,6 +77,14 @@ pub struct World {
 
 impl World {
     pub fn new(peers: usize, choose: impl FnMut(&[u64]) -> u64 + 'static) -> Result<Self> {
+        Self::with_rules(peers, choose, Default::default())
+    }
+
+    fn with_rules(
+        peers: usize,
+        choose: impl FnMut(&[u64]) -> u64 + 'static,
+        file_rules: sync_runtime::rules::FileRules,
+    ) -> Result<Self> {
         if peers == 0 {
             return Err("a scenario needs at least one peer".into());
         }
@@ -100,7 +108,7 @@ impl World {
             readers: 2,
             batch_size: 4,
             memory_mib: 128,
-            file_rules: Default::default(),
+            file_rules,
         };
         let clock = Clock::new(&config.environment);
         let control = Controller(Rc::new(Control {
@@ -180,8 +188,22 @@ impl World {
     }
 
     pub fn reopen(&mut self, peer: usize) -> Result<()> {
-        crate::admission::checked(&self.devices[peer])?;
-        self.devices[peer] = self.devices[peer].restart(&self.key)?;
+        self.reopen_with(peer, None)
+    }
+
+    /// Start with a saved folder selection before any scan or transfer.
+    /// An empty list includes previously excluded folders again.
+    pub fn reopen_excluding(&mut self, peer: usize, folders: &[&str]) -> Result<()> {
+        let mut config = self.devices.get(peer).ok_or("unknown peer")?.config.clone();
+        config.file_rules.excluded_folders = folders.iter().map(|s| s.to_string()).collect();
+        self.reopen_with(peer, Some(&config))
+    }
+
+    fn reopen_with(&mut self, peer: usize, config: Option<&Config>) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        crate::admission::checked(device)?;
+        self.devices[peer] =
+            device.restart_with_config(&self.key, config.unwrap_or(&device.config))?;
         self.devices[peer].session.engine.invalidate_file_rules();
         self.devices[peer].budget.enable_metrics();
         Ok(())

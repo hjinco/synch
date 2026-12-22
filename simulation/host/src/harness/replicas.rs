@@ -10,6 +10,25 @@ impl World {
         Self::replicas(2)
     }
 
+    /// Enable the "Other files" setting, including on newly joined devices.
+    pub fn pair_with_other_files() -> Result<Self> {
+        Self::with_rules(
+            2,
+            |ready| ready[0],
+            sync_runtime::rules::FileRules {
+                include_other_files: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Use the incoming version if an edit on this device cannot be merged.
+    pub fn set_prefer_remote(&self, peer: usize, enabled: bool) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        device.session.prefer_remote.set(enabled);
+        Ok(())
+    }
+
     /// Fixed scheduling for tests that only specify the devices' actions.
     pub fn replicas(count: usize) -> Result<Self> {
         Self::new(count, |ready| ready[0])

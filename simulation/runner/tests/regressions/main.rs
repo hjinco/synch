@@ -1,4 +1,5 @@
 //! Deterministic sync regressions driven through the public simulation host.
+mod conflicts;
 mod connectivity;
 mod exclusions;
 mod interrupted_moves;

@@ -110,15 +110,24 @@ impl Device {
     }
 
     pub fn restart(&self, key: &[u8]) -> Result<Self> {
-        Self::open(
-            &self.config,
+        self.restart_with_config(key, &self.config)
+    }
+
+    pub(crate) fn restart_with_config(&self, key: &[u8], config: &Config) -> Result<Self> {
+        let next = Self::open(
+            config,
             self.remote.clone(),
             key,
             self.next.clone(),
             self.clock.clone(),
             self.store.clone(),
             self.vault.clone(),
-        )
+        )?;
+        #[cfg(feature = "correctness")]
+        next.session
+            .prefer_remote
+            .set(self.session.prefer_remote.get());
+        Ok(next)
     }
 
     fn open(
@@ -297,6 +306,15 @@ impl Host for Device {
     }
     fn config_path(&self, path: &str) -> Result<rules::ConfigPath> {
         self.block_session()?.policy.config_path(path)
+    }
+    #[cfg(feature = "correctness")]
+    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
+        use sync_runtime::conflict::Policy;
+        Ok(if self.session.prefer_remote.get() {
+            Policy::PreferRemote
+        } else {
+            Policy::ConflictCopy
+        })
     }
     async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
         self.list_page(request).await

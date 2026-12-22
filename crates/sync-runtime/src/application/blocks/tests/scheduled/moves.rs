@@ -59,8 +59,6 @@ fn assert_single_rebase(a: &Client, b: &Client, edit_first: bool) {
     assert_eq!(commit.get("transferId").is_none(), edit_first);
     assert_eq!(server.puts.get(), 2);
     assert_eq!(b.state().base.path.as_deref(), Some(TO));
-    assert_eq!(b.writer().files.borrow().len(), 1);
-    assert_eq!(b.writer().files.borrow()[TO], b"new contents");
 }
 
 #[test]
@@ -155,49 +153,7 @@ fn an_occupied_destination_holds_both_claims_but_allows_an_unrelated_upload() {
 }
 
 #[test]
-fn competing_moves_and_deletes_obey_the_device_policy() {
-    for prefer in [false, true] {
-        let (a, b) = pair();
-        a.change(None);
-        assert_eq!(push(&a), 1);
-        b.change(Some((TO, b"initial")));
-        b.0.prefer_remote.set(prefer);
-        pull(&b).unwrap();
-        assert_eq!(b.0.cursor.get(), 34);
-        assert!(b.state().base.deleted);
-        assert_eq!(
-            b.writer().files.borrow().values().any(|v| v == b"initial"),
-            !prefer
-        );
-        assert_eq!(push(&b), usize::from(!prefer));
-    }
-}
-
-#[test]
-fn nonoverlapping_edits_merge_at_the_selected_name_in_both_orders() {
-    for remote_move in [false, true] {
-        let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
-        b.0.prefer_remote.set(true);
-        if remote_move {
-            a.change(Some((TO, b"a\nb\ntheirs\n")));
-            assert_eq!(push(&a), 1);
-        } else {
-            b.change(Some((TO, b"mine\nb\nc\n")));
-            a.push(1, b"a\nb\ntheirs\n").unwrap();
-        }
-        a.0.server.retained.replace(Some(body));
-        pull(&b).unwrap();
-        assert_eq!(b.0.cursor.get(), 34);
-        assert_eq!(b.writer().files.borrow().len(), 1);
-        assert_eq!(b.writer().files.borrow()[TO], b"mine\nb\ntheirs\n");
-        assert_eq!(b.state().dirty.unwrap().base_revision, 2);
-        assert_eq!(push(&b), 1);
-        assert_eq!(a.0.server.puts.get(), 3);
-    }
-}
-
-#[test]
-fn moving_to_txt_keeps_both_edits_separate_even_with_available_history() {
+fn moving_to_txt_skips_the_common_base_download_in_both_orders() {
     let moved = "archive/moved.txt";
     let mine = b"mine\nb\nc\n";
     let theirs = b"a\nb\ntheirs\n";
@@ -215,32 +171,7 @@ fn moving_to_txt_keeps_both_edits_separate_even_with_available_history() {
         assert_eq!(b.0.cursor.get(), 34);
         // Only the incoming file is downloaded, never the common base.
         assert_eq!(a.0.server.gets.get(), downloads + 1);
-        let files = b.writer().files.borrow();
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[if remote_move { moved } else { PATH }], theirs);
-        assert!(files.values().any(|v| v == mine));
     }
-}
-
-#[test]
-fn same_destination_conflict_replays_after_the_remote_copy_is_visible() {
-    let (a, b) = pair();
-    a.change(Some((TO, b"theirs")));
-    assert_eq!(push(&a), 1);
-    b.change(Some((TO, b"mine")));
-    let name = b
-        .state()
-        .conflict_path_for(a.state().remote.as_ref().unwrap())
-        .unwrap();
-    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
-    assert!(pull(&b).is_err());
-    let next = restart(&b);
-    pull(&next).unwrap();
-    assert_eq!(next.0.cursor.get(), 34);
-    assert_eq!(next.writer().files.borrow()[TO], b"theirs");
-    assert_eq!(next.writer().files.borrow()[&name], b"mine");
-    assert_eq!(next.writer().files.borrow().len(), 2);
-    assert_eq!(push(&next), 1);
 }
 
 #[test]
@@ -411,7 +342,7 @@ fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
 }
 
 #[test]
-fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
+fn a_rename_after_identical_edits_reuses_the_remote_content_reference() {
     for prefer in [false, true] {
         let (a, b) = pair();
         a.push(1, b"matching").unwrap();
@@ -419,8 +350,6 @@ fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
         b.0.prefer_remote.set(prefer);
         pull(&b).unwrap();
         assert_eq!(b.0.cursor.get(), 34);
-        assert_eq!(b.writer().files.borrow().len(), 1);
-        assert_eq!(b.writer().files.borrow()[TO], b"matching");
         assert_eq!(a.0.server.gets.get(), 1);
         assert_eq!(push(&b), 1);
         assert_eq!(a.0.server.puts.get(), 2);

@@ -34,6 +34,8 @@ pub enum Request {
 pub(crate) struct Session {
     pub engine: Rc<SyncRuntime<Socket, Store>>,
     pub selection: Rc<FileSelection>,
+    #[cfg(feature = "correctness")]
+    pub prefer_remote: Cell<bool>,
     pub watching: Cell<bool>,
     links: Lifetimes<Socket, Cancellation>,
     pub(crate) timers: timers::Timers,
@@ -51,6 +53,8 @@ impl Session {
                 file_rules,
                 vault_config_rules: Default::default(),
             })),
+            #[cfg(feature = "correctness")]
+            prefer_remote: Cell::new(false),
             watching: Cell::new(false),
             links: Default::default(),
             timers: Default::default(),
