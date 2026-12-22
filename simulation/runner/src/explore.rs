@@ -6,7 +6,8 @@ use crate::{
     shrink::minimize,
 };
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     ops::RangeInclusive,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -122,13 +123,32 @@ pub fn run(
     let root = env::var_os("SYNCH_SIMULATION_OUTPUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| "target/simulation-failures".into());
+    // The parent can still account for a partially run batch if the runner
+    // itself is killed. Each complete line goes straight to the file.
+    let mut progress = env::var_os("SYNCH_SIMULATION_PROGRESS")
+        .map(fs::File::create)
+        .transpose()
+        .map_err(|e| format!("cannot open simulation progress: {e}"))?;
+    let mut mark = |state: &str, seed: u32| {
+        if let Some(file) = &mut progress {
+            file.write_all(format!("{state} {seed}\n").as_bytes())
+                .map_err(|e| format!("cannot save simulation progress: {e}"))?;
+        }
+        Ok::<_, String>(())
+    };
     explore(seeds, keep_going, |seed, failures| {
+        mark("started", seed)?;
         let scenario = if race_edits {
             Scenario::generate_with_edits(seed, true)
         } else {
             Scenario::generate(seed)
         };
-        check(scenario, output, &root, failures)
+        let attempt = check(scenario, output, &root, failures)?;
+        match &attempt {
+            Attempt::Passed(_) => mark("passed", seed)?,
+            Attempt::Failed(_) => mark("failed", seed)?,
+        }
+        Ok(attempt)
     })
 }
 

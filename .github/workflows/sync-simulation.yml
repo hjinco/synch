@@ -71,6 +71,8 @@ jobs:
         run: pnpm ci:sync-coverage runtime
       - name: Run V3 sync simulations
         id: simulation
+        # A failure in a fixed case must not discard a shard of generated cases.
+        if: "!cancelled() && steps.dependencies.outcome == 'success'"
         shell: bash
         timeout-minutes: 80
         env:

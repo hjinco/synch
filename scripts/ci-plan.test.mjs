@@ -10,6 +10,14 @@ test("CI Success checks every job, including newly added ones", () => {
   assert.deepEqual(new Set(success.needs), new Set(Object.keys(jobs)));
 });
 
+test("a failed shared scenario or regression does not suppress generated simulations", () => {
+  const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/sync-simulation.yml", "utf8"));
+  const steps = jobs.simulate.steps;
+  assert(steps.some(step => step.id === "dependencies"));
+  assert.equal(steps.find(step => step.id === "simulation").if,
+    "!cancelled() && steps.dependencies.outcome == 'success'");
+});
+
 describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () => {
   const cwd = mkdtempSync(join(tmpdir(), "synch-ci-"));
   afterAll(() => rmSync(cwd, { recursive: true, force: true }));

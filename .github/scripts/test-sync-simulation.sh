@@ -15,6 +15,10 @@ if [[ ${FAIL_ORDINARY:-} == true && $1 != --race-edits ]]; then exit 1; fi
 if [[ $1 == --race-edits ]]; then shift; fi
 if [[ $1 == --keep-going ]]; then shift; fi
 [[ $# == 2 ]]
+if [[ $1 == "${INTERRUPT_AT:-}" ]]; then
+  printf 'started %d\npassed %d\nstarted %d\n' "$1" "$1" "$(($1 + 1))" > "$SYNCH_SIMULATION_PROGRESS"
+  exit 137
+fi
 if [[ $1 == "${FAIL_AT:-}" ]]; then exit "${CARGO_STATUS:-3}"; fi
 echo "Last passing seed: $(($1 + $2 - 1))"
 MOCK
@@ -108,3 +112,12 @@ FAIL_AT=251 CARGO_STATUS=100 SHARD=0 SHARDS=4 simulate schedule 1 || code=$?
 [[ $code == 100 && $(cat "$CALLS") == $'--keep-going 1 250\n--keep-going 251 250' ]]
 grep -Fq "Incomplete batch 251..500" "$GITHUB_STEP_SUMMARY"
 grep -Fq "Unrun batches: 501..2500" "$GITHUB_STEP_SUMMARY"
+grep -Fq "Unrun seeds in batch: 251..500" "$GITHUB_STEP_SUMMARY"
+
+code=0
+INTERRUPT_AT=2501 SHARD=1 SHARDS=4 simulate schedule 1 || code=$?
+[[ $code == 137 ]]
+grep -Fq "Last passing seed: 2501" "$GITHUB_STEP_SUMMARY"
+grep -Fq "Last seed started: 2502" "$GITHUB_STEP_SUMMARY"
+grep -Fq "Unrun seeds in batch: 2503..2750" "$GITHUB_STEP_SUMMARY"
+grep -Fq "Unrun batches: 2751..5000" "$GITHUB_STEP_SUMMARY"

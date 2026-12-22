@@ -81,13 +81,35 @@ fi
 
 # Bound each worker's lifetime. Exit 3 means the runner finished every seed
 # in the batch but found failures. All other errors stop this shard.
+report_interruption() {
+  local first=$1 last=$2 state seed current="" passed=none failed=""
+  while read -r state seed; do
+    [[ $seed =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    case $state in
+      started) current=$seed ;;
+      passed) passed=$seed ;;
+      failed) failed+=" $seed" ;;
+    esac
+  done < "$SYNCH_SIMULATION_PROGRESS"
+  echo "Last passing seed: $passed"
+  if [[ -n $failed ]]; then echo "Failed seeds:$failed"; fi
+  if [[ -n $current ]]; then
+    echo "Last seed started: $current"
+    first=$((current + 1))
+  fi
+  if (( first <= last )); then echo "Unrun seeds in batch: $first..$last"; fi
+}
+
 status=0
 end=$((first + count))
+export SYNCH_SIMULATION_PROGRESS
 for ((start = first; start < end; start += size)); do
   size=$((end - start))
   if (( size > 250 )); then
     size=250
   fi
+  SYNCH_SIMULATION_PROGRESS="${SYNCH_SIMULATION_OUTPUT:-$(dirname "$GITHUB_STEP_SUMMARY")}/$mode-$start.progress"
+  : > "$SYNCH_SIMULATION_PROGRESS"
   if run_range "$start" "$size" "$mode"; then
     continue
   else
@@ -99,6 +121,7 @@ for ((start = first; start < end; start += size)); do
   fi
   {
     echo "Incomplete batch $start..$((start + size - 1)) (exit $code)."
+    report_interruption "$start" "$((start + size - 1))"
     if (( start + size < end )); then
       echo "Unrun batches: $((start + size))..$((end - 1))"
     fi
