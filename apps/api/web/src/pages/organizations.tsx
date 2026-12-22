@@ -460,7 +460,26 @@ export function OrganizationsPage({
                     ))}
                   </div>
                 ) : (
-                  <EmptyList>{t("noVaults")}</EmptyList>
+                  <div className="grid justify-items-center gap-2 py-4 text-center">
+                    <p
+                      className={cn(
+                        typeClass("body", "compact"),
+                        "text-muted-foreground",
+                      )}
+                    >
+                      {t("noVaults")}
+                    </p>
+                    <Button variant="secondary" size="compact" asChild>
+                      <AppLink
+                        href={localUrl(
+                          organizationVaultsPath(organization.id),
+                          locale,
+                        )}
+                      >
+                        {t("vaults")}
+                      </AppLink>
+                    </Button>
+                  </div>
                 )}
               </section>
 

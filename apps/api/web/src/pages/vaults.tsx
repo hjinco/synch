@@ -335,7 +335,6 @@ export function VaultsPage({
           title={t(firstVault ? "setupTitle" : "title")}
           actions={
             organization &&
-            !firstVault &&
             loaded && (
               <Button
                 leadingIcon={Plus}

@@ -313,3 +313,31 @@ it.each([
   await waitFor(() => expect(open).toHaveBeenCalledWith(expected, true));
   expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
 });
+
+it("links empty organization vault lists directly to Remote vaults for that organization", async () => {
+  fetchMock.mockImplementation(async (input) => {
+    const url = requestUrl(input);
+    if (url.includes("get-session")) return json(session);
+    if (url === "/v1/organizations") return json({ organizations: [organization] });
+    return json({ ...organization, vaults: [] });
+  });
+  render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
+  const emptyCopy = await screen.findByText("No vaults available. Create a vault from Remote vaults.");
+  const emptyContainer = emptyCopy.parentElement!;
+  const link = emptyContainer.querySelector("a");
+  expect(link).toBeTruthy();
+  expect(link?.textContent).toBe("Remote vaults");
+  expect(link?.getAttribute("href")).toBe("http://localhost:3000/o/org-1/vaults?lang=en");
+});
+
+it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw"] as const)(
+  "uses consistent Synch and Synchrun naming in VaultSetup copy for %s",
+  async (locale) => {
+    const t = await translator("vaults", locale);
+    expect(t("emptyGuideInstallBody")).toContain("Synch");
+    expect(t("emptyGuideInstallBody")).toContain("Synchrun");
+    expect(t("setupSignIn", { email: "demo@example.com" })).toContain("Synchrun");
+    expect(t("setupCreateBody")).not.toContain("Synch");
+    expect(t("setupConnectBody", { name: "Notes" })).toContain("Synchrun");
+  },
+);
