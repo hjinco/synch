@@ -223,7 +223,7 @@ fn only_an_authenticated_matching_block_can_be_installed() {
     };
     let seal_error = run(content.seal_block(other, &bytes)).unwrap_err();
     let open_error = run(content.open_block(other, &sealed)).unwrap_err();
-    assert!(matches!(seal_error, Error::Format(e) if e == "Upload source changed"));
+    assert!(matches!(seal_error, Error::UploadSourceChanged));
     assert!(matches!(open_error, Error::Format(e) if e == "Wrong block digest"));
     for i in 0..sealed.len() {
         let mut altered = sealed.clone();

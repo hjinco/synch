@@ -581,6 +581,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_saves_during_upload_reach_other_devices() -> Result<()> {
+        // Alternate between older and newer I/O in short bursts so a save
+        // can overtake an upload, then let the upload overtake its watcher.
+        let mut turn = 0;
+        let mut world = World::new(2, move |ready| {
+            turn += 1;
+            if turn / 2 % 2 == 0 {
+                *ready.last().unwrap()
+            } else {
+                ready[0]
+            }
+        })?;
+        world.write(0, "other.md", b"before".to_vec())?;
+        world.push(0)?;
+        world.pull_all()?;
+        let save = |delay, path: &str, bytes: &[u8]| Step {
+            peer: 0,
+            delay,
+            event: Event::Save(path.into(), bytes.to_vec()),
+        };
+        // The editor saves twice in the same tick while another note uploads.
+        world.play(
+            vec![
+                save(1, "other.md", b"other note"),
+                save(1, "note.md", b"first"),
+                save(0, "note.md", b"final"),
+            ],
+            &mut Activity::default(),
+            true,
+        )?;
+        world.pull_all()?;
+        for peer in 0..2 {
+            assert_eq!(world.files(peer)["note.md"], b"final");
+            assert_eq!(world.files(peer)["other.md"], b"other note");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_save_does_not_hide_another_peers_stale_scan_commit() -> Result<()> {
         let mut world = World::new(2, |ready| ready[0])?;
         let clock = world.clock.clone();

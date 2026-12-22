@@ -93,7 +93,7 @@ pub enum TransferChange {
 impl TransferChange {
     pub fn message(self) -> &'static str {
         match self {
-            Self::UploadSource => "Upload source changed",
+            Self::UploadSource => sync_content::crypto::UPLOAD_SOURCE_CHANGED,
             Self::UploadEdit => "Upload edit changed",
             Self::UploadPlan => "Upload edit changed before planning",
             Self::LocalMetadata => "Local metadata edit changed",

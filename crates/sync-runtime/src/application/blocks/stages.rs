@@ -209,7 +209,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         task: impl Future<Output = Result<R, sync_content::crypto::Error<H::Error>>>,
     ) -> Result<R, H::Error> {
         self.stage(ResourceStage::Cpu, async {
-            task.await.map_err(|e| e.into_host(H::invalid))
+            task.await.map_err(|error| match error {
+                sync_content::crypto::Error::UploadSourceChanged => {
+                    H::invalidated(TransferChange::UploadSource)
+                }
+                other => other.into_host(H::invalid),
+            })
         })
         .await
     }

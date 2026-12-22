@@ -134,6 +134,9 @@ impl From<sync_runtime::crypto::Error<crate::CryptoError>> for Error {
         match e {
             sync_runtime::crypto::Error::Host(e) => Self::Local(e.to_string()),
             sync_runtime::crypto::Error::Format(s) => Self::Local(s),
+            sync_runtime::crypto::Error::UploadSourceChanged => {
+                Self::Local(sync_runtime::crypto::UPLOAD_SOURCE_CHANGED.into())
+            }
         }
     }
 }

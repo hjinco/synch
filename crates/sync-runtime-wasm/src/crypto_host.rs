@@ -138,8 +138,5 @@ impl Crypto for CryptoHost {
 }
 
 pub fn error(error: crypto::Error<JsValue>) -> JsValue {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => Error::new(&message).into(),
-    }
+    error.into_host(|message| Error::new(message).into())
 }
