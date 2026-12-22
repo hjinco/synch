@@ -2,6 +2,7 @@
 
 ## Added
 
+
 ## Changed
 
 - Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
@@ -21,3 +22,4 @@
 - Fixed a stall when adding text just before or after sync created a conflict copy. Both the new text and the conflict copy are preserved even if the note was renamed or its previous name was reused.
 - Fixed a stall when “Prefer remote” could resolve an interrupted conflict without creating an excluded copy.
 - Fixed an issue where an interrupted conflict recovery could restore an older copy of a note after you edited it.
+- Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.

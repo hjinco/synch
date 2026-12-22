@@ -512,7 +512,7 @@
 
 .synch-presence-caret-label {
   border-radius: 3px;
-  color: var(--text-on-accent);
+  color: var(--text-on-accent, #ffffff);
   font-size: 10px;
   left: 0;
   line-height: 1.3;

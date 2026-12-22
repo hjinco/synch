@@ -9,6 +9,7 @@ import {
 } from "./open-paths";
 import {
   colorForPresenceId,
+  labelTextColorForPresenceId,
   peersOnPath,
   presencePeerFromSelection,
   presencePeerLabel,
@@ -382,11 +383,12 @@ export class SynchOpenFilePresence implements PresenceRelay {
       const peers = peersOnPath(this.roster.values(), path);
       for (const peer of peers) {
         const position = peer.selection.head;
-          const color = colorForPresenceId(peer.presenceId);
-          carets.push({
-            presenceId: peer.presenceId,
-            label: presencePeerLabel(peer),
+        const color = colorForPresenceId(peer.presenceId);
+        carets.push({
+          presenceId: peer.presenceId,
+          label: presencePeerLabel(peer),
           color,
+          textColor: labelTextColorForPresenceId(peer.presenceId),
           line: position.line,
           ch: position.ch,
         });
