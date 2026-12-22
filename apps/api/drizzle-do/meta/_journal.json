@@ -99,6 +99,13 @@
       "when": 1797914648315,
       "tag": "0013_health_counts",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797971986205,
+      "tag": "0014_health_snapshot_covering_indexes",
+      "breakpoints": true
     }
   ]
 }
