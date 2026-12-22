@@ -1,0 +1,47 @@
+name: Shared sync builds
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+    outputs:
+      attempt:
+        description: Run attempt that uploaded these bindings.
+        value: ${{ jobs.build.outputs.attempt }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
+      - run: pnpm install --frozen-lockfile --filter .
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: build:wasm
+
+      - name: Collect Wasm bindings declared by Turbo
+        id: files
+        run: |
+          {
+            echo 'paths<<END'
+            bash .github/scripts/wasm-outputs.sh
+            echo 'END'
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.files.outputs.paths }}
+          if-no-files-found: error
+          retention-days: 1

@@ -23,14 +23,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    pub(super) async fn guarded<R>(
+    // Box before constructing the guard future. Otherwise every caller's
+    // state machine carries the full transfer until its first poll.
+    pub(super) fn guarded<R>(
         &self,
         work: impl Future<Output = Result<R, H::Error>>,
-    ) -> Result<R, H::Error> {
+    ) -> impl Future<Output = Result<R, H::Error>> {
         let work = Box::pin(work);
-        match self.host.stages() {
-            Some(queue) => queue.guard(self.generation()?, work).await,
-            None => work.await,
+        async move {
+            match self.host.stages() {
+                Some(queue) => queue.guard(self.generation()?, work).await,
+                None => work.await,
+            }
         }
     }
 
@@ -47,7 +51,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
             }
         };
-        let (pipeline, grant) = if let Some(queue) = self.host.stages() {
+        let (pipeline, grant, note_queued) = if let Some(queue) = self.host.stages() {
             use OperationKind::*;
             let upload = matches!(kind, Upload { .. } | Metadata { upload: true });
             let send = match kind {
@@ -88,7 +92,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 })
                 .await?;
             let grant = pipeline.reservation().clone();
-            (Some(pipeline), grant)
+            let note_queued =
+                matches!(priority, Priority::Interactive | Priority::Note).then_some(queued);
+            (Some(pipeline), grant, note_queued)
         } else if whole {
             (
                 None,
@@ -96,13 +102,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .budget()
                     .request_whole_file(bytes, purpose)
                     .await?,
+                None,
             )
         } else {
-            (None, self.host.budget().request_for(bytes, purpose).await?)
+            (
+                None,
+                self.host.budget().request_for(bytes, purpose).await?,
+                None,
+            )
         };
         Ok(Blocks {
+            batches: self.batches.clone(),
             host: self.host.for_grant(&grant),
             grant: Some(grant),
+            note_queued,
             generation: self.generation,
             pipeline,
             vault: self.vault,
@@ -122,9 +135,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.check_generation()?;
         let start = self.host.now();
         let result = task.await;
-        self.host
-            .budget()
-            .record_stage(stage, start - queued, self.host.now() - start);
+        let finished = self.host.now();
+        let budget = self.host.budget();
+        budget.record_stage(stage, start - queued, finished - start);
+        if result.is_ok()
+            && matches!(stage, ResourceStage::Cpu | ResourceStage::Disk)
+            && self.check_generation().is_ok()
+        {
+            budget.local_completed(stage, start, finished);
+        }
+        if stage == ResourceStage::Http
+            && let Err(error) = &result
+            && budget.resource_limits().is_some()
+            && H::http_congested(error)
+            && self.check_generation().is_ok()
+        {
+            budget.http_congested(finished);
+        }
         result
     }
 
@@ -182,7 +209,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         task: impl Future<Output = Result<R, sync_content::crypto::Error<H::Error>>>,
     ) -> Result<R, H::Error> {
         self.stage(ResourceStage::Cpu, async {
-            task.await.map_err(|e| e.into_host(H::invalid))
+            task.await.map_err(|error| match error {
+                sync_content::crypto::Error::UploadSourceChanged => {
+                    H::invalidated(TransferChange::UploadSource)
+                }
+                other => other.into_host(H::invalid),
+            })
         })
         .await
     }

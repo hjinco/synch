@@ -2,18 +2,20 @@ import { setIcon, type Plugin } from "obsidian";
 
 import {
   getStatusBarStateClass,
-  openSynchSettings,
+  STATUS_BAR_STATE_CLASSES,
   updateStatusAttributes,
-  type SynchStatusBarState,
+  type SynchStatusBarController,
 } from "./status-bar";
+import { openSynchStatusMenu } from "./status-menu";
 
 export class SynchMobileStatusIndicator {
   private indicator: HTMLElement | null = null;
+  private icon: HTMLElement | null = null;
   private conflictBadge: HTMLElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
-    private readonly state: SynchStatusBarState,
+    private readonly state: SynchStatusBarController,
     private readonly rootEl: HTMLElement | null = null,
   ) {}
 
@@ -24,21 +26,25 @@ export class SynchMobileStatusIndicator {
     });
     this.indicator.setAttribute("type", "button");
     this.indicator.setAttribute("role", "button");
-    const icon = this.indicator.createSpan({
+    this.indicator.setAttribute("aria-haspopup", "menu");
+    this.icon = this.indicator.createSpan({
       cls: "synch-mobile-status-indicator-icon",
     });
-    icon.setAttribute("aria-hidden", "true");
-    setIcon(icon, "triangle-alert");
+    this.icon.setAttribute("aria-hidden", "true");
     this.plugin.registerDomEvent(this.indicator, "click", () => {
       if ((this.state.getConflictCount?.() ?? 0) > 0 && this.state.openConflictPane) {
         void this.state.openConflictPane();
         return;
       }
-      openSynchSettings(this.plugin);
+      if (!this.indicator) {
+        return;
+      }
+      openSynchStatusMenu(this.plugin, this.state, this.indicator);
     });
     this.plugin.register(() => {
       this.indicator?.remove();
       this.indicator = null;
+      this.icon = null;
       this.conflictBadge = null;
     });
     this.refresh();
@@ -49,20 +55,20 @@ export class SynchMobileStatusIndicator {
       return;
     }
 
-    const { state, hasStorageWarning, conflictCount, hasConflicts } = updateStatusAttributes(
+    const { state, hasStorageWarning, icon, conflictCount, hasConflicts } = updateStatusAttributes(
       this.indicator,
       this.state,
     );
-    const needsAttention = state === "attention_needed" || state === "update_required";
-    this.indicator.toggleClass(
-      "synch-mobile-status-indicator-hidden",
-      !hasStorageWarning && !needsAttention && !hasConflicts,
-    );
-    for (const alert of ["attention_needed", "update_required"] as const) {
-      this.indicator.toggleClass(
-        getStatusBarStateClass(alert),
-        !hasStorageWarning && state === alert,
-      );
+    const shouldHide = !hasStorageWarning && !hasConflicts && (state === "up_to_date" || state === "not_ready");
+    this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
+    for (const className of STATUS_BAR_STATE_CLASSES) {
+      this.indicator.removeClass(className);
+    }
+    if (!hasStorageWarning) {
+      this.indicator.addClass(getStatusBarStateClass(state));
+    }
+    if (this.icon) {
+      setIcon(this.icon, icon);
     }
     if (hasConflicts) {
       if (!this.conflictBadge) {

@@ -32,6 +32,7 @@ export interface SynchSettingsController {
   openBillingManagementPage(): void;
   openUpgradePage(): void;
   getAuthReadiness(): AuthReadiness | { state: "checking" };
+  retryConnection(): Promise<void>;
   ensureAuthDisplayName(): Promise<void>;
   getAuthStatusLabel(): string;
   getSyncState(): SynchSyncState;
@@ -42,6 +43,7 @@ export interface SynchSettingsController {
   subscribeSyncLogs(listener: () => void): () => void;
   listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]>;
   isSyncEnabled(): boolean;
+  isPendingInitialSync(): boolean;
   hasUnsavedPause(): boolean;
   setSyncEnabled(enabled: boolean): Promise<void>;
   getConflictPolicy(): SyncConflictPolicy;
@@ -53,6 +55,7 @@ export interface SynchSettingsController {
   getStorageDisplayState(): SynchStorageDisplayState;
   watchStorageStatus(): void;
   unwatchStorageStatus(): void;
+  getRemoteVaultName(): string | null;
   getRemoteVaultStatusLabel(): string;
   getApiBaseUrl(): string;
   hasAuthenticatedSession(): boolean;
@@ -65,6 +68,8 @@ export interface SynchSettingsController {
   connectRemoteVaultFromPrompt(): Promise<void>;
   openRemoteVaultManagementPage(): void;
   openVaultSharing(): Promise<void>;
+  openExportDeviceSetup(): Promise<void>;
+  openImportSetupUri(): Promise<void>;
   disconnectRemoteVault(): Promise<void>;
   updateApiBaseUrl(value: string): Promise<void>;
   getSyncFileRules(): SyncFileRules;
@@ -75,6 +80,8 @@ export interface SynchSettingsController {
   ): Promise<void>;
   updateExcludedFolders(paths: string[]): Promise<void>;
   listSelectableExcludedFolderPaths(): string[];
+  updateExcludedPatterns(patterns: string[]): Promise<void>;
+  listVaultFilePaths(): string[];
   updateIncludedHiddenFolders(paths: string[]): Promise<void>;
   listSelectableIncludedHiddenFolderPaths(): Promise<string[]>;
   updateVaultConfigSyncRule<K extends keyof VaultConfigSyncRules>(

@@ -1,0 +1,91 @@
+name: V3 sync simulation
+
+on:
+  workflow_call:
+  schedule:
+    # 00:17/01:17 New York and 05:17/06:17 London.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      first_seed:
+        description: First seed (1–4294967295)
+        type: string
+        required: true
+        default: "1"
+      seed_count:
+        description: Number of seeds (1–10000)
+        type: string
+        required: true
+        default: "1"
+      race_edits:
+        description: Edit files during active transfers
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'schedule' && '[0,1,2,3]' || '[0]') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check seed selection and replay boundaries
+        run: bash .github/scripts/test-sync-simulation.sh
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
+      - run: pnpm install --frozen-lockfile --filter @synch/api...
+        id: dependencies
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+      - uses: taiki-e/install-action@v2
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          tool: nextest@0.9.152
+      - name: Test the simulation host and replay tools
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: cargo nextest run --locked -p sync-simulation -p sync-simulation-host -p sync-simulation-runner --cargo-profile simulation
+      # A failing nextest case must not suppress the per-scenario report.
+      - name: Run shared Rust integration cases
+        id: shared
+        if: "!cancelled() && matrix.shard == 0 && steps.dependencies.outcome == 'success'"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm test:integration:runtime
+      - name: Require all shared scenarios on Rust
+        if: "!cancelled() && (steps.shared.outcome == 'success' || steps.shared.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm ci:sync-coverage runtime
+      - name: Run V3 sync simulations
+        id: simulation
+        shell: bash
+        timeout-minutes: 80
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+          FIRST_SEED: ${{ inputs.first_seed }}
+          SEED_COUNT: ${{ inputs.seed_count }}
+          RACE_EDITS: ${{ inputs.race_edits }}
+          SYNCH_SIMULATION_OUTPUT: ${{ runner.temp }}/sync-simulation
+        run: |
+          set -o pipefail
+          mkdir -p "$SYNCH_SIMULATION_OUTPUT"
+          bash .github/scripts/run-sync-simulation.sh 2>&1 | tee "$SYNCH_SIMULATION_OUTPUT/run.log"
+      - name: Save failing range and replay traces
+        if: failure() && steps.simulation.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: sync-simulation-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sync-simulation
+          retention-days: 14
+          if-no-files-found: error

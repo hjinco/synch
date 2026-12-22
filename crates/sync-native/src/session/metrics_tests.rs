@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Executor, app_data::AppData};
 use serde_json::Value;
-use sync_resources::memory::{FixedProfile, ResourceLimits};
+use sync_resources::memory::{ResourceLimits, ResourceProfile};
 
 async fn open(
     root: &std::path::Path,
@@ -30,11 +30,30 @@ async fn open(
 }
 
 #[tokio::test]
+async fn default_cli_session_uses_adaptive_scheduling() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let run = open(root.path(), &Executor::default(), "cli", None).await?;
+    let budget = &run.live.budget;
+    assert!(budget.resource_limits().is_some() && budget.measure_scan());
+    assert!(!budget.planning_reads().adaptive);
+    let snapshot = budget.scheduling_snapshot().unwrap();
+    assert_eq!(snapshot.targets.http_requests, 12);
+    assert_eq!(snapshot.limits.http_requests, 32);
+    assert_eq!(snapshot.targets.disk_reads, 8);
+    assert_eq!(
+        snapshot.targets.cpu_jobs,
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
+    );
+    run.dispose(false).await
+}
+
+#[tokio::test]
 async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
     let root = tempfile::tempdir()?;
     let executor = Executor::default();
-    let run = open(root.path(), &executor, "first", None).await?;
-    let independent = open(root.path(), &executor, "second", None).await?;
+    let legacy = || ByteBudget::new(None, invalid);
+    let run = open(root.path(), &executor, "first", Some(legacy()?)).await?;
+    let independent = open(root.path(), &executor, "second", Some(legacy()?)).await?;
     let budget = &run.live.budget;
     drop(budget.request_bounded(100).await?); // Preparation is outside the sample.
     assert_eq!(run.admission_metrics(), None);
@@ -73,14 +92,20 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
         cpu_jobs: 1,
         ..Default::default()
     };
-    let budget = ByteBudget::fixed(FixedProfile::Cli, None, caps, Default::default(), invalid)?;
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
+        None,
+        caps,
+        Default::default(),
+        invalid,
+    )?;
     let first = open(root.path(), &executor, "first", Some(budget.clone())).await?;
     first.enable_admission_metrics();
     let held = first.live.budget.request_bounded(10).await?;
     let second = open(root.path(), &executor, "second", Some(budget.clone())).await?;
     let cache = second.live.retry_cache()?;
-    assert_eq!(cache.budget().fixed_limits(), budget.fixed_limits());
-    assert_eq!(cache.budget().fixed_limits().unwrap().cpu_jobs, 1);
+    assert_eq!(cache.budget().resource_limits(), budget.resource_limits());
+    assert_eq!(cache.budget().resource_limits().unwrap().cpu_jobs, 1);
     assert!(cache.budget().request_bounded(11).await.is_err());
     let pending = cache.budget().request(1.);
     assert_eq!(budget.pending(), 1);
@@ -99,12 +124,12 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
 }
 
 #[tokio::test]
-async fn fixed_stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Result<()> {
+async fn stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Result<()> {
     use sync_resources::memory::{Priority, Purpose, Stage, Work};
     let root = tempfile::tempdir()?;
     let executor = Executor::default();
-    let budget = ByteBudget::fixed(
-        FixedProfile::Cli,
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
         None,
         ResourceLimits {
             cpu_jobs: 1,
@@ -148,8 +173,8 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
     };
     let root = tempfile::tempdir()?;
     let executor = Executor::default();
-    let budget = ByteBudget::fixed(
-        FixedProfile::Cli,
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
         None,
         ResourceLimits {
             disk_reads: 1,
@@ -183,6 +208,10 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
     drop(reservation);
     let metrics = run.admission_metrics().unwrap();
     assert_eq!(metrics.peak_charged, Vault::DIGEST_WINDOW as f64);
+    let local = metrics.local.unwrap();
+    assert_eq!(local.scan_files, 1);
+    assert_eq!(local.scan_bytes, (Vault::DIGEST_WINDOW * 3) as u64);
+    assert!(local.scan_read_ms >= 0. && local.scan_digest_ms >= 0.);
     let times = metrics.stage_timings.unwrap();
     assert_eq!((times.disk.calls, times.read_and_hash.calls), (1, 2));
 

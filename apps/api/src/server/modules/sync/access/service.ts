@@ -1,4 +1,4 @@
-import type { VaultService } from "../../vault";
+import type { AccessibleVaultRecord, VaultService } from "../../vault";
 import { SyncAccessApplicationError } from "./errors";
 import type { SyncPauseState } from "../../../engine";
 import type {
@@ -12,19 +12,19 @@ import type {
 } from "./token";
 import { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./token-policy";
 
-// TODO: Remove this field when metadata.json no longer supports plugin
-// releases that still validate syncFormatVersion.
-const CURRENT_SYNC_FORMAT_VERSION = 2;
-
 type IssueDependencies = {
 	vault: Pick<VaultService, "getAccessibleVault">;
 	signer: Pick<SyncTokenCodec, "signSyncToken">;
 	pause: {
 		readSyncPause(vaultId: string): Promise<SyncPauseState | null>;
-		resumeSync?(vaultId: string): Promise<void>;
+		resumeSync?(vaultId: string): Promise<{ syncPause: SyncPauseState | null }>;
 	};
 	ttlSeconds?: number;
-	readAccess?: (userId: string, vaultId: string) => Promise<number>;
+	readAccess?: (
+		userId: string,
+		vaultId: string,
+		vault: AccessibleVaultRecord,
+	) => Promise<number>;
 };
 
 export class IssueSyncTokenService implements IssueSyncToken {
@@ -42,11 +42,10 @@ export class IssueSyncTokenService implements IssueSyncToken {
 		}
 
 		// Verify live membership/subscription access before changing vault state.
-		const accessVersion = await this.deps.readAccess?.(input.userId, input.vaultId);
+		const accessVersion = await this.deps.readAccess?.(input.userId, input.vaultId, vault);
 		let syncPause = await this.deps.pause.readSyncPause(vault.id);
 		if (syncPause && input.resumeSync && this.deps.pause.resumeSync) {
-			await this.deps.pause.resumeSync(vault.id);
-			syncPause = await this.deps.pause.readSyncPause(vault.id);
+			({ syncPause } = await this.deps.pause.resumeSync(vault.id));
 		}
 		if (syncPause) {
 			throw new SyncAccessApplicationError("sync_paused");
@@ -72,7 +71,6 @@ export class IssueSyncTokenService implements IssueSyncToken {
 			expiresAt: claims.exp,
 			vaultId: claims.vaultId,
 			localVaultId: claims.localVaultId,
-			syncFormatVersion: CURRENT_SYNC_FORMAT_VERSION,
 		};
 	}
 }

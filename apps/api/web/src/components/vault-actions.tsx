@@ -1,4 +1,4 @@
-import { DotsHorizontal, Trash01 } from "@untitledui/icons";
+import { Copy01, DotsHorizontal, Terminal, Trash01 } from "@untitledui/icons";
 import { DropdownMenu, DropdownContent, DropdownTrigger } from "./ui/dropdown";
 import { Button } from "./ui/button";
 import { MenuItem } from "./ui/menu-item";
@@ -8,11 +8,15 @@ export function VaultActions({
   name,
   t,
   disabled,
+  onCopyId,
+  onCopyCliCommand,
   onDelete,
 }: {
   name: string;
   t: Translator<"vaults">;
   disabled: boolean;
+  onCopyId: () => void;
+  onCopyCliCommand: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -30,9 +34,23 @@ export function VaultActions({
       >
         <DotsHorizontal aria-hidden="true" />
       </DropdownTrigger>
-      <DropdownContent align="end" className="w-max min-w-24 max-w-[var(--available-width)]">
+      <DropdownContent align="end" className="w-max min-w-36 max-w-[var(--available-width)]">
         <MenuItem
           index={0}
+          icon={Copy01}
+          label={t("copyVaultId")}
+          onSelect={onCopyId}
+          disabled={disabled}
+        />
+        <MenuItem
+          index={1}
+          icon={Terminal}
+          label={t("copyCliCommand")}
+          onSelect={onCopyCliCommand}
+          disabled={disabled}
+        />
+        <MenuItem
+          index={2}
           icon={Trash01}
           label={t("delete")}
           destructive

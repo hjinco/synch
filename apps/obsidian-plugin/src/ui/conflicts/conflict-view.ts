@@ -1,11 +1,14 @@
 import { getConflictOriginalPath } from "@synch/sync-runtime/rules";
-import { ItemView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, TFile, type WorkspaceLeaf } from "obsidian";
 
 import { t } from "../../i18n";
 import { formatBytes } from "../settings/format";
 import type { SynchConflictFile } from "../contracts";
+import { createNativeButton } from "../native-button";
 import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
+import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
+import { LiveRegionAnnouncer } from "../live-region";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
 import type { ConflictPreview } from "./conflict-preview";
 
@@ -40,6 +43,9 @@ export class SynchConflictView extends ItemView {
   private resolving = false;
   private previewingCopyPath: string | null = null;
   private loadError: string | null = null;
+  private refreshButton: HTMLButtonElement | null = null;
+  private restoreRefreshFocus = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -62,6 +68,8 @@ export class SynchConflictView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.containerEl);
     await this.refresh();
   }
 
@@ -69,6 +77,8 @@ export class SynchConflictView extends ItemView {
     this.closed = true;
     this.requestId++;
     this.cancelQueuedRefresh();
+    this.announcer?.destroy();
+    this.announcer = null;
     return Promise.resolve();
   }
 
@@ -124,30 +134,50 @@ export class SynchConflictView extends ItemView {
 
   private render(): void {
     const root = this.contentEl;
-    root.empty();
-    root.addClass("synch-conflict-view");
+    withPreservedFocus(
+      root,
+      () => {
+        root.empty();
+        root.addClass("synch-conflict-view");
 
-    this.renderHeader(root);
+        this.renderHeader(root);
 
-    if (this.loadError) {
-      root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
-      return;
-    }
+        if (!this.loading && this.restoreRefreshFocus && this.refreshButton) {
+          this.restoreRefreshFocus = false;
+          this.refreshButton.focus();
+        }
 
-    if (this.loading && this.conflicts.length === 0) {
-      root.createEl("p", { text: t("conflict.loading"), cls: "synch-conflict-muted" });
-      return;
-    }
+        if (this.loadError) {
+          root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
+          this.announcer?.assertive(this.loadError);
+          return;
+        }
 
-    if (this.conflicts.length === 0) {
-      root.createEl("p", { text: t("conflict.empty"), cls: "synch-conflict-muted" });
-      return;
-    }
+        if (this.loading && this.conflicts.length === 0) {
+          root.createEl("p", { text: t("conflict.loading"), cls: "synch-conflict-muted" });
+          this.announcer?.polite(t("conflict.loading"));
+          return;
+        }
 
-    const list = root.createDiv({ cls: "synch-conflict-list" });
-    for (const conflict of this.conflicts) {
-      this.renderRow(list, conflict);
-    }
+        if (this.conflicts.length === 0) {
+          root.createEl("p", { text: t("conflict.empty"), cls: "synch-conflict-muted" });
+          this.announcer?.polite(t("conflict.empty"));
+          return;
+        }
+
+        const list = root.createDiv({ cls: "synch-conflict-list" });
+        for (const conflict of this.conflicts) {
+          this.renderRow(list, conflict);
+        }
+        if (!this.loading) {
+          this.announcer?.polite(t("conflict.count", { count: this.conflicts.length }));
+        }
+      },
+      {
+        rowSelector: ".synch-conflict-row",
+        fallbackSelector: `[${FOCUS_KEY_ATTR}="conflict:refresh"]`,
+      },
+    );
   }
 
   /** Title, count, and refresh share one line so the list starts high in a narrow sidebar. */
@@ -163,17 +193,20 @@ export class SynchConflictView extends ItemView {
       });
     }
 
-    const refresh = header.createEl("button", {
+    const refresh = createNativeButton(header, {
+      ariaLabel: t("refresh"),
       cls: "clickable-icon synch-conflict-refresh",
-      attr: { type: "button", "aria-label": t("refresh") },
+      icon: "refresh-cw",
+      disabled: this.loading,
+      tooltip: t("refresh"),
+      onClick: () => {
+        if (this.loading) return;
+        this.restoreRefreshFocus = refresh.ownerDocument?.activeElement === refresh;
+        void this.refresh();
+      },
     });
-    setIcon(refresh, "refresh-cw");
-    setTooltip(refresh, t("refresh"));
-    refresh.disabled = this.loading;
-    refresh.toggleClass("is-disabled", this.loading);
-    refresh.addEventListener("click", () => {
-      if (!this.loading) void this.refresh();
-    });
+    refresh.setAttribute(FOCUS_KEY_ATTR, "conflict:refresh");
+    this.refreshButton = refresh;
   }
 
   /**
@@ -186,27 +219,29 @@ export class SynchConflictView extends ItemView {
     if (!conflict.originalExists) row.addClass("is-missing-original");
 
     const top = row.createDiv({ cls: "synch-conflict-row-top" });
-    const name = top.createEl("button", {
+    const name = createNativeButton(top, {
+      ariaLabel: conflict.originalPath,
       text: basename(conflict.originalPath),
       cls: "synch-conflict-row-name",
-      attr: { type: "button" },
-    });
-    setTooltip(name, `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`);
-    name.addEventListener("click", () => {
-      void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
+      tooltip: `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`,
+      onClick: () => {
+        void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
+      },
     });
 
-    const dismiss = top.createEl("button", {
+    name.setAttribute(FOCUS_KEY_ATTR, `conflict:open:${conflict.copyPath}`);
+    const dismiss = createNativeButton(top, {
+      ariaLabel: t("conflict.dismiss"),
       cls: "clickable-icon synch-conflict-dismiss",
-      attr: { type: "button", "aria-label": t("conflict.dismiss") },
-    });
-    setIcon(dismiss, "x");
-    setTooltip(dismiss, t("conflict.dismissHint"));
-    dismiss.addEventListener("click", () => {
-      this.controller.hideConflict(conflict.copyPath);
-      void this.refresh();
+      icon: "x",
+      tooltip: t("conflict.dismissHint"),
+      onClick: () => {
+        this.controller.hideConflict(conflict.copyPath);
+        void this.refresh();
+      },
     });
 
+    dismiss.setAttribute(FOCUS_KEY_ATTR, `conflict:dismiss:${conflict.copyPath}`);
     const location = [parentPath(conflict.originalPath), formatConflictTime(conflict.modifiedAt)]
       .filter((part): part is string => Boolean(part));
     row.createDiv({ text: location.join(" · "), cls: "synch-conflict-row-meta" });
@@ -237,6 +272,7 @@ export class SynchConflictView extends ItemView {
     if (isPreviewing) {
       resolveButton.disabled = true;
     }
+    resolveButton.setAttribute(FOCUS_KEY_ATTR, `conflict:resolve:${conflict.copyPath}`);
   }
 
   private addButton(
@@ -245,16 +281,15 @@ export class SynchConflictView extends ItemView {
     onClick: () => void | Promise<void>,
     primary = false,
   ): HTMLButtonElement {
-    const button = container.createEl("button", {
+    return createNativeButton(container, {
+      ariaLabel: label,
       text: label,
       cls: primary ? "synch-conflict-action mod-cta" : "synch-conflict-action",
-      attr: { type: "button" },
+      disabled: this.loading || this.resolving,
+      onClick: () => {
+        void onClick();
+      },
     });
-    button.disabled = this.loading || this.resolving;
-    button.addEventListener("click", () => {
-      void onClick();
-    });
-    return button;
   }
 
   private async openFile(path: string): Promise<void> {

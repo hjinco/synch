@@ -21,7 +21,7 @@ const { outputFiles } = await build({
 const output = new URL("./update-jsonc-parser.mjs", import.meta.url);
 if (process.argv.includes("--check")) {
 	if (!readFileSync(output).equals(outputFiles[0].contents)) {
-		throw new Error("Run node scripts/build-update-parser.mjs and commit the generated parser.");
+		throw new Error("Run bun --no-env-file scripts/build-update-parser.mjs and commit the generated parser.");
 	}
 } else {
 	writeFileSync(output, outputFiles[0].contents);

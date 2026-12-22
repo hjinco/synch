@@ -8,6 +8,9 @@ import type {
   SynchStorageDisplayState,
   SynchSyncState,
 } from "../contracts";
+import { createNativeIconButton } from "../native-button";
+
+import { openSynchStatusMenu } from "./status-menu";
 
 export interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
@@ -15,10 +18,21 @@ export interface SynchStatusBarState {
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
   getConflictCount?(): number;
-  openConflictPane?(): void | Promise<void>;
 }
 
-const STATUS_BAR_STATE_CLASSES = [
+export interface SynchStatusBarActions {
+  isSyncEnabled(): boolean;
+  hasConnectedRemoteVault(): boolean;
+  setSyncEnabled(enabled: boolean): Promise<void>;
+  syncNow(): Promise<void>;
+  openSyncLogs(): void;
+  openDeletedFiles(): void;
+  openConflictPane(): Promise<void>;
+}
+
+export interface SynchStatusBarController extends SynchStatusBarState, SynchStatusBarActions {}
+
+export const STATUS_BAR_STATE_CLASSES = [
   "synch-status-not-ready",
   "synch-status-paused",
   "synch-status-pending",
@@ -85,7 +99,7 @@ export function openSynchSettings(plugin: Plugin): void {
   settings?.openTabById(plugin.manifest.id);
 }
 
-export function updateStatusAttributes(element: HTMLElement, source: SynchStatusBarState) {
+export function getStatusSummary(source: SynchStatusBarState) {
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
@@ -99,71 +113,92 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
       : hasConflicts
         ? t("conflict.count", { count: conflictCount })
         : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+  const icon = hasStorageWarning || hasConflicts ? "triangle-alert" : getStatusBarIcon(state);
+  return { state, percent, storage, hasStorageWarning, conflictCount, hasConflicts, label, icon };
+}
 
-  element.toggleClass("synch-status-storage-warning", storage === "near_limit");
-  element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
-  element.toggleClass("synch-status-conflicts", hasConflicts);
-  element.setAttribute("aria-label", label);
-  element.setAttribute("data-synch-sync-state", state);
-  element.setAttribute("data-synch-sync-percent", String(percent));
-  element.setAttribute("data-synch-storage-warning", String(hasStorageWarning));
-  element.setAttribute("data-synch-storage-state", storage);
-  element.setAttribute("data-synch-conflict-count", String(conflictCount));
-  return { state, hasStorageWarning, conflictCount, hasConflicts };
+export function updateStatusAttributes(
+  element: HTMLElement,
+  source: SynchStatusBarState,
+  labelTarget: HTMLElement = element,
+) {
+  const summary = getStatusSummary(source);
+
+  element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
+  element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
+  element.toggleClass("synch-status-conflicts", summary.hasConflicts);
+  labelTarget.setAttribute("aria-label", summary.label);
+  element.setAttribute("data-synch-sync-state", summary.state);
+  element.setAttribute("data-synch-sync-percent", String(summary.percent));
+  element.setAttribute("data-synch-storage-warning", String(summary.hasStorageWarning));
+  element.setAttribute("data-synch-storage-state", summary.storage);
+  element.setAttribute("data-synch-conflict-count", String(summary.conflictCount));
+  return summary;
 }
 
 export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
+  private button: HTMLButtonElement | null = null;
   private icon: HTMLElement | null = null;
   private conflictLabel: HTMLElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
-    private readonly state: SynchStatusBarState,
+    private readonly state: SynchStatusBarController,
   ) {}
 
   initialize(): void {
     this.statusBar = this.plugin.addStatusBarItem();
     this.statusBar.addClass("synch-status-bar");
     this.statusBar.empty();
-    this.statusBar.setAttribute("role", "button");
-    this.icon = this.statusBar.createSpan({
-      cls: "synch-status-bar-icon",
+    const { button, iconEl } = createNativeIconButton(this.statusBar, {
+      ariaLabel: "",
+      cls: "synch-status-bar-button",
+      iconCls: "synch-status-bar-icon",
     });
-    this.icon.setAttribute("aria-hidden", "true");
-    this.plugin.registerDomEvent(this.statusBar, "click", () => {
+    this.button = button;
+    this.icon = iconEl;
+    button.setAttribute("aria-haspopup", "menu");
+    const activate = () => {
       if ((this.state.getConflictCount?.() ?? 0) > 0 && this.state.openConflictPane) {
         void this.state.openConflictPane();
         return;
       }
-      openSynchSettings(this.plugin);
+      openSynchStatusMenu(this.plugin, this.state, button);
+    };
+    this.plugin.registerDomEvent(button, "click", activate);
+    this.plugin.registerDomEvent(button, "keydown", (event: KeyboardEvent) => {
+      if (event.isComposing || (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar")) {
+        return;
+      }
+      event.preventDefault();
+      activate();
     });
     this.refresh();
   }
 
   refresh(): void {
-    if (!this.statusBar) {
+    if (!this.statusBar || !this.button) {
       return;
     }
 
-    const { state, hasStorageWarning, conflictCount, hasConflicts } = updateStatusAttributes(
+    const { state, icon, conflictCount, hasConflicts } = updateStatusAttributes(
       this.statusBar,
       this.state,
+      this.button,
     );
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
     this.statusBar.addClass(getStatusBarStateClass(state));
     this.statusBar.removeAttribute("title");
+    this.button.removeAttribute("title");
     if (this.icon) {
-      setIcon(
-        this.icon,
-        hasStorageWarning || hasConflicts ? "triangle-alert" : getStatusBarIcon(state),
-      );
+      setIcon(this.icon, icon);
     }
     if (hasConflicts) {
       if (!this.conflictLabel) {
-        this.conflictLabel = this.statusBar.createSpan({
+        this.conflictLabel = this.button.createSpan({
           cls: "synch-status-bar-count",
         });
       }

@@ -51,6 +51,9 @@ impl Schedule {
         self.pending = Batch::default();
         self.running = Batch::default();
         self.priority.clear();
+        self.saves.clear();
+        self.save_signal = Default::default();
+        self.foreground = super::Foreground::Idle;
         // Only a successful handshake resets the reconnect delay.
         self.reset_retry();
     }

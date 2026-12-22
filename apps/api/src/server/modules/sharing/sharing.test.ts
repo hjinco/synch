@@ -1,9 +1,13 @@
+import { createClient } from "@libsql/client";
 import { eq, sql } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTestAccountDb } from "../../../../test/helpers/account-db";
+import { drizzle } from "drizzle-orm/libsql";
+import { migrate } from "drizzle-orm/libsql/migrator";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { accountMigrations, createTestAccountDb } from "../../../../test/helpers/account-db";
+import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import { createSharingFeature } from "../../composition/sharing";
 import * as s from "../../db/d1";
-import { getSubscriptionPlanPolicy } from "../subscription";
+import { getSubscriptionPlanPolicy, organizationSharingPolicy } from "../subscription";
 import { createVaultStore } from "../vault";
 import { SharingAccess } from "./access/sync";
 import { EmailInvitationSender } from "./invitations/email";
@@ -362,7 +366,7 @@ describe("organization vault sharing", () => {
 		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 
 		const clock = vi.spyOn(Date, "now").mockReturnValue(request.expiresAt);
-		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		expect(await store.completeKeyRequest(request, envelope)).toBeNull();
 		expect(await store.refreshes()).toEqual([]);
 		clock.mockRestore();
 
@@ -375,11 +379,11 @@ describe("organization vault sharing", () => {
 		await db.run(sql`DROP TRIGGER fail_refresh`);
 
 		await db.insert(s.sharingRefresh).values({ vaultId: "vault-a", revision: "older", createdAt: 0 });
-		expect(await store.completeKeyRequest(request, envelope)).toBe(true);
+		expect(await store.completeKeyRequest(request, envelope)).toMatchObject([{ vaultId: "vault-a" }]);
 		await store.finishRefresh("vault-a", "older");
 		const pending = await store.refreshes();
 		expect(pending).toMatchObject([{ vaultId: "vault-a" }]);
-		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		expect(await store.completeKeyRequest(request, envelope)).toBeNull();
 		await service.completeKeyRequest("alice", "vault-a", request.id, envelope);
 		expect(await store.refreshes()).toEqual(pending);
 		expect(await service.flushRefreshes()).toBe(true);
@@ -523,5 +527,367 @@ describe("organization vault sharing", () => {
 		expect((await service.organization("alice", "org")).vaults.every(v => v.status === "pending_key")).toBe(true);
 		setPlan("plus");
 		expect(await access.require("owner", "vault-a")).toBe(1);
+	});
+
+	it("keeps organization query count constant across vault counts without flushing refreshes or pruning", async () => {
+		async function measureOrganizationQueries(vaultCount: number) {
+			const client = createClient({ url: ":memory:" });
+			onTestFinished(() => client.close());
+			await migrate(drizzle(client), { migrationsFolder: accountMigrations });
+			const statements: string[] = [];
+			const originalExecute = client.execute.bind(client);
+			const originalBatch = client.batch.bind(client);
+			const trackedClient = Object.assign(client, {
+				execute: ((stmt: string | { sql: string }, ...rest: unknown[]) => {
+					statements.push(typeof stmt === "string" ? stmt : stmt.sql);
+					return (originalExecute as (...args: unknown[]) => ReturnType<typeof client.execute>)(
+						stmt,
+						...rest,
+					);
+				}) as typeof client.execute,
+				batch: ((...args: Parameters<typeof client.batch>) => {
+					statements.push("BATCH");
+					return originalBatch(...args);
+				}) as typeof client.batch,
+			});
+			const db = createLibsqlDb(trackedClient);
+			const store = createSharingStore(db);
+			const pruneSpy = vi.spyOn(store, "pruneExpiredRequests");
+			const refreshSpy = vi.fn(async () => {});
+			const service = createSharingService(
+				store,
+				{ readOrganizationPolicy: async () => getSubscriptionPlanPolicy("plus") },
+				{ refreshSharingAccess: refreshSpy },
+				{ baseURL: "https://example.com", requireVerifiedEmail: true },
+			);
+
+			const memberIds = ["owner", "admin", "member-1", "member-2", "member-3"] as const;
+			for (const id of memberIds) {
+				await db.insert(s.user).values({
+					id,
+					name: id,
+					email: `${id}@example.com`,
+					emailVerified: true,
+				});
+			}
+			await db.insert(s.organization).values([
+				{ id: "org", name: "Team", slug: "team", createdAt: new Date() },
+				{ id: "other-org", name: "Other", slug: "other", createdAt: new Date() },
+			]);
+			for (const [index, id] of memberIds.entries()) {
+				await db.insert(s.member).values({
+					id: `membership-${id}`,
+					organizationId: "org",
+					userId: id,
+					role: index === 0 ? "owner" : index === 1 ? "admin" : "member",
+					createdAt: new Date(),
+				});
+			}
+			for (let i = 0; i < vaultCount; i++) {
+				const vaultId = `vault-${i}`;
+				await db.insert(s.vault).values({
+					id: vaultId,
+					organizationId: "org",
+					name: `Vault ${i}`,
+					activeKeyVersion: 1,
+					sharedAt: new Date(),
+				});
+				await db.insert(s.vaultMembership).values({
+					vaultId,
+					userId: "owner",
+					isCreator: true,
+					status: "active",
+				});
+				await db.insert(s.vaultMembership).values({
+					vaultId,
+					userId: "admin",
+					isCreator: false,
+					status: "active",
+				});
+				if (i % 2 === 0) {
+					await db.insert(s.vaultMembership).values({
+						vaultId,
+						userId: "member-1",
+						isCreator: false,
+						status: "active",
+					});
+				}
+			}
+			// Seed 10 queued sharing_refresh rows including another organization's vault.
+			for (let i = 0; i < 10; i++) {
+				const vaultId = i === 0 ? "foreign-vault" : `foreign-vault-${i}`;
+				await db.insert(s.vault).values({
+					id: vaultId,
+					organizationId: "other-org",
+					name: vaultId,
+					activeKeyVersion: 1,
+				});
+				await db.insert(s.sharingRefresh).values({
+					vaultId,
+					revision: `rev-${i}`,
+					createdAt: i,
+				});
+			}
+
+			const runFor = async (actorId: string) => {
+				statements.length = 0;
+				const result = await service.organization(actorId, "org");
+				return {
+					result,
+					queryCount: statements.length,
+					writeCount: statements.filter((query) =>
+						/^\s*(insert|update|delete|batch)\b/i.test(query),
+					).length,
+				};
+			};
+
+			const ownerRun = await runFor("owner");
+			const memberRun = await runFor("member-1");
+
+			expect(ownerRun.result.vaults).toHaveLength(vaultCount);
+			expect(memberRun.result.vaults).toHaveLength(vaultCount);
+			expect(ownerRun.writeCount).toBe(0);
+			expect(memberRun.writeCount).toBe(0);
+			expect(refreshSpy).not.toHaveBeenCalled();
+			expect(pruneSpy).not.toHaveBeenCalled();
+			expect(await store.refreshes()).toHaveLength(10);
+
+			return {
+				ownerQueries: ownerRun.queryCount,
+				memberQueries: memberRun.queryCount,
+			};
+		}
+
+		const v1 = await measureOrganizationQueries(1);
+		const v10 = await measureOrganizationQueries(10);
+		const v25 = await measureOrganizationQueries(25);
+
+		expect(v1.ownerQueries).toBeLessThanOrEqual(7);
+		expect(v10.ownerQueries).toBe(v1.ownerQueries);
+		expect(v25.ownerQueries).toBe(v1.ownerQueries);
+		expect(v1.memberQueries).toBeLessThanOrEqual(6);
+		expect(v10.memberQueries).toBe(v1.memberQueries);
+		expect(v25.memberQueries).toBe(v1.memberQueries);
+	});
+
+	it("returns exact organization payloads and enforces authorization for owner, admin, member, and non-member", async () => {
+		const { service, store, db } = await setup({ billingBaseURL: "https://billing.example.com" });
+		const createdAt = new Date("2026-01-01T00:00:00.000Z");
+		const expiresAt = new Date("2026-01-08T00:00:00.000Z");
+		const sharedAt = new Date("2026-01-02T00:00:00.000Z");
+
+		await db.insert(s.member).values([
+			{ id: "alice-membership", organizationId: "org", userId: "alice", role: "admin", createdAt },
+			{ id: "bob-membership", organizationId: "org", userId: "bob", role: "member", createdAt },
+		]);
+		await db.update(s.vault).set({ sharedAt }).where(eq(s.vault.id, "vault-b"));
+		// Soft-deleted vault and foreign-organization vault must not appear.
+		await db.insert(s.vault).values({
+			id: "deleted-vault",
+			organizationId: "org",
+			name: "Deleted",
+			activeKeyVersion: 1,
+			deletedAt: new Date("2026-01-03T00:00:00.000Z"),
+		});
+		await db.insert(s.vaultMembership).values({
+			vaultId: "deleted-vault",
+			userId: "owner",
+			isCreator: true,
+			status: "active",
+		});
+		await db.insert(s.organization).values({
+			id: "other-org",
+			name: "Other",
+			slug: "other",
+			createdAt,
+		});
+		await db.insert(s.vault).values({
+			id: "foreign-vault",
+			organizationId: "other-org",
+			name: "Foreign",
+			activeKeyVersion: 1,
+		});
+		await db.insert(s.vaultMembership).values({
+			vaultId: "foreign-vault",
+			userId: "owner",
+			isCreator: true,
+			status: "active",
+		});
+
+		// Alice (admin): active non-creator on vault-a, missing membership on vault-b.
+		await db.insert(s.vaultMembership).values({
+			vaultId: "vault-a",
+			userId: "alice",
+			isCreator: false,
+			status: "active",
+		});
+		// Bob (member): revoked on vault-a, missing membership on vault-b.
+		await db.insert(s.vaultMembership).values({
+			vaultId: "vault-a",
+			userId: "bob",
+			isCreator: false,
+			status: "revoked",
+			revokedAt: createdAt,
+		});
+		const pendingInvite = {
+			id: "inv-1",
+			organizationId: "org",
+			email: "carol@example.com",
+			role: "member",
+			status: "pending",
+			expiresAt,
+			createdAt,
+			inviterId: "owner",
+		};
+		await db.insert(s.invitation).values(pendingInvite);
+
+		// Unauthorized caller receives 403 before querying organization data.
+		const orgSpy = vi.spyOn(store, "organization");
+		const grantsSpy = vi.spyOn(store, "organizationGrants");
+		await expect(service.organization("carol", "org")).rejects.toMatchObject({
+			status: 403,
+			code: "forbidden",
+		});
+		expect(orgSpy).not.toHaveBeenCalled();
+		expect(grantsSpy).not.toHaveBeenCalled();
+
+		const plan = getSubscriptionPlanPolicy("plus");
+		const sharing = organizationSharingPolicy(plan.id);
+		const allMembers = [
+			{ id: "owner", name: "owner", email: "owner@example.com", role: "owner" },
+			{ id: "alice", name: "alice", email: "alice@example.com", role: "admin" },
+			{ id: "bob", name: "bob", email: "bob@example.com", role: "member" },
+		];
+		const vaultAMembers = [
+			{ userId: "owner", name: "owner", email: "owner@example.com", canManage: true, status: "active" },
+			{ userId: "alice", name: "alice", email: "alice@example.com", canManage: true, status: "active" },
+			{ userId: "bob", name: "bob", email: "bob@example.com", canManage: false, status: "pending_key" },
+		];
+		const vaultBMembers = [
+			{ userId: "owner", name: "owner", email: "owner@example.com", canManage: true, status: "active" },
+			{ userId: "alice", name: "alice", email: "alice@example.com", canManage: true, status: "pending_key" },
+			{ userId: "bob", name: "bob", email: "bob@example.com", canManage: false, status: "pending_key" },
+		];
+
+		expect(await service.organization("owner", "org")).toEqual({
+			id: "org",
+			billingUrl: "https://billing.example.com/billing?organizationId=org",
+			name: "Team",
+			role: "owner",
+			plan,
+			sharing,
+			members: allMembers,
+			vaults: [
+				{
+					id: "vault-a",
+					name: "vault-a",
+					shared: false,
+					personal: true,
+					canManage: true,
+					status: "active",
+					members: vaultAMembers,
+				},
+				{
+					id: "vault-b",
+					name: "vault-b",
+					shared: true,
+					personal: true,
+					canManage: true,
+					status: "active",
+					members: vaultBMembers,
+				},
+			],
+			invitations: [pendingInvite],
+		});
+		expect(grantsSpy).toHaveBeenLastCalledWith("org", undefined);
+
+		expect(await service.organization("alice", "org")).toEqual({
+			id: "org",
+			billingUrl: "https://billing.example.com/billing?organizationId=org",
+			name: "Team",
+			role: "admin",
+			plan,
+			sharing,
+			members: allMembers,
+			vaults: [
+				{
+					id: "vault-a",
+					name: "vault-a",
+					shared: false,
+					personal: false,
+					canManage: true,
+					status: "active",
+					members: vaultAMembers,
+				},
+				{
+					id: "vault-b",
+					name: "vault-b",
+					shared: true,
+					personal: false,
+					canManage: true,
+					status: "pending_key",
+					members: vaultBMembers,
+				},
+			],
+			invitations: [pendingInvite],
+		});
+		expect(grantsSpy).toHaveBeenLastCalledWith("org", undefined);
+
+		expect(await service.organization("bob", "org")).toEqual({
+			id: "org",
+			billingUrl: "https://billing.example.com/billing?organizationId=org",
+			name: "Team",
+			role: "member",
+			plan,
+			sharing,
+			members: [{ id: "bob", name: "bob", email: "bob@example.com", role: "member" }],
+			vaults: [
+				{
+					id: "vault-a",
+					name: "vault-a",
+					shared: false,
+					personal: false,
+					canManage: false,
+					status: "pending_key",
+					members: [],
+				},
+				{
+					id: "vault-b",
+					name: "vault-b",
+					shared: true,
+					personal: false,
+					canManage: false,
+					status: "pending_key",
+					members: [],
+				},
+			],
+			invitations: [],
+		});
+		expect(grantsSpy).toHaveBeenLastCalledWith("org", "bob");
+	});
+
+	it("returns billingUrl alongside plan limits in listOrganizations only when billingBaseURL is configured", async () => {
+		const managed = await setup({ billingBaseURL: "https://synch.run" });
+		const managedOrgs = await managed.service.listOrganizations("owner");
+		expect(managedOrgs).toHaveLength(1);
+		expect(managedOrgs[0].billingUrl).toBe("https://synch.run/billing?organizationId=org");
+		expect(managedOrgs[0].plan.limits.syncedVaults).toBe(3);
+
+		const selfHosted = await setup({ billingBaseURL: undefined });
+		const selfHostedOrgs = await selfHosted.service.listOrganizations("owner");
+		expect(selfHostedOrgs).toHaveLength(1);
+		expect(selfHostedOrgs[0].billingUrl).toBeNull();
+	});
+
+	it("includes sharing policy and billingUrl in listOrganizations summary", async () => {
+		const { service, setPlan } = await setup({ billingBaseURL: "https://synch.run" });
+		const [plusOrg] = await service.listOrganizations("owner");
+		expect(plusOrg.sharing).toMatchObject({ enabled: true });
+		expect(plusOrg.billingUrl).toBe("https://synch.run/billing?organizationId=org");
+
+		setPlan("free");
+		const [freeOrg] = await service.listOrganizations("owner");
+		expect(freeOrg.sharing).toMatchObject({ enabled: false });
+		expect(freeOrg.billingUrl).toBe("https://synch.run/billing?organizationId=org");
 	});
 });

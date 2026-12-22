@@ -5,7 +5,7 @@ import type { AppDb } from "../../../db/client";
 import * as schema from "../../../db/d1";
 import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
 import type { VaultAuthorizationFacts } from "../policy";
-import type { VaultKeyWrapperInput, VaultListOptions, VaultRecord } from "../types";
+import type { AccessibleVaultRecord, VaultKeyWrapperInput, VaultListOptions, VaultRecord } from "../types";
 
 export function createVaultQueries(db: AppDb) {
 	return {
@@ -57,9 +57,16 @@ export function createVaultQueries(db: AppDb) {
 		async listVaultsForUser(userId: string, options: VaultListOptions = {}): Promise<VaultRecord[]> {
 			const deletionFilter = options.includeDeleting ? undefined : isNull(schema.vault.deletedAt);
 			const rows = await db
-				.select({ ...getTableColumns(schema.vault), purgeStatus: schema.vaultPurgeJob.status, purgeError: schema.vaultPurgeJob.lastError })
+				.select({
+					...getTableColumns(schema.vault),
+					purgeStatus: schema.vaultPurgeJob.status,
+					purgeError: schema.vaultPurgeJob.lastError,
+					storageUsedBytes: schema.vaultSyncStatus.storageUsedBytes,
+					storageLimitBytes: schema.vaultSyncStatus.storageLimitBytes,
+				})
 				.from(schema.vault)
 				.leftJoin(schema.vaultPurgeJob, eq(schema.vaultPurgeJob.vaultId, schema.vault.id))
+				.leftJoin(schema.vaultSyncStatus, eq(schema.vaultSyncStatus.vaultId, schema.vault.id))
 				.innerJoin(schema.member, eq(schema.member.organizationId, schema.vault.organizationId))
 				.where(
 					and(
@@ -74,9 +81,15 @@ export function createVaultQueries(db: AppDb) {
 			return rows.map(toVaultRecord);
 		},
 
-		async readAccessibleVaultForUser(userId: string, vaultId: string): Promise<VaultRecord | null> {
+		async readAccessibleVaultForUser(userId: string, vaultId: string): Promise<AccessibleVaultRecord | null> {
 			const row = await readAccessibleVaultRowForUser(db, userId, vaultId);
-			return row ? toVaultRecord(row) : null;
+			return row
+				? {
+						...toVaultRecord(row),
+						sharedAt: row.sharedAt,
+						accessVersion: row.accessVersion,
+					}
+				: null;
 		},
 
 		async countVaultsForOrganization(organizationId: string): Promise<number> {
@@ -178,9 +191,12 @@ export async function readAccessibleVaultRowForUser(
 	db: AppDb,
 	userId: string,
 	vaultId: string,
-): Promise<typeof schema.vault.$inferSelect | null> {
+): Promise<(typeof schema.vault.$inferSelect & { accessVersion: number }) | null> {
 	const rows = await db
-		.select(getTableColumns(schema.vault))
+		.select({
+			...getTableColumns(schema.vault),
+			accessVersion: schema.vaultMembership.accessVersion,
+		})
 		.from(schema.vault)
 		.innerJoin(schema.vaultMembership, eq(schema.vaultMembership.vaultId, schema.vault.id))
 		.innerJoin(schema.member, eq(schema.member.organizationId, schema.vault.organizationId))
@@ -198,7 +214,14 @@ export async function readAccessibleVaultRowForUser(
 	return rows[0] ?? null;
 }
 
-export function toVaultRecord(row: typeof schema.vault.$inferSelect & Partial<Pick<VaultRecord, "purgeStatus" | "purgeError">>): VaultRecord {
+export function toVaultRecord(
+	row: typeof schema.vault.$inferSelect & {
+		purgeStatus?: VaultRecord["purgeStatus"];
+		purgeError?: VaultRecord["purgeError"];
+		storageUsedBytes?: number | null;
+		storageLimitBytes?: number | null;
+	},
+): VaultRecord {
 	return {
 		id: row.id,
 		organizationId: row.organizationId,
@@ -208,5 +231,7 @@ export function toVaultRecord(row: typeof schema.vault.$inferSelect & Partial<Pi
 		deletedAt: row.deletedAt,
 		purgeStatus: row.purgeStatus ?? null,
 		purgeError: row.purgeError ?? null,
+		storageUsedBytes: row.storageUsedBytes ?? 0,
+		storageLimitBytes: row.storageLimitBytes ?? 0,
 	};
 }

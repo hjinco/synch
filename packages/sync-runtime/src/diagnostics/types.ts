@@ -40,7 +40,32 @@ export type SyncDiagnosticFileDirection = "upload" | "download";
 
 export type TransferStage = "download" | "decrypt" | "verify" | "write" | "read" | "encrypt" | "upload" | "commit";
 
+export interface SnapshotChange {
+  type: "file_snapshot_changed";
+  path: string;
+  stage: "scan" | "event" | "upload" | "verify" | "attachment";
+  check: "listing" | "missing" | "byte_count" | "content" | "after_read" | "read_limit" | "before_read";
+  expectedSize?: number;
+  actualSize?: number | string;
+  bytesRead?: number;
+  limitBytes?: number;
+  bufferBytes?: number;
+  expectedMtime?: number | string;
+  actualMtime?: number | string;
+  expectedCtime?: number | string;
+  actualCtime?: number | string;
+}
+
 export type SyncDiagnosticEvent =
+  | SnapshotChange
+  | {
+      type: "file_snapshot_reverified";
+      path: string;
+      stage: SnapshotChange["stage"];
+      expectedCtime: number | string;
+      actualCtime: number | string;
+      hashMatched: true;
+    }
   | { type: "session_started"; pluginVersion: string }
   | {
       type: "file_transfer_stage";

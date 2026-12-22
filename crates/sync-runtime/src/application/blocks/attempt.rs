@@ -4,6 +4,11 @@ use super::*;
 use sync_content::v3::SealedRevision;
 use sync_vault_store::{Mutation, Record, UploadPhase};
 
+pub(super) enum EditCheck {
+    Publish,
+    Recover,
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn set_edit(
         &self,
@@ -43,7 +48,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         expected: FileDigest,
         old: Option<StateRow>,
         verified: bool,
-    ) -> Result<StateRow, H::Error> {
+    ) -> Result<Option<StateRow>, H::Error> {
         if old
             .as_ref()
             .is_some_and(|s| s.base.revision > 0 && s.base.v3.is_none())
@@ -54,12 +59,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .clone()
             .unwrap_or_else(|| Record::empty(entry.to_string()).state())
             .into();
-        if verified
-            && old
-                .as_ref()
-                .and_then(|s| s.dirty.as_ref())
-                .is_some_and(|p| p.queued_block())
-        {
+        let previous = old.as_ref().and_then(|s| s.dirty.as_ref());
+        if verified && previous.is_some_and(|p| p.queued_block()) {
             // The queue already authenticated the draft against this source.
             let draft = next.dirty.as_mut().unwrap();
             draft.mutation_id = self.host.uuid()?.to_string();
@@ -77,29 +78,107 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Some(base) = next.base.path.as_ref().filter(|b| *b != path) {
             resources.paths.push(base.clone());
         }
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
-        if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
-            return Err(H::invalid("Upload edit changed before planning"));
+        let current = if verified
+            && old
+                .as_ref()
+                .is_some_and(|s| s.base.revision == 0 && s.editable_v3(self.version))
+        {
+            let owner = self.ownership(entry, &[path]).await?;
+            // A priority save may be selected before the rename. The
+            // receipt will request another scan once the name is free.
+            if owner.state == old {
+                if owner.waiting_for_rename() {
+                    return Ok(None);
+                }
+                if let Some((draft, deletion)) = owner.replacement() {
+                    drop(guard);
+                    self.replace_queued_delete(draft, deletion, path, expected)
+                        .await?;
+                    return Ok(None);
+                }
+            }
+            if !owner.exclusive() {
+                return Err(H::invalidated(TransferChange::PathOwner));
+            }
+            owner.state
+        } else {
+            self.edit_snapshot(entry, path, old.as_ref(), EditCheck::Publish)
+                .await?
+        };
+        if current != old {
+            return Err(H::invalidated(TransferChange::UploadPlan));
         }
+        // Cancelling an unrecoverable transfer can go directly from a
+        // dispatch to a fresh plan. A save during cancellation still counts.
+        let _rescan = previous
+            .is_some_and(|p| !p.queued_block())
+            .then(|| self.rescan_after_dispatch());
         let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
         self.write_block(write).await?;
-        Ok(state)
+        Ok(Some(state))
     }
 
-    pub(super) async fn verify_plan(
+    // The local move was deleted before dispatch. Its authenticated
+    // original name is still live on the server. As on a normal rescan
+    // of a recreated file, keep that history and cancel the unsent delete.
+    pub(super) async fn replace_queued_delete(
+        &self,
+        draft: &StateRow,
+        deletion: &StateRow,
+        path: &str,
+        expected: FileDigest,
+    ) -> Result<StateRow, H::Error> {
+        let resources = Resources {
+            entries: vec![draft.entry_id.clone(), deletion.entry_id.clone()],
+            paths: vec![path.to_owned()],
+        };
+        let id = deletion.entry_id.parse().map_err(H::invalid)?;
+        let mut next = deletion.clone().into();
+        self.draft_edit(&mut next, id, path, expected).await?;
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, true).await?;
+        if resources
+            .entries
+            .iter()
+            .any(|id| self.coordinator.recovery_pending(id))
+        {
+            return Err(H::invalid("Finish local recovery before uploading"));
+        }
+        // Both snapshots must still match. No bytes are published here.
+        // A fresh scan checks any later save, growth or disappearance.
+        let (edit, queued) = PushWrite::queued_edit(deletion.clone(), next);
+        let writes = vec![PushWrite::retire_draft(draft.clone()), edit];
+        let _rescan = self.rescan_after_dispatch();
+        if !store::run(self.tables, Op::CommitPush(writes))
+            .await
+            .map_err(Into::into)?
+        {
+            return Err(H::invalid("Replacement changed before planning"));
+        }
+        Ok(queued)
+    }
+
+    pub(super) async fn verify_edit(
         &self,
         target: &File,
         snapshot: &StateRow,
+        check: EditCheck,
     ) -> Result<(), H::Error> {
         self.admit(&target.path, true).await?;
         if self
-            .edit_snapshot(target.revision.entry_id, &target.path, Some(snapshot))
+            .edit_snapshot(
+                target.revision.entry_id,
+                &target.path,
+                Some(snapshot),
+                check,
+            )
             .await?
             .as_ref()
             != Some(snapshot)
         {
-            return Err(H::invalid("Upload edit changed"));
+            return Err(H::invalidated(TransferChange::UploadEdit));
         }
         Ok(())
     }
@@ -131,11 +210,25 @@ impl File {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn rename_snapshot(
+        &self,
+        entry: Id,
+        source: &str,
+        path: &str,
+    ) -> Result<ownership::Ownership, H::Error> {
+        let owner = self.ownership(entry, &[source, path]).await?;
+        if !owner.permits(&[path]) {
+            return Err(H::invalidated(TransferChange::PathOwner));
+        }
+        Ok(owner)
+    }
+
     pub(super) async fn edit_snapshot(
         &self,
         entry: Id,
         path: &str,
         expected: Option<&StateRow>,
+        check: EditCheck,
     ) -> Result<Option<StateRow>, H::Error> {
         let Some(base) = expected
             .and_then(|s| s.base.path.as_deref())
@@ -144,9 +237,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return self.snapshot(entry, path).await;
         };
         self.admit(base, true).await?;
-        if self.host.writer().exists(base).await? {
-            return Err(H::invalid("Rename source reappeared"));
+        // An unclaimed source invalidates a plan, but must not prevent
+        // cancellation or receipt recovery for a known V3 dispatch.
+        let recovering = matches!(check, EditCheck::Recover)
+            && expected.is_some_and(|s| s.base.v3.is_some() && (s.sending() || s.committing()));
+        let appeared = !recovering && self.host.writer().exists(base).await?;
+        let owner = self.rename_snapshot(entry, base, path).await?;
+        if appeared && !owner.recreated_source() {
+            return Err(H::invalidated(TransferChange::RenameSource));
         }
-        self.owned(entry, &[base, path]).await
+        Ok(owner.state)
     }
 }

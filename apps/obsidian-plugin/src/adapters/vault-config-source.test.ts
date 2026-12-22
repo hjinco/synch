@@ -59,4 +59,73 @@ describe("ObsidianVaultConfigSource", () => {
     const app = files.find(file => file.path === `${configDir}/app.json`);
     await expect(app?.readBytes()).resolves.toEqual(new TextEncoder().encode(updated));
   });
+
+  it("prunes plugins, plugins/synch, depth-2 plugin subfolders, and disabled theme/snippet trees", async () => {
+    const plugin = createTestPlugin();
+    const { adapter, configDir } = plugin.app.vault;
+    await adapter.mkdir(configDir);
+    await adapter.mkdir(`${configDir}/themes`);
+    await adapter.mkdir(`${configDir}/themes/Minimal`);
+    await adapter.mkdir(`${configDir}/snippets`);
+    await adapter.mkdir(`${configDir}/plugins`);
+    await adapter.mkdir(`${configDir}/plugins/synch`);
+    await adapter.mkdir(`${configDir}/plugins/calendar`);
+    await adapter.mkdir(`${configDir}/plugins/calendar/cache`);
+    await adapter.mkdir(`${configDir}/plugins/calendar/cache/nested`);
+    await adapter.mkdir(`${configDir}/backups`);
+    await adapter.write(`${configDir}/app.json`, "{}");
+    await adapter.write(`${configDir}/themes/Minimal/theme.css`, "body {}");
+    await adapter.write(`${configDir}/snippets/custom.css`, "p {}");
+    await adapter.write(`${configDir}/plugins/synch/manifest.json`, "{}");
+    await adapter.write(`${configDir}/plugins/synch/data.json`, "{}");
+    await adapter.write(`${configDir}/plugins/calendar/manifest.json`, "{}");
+    await adapter.write(`${configDir}/plugins/calendar/data.json`, "{}");
+    await adapter.write(`${configDir}/plugins/calendar/cache/index.bin`, "x");
+    await adapter.write(`${configDir}/plugins/calendar/cache/nested/chunk.bin`, "y");
+    await adapter.write(`${configDir}/backups/old.json`, "{}");
+
+    const listSpy = vi.spyOn(adapter, "list");
+
+    // Default rules: communityPluginFiles=false, communityPluginData=false, themesAndSnippets=true
+    const defaultSource = new ObsidianVaultConfigSource(plugin, () => ({
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      enabled: true,
+    }));
+    const defaultFiles = await defaultSource.listFiles();
+    expect(defaultFiles.map(file => file.path).sort()).toEqual([
+      `${configDir}/app.json`,
+      `${configDir}/snippets/custom.css`,
+      `${configDir}/themes/Minimal/theme.css`,
+    ]);
+    const defaultListedFolders = listSpy.mock.calls.map(([folder]) => folder);
+    expect(defaultListedFolders).not.toContain(`${configDir}/plugins`);
+    expect(defaultListedFolders).not.toContain(`${configDir}/plugins/synch`);
+    expect(defaultListedFolders).not.toContain(`${configDir}/plugins/calendar`);
+    expect(defaultListedFolders).not.toContain(`${configDir}/backups`);
+
+    listSpy.mockClear();
+
+    // Plugin sync enabled: enters plugins/ and plugins/calendar/, never plugins/synch or depth-2 cache/
+    const pluginsSource = new ObsidianVaultConfigSource(plugin, () => ({
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      enabled: true,
+      themesAndSnippets: false,
+      communityPluginFiles: true,
+      communityPluginData: true,
+    }));
+    const pluginFiles = await pluginsSource.listFiles();
+    expect(pluginFiles.map(file => file.path).sort()).toEqual([
+      `${configDir}/app.json`,
+      `${configDir}/plugins/calendar/data.json`,
+      `${configDir}/plugins/calendar/manifest.json`,
+    ]);
+    const pluginListedFolders = listSpy.mock.calls.map(([folder]) => folder);
+    expect(pluginListedFolders).toContain(`${configDir}/plugins`);
+    expect(pluginListedFolders).toContain(`${configDir}/plugins/calendar`);
+    expect(pluginListedFolders).not.toContain(`${configDir}/plugins/synch`);
+    expect(pluginListedFolders).not.toContain(`${configDir}/plugins/calendar/cache`);
+    expect(pluginListedFolders).not.toContain(`${configDir}/plugins/calendar/cache/nested`);
+    expect(pluginListedFolders).not.toContain(`${configDir}/themes`);
+    expect(pluginListedFolders).not.toContain(`${configDir}/snippets`);
+  });
 });

@@ -27,10 +27,10 @@ pub(super) async fn select<S: Scan>(
     rules: &impl ScanRules<S::Error>,
     options: Options,
     files: &Files,
-    mut entries: Vec<Entry>,
+    mut entries: Entries,
     changes: &mut Changes,
     exclusions: &mut Exclusions,
-) -> Result<Vec<Entry>, S::Error> {
+) -> Result<Entries, S::Error> {
     // Compact in place. Both passes preserve input order and can await live
     // rules, so keep the read and write positions separate across each await.
     let mut kept = 0;
@@ -39,7 +39,7 @@ pub(super) async fn select<S: Scan>(
         if i % BATCH == 0 {
             io.yield_if_needed().await?;
         }
-        let e = &mut entries[i];
+        let e = &entries[i];
         let local = e.local.as_ref().and_then(|r| r.path.as_deref());
         if e.local.as_ref().is_some_and(|r| r.deleted) && e.dirty.is_none() {
             changes.cancel_delete(e)
@@ -84,14 +84,16 @@ pub(super) async fn select<S: Scan>(
             changes.cancel_delete(e);
             continue;
         }
-        e.delete_path = delete.filter(|s| !s.is_empty()).map(str::to_owned);
-        entries.swap(i, kept);
-        kept += 1;
+        if delete.is_some() || e.delete_path.is_some() {
+            let path = delete.filter(|s| !s.is_empty()).map(str::to_owned);
+            Rc::make_mut(&mut entries)[i].delete_path = path;
+        }
+        keep(&mut entries, i, &mut kept);
     }
-    entries.truncate(kept);
+    trim(&mut entries, kept);
     if !excluded.is_empty() {
         for restore in restore_baselines(&entries, &excluded) {
-            let e = &mut entries[restore.index];
+            let e = &mut Rc::make_mut(&mut entries)[restore.index];
             let local = if restore.delete_entry {
                 None
             } else {
@@ -129,10 +131,9 @@ pub(super) async fn select<S: Scan>(
                 changes.clear_pending(e)
             }
         } else {
-            entries.swap(i, kept);
-            kept += 1;
+            keep(&mut entries, i, &mut kept);
         }
     }
-    entries.truncate(kept);
+    trim(&mut entries, kept);
     Ok(entries)
 }

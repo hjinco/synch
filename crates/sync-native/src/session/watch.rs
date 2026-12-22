@@ -103,6 +103,9 @@ impl Source for Modified {
 }
 impl Observer for LocalIo<String> {
     type Reservation = Option<ContentReservation<Vec<u8>, Error>>;
+    fn scan_pending(&self) -> bool {
+        self.engine.scan_pending()
+    }
     async fn prepare_local(&mut self) -> Result<()> {
         self.edits = self.run.edit_protocol().await?;
         Ok(())

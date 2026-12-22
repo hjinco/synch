@@ -1,5 +1,6 @@
 use super::super::dispatch::*;
 use super::{Id, KeyVersion, id};
+use crate::mutation::receipt_valid;
 use sync_content::{ContentRef, Operation};
 use sync_vault_store::{
     BlockedRow, PushWrite, Record, RemoteRow, RevisionInfo, StateRow, Status, UploadPhase,

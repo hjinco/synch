@@ -46,10 +46,7 @@ impl Query {
             Self::RemoteAt(path) => vec![Lookup::RemotePath(path.clone())],
             Self::LocalAt(path) => vec![Lookup::LocalPath(path.clone())],
             Self::EntryAt(path) => entry_lookups(path).into(),
-            Self::Pending { limit, exclude } => vec![Lookup::Pending {
-                limit: *limit,
-                exclude: exclude.clone(),
-            }],
+            Self::Pending { limit, exclude } => vec![Lookup::pending(*limit, exclude.clone())],
             Self::Remotes
             | Self::Locals
             | Self::Entries

@@ -13,6 +13,9 @@ impl PullStore for Client {
             .collect())
     }
     async fn save(&self, files: &[Marker]) -> Result<(), String> {
+        if !self.0.deferred.get() {
+            return Ok(());
+        }
         let mut markers = self.0.markers.borrow_mut();
         markers.retain(|m| !files.iter().any(|other| other.entry_id == m.entry_id));
         markers.extend_from_slice(files);

@@ -1,5 +1,6 @@
 import { rejectOversizedMetadata } from "../../domain/replication/metadata-envelope";
 import { sameSocketAuthorization } from "../../domain/access/socket-policy";
+import { receiptGcDeadline } from "../../domain/blobs/gc-policy";
 import type { MetadataBudget } from "../vault/metadata-budget";
 import { planEntryChange } from "../../domain/replication/entry-policy";
 import { historyExpiry } from "../../domain/replication/history-policy";
@@ -81,7 +82,7 @@ function applyBatch(
 	const publication = { uploads: stores.uploads, versions: stores.versions, blobs: writes.references.blobs };
 	const pendingReceipts: MutationReceipt[] = [];
 	let cursor = initialCursor;
-	let gcAt = expiresAt;
+	let gcAt = receiptGcDeadline(expiresAt, now);
 
 	function apply(item: Prepared): V3Accepted | V3Rejected {
 		const { mutation, requestHash } = item;

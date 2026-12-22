@@ -1,61 +1,128 @@
 name: Set up sync Wasm
-description: Install the matching wasm-bindgen CLI and cache Cargo build inputs.
+description: Install wasm-bindgen and optionally run a Turbo build from the workspace root.
 inputs:
   build:
-    description: Generate sync bindings, crypto fixtures and rule defaults for CI consumers.
-    default: "false"
-  require-cli:
-    description: Keep wasm-bindgen available for additional builds even on a generated cache hit.
+    description: Root pnpm script running Turbo. Leave empty for tools only.
+    default: ""
+  fresh:
+    description: Disable all artifact caches for release verification.
     default: "false"
 runs:
   using: composite
   steps:
-    - name: Restore generated Wasm files
-      id: generated
-      if: inputs.build == 'true' && github.workflow != 'Release Obsidian plugin'
-      uses: actions/cache@v4
+    - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+      if: inputs.build != 'build:cli:debug'
+      with:
+        tool: wasm-bindgen@0.2.130
+
+    # Turbo resolves Cargo metadata before we know if a compiler cache is needed.
+    # Only registry downloads can be shared with a fresh build.
+    - uses: actions/cache@v6
       with:
         path: |
-          packages/vault-crypto/src/wasm/vault-bindings.js
-          packages/vault-crypto/src/wasm/vault-bindings.d.ts
-          packages/sync-runtime/src/wasm/bindings.js
-          packages/sync-runtime/src/wasm/bindings.d.ts
-          packages/sync-runtime/tests/wasm/bindings.js
-          packages/sync-runtime/tests/wasm/bindings.d.ts
-          packages/sync-runtime/tests/wasm/crypto-fixtures.js
-          packages/sync-runtime/tests/wasm/crypto-fixtures.d.ts
-          packages/sync-runtime/src/rules/defaults.ts
-        key: sync-wasm-generated-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/build-sync-wasm.mjs', 'packages/sync-runtime/package.json', '.github/actions/setup-sync-wasm/action.yml') }}
-    # Rehearsal and release share tools and downloads only. Each source tree
-    # still compiles its own Wasm for the reproducibility check.
-    - name: Cache release CLI and Cargo downloads
-      if: github.workflow == 'Release Obsidian plugin'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/bin/wasm-bindgen
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
-        key: obsidian-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.github/actions/setup-sync-wasm/action.yml') }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          obsidian-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.github/actions/setup-sync-wasm/action.yml') }}-
-    - uses: actions/cache@v4
-      if: (steps.generated.outputs.cache-hit != 'true' || inputs.require-cli == 'true') && github.workflow != 'Release Obsidian plugin'
-      with:
-        path: |
-          ~/.cargo/bin/wasm-bindgen
-          ~/.cargo/registry
-          ~/.cargo/git
-          target/release
-          target/wasm32-unknown-unknown/release
-        key: sync-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/setup-sync-wasm/action.yml') }}
-    - if: steps.generated.outputs.cache-hit != 'true' || inputs.require-cli == 'true'
+        key: sync-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: sync-registry-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Compute Turbo task hashes
+      id: plan
+      if: inputs.build != '' && inputs.fresh != 'true'
       shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        CARGO_INCREMENTAL: "0"
       run: |
-        version=0.2.130
-        if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
-          cargo install wasm-bindgen-cli --version "=$version" --locked
-        fi
-    - if: inputs.build == 'true' && steps.generated.outputs.cache-hit != 'true'
+        pnpm -s run "$BUILD" --dry=json --cache=local:rw |
+          jq -er '.tasks[] |
+            (if .task == "build:fixtures" then "fixtures" else .package end) as $name |
+            "\($name)=\(.hash)"' >> "$GITHUB_OUTPUT"
+
+    # Each hash owns its archive and sidecars. API, plugin and E2E jobs can
+    # share a task without downloading the rest of another job's build.
+    - uses: actions/cache/restore@v6
+      id: vault
+      if: steps.plan.outputs.vault-crypto != ''
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.vault-crypto }}*
+        key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.vault-crypto }}
+
+    - uses: actions/cache/restore@v6
+      id: runtime
+      if: steps.plan.outputs.sync-runtime-wasm != ''
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.sync-runtime-wasm }}*
+        key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.sync-runtime-wasm }}
+
+    - uses: actions/cache/restore@v6
+      id: fixtures
+      if: steps.plan.outputs.fixtures != ''
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.fixtures }}*
+        key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.fixtures }}
+
+    - uses: actions/cache/restore@v6
+      id: cli
+      if: steps.plan.outputs.synch-cli != ''
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.synch-cli }}*
+        key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.synch-cli }}
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      id: rust
+      if: >-
+        (steps.plan.outputs.vault-crypto != '' && steps.vault.outputs.cache-hit != 'true') ||
+        (steps.plan.outputs.sync-runtime-wasm != '' && steps.runtime.outputs.cache-hit != 'true') ||
+        (steps.plan.outputs.fixtures != '' && steps.fixtures.outputs.cache-hit != 'true') ||
+        (steps.plan.outputs.synch-cli != '' && steps.cli.outputs.cache-hit != 'true')
+      with:
+        shared-key: ${{ inputs.build }}
+        cache-bin: false
+        workspaces: ${{ inputs.build == 'build:adaptive' && '. -> target/adaptive-e2e' || '. -> target' }}
+
+    - name: Build or restore sync artifacts
+      if: inputs.build != ''
       shell: bash
-      run: node scripts/build-sync-wasm.mjs
+      env:
+        BUILD: ${{ inputs.build }}
+        CARGO_INCREMENTAL: "0"
+        TURBO_CACHE_MAX_SIZE: 96MB
+        TURBO_CACHE: ${{ inputs.fresh == 'true' && 'local:,remote:' || 'local:rw' }}
+      run: pnpm run "$BUILD" --concurrency=2
+
+    # Publish completed builds before any consumer tests can fail.
+    - uses: actions/cache/save@v6
+      if: steps.vault.outcome == 'success' && steps.vault.outputs.cache-hit != 'true'
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.vault-crypto }}*
+        key: ${{ steps.vault.outputs.cache-primary-key }}
+    - uses: actions/cache/save@v6
+      if: steps.runtime.outcome == 'success' && steps.runtime.outputs.cache-hit != 'true'
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.sync-runtime-wasm }}*
+        key: ${{ steps.runtime.outputs.cache-primary-key }}
+    - uses: actions/cache/save@v6
+      if: steps.fixtures.outcome == 'success' && steps.fixtures.outputs.cache-hit != 'true'
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.fixtures }}*
+        key: ${{ steps.fixtures.outputs.cache-primary-key }}
+    - uses: actions/cache/save@v6
+      if: steps.cli.outcome == 'success' && steps.cli.outputs.cache-hit != 'true'
+      with:
+        path: .turbo/cache/${{ steps.plan.outputs.synch-cli }}*
+        key: ${{ steps.cli.outputs.cache-primary-key }}
+
+    - name: Report build cache hits
+      if: inputs.build != '' && inputs.fresh != 'true'
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        CACHE: ${{ toJSON(steps) }}
+        RUST_HIT: ${{ steps.rust.outputs.cache-hit || 'not requested' }}
+      run: |
+        jq -r --arg build "$BUILD" '
+          [.vault, .runtime, .fixtures, .cli] | map(select(.outcome == "success")) |
+          "### \($build) on \(env.RUNNER_ARCH)\n",
+          "Turbo cache hits: \(map(select(.outputs["cache-hit"] == "true")) | length)/\(length)",
+          "Rust exact cache hit: \(env.RUST_HIT)"
+        ' <<< "$CACHE" >> "$GITHUB_STEP_SUMMARY"

@@ -14,31 +14,34 @@ import {
   type ReactNode,
   type HTMLAttributes,
 } from "react";
-import { motion, AnimatePresence } from "motion/react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import type { IconComponent } from "@/lib/icons";
 import { cn } from "@/lib/utils";
-import { spring, exitFallbackMs } from "@/lib/springs";
+import { spring } from "@/lib/springs";
 import {
   useFluidHover,
   useFluidHoverSelect,
   useRegisterFluidHoverItem,
   type FluidHoverActiveStore,
 } from "@/hooks/use-fluid-hover";
+import { useExitFallback } from "@/hooks/use-popup-exit";
 import { useShape, usePopupShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
 import {
   PopupShield,
-  popupMotionClass,
   popupScrollAreaClass,
   popupViewportClass,
   isDisabledRow,
 } from "@/lib/popup";
-import { useKeyboardNavGate } from "@/hooks/use-keyboard-nav-gate";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
+import {
+  AnimatedCheckmark,
+  PopupMotionWrapper,
+  SelectionOverlay,
+} from "@/components/ui/popup-overlays";
 
 
 // ---------------------------------------------------------------------------
@@ -231,19 +234,19 @@ Select.displayName = "Select";
 
 const triggerVariants = cva(
   [
-    "group inline-flex items-center justify-between outline-none cursor-pointer",
+    "group inline-flex items-center justify-between cursor-pointer",
     // Listed, never `all`: a size change snaps instead of easing the
     // trigger's height and padding.
     "transition-[color,background-color,border-radius,box-shadow,opacity] duration-80",
     "disabled:opacity-50 disabled:pointer-events-none",
-    "focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
+    "focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring,#6B97FF)] focus-visible:outline-offset-2",
   ],
   {
     variants: {
       variant: {
         bordered:
           // Held while its list is open: the pointer has left for the list.
-          "border border-border bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
+          "border border-control-border bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
         borderless:
           "border border-transparent bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
       },
@@ -295,7 +298,7 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
             sizeClasses.gap,
             compact ? "min-w-[128px]" : "min-w-[160px]",
             shape.input,
-            error && "border-destructive/50 hover:border-destructive/50",
+            error && "border-destructive/80 hover:border-destructive/80",
             className
           )}
           {...props}
@@ -368,11 +371,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
       remeasure,
     } = hover;
 
-    const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-
-    // Keyboard focus ring gate: seeded from the trigger's :focus-visible at
-    // open, earned by navigation keys inside the popup.
-    const { keyboardNavRef, trackKeyboardNav } = useKeyboardNavGate(open);
     const [checkedIndex, setCheckedIndex] = useState<number | undefined>(
       undefined
     );
@@ -382,14 +380,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
     // timeout is a fallback for throttled/background tabs where rAF-driven
     // animation callbacks can stall. The popup exits with spring.fast, so the
     // fallback tracks that tier's exit duration plus a safety buffer.
-    useEffect(() => {
-      if (open) return;
-      const id = setTimeout(
-        () => actionsRef.current?.unmount(),
-        exitFallbackMs(spring.fast)
-      );
-      return () => clearTimeout(id);
-    }, [open, actionsRef]);
+    useExitFallback(open, actionsRef, spring.fast);
 
     // Fresh rects once per open. Measuring is the hook's job — it owns the
     // one coalesced pass that item registration and container resizes both
@@ -444,7 +435,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
       if (!open) {
         setCheckedIndex(undefined);
         setActiveIndex(null);
-        setFocusedIndex(null);
       }
     }
 
@@ -453,8 +443,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
     // row, and the correcting pass then springs it across the list.
     const checkedRect =
       isMeasured && checkedIndex != null ? itemRects[checkedIndex] : null;
-    const focusRect =
-      isMeasured && focusedIndex !== null ? itemRects[focusedIndex] : null;
 
     const contentCtx = useMemo(
       () => ({ registerItem, activeStore, checkedIndex }),
@@ -470,21 +458,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
           alignItemWithTrigger={false}
           className="z-[var(--z-popover,60)] outline-none"
         >
-          <motion.div
-            className={popupMotionClass}
-            initial={{ opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }}
-            animate={
-              open
-                ? { opacity: 1, y: 0, scaleY: 1 }
-                : { opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }
-            }
-            transition={open ? spring.fast : spring.fast.exit}
-            // The close held Base UI's unmount (preventUnmountOnClose); release it once
-            // the exit spring has finished so the close animation fully plays.
-            onAnimationComplete={() => {
-              if (!open) actionsRef.current?.unmount();
-            }}
-          >
+          <PopupMotionWrapper open={open} actionsRef={actionsRef}>
             <SelectContentContext.Provider value={contentCtx}>
               <SelectPrimitive.Popup
                 render={
@@ -494,13 +468,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     ref={ref}
                   />
                 }
-                // Capture phase: the primitive moves focus during its own keydown
-                // handling, so the nav flag must be set before then.
-                onKeyDownCapture={trackKeyboardNav}
-                onMouseEnter={() => {
-                  handlers.onMouseEnter();
-                  setFocusedIndex(null);
-                }}
+                onMouseEnter={handlers.onMouseEnter}
                 onMouseMove={handlers.onMouseMove}
                 onMouseLeave={handlers.onMouseLeave}
                 onClick={handlers.onClick}
@@ -509,14 +477,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     .closest("[data-fluid-hover-index]")
                     ?.getAttribute("data-fluid-hover-index");
                   if (indexAttr != null) {
-                    const idx = Number(indexAttr);
-                    setActiveIndex(idx);
-                    setFocusedIndex(
-                      keyboardNavRef.current &&
-                        (e.target as HTMLElement).matches(":focus-visible")
-                        ? idx
-                        : null
-                    );
+                    setActiveIndex(Number(indexAttr));
                   }
                 }}
                 onBlur={(e) => {
@@ -524,7 +485,6 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                   // departure from the whole popup ends the hover session.
                   if (e.currentTarget.contains(e.relatedTarget as Node))
                     return;
-                  setFocusedIndex(null);
                   setActiveIndex(null);
                 }}
                 className={cn(
@@ -536,7 +496,11 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
               >
                 {/* The list scrolls inside a ScrollArea; this wrapper is the rows'
                     offsetParent, so the overlays scroll with them. */}
-                <ScrollArea className={popupScrollAreaClass} viewportClassName={cn(popupViewportClass, "scroll-fade")}>
+                <ScrollArea
+                  className={popupScrollAreaClass}
+                  viewportClassName={cn(popupViewportClass, "scroll-fade")}
+                  focusableViewport={false}
+                >
                   <div
                     ref={containerRef}
                     className="relative flex flex-col gap-0.5 p-1"
@@ -548,34 +512,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     row it had before and animates from there to the new one. The
                     popup's own fade covers their disappearance. */}
                 {/* Selected background */}
-                {open && (
-                  <AnimatePresence>
-                    {checkedRect && (
-                      <motion.div
-                        className={`absolute ${shape.bg} bg-active pointer-events-none`}
-                        // Position lives in `animate` so an in-session value
-                        // change springs the marker to the picked row (the
-                        // selection acknowledgment). Safe against the reopen
-                        // slide: the `open &&` teardown means no marker
-                        // survives a close, and a fresh mount with
-                        // initial={false} renders snapped at these values.
-                        initial={false}
-                        animate={{
-                          top: checkedRect.top,
-                          left: checkedRect.left,
-                          width: checkedRect.width,
-                          height: checkedRect.height,
-                          opacity: 1,
-                        }}
-                        exit={{ opacity: 0, transition: spring.moderate.exit }}
-                        transition={{
-                          ...spring.moderate,
-                          opacity: { duration: 0.08 },
-                        }}
-                      />
-                    )}
-                  </AnimatePresence>
-                )}
+                {open && <SelectionOverlay rect={checkedRect} className={shape.bg} />}
 
                 {/* Hover background */}
                 <FluidHoverHighlight
@@ -584,35 +521,12 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                   className={shape.bg}
                 />
 
-                {/* Focus ring */}
-                {open && (
-                  <AnimatePresence>
-                    {focusRect && (
-                      <motion.div
-                        className={`absolute ${shape.focusRing} pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]`}
-                        initial={false}
-                        animate={{
-                          left: focusRect.left - 2,
-                          top: focusRect.top - 2,
-                          width: focusRect.width + 4,
-                          height: focusRect.height + 4,
-                        }}
-                        exit={{ opacity: 0, transition: spring.fast.exit }}
-                        transition={{
-                          ...spring.fast,
-                          opacity: { duration: 0.08 },
-                        }}
-                      />
-                    )}
-                  </AnimatePresence>
-                )}
-
                 {children}
                   </div>
                 </ScrollArea>
               </SelectPrimitive.Popup>
             </SelectContentContext.Provider>
-          </motion.div>
+          </PopupMotionWrapper>
         </SelectPrimitive.Positioner>
       </SelectPrimitive.Portal>
     );
@@ -686,7 +600,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
               // the text-box trim on the item text doesn't shrink the row.
               // shrink-0: the popup is a max-height flex column, so without it
               // a long list compresses rows to fit instead of scrolling.
-              `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} ${sizeClasses.text} cursor-pointer outline-none select-none`,
+              `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} ${sizeClasses.text} cursor-pointer focus-visible-inset select-none`,
               "transition-[color] duration-80",
               isActive || isChecked
                 ? "text-foreground"
@@ -721,41 +635,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
           aria-hidden
           className={cn("shrink-0", compact ? "w-3.5 h-3.5" : "w-4 h-4")}
         >
-          {/* initial={false}: a row checked at mount shows the finished
-              check instead of drawing it, so default selections don't
-              animate on page load. */}
-          <AnimatePresence initial={false}>
-            {isChecked && (
-              <motion.svg
-                key="check"
-                width={sizeClasses.icon}
-                height={sizeClasses.icon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="text-foreground"
-                initial={{ opacity: 1 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 1 }}
-              >
-                <motion.path
-                  d="M4 12L9 17L20 6"
-                  initial={{ pathLength: 0 }}
-                  animate={{
-                    pathLength: 1,
-                    transition: { duration: 0.08, ease: "easeOut" },
-                  }}
-                  exit={{
-                    pathLength: 0,
-                    transition: { duration: 0.04, ease: "easeIn" },
-                  }}
-                />
-              </motion.svg>
-            )}
-          </AnimatePresence>
+          <AnimatedCheckmark checked={isChecked} size={sizeClasses.icon} />
         </span>
       </SelectPrimitive.Item>
     );

@@ -1,8 +1,20 @@
-import type { DataAdapter } from "obsidian";
+import type { DataAdapter, Stat } from "obsidian";
+import type { SyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import { SnapshotMismatch, verifyFileSnapshot } from "@synch/sync-runtime/vault";
 import { hashBytes } from "@synch/sync-runtime/content";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 export const PROBES = ".synch/replacements-v1/probes";
+
+// Attachment recovery can run outside a sync session. Keep its log local to this vault.
+const logs = new WeakMap<DataAdapter, Pick<SyncDiagnostics, "record">>();
+
+export function logAttachmentReads(adapter: DataAdapter, diagnostics: Pick<SyncDiagnostics, "record">) {
+  logs.set(adapter, diagnostics);
+  return () => {
+    if (logs.get(adapter) === diagnostics) logs.delete(adapter);
+  };
+}
 
 const storageErrors = {
   INVALID_DIRECTORY: "Cannot use the replacement directory",
@@ -44,19 +56,27 @@ export async function digest(adapter: DataAdapter, path: string, limit = Infinit
   const before = await adapter.stat(path);
   if (!before && !await adapter.exists(path)) return null;
   if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
-  const bytes = new Uint8Array(await adapter.readBinary(path));
-  if (bytes.length !== before.size) throw new StorageCheckError("FILE_CHANGED");
-  const hash = await hashBytes(bytes);
-  const after = await adapter.stat(path);
-  if (after?.type !== "file" || before.size !== after.size ||
-      before.mtime !== after.mtime || before.ctime !== after.ctime) throw new StorageCheckError("FILE_CHANGED");
-  return hash;
+  const result = await readCheckedFile(adapter, path, before, "hash");
+  return result.hash ?? hashBytes(result.bytes);
+}
+
+export async function readCheckedFile(adapter: DataAdapter, path: string, before: Stat, mode: "hash" | "bytes") {
+  const diagnostics = path.startsWith(PROBES + "/") ? undefined : logs.get(adapter);
+  try {
+    return await verifyFileSnapshot(path, before, async () => {
+      const stat = await adapter.stat(path);
+      return stat?.type === "file" ? stat : null;
+    }, async () => new Uint8Array(await adapter.readBinary(path)), mode, diagnostics);
+  } catch (error) {
+    if (error instanceof SnapshotMismatch) throw new StorageCheckError("FILE_CHANGED");
+    throw error;
+  }
 }
 
 // Keep both ends under .synch, but cross a directory boundary as a real move would.
 const LIVE = PROBES + "/live";
 
-export class ProbeCleanupError extends Error {
+class ProbeCleanupError extends Error {
   constructor(readonly failure: unknown) {
     super("Could not clean up a diagnostic file");
   }
@@ -112,7 +132,7 @@ class ProbeFiles {
   }
 }
 
-export async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
+async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
   const files = new ProbeFiles(adapter);
   await files.prepare();
   try {
@@ -140,8 +160,12 @@ export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
         && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
       throw error;
     }
-    if (await files.read(live) !== second) return "overwritten";
+    // Only a complete overwrite qualifies for the mobile fallback. Missing
+    // or corrupted bytes are a storage failure, not a copy policy.
+    const destination = await files.read(live);
     if (await files.read(stage) !== first) return "unexpected";
+    if (copied && destination === first) return "overwritten";
+    if (destination !== second) return "unexpected";
     return copied ? "accepted" : "protected";
   });
 }

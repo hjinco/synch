@@ -1,0 +1,290 @@
+use crate::scenarios::{self, Outcome, Random, Scenario};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    ready: Vec<u64>,
+    selected: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trace {
+    pub scenario: Scenario,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<sync_simulation_host::harness::Activity>,
+    decisions: Vec<Decision>,
+}
+
+pub struct Run {
+    pub trace: Trace,
+    pub result: Result<Outcome, Failure>,
+}
+
+impl Run {
+    // A dead worker truncates the trace. Comparing it with a recorded
+    // execution would hide the IPC failure behind a schedule mismatch.
+    pub fn require_worker(self) -> Result<Self, Failure> {
+        match self {
+            Self {
+                result: Err(error), ..
+            } if error.worker_failed() => Err(error),
+            completed => Ok(completed),
+        }
+    }
+}
+
+// Shrinking must reproduce the same failure in the same phase, even when
+// two unrelated errors happen to have the same display text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure {
+    timeline: bool,
+    cause: sync_simulation_host::Error,
+}
+
+impl Failure {
+    pub fn worker_failed(&self) -> bool {
+        matches!(self.cause, sync_simulation_host::Error::Worker(_))
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.timeline {
+            f.write_str("timeline: ")?;
+        }
+        write!(f, "{}", self.cause)
+    }
+}
+
+pub fn record(s: Scenario) -> Run {
+    let mut random = Random(s.seed.rotate_left(13));
+    run(s, move |ready| ready[random.pick(ready.len())])
+}
+
+impl Trace {
+    pub fn replay(self) -> Result<Outcome, String> {
+        let mut selected = self
+            .decisions
+            .iter()
+            .map(|d| d.selected)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let run = run(self.scenario, move |ready| {
+            // Never send an invalid ticket to the clock. Comparing the actual
+            // trace below catches missing, extra and unavailable choices.
+            selected
+                .next()
+                .filter(|id| ready.contains(id))
+                .unwrap_or(ready[0])
+        })
+        .require_worker()
+        .map_err(|error| error.to_string())?;
+        if run.trace.decisions != self.decisions {
+            let step = self
+                .decisions
+                .iter()
+                .zip(&run.trace.decisions)
+                .take_while(|(expected, actual)| expected == actual)
+                .count();
+            return Err(format!("replay diverged at I/O choice {step}"));
+        }
+        if self.activity != run.trace.activity {
+            return Err("replay diverged in device activity".into());
+        }
+        run.result.map_err(|error| error.to_string())
+    }
+}
+
+fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let decisions = log.clone();
+    let choose = move |ready: &[u64]| {
+        let selected = select(ready);
+        decisions.borrow_mut().push(Decision {
+            ready: ready.to_vec(),
+            selected,
+        });
+        selected
+    };
+    let mut activity = None;
+    let result = if s.valid() {
+        catch_unwind(AssertUnwindSafe(|| {
+            scenarios::execute(&s, &mut activity, choose)
+        }))
+        .unwrap_or_else(|payload| {
+            let msg = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            Err(format!("simulation panic: {msg}").into())
+        })
+    } else {
+        Err("invalid scenario".into())
+    };
+    let result = result.map_err(|cause| Failure {
+        timeline: activity.is_some(),
+        cause,
+    });
+    Run {
+        trace: Trace {
+            scenario: s,
+            activity,
+            decisions: log.take(),
+        },
+        result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::Race::*;
+    use sync_simulation_host::harness::Fault::*;
+
+    #[test]
+    fn all_faults_and_races_converge_and_replay_with_fresh_keys() {
+        let mut hits = Vec::new();
+        let mut concurrent = 0;
+        let mut offline = 0;
+        let mut cancelled = 0;
+        let faults = [AfterWrite, AfterCommit, NetworkError, WriteError];
+        for fault in faults {
+            for race in [
+                Merge,
+                ConcurrentMerge,
+                EditDuringDownload,
+                RenameFirst,
+                EditBeforeRename,
+                DeleteFirst,
+                EditBeforeDelete,
+                Overlap,
+            ] {
+                let s = (1..=512)
+                    .map(|seed| Scenario::generate_with_edits(seed, race == EditDuringDownload))
+                    .find(|s| s.fault == fault && s.race == race)
+                    .unwrap_or_else(|| panic!("generator missed {fault:?} {race:?}"));
+                let run = record(s.clone());
+                let expected = run
+                    .result
+                    .unwrap_or_else(|e| panic!("{fault:?} {race:?}: {e}"));
+                let activity = run.trace.activity.as_ref().unwrap();
+                assert_eq!(activity.events, s.timeline.as_ref().unwrap().len());
+                hits.extend_from_slice(&activity.faults);
+                concurrent += activity.edits_during_sync;
+                offline += activity.offline_edits;
+                cancelled += activity.cancelled;
+                let json = serde_json::to_vec(&run.trace).unwrap();
+                let trace: Trace = serde_json::from_slice(&json).unwrap();
+                assert_eq!(trace.replay().unwrap(), expected);
+            }
+        }
+        assert!(offline > 0 && concurrent > 0 && cancelled > 0);
+        for point in faults {
+            assert!(
+                hits.iter()
+                    .any(|&(step, _, fault)| step > 0 && fault == point),
+                "missing {point:?}"
+            );
+        }
+        assert!(hits.iter().any(|&(_, peer, _)| peer > 0));
+    }
+
+    #[test]
+    fn reduction_distinguishes_phases_and_worker_failures_from_identical_messages() {
+        let failure = |timeline, cause| Failure { timeline, cause };
+        let worker = failure(true, sync_simulation_host::Error::Worker("closed".into()));
+        let diagnostic = failure(true, "Bun IPC: closed".into());
+        assert_eq!(worker.to_string(), diagnostic.to_string());
+        assert_ne!(worker, diagnostic);
+        assert!(worker.worker_failed());
+        assert!(!diagnostic.worker_failed());
+        assert_ne!(diagnostic, failure(false, "Bun IPC: closed".into()));
+    }
+
+    #[test]
+    fn only_ipc_failures_interrupt_trace_comparison() {
+        let interrupted = |cause| Run {
+            trace: Trace {
+                scenario: Scenario::generate(1),
+                activity: None,
+                decisions: vec![],
+            },
+            result: Err(Failure {
+                timeline: false,
+                cause,
+            }),
+        };
+        let worker = interrupted(sync_simulation_host::Error::Worker("closed".into()));
+        assert!(matches!(worker.require_worker(), Err(e) if e.to_string() == "Bun IPC: closed"));
+        assert!(
+            interrupted("Bun IPC: closed".into())
+                .require_worker()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn changed_activity_invalidates_an_otherwise_identical_replay() {
+        let mut run = record(Scenario::generate(1));
+        run.trace.activity.as_mut().unwrap().events += 1;
+        assert_eq!(
+            run.trace.replay().unwrap_err(),
+            "replay diverged in device activity"
+        );
+    }
+
+    #[test]
+    fn same_seed_repeats_choices_and_opposite_schedules_preserve_both_edits() {
+        let s = Scenario {
+            seed: 1,
+            timeline: None,
+            race_edits: false,
+            peers: 2,
+            fault: AfterCommit,
+            actions: Vec::new(),
+            race: ConcurrentMerge,
+            writers: [0, 1],
+        };
+        let first = record(s.clone());
+        let again = record(s.clone());
+        assert!(!first.trace.decisions.is_empty());
+        assert_eq!(first.trace.decisions, again.trace.decisions);
+        assert_eq!(first.result.unwrap(), again.result.unwrap());
+        let early = run(s.clone(), |ready| ready[0]);
+        let late = run(s, |ready| *ready.last().unwrap());
+        assert_ne!(early.trace.decisions, late.trace.decisions);
+        let (early, late) = (early.result.unwrap(), late.result.unwrap());
+        assert_eq!(early.files, late.files);
+        assert_eq!(early.files["note.md"], "updated\n\n본문\n".as_bytes());
+    }
+
+    #[test]
+    fn replay_rejects_unavailable_mismatched_missing_and_trailing_choices() {
+        let original = record(Scenario::generate(7)).trace;
+        for change in 0..4 {
+            let mut decisions = original.decisions.clone();
+            match change {
+                0 => decisions[0].selected = 0,
+                1 => decisions[0].ready.clear(),
+                2 => {
+                    decisions.pop();
+                }
+                _ => decisions.push(decisions[0].clone()),
+            }
+            let trace = Trace {
+                scenario: original.scenario.clone(),
+                activity: original.activity.clone(),
+                decisions,
+            };
+            assert!(trace.replay().unwrap_err().starts_with("replay diverged"));
+        }
+    }
+}

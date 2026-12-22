@@ -62,6 +62,8 @@ impl Options {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub files_scanned: usize,
+    #[serde(skip)]
+    pub deferred_reads: bool,
     pub files_queued_for_upsert: usize,
     pub queued_deletes: Vec<String>,
     #[serde(skip)]
@@ -106,14 +108,15 @@ pub trait Scan {
         Ok(())
     }
 
-    async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
-        Ok(self
-            .local()
-            .query(read::ReconcileStates)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+    async fn entries(&self) -> Result<Entries, Self::Error> {
+        Ok(Rc::new(
+            self.local()
+                .query(read::ReconcileStates)
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ))
     }
     fn stale(&self) -> Self::Error;
     /// Number of handles in the completed listing, before paging.
@@ -132,6 +135,11 @@ pub trait Scan {
     fn can_hash(&self, _file: &Listed) -> bool {
         true
     }
+    // Only an unstable read of this file may be skipped. Listing, ownership
+    // and storage failures still invalidate the entire scan.
+    fn defer_hash(&self, _error: &Self::Error) -> bool {
+        false
+    }
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
 }
 
@@ -140,9 +148,9 @@ async fn hashes<S: Scan>(
     files: &[Listed],
     limit: usize,
     check: &impl Fn() -> Result<(), S::Error>,
-) -> Result<Vec<String>, S::Error> {
+) -> Result<Vec<Option<String>>, S::Error> {
     let budget = &io.budget();
-    let mut results = vec![String::new(); files.len()];
+    let mut results = vec![None; files.len()];
     let mut next = files.iter().enumerate();
     let mut active = FuturesUnordered::new();
     let mut failure = None;
@@ -167,7 +175,8 @@ async fn hashes<S: Scan>(
         };
         // A failed read must not release the snapshot while sibling reads still run.
         match result {
-            Ok(hash) => results[index] = hash,
+            Ok(hash) => results[index] = Some(hash),
+            Err(e) if io.defer_hash(&e) => (),
             Err(e) => {
                 failure.get_or_insert(e);
             }
@@ -261,11 +270,15 @@ impl TransferChecks {
 async fn protect_transfers<S: Scan>(
     io: &S,
     watch: &Watch,
-    mut entries: Vec<Entry>,
+    mut entries: Entries,
     files: &mut owners::Files,
     rules: &impl ScanRules<S::Error>,
     changes: &mut Changes,
-) -> Result<Vec<Entry>, S::Error> {
+) -> Result<(Entries, owners::DispatchedMoves, bool), S::Error> {
+    let mut missing = owners::DispatchedMoves::default();
+    let mut held = HashSet::new();
+    let mut possible_rename = false;
+    let mut vault = None;
     let mut kept = 0;
     let mut checks = TransferChecks::default();
     for i in 0..entries.len() {
@@ -275,7 +288,7 @@ async fn protect_transfers<S: Scan>(
         } else {
             None
         };
-        let e = &mut entries[i];
+        let e = &entries[i];
         if protect_legacy
             && (watch.recovery_pending(&e.entry_id)
                 || e.dirty.as_ref().is_some_and(|p| p.v3.is_none())
@@ -356,6 +369,28 @@ async fn protect_transfers<S: Scan>(
                 } else {
                     pending
                 };
+                // A pending deletion owns only the server name after a
+                // different published file is moved here. Keep its listing
+                // available even when the host has no lookup by path.
+                let deletion;
+                let pending = if let Some(state) = pending
+                    && let Some(path) = state.base.path.as_deref()
+                    && files.contains(path)
+                    && state.deleting_v3_path(path, crate::VAULT_KEY_VERSION)
+                {
+                    let current = io.local().local_at(path).await?;
+                    let replaced = current.is_some_and(|row| {
+                        row.entry_id != state.entry_id && row.live_path() == Some(path)
+                    });
+                    deletion = state.clone();
+                    checks = TransferChecks::default();
+                    if replaced {
+                        continue;
+                    }
+                    Some(&deletion)
+                } else {
+                    pending
+                };
                 if let Some(path) = setting
                     && let Some(state) = pending
                     && state.editable_v3(crate::VAULT_KEY_VERSION)
@@ -382,11 +417,32 @@ async fn protect_transfers<S: Scan>(
                         {
                             continue;
                         }
-                        e.local = None;
+                        Rc::make_mut(&mut entries)[i].local = None;
                     }
-                    e.dirty = None;
+                    Rc::make_mut(&mut entries)[i].dirty = None;
                 } else {
-                    if let Some(state) = pending
+                    if let Some(path) = e.local.as_ref().and_then(Row::live_path)
+                        && files.contains(path)
+                        && let Some(source) = watch.wait_for_occupant(&e.entry_id, path)
+                    {
+                        held.insert(source);
+                    }
+                    if let Some(local) = &e.local
+                        && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                        && files.contains(path)
+                        && watch.deleted_move(&e.entry_id, path, hash)
+                    {
+                        // A dropped watcher may have moved another file
+                        // here. Reconcile both names after the receipt.
+                        possible_rename = true;
+                    }
+                    let displacing = pending.and_then(StateRow::pending_displacement_path);
+                    if let Some(path) = &displacing {
+                        // A hidden destination may be someone else's move.
+                        // Wait for the journal to release it before treating
+                        // missing files elsewhere as deletions.
+                        possible_rename |= files.remove(path);
+                    } else if let Some(state) = pending
                         && state
                             .remote
                             .as_ref()
@@ -395,23 +451,70 @@ async fn protect_transfers<S: Scan>(
                     {
                         files.remove(&path);
                     }
+                    if let Some(state) = pending
+                        && let Some(edit) = &state.dirty
+                        && (!edit.queued_block() || displacing.is_some())
+                        && let Some(path) = state.local.as_ref().and_then(Row::live_path)
+                        && (!files.contains(path) || watch.has_moves())
+                        // Sending precedes any commit request. Even a day
+                        // later it can still be cancelled and reopened.
+                        && (displacing.is_some() || state.sending() || mutation::receipt_valid(edit.created_at, io.local().now()))
+                    {
+                        let resolve = vault.is_none() && edit.upload_attempt().is_some();
+                        if resolve {
+                            vault = Some(io.local().upload_vault().await?);
+                        }
+                        if edit.upload_attempt().is_none()
+                            || vault.flatten().is_some_and(|id| state.matches_upload(id))
+                        {
+                            missing.track(state, path, watch, files);
+                        }
+                        if resolve {
+                            // Do not reuse read-ahead across a host lookup.
+                            checks = TransferChecks::default();
+                        }
+                    }
                     for path in e
                         .local
                         .iter()
                         .chain(e.remote.iter().filter(|r| !r.deleted))
                         .filter_map(|r| r.path.as_deref())
                     {
-                        files.remove(path);
+                        possible_rename |= files.remove(path) && displacing.is_some();
                     }
                     continue;
                 }
             }
         }
-        entries.swap(kept, i);
-        kept += 1;
+        keep(&mut entries, i, &mut kept);
     }
-    entries.truncate(kept);
-    Ok(entries)
+    trim(&mut entries, kept);
+    if !held.is_empty() {
+        // An earlier name of a held move can already belong to another
+        // live file. Keep that file visible even on hosts without lookup.
+        let mut hidden = HashSet::new();
+        Rc::make_mut(&mut entries).retain(|e| {
+            if !held.contains(&e.entry_id) {
+                return true;
+            }
+            hidden.extend(
+                e.local
+                    .iter()
+                    .chain(&e.remote)
+                    .filter_map(|r| r.live_path().map(str::to_owned)),
+            );
+            false
+        });
+        for entry in entries.iter() {
+            if let Some(path) = entry.local.as_ref().and_then(Row::live_path) {
+                hidden.remove(path);
+            }
+        }
+        for path in hidden {
+            files.remove(&path);
+        }
+    }
+    Ok((entries, missing, possible_rename))
 }
 
 pub(crate) async fn attempt<S: Scan>(
@@ -451,12 +554,29 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("loadEntriesMs")?;
     let entries = io.entries().await?;
     check()?;
+    // A blank replica cannot own a previous upload. Do not require
+    // a remote vault ID before its first connection is established.
+    if !entries.is_empty() {
+        local::events::journal::load(io.local(), watch.coordinator()).await?;
+        check()?;
+    }
+    watch.retain_moves(
+        entries
+            .iter()
+            .filter(|e| {
+                e.dirty
+                    .as_ref()
+                    .is_some_and(|p| p.base_revision == 0 && p.v3.is_some())
+            })
+            .map(|e| e.entry_id.as_str()),
+    );
     #[cfg(feature = "test-support")]
     io.phase("selectionMs")?;
     let mut changes = Changes::default();
     let initial = entries.is_empty();
     let protected = io.local().protect_legacy();
-    let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
+    let (entries, mut dispatched, mut possible_rename) =
+        protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
         io,
@@ -468,11 +588,11 @@ pub(crate) async fn attempt<S: Scan>(
         &mut exclusions,
     )
     .await?;
-    let owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
+    let mut owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
     check()?;
+    owners.track_moves(&entries, &watch);
     let mut summary = Summary::default();
     let mut requested = vec![];
-    let mut possible_rename = false;
     for file in files.ordered() {
         if summary.files_scanned != 0 && summary.files_scanned % BATCH == 0 {
             io.yield_if_needed().await?;
@@ -480,7 +600,8 @@ pub(crate) async fn attempt<S: Scan>(
         }
         summary.files_scanned += 1;
         let (existing, current) = owners.rows(&entries, &file.path);
-        if !owners.pending_delete(&entries, &file.path)
+        if !owners.move_path(&file.path)
+            && !owners.pending_delete(&entries, &file.path)
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
                 .is_some()
@@ -489,7 +610,7 @@ pub(crate) async fn attempt<S: Scan>(
         }
         if !io.can_hash(&file) {
             // A new, unreadable path could be a rename of a missing owner.
-            if existing.is_none() && current.is_none() {
+            if existing.is_none() && current.is_none() || owners.move_path(&file.path) {
                 possible_rename = true;
             }
             continue;
@@ -500,12 +621,37 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
+    // Keep unstable names in the listing, but out of every hash-based
+    // match. Like an unreadable new file, one may hide an offline rename.
+    let mut results = hashes.iter();
+    requested.retain(|file| {
+        if results.next().unwrap().is_some() {
+            return true;
+        }
+        summary.deferred_reads = true;
+        possible_rename |=
+            owners.rows(&entries, &file.path) == (None, None) || owners.move_path(&file.path);
+        false
+    });
+    let hashes: Vec<_> = hashes.into_iter().flatten().collect();
+    let reserved = owners.recover_moves(&entries, &requested, &hashes, possible_rename, &watch);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;
     let now = io.local().now();
     // Match missing files in scan order. An exact owner always wins.
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
+    let mut reused: HashSet<_> = reserved.values().copied().collect();
     for &i in &owners.missing {
+        if owners.deleted_moves.contains(&i)
+            || reused.contains(&i)
+            || entries[i]
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .is_some_and(|p| owners.deferred(p))
+        {
+            continue;
+        }
         if let Some(hash) = entries[i]
             .local
             .as_ref()
@@ -515,7 +661,7 @@ pub(crate) async fn attempt<S: Scan>(
             candidates.entry(hash).or_default().push_back(i);
         }
     }
-    let mut reused = HashSet::new();
+    dispatched.exclude_duplicates(&owners, &entries, &requested, &hashes);
     // Existing owners, rename candidates and deletions stay strictly sequential.
     let width = if initial {
         io.metadata_concurrency().clamp(1, 32)
@@ -529,6 +675,9 @@ pub(crate) async fn attempt<S: Scan>(
             check()?;
         }
         let path = &file.path;
+        if owners.deferred(path) {
+            continue;
+        }
         let (existing, current) = owners.rows(&entries, path);
         if let Some(row) = existing
             && !owners.pending_delete(&entries, path)
@@ -541,20 +690,30 @@ pub(crate) async fn attempt<S: Scan>(
             });
             continue;
         }
-        let renamed = if existing.is_none() && current.is_none() {
-            candidates
-                .get_mut(hash.as_str())
-                .and_then(VecDeque::pop_front)
-                .map(|i| {
-                    reused.insert(i);
-                    &entries[i]
-                })
-        } else {
-            None
-        };
         if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
             continue;
         }
+        let renamed = if let Some(&i) = reserved.get(path) {
+            Some(&entries[i])
+        } else if existing.is_none() && current.is_none() {
+            // An explicit watcher beats a missing copy with identical
+            // contents. An inferred dispatch must still yield to that copy.
+            let matching = candidates.get_mut(hash.as_str());
+            let missing = matching.as_ref().is_some_and(|ids| !ids.is_empty());
+            if let Some(owner) = dispatched
+                .owner(path, &hash, missing, rules, &mut exclusions)
+                .await?
+            {
+                watch.defer_move(owner, path, &hash);
+                continue;
+            }
+            matching.and_then(VecDeque::pop_front).map(|i| {
+                reused.insert(i);
+                &entries[i]
+            })
+        } else {
+            None
+        };
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
         let alias = match local::alias(io.local(), path, existing, base).await? {
@@ -607,7 +766,7 @@ pub(crate) async fn attempt<S: Scan>(
     for i in owners.missing {
         // A rename may also change the length. Until unowned paths can
         // be inspected, absence alone is insufficient evidence of deletion.
-        if possible_rename || reused.contains(&i) {
+        if (possible_rename && !owners.deleted_moves.contains(&i)) || reused.contains(&i) {
             continue;
         }
         let e = &entries[i];

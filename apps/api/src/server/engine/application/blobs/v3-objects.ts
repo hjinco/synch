@@ -200,16 +200,18 @@ export function confirmObject(
 
 type ReleaseStores = Pick<CoordinatorStores, "objects" | "leases" | "blobReferences" | "maintenance">;
 
-function recheckAfterRelease(stores: ReleaseStores, blobId: string, now: number) {
-	stores.blobReferences.retireUnpinned([blobId], now);
-	stores.maintenance.enqueueEarlier("blob_gc", now, now);
+function recheckAfterRelease(stores: ReleaseStores, blobId: string, now: number, source: "read" | "upload" | "write") {
+	const retired = stores.blobReferences.retireUnpinned([blobId], now);
+	// Closing a read removes its lease outright. A still-referenced root
+	// needs no new work. Closed uploads and abandoned writes still need GC.
+	if (source !== "read" || retired) stores.maintenance.enqueueEarlier("blob_gc", now, now);
 }
 
 /** The caller has authorized cancellation or lease release. Never undo a commit. */
 export function releaseRootPin(stores: ReleaseStores, transferId: string, now: number, direction: "upload" | "read") {
 	const rootId = stores.leases.closePin(transferId, now, direction);
 	if (!rootId) return false;
-	recheckAfterRelease(stores, rootId, now);
+	recheckAfterRelease(stores, rootId, now, direction);
 	return true;
 }
 
@@ -219,6 +221,6 @@ export function releaseUnconfirmedWrite(
 	stores: ReleaseStores, blobId: string, generation: string, observedUntil: number, now: number,
 ) {
 	if (!stores.objects.clearWrite(blobId, generation, observedUntil)) return false;
-	recheckAfterRelease(stores, blobId, now);
+	recheckAfterRelease(stores, blobId, now, "write");
 	return true;
 }

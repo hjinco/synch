@@ -76,7 +76,7 @@ export function batchChecks(setup: SyncFixture) {
 		expect(count).toBe(256);
 	});
 
-	it.each([1, 2] as const)("stops SBT%i on quota and retries the sealed prefix over SBT2 without double charging", async version => {
+	it("stops SBT2 on quota and retries the sealed prefix over SBT2 without double charging", async () => {
 		const { owner, peer, setQuota } = await setup();
 		const socket = await hello(owner);
 		const a = plan(object("block", 80));
@@ -84,7 +84,7 @@ export function batchChecks(setup: SyncFixture) {
 		const c = plan(object("block", 32));
 		const limit = a.root.sizeBytes + c.root.sizeBytes;
 		await setQuota(limit);
-		expect(await json(owner.send("transfers/batch", "PUT", await batchBody([a, b, c], version), batchHeaders))).toMatchObject({
+		expect(await json(owner.send("transfers/batch", "PUT", await batchBody([a, b, c]), batchHeaders))).toMatchObject({
 			results: [sealed(a), { status: "rejected", code: "quota_exceeded" }, { status: "not_attempted" }],
 		});
 		for (const missing of [b, c]) expect((await owner.status(missing)).status).toBe(404);
@@ -108,7 +108,7 @@ export function batchChecks(setup: SyncFixture) {
 		const { owner, peer } = await setup();
 		const socket = await hello(owner);
 		const [a, b, c] = [plan(), plan(), plan(object("block", 131073))];
-		const body = await batchBody([a, b], 2);
+		const body = await batchBody([a, b]);
 		body[6 + 76] ^= 1;
 		expect(await json(owner.send("transfers/batch", "PUT", body, batchHeaders))).toMatchObject({
 			results: [{ status: "rejected", code: "checksum_mismatch" }, sealed(b)],
@@ -122,7 +122,7 @@ export function batchChecks(setup: SyncFixture) {
 		await expectCiphertext(peer.direct(c.root.blobId, c.entryId, 1), c.root);
 	});
 
-	it("accepts the SBT1 encoding vector and isolates a stale revision", async () => {
+	it("accepts the SBT2 encoding vector and isolates a stale revision", async () => {
 		const { owner } = await setup();
 		let sequence = 0;
 		const uuid = () => "00000000-0000-4000-8000-" + String(++sequence).padStart(12, "0");
@@ -136,7 +136,7 @@ export function batchChecks(setup: SyncFixture) {
 		const vector = await batchBody(items);
 		expect(vector).toHaveLength(287);
 		expect(Buffer.from(await crypto.subtle.digest("SHA-256", vector)).toString("hex"))
-			.toBe("9206c0d5799af4faf9323b8601bcab43d4eaf4cd2703f25bb7fc7eecb3c479ee");
+			.toBe("ca1436b6a46c8ee62f97220ce1ec17b571300d56699e992593f490f2cbcd96f4");
 		expect(await json(owner.send("transfers/batch", "PUT", vector, { ...batchHeaders, authorization: "" }), 401))
 			.toMatchObject({ error: "unauthorized" });
 		expect((await owner.status(items[0])).status).toBe(404);
@@ -210,11 +210,12 @@ export function batchChecks(setup: SyncFixture) {
 		const body = await batchBody([a, b]);
 		const send = (data: BodyInit) => owner.send("transfers/batch", "PUT", data, batchHeaders);
 		expect(await json(send(body.subarray(0, -1)), 400)).toMatchObject({ error: "invalid_batch" });
-		// Stream without Content-Length so the server reads the offending byte.
+		// Stream without Content-Length so the server reads the offending header.
 		// Early header rejection can close the socket while the client is still writing.
-		const oversized = new Uint8Array(1048577);
-		expect(await json(send(new Blob([oversized]).stream()), 413)).toMatchObject({ error: "batch_too_large" });
-		oversized.set(body);
+		const legacy = Buffer.from(body);
+		legacy[3] = 49;
+		expect(await json(send(new Blob([legacy]).stream()), 400)).toMatchObject({ error: "invalid_batch" });
+		const oversized = Buffer.from([0x53, 0x42, 0x54, 0x32, 0x01, 0x01]);
 		expect(await json(send(new Blob([oversized]).stream()), 413)).toMatchObject({ error: "batch_too_large" });
 		expect((await owner.status(a)).status).toBe(404);
 		body[body.length - 1] ^= 1;

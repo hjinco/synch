@@ -7,7 +7,7 @@ use reqwest::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -157,11 +157,7 @@ impl Api {
                     .context("Approved login did not create a session")?;
                 data.update_credentials(|s| {
                     s.require_same_session(old)?;
-                    *s = Credentials {
-                        api_base_url: self.base.clone(),
-                        session_token: token,
-                        ..Default::default()
-                    };
+                    apply_login_credentials(s, &self.base, &user.id, token);
                     Ok(())
                 })?;
                 println!("Signed in as {}.", user.label());
@@ -196,13 +192,66 @@ impl Api {
         println!("Cleared stored session and vault keys.");
         Ok(())
     }
-    pub fn connect(&self, data: &AppData, old: &Credentials, root: &Path, id: &str) -> Result<()> {
+    fn fetch_vaults(&self, token: &str) -> Result<Vec<RemoteVault>> {
+        #[derive(Deserialize)]
+        struct VaultList {
+            vaults: Vec<RemoteVault>,
+        }
+        let response = self
+            .client
+            .get(format!("{}/v1/vaults", self.base))
+            .bearer_auth(token)
+            .send()?;
+        if response.status() == 401 || response.status() == 403 {
+            return Err(crate::UsageError("Session rejected. Run synch login.").into());
+        }
+        Ok(response.error_for_status()?.json::<VaultList>()?.vaults)
+    }
+    pub fn list_vaults(&self, old: &Credentials) -> Result<()> {
+        let token = old
+            .token(&self.base)
+            .ok_or(crate::UsageError("Sign in with synch login first"))?;
+        let vaults = self.fetch_vaults(token)?;
+        if vaults.is_empty() {
+            println!("No remote vaults found.");
+            return Ok(());
+        }
+        for vault in vaults {
+            println!("{}  {}", vault.id, vault.name);
+        }
+        Ok(())
+    }
+    pub fn connect(
+        &self,
+        data: &AppData,
+        old: &Credentials,
+        root: &Path,
+        vault_id: Option<&str>,
+        vault_query: Option<&str>,
+    ) -> Result<()> {
         let token = old
             .token(&self.base)
             .ok_or(crate::UsageError("Sign in with synch login first"))?;
         let user = self
             .identity(token)?
             .ok_or(crate::UsageError("Session rejected. Run synch login."))?;
+        let id = match (vault_id, vault_query) {
+            (Some(id), _) => id.trim().to_string(),
+            (None, Some(query)) => {
+                let vaults = self.fetch_vaults(token)?;
+                resolve_vault_query(&vaults, query)?.id.clone()
+            }
+            (None, None) => {
+                if !io::stdin().is_terminal() {
+                    return Err(crate::UsageError(
+                        "Specify --vault-id <id> or a vault name when running non-interactively",
+                    )
+                    .into());
+                }
+                let vaults = self.fetch_vaults(token)?;
+                prompt_vault_selection(&vaults)?.id.clone()
+            }
+        };
         let mut url = Url::parse(&self.base)?;
         ensure!(
             !id.trim().is_empty() && id != "." && id != "..",
@@ -211,7 +260,7 @@ impl Api {
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid API URL"))?
             .pop_if_empty()
-            .extend(["v1", "vaults", id, "bootstrap"]);
+            .extend(["v1", "vaults", &id, "bootstrap"]);
         #[derive(Deserialize)]
         struct Vault {
             id: String,
@@ -250,26 +299,28 @@ impl Api {
                     .filter(active)
                     .find(|w| w.user_id.is_none())
             })
-            .context("No active password wrapper")?;
+            .context("No active password wrapper found for this vault.")?;
         let envelope = serde_json::from_value(wrapper.envelope.clone())?;
         let binding = vault_crypto::Binding {
-            vault_id: id.into(),
+            vault_id: id.clone(),
             user_id: user.id.clone(),
         };
         let password = read_password()?;
-        let key = sync_native::Executor::default().run(vault_crypto::unwrap_password(
-            &vault_crypto::NativeHost,
-            password.as_bytes(),
-            &envelope,
-            Some(&binding),
-        ))?;
+        let key = sync_native::Executor::default()
+            .run(vault_crypto::unwrap_password(
+                &vault_crypto::NativeHost,
+                password.as_bytes(),
+                &envelope,
+                Some(&binding),
+            ))
+            .map_err(map_unwrap_error)?;
         data.update_credentials(|s| {
             s.require_same_session(old)?;
-            let (replica, _store) = data.connect(root, &self.base, id)?;
+            let (replica, _store) = data.connect(root, &self.base, &id)?;
             s.vaults.insert(
                 replica.id(),
                 VaultKey {
-                    remote_vault_id: id.into(),
+                    remote_vault_id: id.clone(),
                     user_id: user.id,
                     key: Zeroizing::new(STANDARD.encode(&key[..])),
                 },
@@ -279,7 +330,127 @@ impl Api {
         println!("Connected {} to {id}.", root.display());
         Ok(())
     }
+    pub fn disconnect(&self, data: &AppData, old: &Credentials, root: &Path) -> Result<()> {
+        let replica = data.lookup(root)?.ok_or(crate::UsageError(
+            "This directory is not connected to a remote vault",
+        ))?;
+        let mut removed = false;
+        data.update_credentials(|s| {
+            s.require_same_session(old)?;
+            if s.api_base_url == self.base {
+                removed = s.vaults.remove(&replica.id()).is_some();
+            }
+            Ok(())
+        })?;
+        if !removed {
+            return Err(
+                crate::UsageError("This directory is not connected to a remote vault").into(),
+            );
+        }
+        println!("Disconnected {}.", root.display());
+        Ok(())
+    }
 }
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+struct RemoteVault {
+    id: String,
+    name: String,
+}
+
+fn apply_login_credentials(
+    credentials: &mut Credentials,
+    api_base: &str,
+    user_id: &str,
+    token: Zeroizing<String>,
+) {
+    if credentials.api_base_url == api_base {
+        credentials
+            .vaults
+            .retain(|_, vault| vault.user_id == user_id);
+    } else {
+        credentials.vaults.clear();
+        credentials.api_base_url = api_base.into();
+    }
+    credentials.session_token = token;
+}
+
+fn resolve_vault_query<'a>(vaults: &'a [RemoteVault], query: &str) -> Result<&'a RemoteVault> {
+    let trimmed = query.trim();
+    ensure!(!trimmed.is_empty(), "Invalid vault name or ID");
+    if let Some(vault) = vaults.iter().find(|v| v.id == trimmed) {
+        return Ok(vault);
+    }
+    let exact: Vec<&RemoteVault> = vaults.iter().filter(|v| v.name == trimmed).collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if exact.len() > 1 {
+        let choices = exact
+            .iter()
+            .map(|v| format!("{} ({})", v.name, v.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("Multiple remote vaults match \"{trimmed}\": {choices}. Pass --vault-id <id>.");
+    }
+    let lower = trimmed.to_lowercase();
+    let insensitive: Vec<&RemoteVault> = vaults
+        .iter()
+        .filter(|v| v.name.to_lowercase() == lower)
+        .collect();
+    if insensitive.len() == 1 {
+        return Ok(insensitive[0]);
+    }
+    if insensitive.len() > 1 {
+        let choices = insensitive
+            .iter()
+            .map(|v| format!("{} ({})", v.name, v.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("Multiple remote vaults match \"{trimmed}\": {choices}. Pass --vault-id <id>.");
+    }
+    bail!("No remote vault matching \"{trimmed}\". Run `synch vault list` to see available vaults.")
+}
+
+fn prompt_vault_selection(vaults: &[RemoteVault]) -> Result<&RemoteVault> {
+    if vaults.is_empty() {
+        return Err(crate::UsageError(
+            "No remote vaults found. Create a vault in the Web App or Obsidian first.",
+        )
+        .into());
+    }
+    for (index, vault) in vaults.iter().enumerate() {
+        println!("{}) {} ({})", index + 1, vault.name, vault.id);
+    }
+    if vaults.len() == 1 {
+        print!("Select a vault [1]: ");
+    } else {
+        print!("Select a vault [1-{}]: ", vaults.len());
+    }
+    io::stdout().flush()?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let trimmed = input.trim();
+    let selection = if trimmed.is_empty() && vaults.len() == 1 {
+        1
+    } else {
+        trimmed
+            .parse::<usize>()
+            .map_err(|_| crate::UsageError("Invalid vault selection"))?
+    };
+    vaults
+        .get(selection.wrapping_sub(1))
+        .ok_or_else(|| crate::UsageError("Invalid vault selection").into())
+}
+
+fn map_unwrap_error(error: vault_crypto::Error) -> anyhow::Error {
+    if error.to_string() == "Vault key authentication failed" {
+        anyhow::anyhow!("Unable to unlock vault. Check the password and try again.")
+    } else {
+        error.into()
+    }
+}
+
 fn read_password() -> Result<Zeroizing<String>> {
     if io::stdin().is_terminal() {
         return Ok(Zeroizing::new(rpassword::prompt_password(
@@ -295,4 +466,149 @@ fn read_password() -> Result<Zeroizing<String>> {
         }
     }
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_credentials(api_base_url: &str, entries: &[(&str, &str, &str)]) -> Credentials {
+        let mut vaults = serde_json::Map::new();
+        for (replica_id, remote_vault_id, user_id) in entries {
+            vaults.insert(
+                (*replica_id).into(),
+                json!({
+                    "remoteVaultId": remote_vault_id,
+                    "userId": user_id,
+                    "key": "secret",
+                }),
+            );
+        }
+        serde_json::from_value(json!({
+            "apiBaseUrl": api_base_url,
+            "sessionToken": "old-token",
+            "vaults": vaults,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn relogin_preserves_vault_keys_for_same_account_and_server() {
+        let mut creds = sample_credentials(
+            "https://api.synch.run",
+            &[
+                ("00000000-0000-0000-0000-000000000001", "v1", "user-1"),
+                ("00000000-0000-0000-0000-000000000002", "v2", "user-1"),
+                ("00000000-0000-0000-0000-000000000003", "v3", "user-2"),
+            ],
+        );
+        apply_login_credentials(
+            &mut creds,
+            "https://api.synch.run",
+            "user-1",
+            Zeroizing::new("new-token".into()),
+        );
+        assert_eq!(creds.api_base_url, "https://api.synch.run");
+        assert_eq!(creds.session_token.as_str(), "new-token");
+        let kept: Vec<&str> = creds
+            .vaults
+            .values()
+            .map(|v| v.remote_vault_id.as_str())
+            .collect();
+        assert_eq!(kept, vec!["v1", "v2"]);
+    }
+
+    #[test]
+    fn relogin_clears_vault_keys_when_account_or_server_changes() {
+        let mut creds = sample_credentials(
+            "https://api.synch.run",
+            &[("00000000-0000-0000-0000-000000000001", "v1", "user-1")],
+        );
+        apply_login_credentials(
+            &mut creds,
+            "https://api.synch.run",
+            "user-2",
+            Zeroizing::new("new-token".into()),
+        );
+        assert!(creds.vaults.is_empty());
+
+        let mut creds = sample_credentials(
+            "https://api.synch.run",
+            &[("00000000-0000-0000-0000-000000000001", "v1", "user-2")],
+        );
+        apply_login_credentials(
+            &mut creds,
+            "https://selfhosted.example",
+            "user-2",
+            Zeroizing::new("other-token".into()),
+        );
+        assert_eq!(creds.api_base_url, "https://selfhosted.example");
+        assert!(creds.vaults.is_empty());
+    }
+
+    #[test]
+    fn resolves_vault_by_id_or_name_and_rejects_ambiguity() {
+        let vaults = vec![
+            RemoteVault {
+                id: "id-1".into(),
+                name: "Personal".into(),
+            },
+            RemoteVault {
+                id: "id-2".into(),
+                name: "Work".into(),
+            },
+            RemoteVault {
+                id: "id-3".into(),
+                name: "Work".into(),
+            },
+        ];
+        assert_eq!(resolve_vault_query(&vaults, "id-2").unwrap().id, "id-2");
+        assert_eq!(resolve_vault_query(&vaults, "Personal").unwrap().id, "id-1");
+        assert_eq!(resolve_vault_query(&vaults, "personal").unwrap().id, "id-1");
+        assert!(
+            resolve_vault_query(&vaults, "Work")
+                .unwrap_err()
+                .to_string()
+                .contains("--vault-id")
+        );
+        assert!(
+            resolve_vault_query(&vaults, "Missing")
+                .unwrap_err()
+                .to_string()
+                .contains("synch vault list")
+        );
+    }
+
+    #[test]
+    fn wrong_password_maps_to_friendly_unlock_message() {
+        let envelope = sync_native::Executor::default()
+            .run(vault_crypto::wrap_password(
+                &vault_crypto::NativeHost,
+                b"correct-password-123",
+                &[7u8; 32],
+                Some(vault_crypto::Binding {
+                    vault_id: "v1".into(),
+                    user_id: "u1".into(),
+                }),
+                vault_crypto::KdfOptions::default(),
+            ))
+            .unwrap();
+        let binding = vault_crypto::Binding {
+            vault_id: "v1".into(),
+            user_id: "u1".into(),
+        };
+        let err = sync_native::Executor::default()
+            .run(vault_crypto::unwrap_password(
+                &vault_crypto::NativeHost,
+                b"wrong-password-123",
+                &envelope,
+                Some(&binding),
+            ))
+            .map_err(map_unwrap_error)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Unable to unlock vault. Check the password and try again."
+        );
+    }
 }

@@ -39,22 +39,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let request = Request {
-            since_cursor: 0,
-            target_cursor: None,
-            after: None,
-            limit: PAGE,
-            entry_ids: Some(ids),
-        };
-        let page = self.list(&request, cursor).await?;
-        if page.has_more {
-            return Err(H::invalid("Incomplete legacy base snapshot"));
+        // A local window can span several 100-ID requests before the
+        // first upload. Resolve the disjoint ID sets in parallel. No
+        // conversion starts until every response has been validated.
+        let mut pages = futures_util::stream::iter(ids.chunks(PAGE))
+            .map(|batch| async move {
+                let request = Request {
+                    since_cursor: 0,
+                    target_cursor: None,
+                    after: None,
+                    limit: PAGE,
+                    entry_ids: Some(batch.to_vec()),
+                };
+                self.list(&request, cursor).await
+            })
+            .buffered(self.listing_window() / PAGE);
+        let mut heads = HashMap::new();
+        while let Some(page) = pages.next().await {
+            let page = page?;
+            if page.has_more {
+                return Err(H::invalid("Incomplete legacy base snapshot"));
+            }
+            heads.extend(
+                page.entries
+                    .into_iter()
+                    .map(|item| (item.entry_id.to_string(), item)),
+            );
         }
-        Ok(page
-            .entries
-            .into_iter()
-            .map(|item| (item.entry_id.to_string(), item))
-            .collect())
+        Ok(heads)
     }
 
     pub(super) async fn upgrade_for_push(

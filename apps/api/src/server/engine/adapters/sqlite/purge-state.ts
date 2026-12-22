@@ -2,9 +2,11 @@ import { ne } from "drizzle-orm";
 import * as schema from "../../../db/do";
 import { deletionKey } from "../../domain/access/decisions";
 import type { CoordinatorDb } from "./storage-handle";
+import { dropHealthCountTriggers } from "./health-counts";
 
 export function purgeCoordinatorState(db: CoordinatorDb): void {
 	db.transaction((tx) => {
+		dropHealthCountTriggers(tx);
 		tx.delete(schema.transfers).run();
 		tx.delete(schema.mutationReceipts).run();
 		tx.delete(schema.objectMembers).run();

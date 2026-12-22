@@ -1,5 +1,20 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
-import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, type TAbstractFile } from "obsidian";
+import {
+  isPortableVaultPath, isReservedSyncPath, isSyncableVaultPath, normalizeVaultPath,
+  validateGlobPattern, vaultPathAliasKey,
+} from "@synch/sync-runtime/rules";
+import {
+  Notice,
+  Platform,
+  Plugin,
+  PluginSettingTab,
+  type Menu,
+  type SettingDefinitionItem,
+  setIcon,
+  TFile,
+  TFolder,
+  type TAbstractFile,
+} from "obsidian";
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
@@ -18,8 +33,12 @@ import {
   SynchConflictView,
 } from "./ui/conflicts/conflict-view";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
+import { findCoveringParent } from "./ui/settings/modals";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
+function hasHiddenPathSegment(path: string): boolean {
+  return path.split("/").some((segment) => segment.startsWith("."));
+}
 
 // The normal settings and diagnostic formatters both depend on WebAssembly.
 class StartupFailureTab extends PluginSettingTab {
@@ -98,6 +117,11 @@ export default class SynchPlugin extends Plugin {
       this.refreshUi();
     });
 
+    this.registerObsidianProtocolHandler("synch-setup", (params) => {
+      openSynchSettings(this);
+      void controller.openImportSetupUri(params);
+    });
+
     if (Platform.isMobile) {
       this.mobileStatusIndicator = new SynchMobileStatusIndicator(this, controller);
       this.mobileStatusIndicator.initialize();
@@ -113,6 +137,8 @@ export default class SynchPlugin extends Plugin {
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
     registerSynchCommands(this, controller);
+    this.registerVersionHistoryMenus(controller);
+    this.registerFileMenu(controller);
     this.registerQuitGrace(controller);
 
     this.refreshUi();
@@ -163,6 +189,115 @@ export default class SynchPlugin extends Plugin {
     this.waitingForStartupTransfer = false;
   }
 
+  private registerVersionHistoryMenus(controller: SynchPluginController): void {
+    const addMenuItem = (menu: Menu, file: TAbstractFile | null | undefined) => {
+      if (!(file instanceof TFile)) {
+        return;
+      }
+      menu.addItem((item) =>
+        item
+          .setTitle(t("version.viewHistory"))
+          .setIcon("history")
+          .onClick(() => {
+            void this.openVersionHistoryForFile(controller, file);
+          }),
+      );
+    };
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        addMenuItem(menu, file);
+      }),
+    );
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, _editor, info) => {
+        addMenuItem(menu, info.file);
+      }),
+    );
+  }
+
+  private registerFileMenu(controller: SynchPluginController): void {
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        const configDir = this.app.vault.configDir;
+        const normalizedPath = normalizeVaultPath(file.path);
+        if (normalizedPath !== file.path || !isPortableVaultPath(normalizedPath) ||
+            isReservedSyncPath(vaultPathAliasKey(normalizedPath), vaultPathAliasKey(configDir))) {
+          return;
+        }
+
+        const fileRules = controller.getSyncFileRules();
+
+        if (file instanceof TFolder) {
+          if (hasHiddenPathSegment(normalizedPath)) {
+            return;
+          }
+          const isDirectlyExcluded = fileRules.excludedFolders.includes(normalizedPath);
+          if (!isDirectlyExcluded && findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) {
+            return;
+          }
+          menu.addItem((item) => {
+            item
+              .setTitle(isDirectlyExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
+              .setIcon(isDirectlyExcluded ? "check-circle" : "eye-off")
+              .onClick(async () => {
+                const current = controller.getSyncFileRules().excludedFolders;
+                const next = isDirectlyExcluded
+                  ? current.filter((folder) => folder !== normalizedPath)
+                  : [...current, normalizedPath];
+                await controller.updateExcludedFolders(next);
+                new Notice(
+                  isDirectlyExcluded
+                    ? t("fileMenu.includedNotice", { path: normalizedPath })
+                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
+                );
+                this.refreshUi();
+              });
+          });
+          return;
+        }
+
+        if (file instanceof TFile) {
+          const pattern = normalizedPath.includes("/") ? normalizedPath : `/${normalizedPath}`;
+          if (validateGlobPattern(pattern) !== null) return;
+          const isExcluded = fileRules.excludedPatterns.includes(pattern);
+          const otherPatterns = fileRules.excludedPatterns.filter((value) => value !== pattern);
+          // Removing this one rule must actually make the file eligible.
+          if (!isSyncableVaultPath(normalizedPath, { ...fileRules, excludedPatterns: otherPatterns }, configDir)) return;
+          menu.addItem((item) => {
+            item
+              .setTitle(isExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
+              .setIcon(isExcluded ? "check-circle" : "eye-off")
+              .onClick(async () => {
+                const current = controller.getSyncFileRules().excludedPatterns;
+                const next = isExcluded
+                  ? current.filter((value) => value !== pattern)
+                  : [...new Set([...current, pattern])];
+                await controller.updateExcludedPatterns(next);
+                new Notice(
+                  isExcluded
+                    ? t("fileMenu.includedNotice", { path: normalizedPath })
+                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
+                );
+                this.refreshUi();
+              });
+          });
+        }
+      }),
+    );
+  }
+
+  private async openVersionHistoryForFile(
+    controller: SynchPluginController,
+    file: TFile,
+  ): Promise<void> {
+    const activeFile = this.app.workspace.getActiveFile();
+    if (activeFile?.path !== file.path) {
+      await this.app.workspace.getLeaf(false).openFile(file);
+    }
+    await controller.openVersionHistoryPane();
+  }
+
   private registerQuitGrace(controller: SynchPluginController): void {
     if (!Platform.isDesktop) {
       return;
@@ -190,6 +325,15 @@ export default class SynchPlugin extends Plugin {
       this.app.workspace.on("file-open", () => {
         controller.refreshVersionHistoryViews();
       }),
+    );
+    const refreshVisibleVersionHistory = () => {
+      controller.refreshVisibleVersionHistoryViews();
+    };
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", refreshVisibleVersionHistory),
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", refreshVisibleVersionHistory),
     );
   }
 

@@ -225,7 +225,10 @@ impl PullPlatform for Session {
         crate::rules::utc_time(timestamp)
     }
     fn local_failure(&self, run: &Run, error: &JsValue) -> LocalFailure {
-        if crate::recovery::RecoveryHost::is_changed(self.host.as_ref(), error) {
+        let files: &crate::platform::VaultFiles = run.vault.as_ref();
+        if files.is_snapshot_mismatch(error) {
+            LocalFailure::Snapshot
+        } else if crate::recovery::RecoveryHost::is_changed(self.host.as_ref(), error) {
             LocalFailure::FilesChanged
         } else if run.io.is_stale_local(error) {
             LocalFailure::Stale
