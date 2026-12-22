@@ -8,10 +8,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: publish-api-image
@@ -23,6 +20,11 @@ jobs:
   publish:
     if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
 
     env:
       IMAGE_REVISION: ${{ inputs.revision }}
@@ -79,7 +81,7 @@ jobs:
 
       - name: Attest image build provenance
         if: steps.release.outputs.digest == ''
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
