@@ -123,7 +123,10 @@ fn reject_oversized_edit_distance_and_line_counts_but_keep_exact_matches() {
         Err(MergeFailure::Capacity)
     );
     // Large inputs with extreme divergence are rejected without wasm32 overflow.
-    assert_eq!(merge(&"a\n".repeat(65_535), &"b\n".repeat(65_535), "c"), None);
+    assert_eq!(
+        merge(&"a\n".repeat(65_535), &"b\n".repeat(65_535), "c"),
+        None
+    );
     // Exceeds MAX_LINES before allocating line vectors.
     let too_many_lines = "a\n".repeat(super::MAX_LINES + 1);
     assert_eq!(
@@ -273,8 +276,12 @@ fn reference_merge_text3(base: &str, local: &str, remote: &str) -> Result<String
                     right.next();
                     left.next().ok_or(Conflict)?
                 }
-                (Some(a), Some(b)) if a.range.end <= b.range.start => left.next().ok_or(Conflict)?,
-                (Some(a), Some(b)) if b.range.end <= a.range.start => right.next().ok_or(Conflict)?,
+                (Some(a), Some(b)) if a.range.end <= b.range.start => {
+                    left.next().ok_or(Conflict)?
+                }
+                (Some(a), Some(b)) if b.range.end <= a.range.start => {
+                    right.next().ok_or(Conflict)?
+                }
                 (Some(_), Some(_)) => return Err(Conflict),
                 (Some(_), None) => left.next().ok_or(Conflict)?,
                 (None, Some(_)) => right.next().ok_or(Conflict)?,
@@ -430,7 +437,10 @@ fn randomized_myers_diff_is_optimal_and_round_trips() {
         assert_eq!(rebuilt, variant, "round-trip mismatch in case {case}");
 
         let expected_edits = base.len() + variant.len() - 2 * reference_lcs_len(&base, &variant);
-        assert_eq!(edits, expected_edits, "non-optimal edit distance in case {case}");
+        assert_eq!(
+            edits, expected_edits,
+            "non-optimal edit distance in case {case}"
+        );
     }
 }
 
@@ -471,7 +481,10 @@ fn randomized_equivalence_with_reference_lcs_on_small_inputs() {
             compared += 1;
         }
     }
-    assert!(compared > 500, "expected substantial unique-LCS coverage, got {compared}");
+    assert!(
+        compared > 500,
+        "expected substantial unique-LCS coverage, got {compared}"
+    );
 }
 
 #[test]

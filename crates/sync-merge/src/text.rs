@@ -39,9 +39,8 @@ fn merge_text3(base: &str, local: &str, remote: &str) -> Result<String, MergeFai
         local.starts_with(BOM)
     };
     let [base, local, remote] = [base, local, remote].map(|s| s.strip_prefix(BOM).unwrap_or(s));
-    let mut output = String::with_capacity(
-        local.len().max(remote.len()) + usize::from(bom) * BOM.len_utf8(),
-    );
+    let mut output =
+        String::with_capacity(local.len().max(remote.len()) + usize::from(bom) * BOM.len_utf8());
     if bom {
         output.push(BOM);
     }
