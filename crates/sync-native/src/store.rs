@@ -14,6 +14,8 @@ use crate::{
 };
 
 mod entries;
+#[cfg(any(test, synch_adaptive_e2e))]
+mod inspection;
 mod plan_index;
 pub use plan_index::PlanIndex;
 

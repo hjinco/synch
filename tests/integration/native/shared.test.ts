@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi, type TestContext } from "bun:test";
 import { createVault } from "@synch/sync-testkit/account";
 import { recordPass } from "../../harness/coverage";
@@ -45,9 +46,7 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
       await vi.waitFor(async () => {
         for (const peer of all) {
           await checkFiles(peer, s.expected);
-          const status = await peer.command(["status"]);
-          expect(status.split("\n")).toContain("Last pulled cursor: " + cursor);
-          expect(status).toContain("Pending local changes: no");
+          expect(await peer.inspect()).toMatchObject({ cursor, pending: false, recovering: false });
         }
       }, { timeout: 15000 });
       for (const stop of stops) await stop();
@@ -81,6 +80,36 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
     const vault = await createVault(baseUrl, cookie);
     return () => cli(baseUrl, bearer, vault.id, false, { shared: true, context });
   }
+  it.runIf(runtime === "self-host")("observes committed files without scanning or transferring a draft", async () => {
+    const connect = await newVault();
+    const writer = await connect();
+    const reader = await connect();
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    await writer.write("note.md", "published");
+    const seed: NativeState = await writer.sync();
+    const id = seed.ids["note.md"];
+    expect(await reader.pull()).toBe(seed.cursor);
+    const clean = {
+      cursor: seed.cursor, pending: false, recovering: false,
+      entries: [{ path: "note.md", id, hash: hash("published") }],
+    };
+    expect(await reader.inspect()).toEqual(clean);
+    await writer.write("note.md", "draft");
+    expect(await writer.inspect()).toEqual(clean);
+    expect(await writer.note()).toBe("draft");
+    await writer.offlineScan();
+    const draft = { ...clean, pending: true, entries: [{ path: "note.md", id, hash: hash("draft") }] };
+    expect(await writer.inspect()).toEqual(draft);
+    await writer.during("upload", async () => {
+      expect(await writer.inspect()).toEqual(draft);
+      expect(await reader.inspect()).toEqual(clean);
+      expect(await reader.note()).toBe("published");
+    });
+    expect(await reader.inspect()).toEqual(clean);
+    expect(await reader.note()).toBe("published");
+    expect(await reader.pull()).toBe(seed.cursor + 1);
+    expect(await reader.note()).toBe("draft");
+  });
   it.runIf(runtime === "self-host")("requires the selected transfer and closes the paused CLI on edit failure", async () => {
     const connect = await newVault();
     const peer = await connect();

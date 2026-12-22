@@ -38,7 +38,11 @@ enum Command {
     #[command(flatten)]
     Synchronize(SyncCommand),
     /// Display account, vault and local sync state
-    Status,
+    Status {
+        #[cfg(synch_adaptive_e2e)]
+        #[arg(long, hide = true)]
+        local_snapshot: bool,
+    },
 }
 #[derive(Subcommand)]
 enum SyncCommand {
@@ -72,6 +76,21 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     };
     let data = AppData::locate()?;
+    #[cfg(synch_adaptive_e2e)]
+    if let Command::Status {
+        local_snapshot: true,
+    } = command
+    {
+        anyhow::ensure!(
+            std::env::var("SYNCH_TEST_SHARED").as_deref() == Ok("1"),
+            "Local snapshots require a shared test fixture"
+        );
+        let replica = data
+            .lookup(&cli.vault)?
+            .ok_or(UsageError("No local replica"))?;
+        println!("{}", serde_json::to_string(&replica.test_snapshot()?)?);
+        return Ok(());
+    }
     let state = data.credentials()?;
     let api = Api::new(
         cli.api_url
@@ -86,7 +105,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Vault {
             command: VaultCommand::Connect { vault_id },
         } => api.connect(&data, &state, &cli.vault, &vault_id),
-        Command::Status => status(&data, &api, &state, &cli.vault),
+        Command::Status { .. } => status(&data, &api, &state, &cli.vault),
         Command::Synchronize(command) => synchronize(command, &data, &api, &state, &cli.vault),
     }
 }

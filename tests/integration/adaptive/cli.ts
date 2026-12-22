@@ -6,10 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, vi, type TestContext } from "bun:test";
+import { z } from "zod";
 import type { Transfer } from "../../harness/scenario-schema";
 
 const bin = fileURLToPath(new URL(`../../../target/adaptive-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;
+
+const localSnapshot = z.strictObject({
+  cursor: z.int().nonnegative(),
+  pending: z.boolean(),
+  recovering: z.boolean(),
+  entries: z.array(z.strictObject({
+    path: z.string().min(1), id: z.string().min(1), hash: z.string().nullable(),
+  })),
+});
 
 export async function cli(
   baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false,
@@ -117,6 +127,11 @@ export async function cli(
   const file = join(vault, "large.png");
   return {
     vault, watch, command, report,
+    async inspect() {
+      // An invalid URL makes even constructing the API client a test failure.
+      const output = await command(["status", "--local-snapshot", "--api-url", "offline"]);
+      return localSnapshot.parse(JSON.parse(output));
+    },
     async during(hold: Transfer | "commit", paused: (cursor: number) => Promise<void>, restart = false) {
       const run = launch(["sync"], { hold });
       try {

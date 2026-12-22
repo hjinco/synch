@@ -87,7 +87,7 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
       const pending = draft.size !== baseline.files.size ||
         [...baseline.files].some(([name, bytes]) => !draft.get(name)?.equals(bytes));
       expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor, pending });
-      expect(await peer.command(["status"])).toContain("Pending local changes: " + (pending ? "yes" : "no"));
+      expect(await peer.inspect()).toMatchObject({ cursor: baseline.cursor, pending });
     },
     async manualSync() { await peer.sync(); },
     transfers: {
@@ -112,7 +112,7 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
         await peer.during(transfer, async cursor => {
           disk = await observeProgress(disk, cursor);
         }, true);
-        expect((await peer.command(["status"])).split("\n")).toContain("Last pulled cursor: " + baseline.cursor);
+        expect((await peer.inspect()).cursor).toBe(baseline.cursor);
         expect(await snapshot(peer)).toEqual(disk);
       },
     },
