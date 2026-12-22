@@ -65,7 +65,7 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
+    expect(getSettingNames()).toContain(t("subscription.label"));
     expect(getSettingNames()).not.toContain(t("diagnostics.header"));
   });
 

@@ -220,3 +220,125 @@ describe("connection flow wiring", () => {
     expect(createRemoteVault).not.toHaveBeenCalled();
   });
 });
+
+describe("pre-flight vault limit checks", () => {
+  beforeEach(() => {
+    resetObsidianMocks();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function creationFixture(
+    organizations: Awaited<ReturnType<RemoteVaultPort["listCreatableOrganizations"]>>,
+    vaults: { id: string; organizationId: string; name: string; activeKeyVersion: number; createdAt: string }[],
+  ) {
+    const createRemoteVault = vi.fn();
+    const deps: SynchRemoteVaultControllerDeps = {
+      plugin: createMockPlugin(),
+      remoteVaultManager: {
+        listCreatableOrganizations: vi.fn(async () => organizations),
+        listRemoteVaults: vi.fn(async () => vaults),
+        createRemoteVault,
+      } as unknown as RemoteVaultPort,
+      syncController: {} as RemoteVaultSyncPort,
+      clearSyncTokenState: vi.fn(),
+      getApiBaseUrl: () => "https://api.synch.run",
+      getStoredRemoteVaultId: () => null,
+      createVaultAccessContext: vi.fn(),
+      hasConnectedRemoteVault: () => false,
+      initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
+      ensureAutoSyncState: vi.fn(async () => {}),
+      resetSyncConnection: vi.fn(async () => {}),
+      notifyError: vi.fn(),
+    };
+    return { controller: new SynchRemoteVaultController(deps), deps, createRemoteVault };
+  }
+
+  it("shows a limit modal with a localized Upgrade button before opening the create-vault password form", async () => {
+    setLanguage("ko");
+    const open = vi.fn();
+    vi.stubGlobal("window", { open });
+    const { controller, deps, createRemoteVault } = creationFixture(
+      [
+        {
+          id: "org-1",
+          name: "Personal",
+          role: "owner",
+          billingUrl: "https://synch.run/billing?organizationId=org-1",
+          plan: {
+            id: "free",
+            name: "Sync Free",
+            limits: { syncedVaults: 1, storageLimitBytes: 30_000_000 },
+          },
+        },
+      ],
+      [
+        {
+          id: "v-1",
+          organizationId: "org-1",
+          name: "Existing",
+          activeKeyVersion: 1,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    );
+
+    const flow = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+
+    expect(getTextComponents()).toHaveLength(0);
+    expect(getCreatedElementTexts()).toContain(
+      t("vault.limitReachedDesc", { plan: "Sync Free", limit: 1 }),
+    );
+    await latestButton(t("subscription.upgrade")).click();
+    await flow;
+
+    expect(open).toHaveBeenCalledWith(
+      "https://synch.run/ko/billing?organizationId=org-1",
+      "_external",
+      "noopener,noreferrer",
+    );
+    expect(createRemoteVault).not.toHaveBeenCalled();
+    expect(deps.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("hides the Upgrade button on self-hosted instances with no billingUrl", async () => {
+    const { controller, createRemoteVault } = creationFixture(
+      [
+        {
+          id: "org-1",
+          name: "Self Hosted",
+          role: "owner",
+          billingUrl: null,
+          plan: {
+            id: "free",
+            name: "Sync Free",
+            limits: { syncedVaults: 1, storageLimitBytes: 30_000_000 },
+          },
+        },
+      ],
+      [
+        {
+          id: "v-1",
+          organizationId: "org-1",
+          name: "Existing",
+          activeKeyVersion: 1,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    );
+
+    const flow = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+
+    expect(getTextComponents()).toHaveLength(0);
+    expect(findLatestButton(t("subscription.upgrade"))).toBeUndefined();
+    await latestButton(t("close")).click();
+    await flow;
+
+    expect(createRemoteVault).not.toHaveBeenCalled();
+  });
+});

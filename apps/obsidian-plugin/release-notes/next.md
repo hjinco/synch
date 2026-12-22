@@ -19,6 +19,8 @@
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
 - Saving a custom server URL or importing a Setup URI now verifies `/health` (`synch-api`) before saving, blocking unreachable or invalid servers with a clear error message.
 - Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
+- Show the Subscription row in Synch settings for signed-in official cloud users even when no remote vault is connected.
+- Check organization vault limits before opening the Create vault password and backup flow, showing a limit dialog with a direct Upgrade link when at capacity.
 
 ## Fixed
 

@@ -1,5 +1,6 @@
 import { App, Modal, Setting } from "obsidian";
 
+import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
 import { addPasswordRevealToggle } from "./password-field";
@@ -7,6 +8,14 @@ import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
+
+export async function openVaultLimitModal(
+  app: App,
+  options: { message: string; billingUrl?: string | null },
+): Promise<void> {
+  const modal = new VaultLimitModal(app, options);
+  await modal.openAndWait();
+}
 
 export async function openCreateRemoteVaultModal(
   app: App,
@@ -242,6 +251,60 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
   onClose(): void {
     this.contentEl.empty();
     this.resolver?.(this.confirmed);
+    this.resolver = null;
+  }
+}
+
+class VaultLimitModal extends Modal {
+  private resolver: (() => void) | null = null;
+
+  constructor(
+    app: App,
+    private readonly options: { message: string; billingUrl?: string | null },
+  ) {
+    super(app);
+  }
+
+  async openAndWait(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.resolver = resolve;
+      this.open();
+    });
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+
+    new Setting(contentEl).setName(t("vault.limitReachedHeader")).setHeading();
+    contentEl.createEl("p", {
+      cls: "synch-modal-hint",
+      text: this.options.message,
+    });
+
+    const actions = new Setting(contentEl).addButton((button) => {
+      button.setButtonText(t("close")).onClick(() => {
+        this.close();
+      });
+    });
+
+    const billingUrl = this.options.billingUrl;
+    if (billingUrl) {
+      actions.addButton((button) => {
+        button
+          .setButtonText(t("subscription.upgrade"))
+          .setCta()
+          .onClick(() => {
+            openExternalUrl(billingUrl);
+            this.close();
+          });
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+    this.resolver?.();
     this.resolver = null;
   }
 }
