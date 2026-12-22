@@ -140,4 +140,6 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/api-image.yml

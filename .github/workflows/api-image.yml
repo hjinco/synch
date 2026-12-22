@@ -10,6 +10,8 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: publish-api-image
@@ -72,6 +74,16 @@ jobs:
             type=gha,scope=api-ci-amd64
             type=gha,scope=api-ci-arm64
           cache-to: type=gha,mode=max,scope=api-image
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest image build provenance
+        if: steps.release.outputs.digest == ''
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest
         run: bun --no-env-file .github/scripts/promote-api-image-release.mjs publish
