@@ -2,8 +2,6 @@ import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const simulationHost = "simulation/host";
-export const simulationAdapter = "crates/sync-runtime/src/application/blocks/benchmark.rs";
-const moduleFile = "crates/sync-runtime/src/application/blocks.rs";
 
 export const simulationBuildArgs = (root: string) => [
   "build", "--locked", "--profile", "simulation", "--target-dir", join(root, "target"), "-p", "sync-simulation",
@@ -22,10 +20,10 @@ export async function buildInputs(root: string) {
   const worker = lock.match(workerPackage)?.[0];
   const host = lock.match(hostPackage)?.[0];
   if (!profile || !worker || !host) throw new Error("Incomplete simulation workspace");
-  return { profile, worker, host, adapter: await read(simulationAdapter) };
+  return { profile, worker, host };
 }
 
-/** Install the benchmark host and test adapter in an owned worktree.
+/** Pin the simulation host without modifying the checkout's runtime.
  * Older V3 revisions lack the workspace entry. Cargo --locked still rejects
  * any change to their product dependencies. */
 export async function stageSimulation(checkout: string, frozen: string) {
@@ -38,9 +36,6 @@ export async function stageSimulation(checkout: string, frozen: string) {
   };
   await rm(join(checkout, simulationHost), { recursive: true, force: true });
   await cp(join(frozen, simulationHost), join(checkout, simulationHost), { recursive: true });
-  await cp(join(frozen, simulationAdapter), join(checkout, simulationAdapter));
-  await update(moduleFile, s => s.includes("pub mod benchmark;") ? s :
-    s.replace(/^mod batch;/m, 'mod batch;\n#[cfg(feature = "test-support")]\npub mod benchmark;'));
   await update("Cargo.toml", s => {
     for (const member of ["benchmarks/sync/simulation", simulationHost]) {
       if (!s.includes(`"${member}"`)) s = s.replace(/^members = \[$/m, `members = [\n    "${member}",`);

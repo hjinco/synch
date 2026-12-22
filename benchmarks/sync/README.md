@@ -25,7 +25,7 @@ pnpm bench:sync:compare -- --workload single-push --base HEAD --candidate HEAD -
 pnpm bench:sync:compare -- --workload single-push --base HEAD --candidate working-tree --warmup 1 --iterations 5 --output "$PWD/benchmark-results/ab.json"
 ```
 
-The driver prepares detached worktrees, pins the benchmark code and alternates base/candidate execution order. Each sample uses a fresh process. `working-tree` includes tracked changes and untracked source files. Simulation comparisons require compatible V3 runtime APIs on both sides. Compare only matching fixtures, policies, backends and environments.
+The driver prepares detached worktrees, pins the benchmark code and alternates base/candidate execution order. Each sample uses a fresh process. `working-tree` includes tracked changes and untracked source files. Simulation comparisons pin the host and worker and use each revision’s own runtime. Both revisions must expose the V3 runtime APIs that the pinned host uses, including the test-support scheduler hooks. Compare only matching fixtures, policies, backends and environments.
 
 - **Paired change** is the median of each pair's `(candidate / base − 1) × 100`. Negative values are faster. Check the faster/tied/slower counts and the A/A median absolute gap. A change inside normal variation is inconclusive.
 - **Real time** measures the worker's timed section. **Virtual time** models elapsed disk and network I/O in simulation. Host CPU and real encryption costs appear in real time. Keep the two clocks separate.

@@ -5,14 +5,17 @@ import { join } from "node:path";
 import { root } from "./cli";
 import { buildInputs, stageSimulation } from "./simulation-build";
 
-it("pins the same simulation adapter on a checkout from before the benchmark crate", async () => {
+it("pins the simulation host on an older checkout without changing its runtime", async () => {
   const checkout = await mkdtemp(join(tmpdir(), "synch-pinned-driver-"));
   try {
     const path = join(checkout, "crates/sync-runtime/src/application/blocks.rs");
     const manifest = join(checkout, "Cargo.toml");
     const lock = join(checkout, "Cargo.lock");
     await mkdir(join(checkout, "crates/sync-runtime/src/application/blocks"), { recursive: true });
-    await writeFile(path, "mod batch;\nmod dispatch;\n");
+    const modules = "mod batch;\nmod dispatch;\n";
+    await writeFile(path, modules);
+    const previousAdapter = join(checkout, "crates/sync-runtime/src/application/blocks/benchmark.rs");
+    await writeFile(previousAdapter, "// checkout-specific source");
     await writeFile(manifest, '[workspace]\nmembers = [\n    "crates/sync-runtime",\n]\n[profile.release]\nlto = true\n');
     const original = 'version = 4\n\n[[package]]\nname = "sync-runtime"\nversion = "0.1.0"\n';
     await writeFile(lock, original);
@@ -28,7 +31,8 @@ it("pins the same simulation adapter on a checkout from before the benchmark cra
     expect(await readFile(join(checkout, host), "utf8")).toBe(await readFile(join(root, host), "utf8"));
     expect(first).toContain("[profile.release]\nlto = true");
     await stageSimulation(checkout, root);
-    expect(await readFile(path, "utf8")).toBe('mod batch;\n#[cfg(feature = "test-support")]\npub mod benchmark;\nmod dispatch;\n');
+    expect(await readFile(path, "utf8")).toBe(modules);
+    expect(await readFile(previousAdapter, "utf8")).toBe("// checkout-specific source");
     expect((await readFile(manifest, "utf8")).trim()).toEqual(first.trim());
     expect(await buildInputs(checkout)).toEqual(frozen);
     expect(await readFile(lock, "utf8")).toBe(original + "\n" + frozen.worker + "\n\n" + frozen.host + "\n");
