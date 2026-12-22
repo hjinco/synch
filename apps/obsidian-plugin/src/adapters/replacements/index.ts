@@ -5,7 +5,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import { hashBytes } from "@synch/sync-runtime/content";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import { digest, ensureDirectory, StorageCheckError } from "./files";
+import { digest, ensureDirectory } from "./files";
 import { operationId, ROOT, writeMode } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
 
@@ -234,18 +234,8 @@ export function replaceAttachment(
       if (policy) return false;
       throw new Error("Storage cannot safely copy a file");
     }
-    if (mode === "direct") {
-      if (await hashBytes(bytes) !== target) throw new Error("Invalid attachment content");
-      try {
-        if (await digest(adapter, path, sourceLimit) !== expected || !allowed()) return false;
-      } catch (error) {
-        if (error instanceof StorageCheckError && error.code === "FILE_CHANGED") return false;
-        throw error;
-      }
-      remember(app, path);
-      const verify = await writeDirect(adapter, path, bytes, target);
-      return verify();
-    }
+    // Capture the verified original before publishing, including on mobile.
+    // Interrupted native writes can then recover the original from the journal.
     await ensureDirectory(adapter, ROOT);
     const files = new ReplacementFiles(adapter, record, next => update(app, id, next));
     let installed = false;

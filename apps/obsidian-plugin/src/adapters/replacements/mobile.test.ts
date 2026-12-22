@@ -4,7 +4,6 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "../vault-adapter";
-import { PROBES } from "./files";
 import { ROOT, supportsProtectedCopy, writeMode } from "./host-files";
 
 const original = { ...Platform };
@@ -15,7 +14,6 @@ function setup(mobile = true) {
   const plugin = createTestPlugin();
   const storage = plugin.app.vault.adapter;
   const copy = vi.spyOn(storage, "copy").mockImplementation(async (from, to) => {
-    if (!from.startsWith(PROBES + "/") || !to.startsWith(PROBES + "/")) throw new Error("Unsafe copy");
     await storage.writeBinary(to, await storage.readBinary(from));
   });
   const controller = new AbortController();
@@ -28,7 +26,7 @@ const base = Uint8Array.of(1, 2);
 const next = Uint8Array.of(3, 4, 5);
 const id = crypto.randomUUID();
 
-it("uses direct writes only for a mobile adapter that overwrites an occupied file", async () => {
+it("uses direct creates and journaled replacements on a mobile adapter that overwrites an occupied file", async () => {
   const desktop = setup(false);
   expect(await desktop.vault.writeBytesIfAbsent(path, base, id)).toBe(false);
   expect(await desktop.vault.exists(path)).toBe(false);
@@ -38,11 +36,42 @@ it("uses direct writes only for a mobile adapter that overwrites an occupied fil
   const writes = vi.spyOn(storage, "writeBinary");
   expect(await vault.writeBytesIfAbsent(path, base, id)).toBe(true);
   expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(true);
-  expect(writes.mock.calls.map(([name]) => name)).toEqual([path, path]);
+  expect(writes.mock.calls.map(([name]) => name)).toEqual([path, ROOT + "/" + id + ".incoming", path]);
   expect(await vault.readBytes(path)).toEqual(next);
-  expect(await vault.exists(ROOT)).toBe(false);
+  expect((await storage.list(ROOT)).files).toEqual([]);
   expect(await vault.interruptedWriteSize()).toBeNull();
-  expect(copy).toHaveBeenCalledTimes(2);
+  expect(copy).toHaveBeenCalledTimes(3);
+});
+
+it("preserves a concurrent save at the original path during mobile attachment replacement", async () => {
+  const { vault, storage } = setup();
+  await writeMode(storage);
+  await vault.writeBinary(path, base);
+  const edited = Uint8Array.of(9, 8);
+  const rename = storage.rename.bind(storage);
+  vi.spyOn(storage, "rename").mockImplementationOnce(async (from, to) => {
+    await rename(from, to);
+    await vault.writeBinary(path, edited);
+  });
+  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(false);
+  expect(await vault.readBytes(path)).toEqual(edited);
+  const conflicts = (await storage.list("")).files.filter(name => name.includes(".sync-conflict-"));
+  expect(conflicts).toHaveLength(1);
+  expect(await vault.readBytes(conflicts[0]!)).toEqual(base);
+  expect(await vault.interruptedWriteSize()).toBeNull();
+});
+
+it("recovers the original attachment after a partial mobile copy", async () => {
+  const { vault, storage, copy } = setup();
+  await writeMode(storage);
+  await vault.writeBinary(path, base);
+  copy.mockImplementationOnce(async (_from, to) => {
+    await storage.writeBinary(to, next.slice(0, 1).buffer);
+    throw new Error("disk full");
+  });
+  await expect(vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).rejects.toThrow("disk full");
+  expect(await vault.readBytes(path)).toEqual(base);
+  expect(await vault.interruptedWriteSize()).toBeNull();
 });
 
 it("keeps protected mobile copies enabled and retries transient probe errors", async () => {

@@ -39,11 +39,13 @@ export async function writeMode(adapter: DataAdapter): Promise<"protected" | "di
   return useDirectWrites(observation) ? "direct" : "unsupported";
 }
 
-// Existing recovery records still require a genuine no-overwrite copy.
+// Report genuine native protection separately from mobile fallback support.
 export async function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
   return await observeCopy(adapter) === "protected";
 }
 
-export async function requireCopy(adapter: DataAdapter): Promise<void> {
-  if (!await supportsProtectedCopy(adapter)) throw new Error("Storage cannot safely copy a file");
+export async function requireCopy(adapter: DataAdapter): Promise<"protected" | "direct"> {
+  const mode = await writeMode(adapter);
+  if (mode === "unsupported") throw new Error("Storage cannot safely copy a file");
+  return mode;
 }
