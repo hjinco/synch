@@ -28,7 +28,7 @@
     "sync:api-lockfile": "bun --no-env-file ./scripts/sync-api-lockfile.mjs",
     "check:api-lockfile": "bun --no-env-file ./scripts/sync-api-lockfile.mjs --check",
     "test": "pnpm -r --parallel --if-present --filter \"!@synch/api\" run test",
-    "test:integration": "pnpm test:integration:rust && pnpm test:integration:sync && pnpm test:integration:native && pnpm test:integration:adaptive && pnpm test:integration:upgrade",
+    "test:integration": "pnpm test:integration:rust && pnpm test:integration:sync && pnpm test:integration:native && pnpm -C tests integration:adaptive && pnpm -C tests integration:upgrade",
     "test:integration:rust": "cargo run --locked --profile simulation -p sync-simulation-runner -- --case all",
     "test:integration:sync": "pnpm build:wasm && pnpm -C tests integration:sync",
     "test:integration:native": "pnpm build:adaptive && pnpm -C tests integration:native",

@@ -1,19 +1,30 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, vi } from "bun:test";
+import { expect, onTestFinished, vi, type TestContext } from "bun:test";
 import type { Transfer } from "../../harness/scenario-schema";
 
 const bin = fileURLToPath(new URL(`../../../target/adaptive-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;
 
-export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false, { shared = false } = {}) {
+export async function cli(
+  baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false,
+  { shared = false, context }: { shared?: boolean; context?: TestContext } = {},
+) {
+  // Concurrent tests must register cleanup on their own test context.
+  const cleanup = (fn: () => Promise<void>) => context ? context.onTestFinished(fn) : onTestFinished(fn);
+  const running = new Map<ChildProcess, Promise<number | null>>();
   const root = await mkdtemp(join(tmpdir(), "synch-adaptive-"));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  cleanup(async () => {
+    // A failed simultaneous sync can leave sibling commands in flight.
+    for (const child of running.keys()) child.kill("SIGKILL");
+    await Promise.allSettled(running.values());
+    await rm(root, { recursive: true, force: true });
+  });
   const data = join(root, "state");
   const vault = join(root, "vault");
   await mkdir(data, { mode: 0o700 });
@@ -30,6 +41,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     expectedError?: string;
   };
   function launch(args: string[], { offlineScan, cancel, diskFull, loseCommit, hold }: Faults = {}) {
+    context?.signal.throwIfAborted();
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
@@ -55,6 +67,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       child.once("error", reject);
       child.once("close", resolve);
     });
+    running.set(child, done);
+    const finished = () => { running.delete(child); };
+    void done.then(finished, finished);
     if (!hold) child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
     return { child, done, ready: ready.promise, get output() { return output; }, get error() { return error; } };
   }
@@ -68,7 +83,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       const status = await watcher.done;
       if (process.platform !== "win32") expect(status, watcher.error).toBe(0);
     };
-    onTestFinished(stop);
+    cleanup(stop);
     await vi.waitFor(() => expect(watcher.output, watcher.error).toContain("Watching for changes"), { timeout: 15000 });
     return stop;
   }

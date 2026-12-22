@@ -40,13 +40,21 @@ Use `pnpm test:rust` for all Rust tests including doctests. Use `pnpm test`
 for the ordinary JS/TS workspace suites and `pnpm test:turbo` to check CI
 selection and coverage reporting.
 
-To investigate a single case, use the same name across hosts.
+The native and Wasm sync suites run up to three independent cases at once.
+Each case creates its own encrypted vault and devices. A suite can share its
+local server and login. A case that changes server versions owns its server.
+The aggregate command builds each set of test bindings once.
+
+Use `--max-concurrency 1` to run cases serially. This leaves each scenario's
+own synchronization order intact. To investigate one case, use the same name
+across hosts.
 
 ```sh
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case automatic-save
 pnpm test:integration:native -t "shared sync / automatic-save"
 pnpm test:integration:sync -t "shared sync / automatic-save"
 pnpm test:integration:adaptive -t "shared sync / automatic-save"
+pnpm test:integration:native --max-concurrency 1
 ```
 
 ## Write a regression

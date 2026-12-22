@@ -1,16 +1,15 @@
-import { afterAll, aroundEach, beforeAll, onTestFinished, describe, expect, it, vi } from "bun:test";
+import { onTestFinished, describe, expect, test, vi } from "bun:test";
 import { signUp } from "@synch/sync-testkit/account";
 import { seedLegacy } from "../../harness/legacy";
-import { startUpgradeServer, startServer, type TestServer } from "@synch/sync-testkit/server";
+import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { syncAndSettle, SyncWorld } from "../../harness/world";
-import type { Device } from "../../harness/device";
 import { runScenario, sharedScenarios } from "../../harness/scenarios";
 import { recordPass } from "../../harness/coverage";
-import { testRuntimes } from "../../harness/server";
+import { suiteAccount, testRuntimes } from "../../harness/server";
 
 const runtimes = testRuntimes();
 
-it.runIf(runtimes.includes("self-host"))("upgrades existing replicas with remote moves and offline edits", async () => {
+test.runIf(runtimes.includes("self-host"))("upgrades existing replicas with remote moves and offline edits", async () => {
   const server = await startUpgradeServer();
   let world: SyncWorld | undefined;
   onTestFinished(async () => {
@@ -39,39 +38,38 @@ it.runIf(runtimes.includes("self-host"))("upgrades existing replicas with remote
 
 describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as const] : [])])("encrypted sync (%s, Wasm + Wasm)", runtime => {
   const legacy = runtime === "legacy";
-  let server: TestServer;
-  let cookie: string;
-  let world: SyncWorld;
-  let a: Device;
-  let b: Device;
-
-  beforeAll(async () => { server = legacy ? await startUpgradeServer() : await startServer(runtime); cookie = await signUp(server.baseUrl); });
-  afterAll(async () => { await server?.close(); });
-  aroundEach(async (runTest, context) => {
-    world = await SyncWorld.pair(server.baseUrl, cookie);
-    ({ a, b } = world);
-    try {
-      await runTest();
-      if (context.task.result.state === "fail") {
-        console.error(JSON.stringify(await world.debug(), null, 2));
-        console.error(server.logs());
+  const account = suiteAccount(runtime);
+  // Only the local server and login are shared. A failed test reports and
+  // closes its own devices, even while another case is still syncing.
+  const it = test.extend<{ world: SyncWorld }>({
+    world: async ({ task }, use) => {
+      const { baseUrl, cookie, logs } = account();
+      const world = await SyncWorld.pair(baseUrl, cookie);
+      try {
+        await use(world);
+        if (task.result.state === "fail") {
+          console.error(JSON.stringify(await world.debug(), null, 2));
+          console.error(logs());
+        }
+      } finally {
+        await world.close();
       }
-    } finally {
-      await world.close();
-    }
-  });
-  function seed(path = "note.md", content: string | Uint8Array = "one\ntwo\nthree\n") {
+    },
+  }).concurrent;
+
+  function seed(world: SyncWorld, path = "note.md", content: string | Uint8Array = "one\ntwo\nthree\n") {
     return world.seed({ [path]: content });
   }
-  async function seedMergeBase(content = "one\ntwo\nthree\n") {
-    if (legacy) return seed("note.md", content);
+  async function seedMergeBase(world: SyncWorld, content = "one\ntwo\nthree\n") {
+    if (legacy) return seed(world, "note.md", content);
     // Converting a legacy file retains the exact base even for rapid edits.
-    await seedLegacy(server.baseUrl, world.remote, { "note.md": new TextEncoder().encode(content) });
-    await a.runtime.pullOnlyOnce();
-    await b.runtime.pullOnlyOnce();
+    await seedLegacy(account().baseUrl, world.remote, { "note.md": new TextEncoder().encode(content) });
+    await world.a.runtime.pullOnlyOnce();
+    await world.b.runtime.pullOnlyOnce();
   }
 
-  it("round-trips text and binary, rename and delete, with ciphertext on the wire", async () => {
+  it("round-trips text and binary, rename and delete, with ciphertext on the wire", async ({ world }) => {
+    const { a, b } = world;
     const secret = "private-note-body-40adbbad\n";
     const path = "private-folder-93734/private-note.md";
     await a.connect(); await b.connect();
@@ -111,7 +109,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("skips excluded attachment and folder downloads and catches up when the device reconnects at the same cursor", async () => {
+  it("skips excluded attachment and folder downloads and catches up when the device reconnects at the same cursor", async ({ world }) => {
+    const { a, b } = world;
     b.updateFileRules({ includePdf: false, excludedFolders: ["Archive"] });
     await a.connect();
     await a.write("paper.pdf", "desktop PDF");
@@ -135,8 +134,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(b.network.downloads).toHaveLength(2);
   });
 
-  it("keeps a phone edit through a failed inclusion scan and a subsequent realtime update", async () => {
-    await seed("paper.pdf", "base");
+  it("keeps a phone edit through a failed inclusion scan and a subsequent realtime update", async ({ world }) => {
+    const { a, b } = world;
+    await seed(world, "paper.pdf", "base");
     b.updateFileRules({ includePdf: false });
     await a.connect();
     await a.write("paper.pdf", "desktop edit");
@@ -166,8 +166,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(await Promise.all(copies.map((file) => b.vault.readText(file.path)))).toEqual(["phone-only edit"]);
   });
 
-  it.runIf(!legacy)("keeps both local files when an excluded rename still owns the original remote path", async () => {
-    await seed("a.pdf", "original");
+  it.runIf(!legacy)("keeps both local files when an excluded rename still owns the original remote path", async ({ world }) => {
+    const { a, b } = world;
+    await seed(world, "a.pdf", "original");
     await b.rename("a.pdf", "Archive/a.pdf");
     await b.write("a.pdf", "replacement");
     b.updateFileRules({ excludedFolders: ["Archive"] });
@@ -188,8 +189,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(await b.snapshot()).toEqual(await a.snapshot());
   });
 
-  it.runIf(legacy)("syncs the replacement at a reused path while its original file is excluded", async () => {
-    await seed("a.pdf", "original");
+  it.runIf(legacy)("syncs the replacement at a reused path while its original file is excluded", async ({ world }) => {
+    const { a, b } = world;
+    await seed(world, "a.pdf", "original");
     await b.rename("a.pdf", "Archive/a.pdf");
     await b.write("a.pdf", "replacement");
     b.updateFileRules({ excludedFolders: ["Archive"] });
@@ -205,9 +207,10 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(b.conflicts).toEqual([]);
   });
 
-  it("preserves Markdown bytes and the BOM through download, scan and text merge", async () => {
+  it("preserves Markdown bytes and the BOM through download, scan and text merge", async ({ world }) => {
+    const { a, b } = world;
     const encode = (text: string) => new TextEncoder().encode(text);
-    await seedMergeBase("\uFEFFone\ntwo\nthree\n");
+    await seedMergeBase(world, "\uFEFFone\ntwo\nthree\n");
     expect((await b.runtime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
     await a.write("note.md", encode("\uFEFFONE\ntwo\nthree\n"));
     // The local edit reaches disk before the receiving device delivers its event.
@@ -220,8 +223,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect([...a.conflicts, ...b.conflicts]).toEqual([]);
   });
 
-  it("catches up after offline edits", async () => {
-    await seed();
+  it("catches up after offline edits", async ({ world }) => {
+    const { a, b } = world;
+    await seed(world);
     await a.write("note.md", "offline content\n");
     await a.write("new.md", "new offline file\n");
     await world.syncInOrder(a, b);
@@ -229,7 +233,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("detects missed saves and deletes even when the vaults match", async () => {
+  it("detects missed saves and deletes even when the vaults match", async ({ world }) => {
+    const { a, b } = world;
     const ids = await world.seed({ "note.md": "before" });
     // Both disks changed before either watcher delivered an event.
     await a.vault.writeText("note.md", "edited");
@@ -244,7 +249,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     }
   });
 
-  it("detects a missed save on a newly joined device before another sync can repair it", async () => {
+  it("detects a missed save on a newly joined device before another sync can repair it", async ({ world }) => {
+    const { a } = world;
     await world.seed({ "note.md": "before" });
     const fresh = await world.join();
     await fresh.vault.writeText("note.md", "edited");
@@ -254,7 +260,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(await a.vault.readText("note.md")).toBe("before");
   });
 
-  it("rejects duplicate and replaced devices before syncing the first", async () => {
+  it("rejects duplicate and replaced devices before syncing the first", async ({ world }) => {
+    const { a } = world;
+    let { b } = world;
     await world.seed({ "note.md": "before" });
     const previous = b;
     b = await world.reopen(b);
@@ -269,12 +277,13 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.expectFiles({ "note.md": "offline" });
   });
 
-  it("rejects unanimous but incorrect contents", async () => {
+  it("rejects unanimous but incorrect contents", async ({ world }) => {
     await world.seed({ "note.md": "wrong" });
     await expect(world.expectFiles({ "note.md": "expected" })).rejects.toThrow();
   });
 
-  it("detects a stalled automatic update before manual sync recovers it", async () => {
+  it("detects a stalled automatic update before manual sync recovers it", async ({ world }) => {
+    const { a, b } = world;
     await world.seed({ "note.md": "before" }, { connected: true });
     const target = await b.store.getCursor() + 1;
     await a.vault.writeText("note.md", "after");
@@ -286,13 +295,15 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
   });
 
   for (const scenario of sharedScenarios) {
-    it.runIf(!legacy || scenario.legacy)(`shared sync / ${scenario.name}`, async () => {
+    it.runIf(!legacy || scenario.legacy)(`shared sync / ${scenario.name}`, async ({ world }) => {
       await runScenario(world, scenario);
       recordPass(runtime, scenario.name);
     });
   }
 
-  it.runIf(legacy)("keeps a second save in a local conflict copy after losing the first reply", async () => {
+  it.runIf(legacy)("keeps a second save in a local conflict copy after losing the first reply", async ({ world }) => {
+    const { a } = world;
+    let { b } = world;
     await world.seed({ "note.md": "before" });
     const cursor = await a.store.getCursor();
     await b.write("note.md", "first save");
@@ -312,11 +323,12 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("recovers an interrupted download before a scan can upload a partial note", async () => {
+  it("recovers an interrupted download before a scan can upload a partial note", async ({ world }) => {
+    const { a, b } = world;
     const path = "note.md";
     const original = "Title\n\nKeep this paragraph.\n";
     const complete = original + "Remote addition.\n";
-    await seed(path, original);
+    await seed(world, path, original);
     await a.write(path, complete);
     await a.connect();
     await syncAndSettle(a);
@@ -347,8 +359,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
 
   for (const reversed of [false, true]) {
     const order = reversed ? "B then A" : "A then B";
-    it(`merges independent text edits (${order})`, async () => {
-      await seedMergeBase();
+    it(`merges independent text edits (${order})`, async ({ world }) => {
+      const { a, b } = world;
+      await seedMergeBase(world);
       await a.write("note.md", "ONE\ntwo\nthree\n");
       await b.write("note.md", "one\ntwo\nTHREE\n");
       await world.syncInOrder(...(reversed ? [b, a] as const : [a, b] as const));
@@ -358,9 +371,10 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
       await world.resyncAndExpectStable();
     });
 
-    for (const binary of [false, true]) it(`preserves overlapping ${binary ? "binary" : "text"} edits (${order})`, async () => {
+    for (const binary of [false, true]) it(`preserves overlapping ${binary ? "binary" : "text"} edits (${order})`, async ({ world }) => {
+      const { a, b } = world;
       const path = binary ? "image.png" : "note.md";
-      await seed(path);
+      await seed(world, path);
       const left = binary ? new Uint8Array([0, 255, 1, 128]) : new TextEncoder().encode("left edit\n");
       const right = binary ? new Uint8Array([0, 254, 2, 129]) : new TextEncoder().encode("right edit\n");
       await a.write(path, left); await b.write(path, right);
@@ -380,8 +394,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
       await world.resyncAndExpectStable();
     });
 
-    it(`preserves an edit racing with deletion (${order})`, async () => {
-      await seed();
+    it(`preserves an edit racing with deletion (${order})`, async ({ world }) => {
+      const { a, b } = world;
+      await seed(world);
       await a.remove("note.md");
       await b.write("note.md", "must survive deletion race\n");
       await world.syncInOrder(...(reversed ? [b, a] as const : [a, b] as const));
@@ -398,8 +413,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
       await world.resyncAndExpectStable();
     });
 
-    it(`preserves identity and content for rename versus edit (${order})`, async () => {
-      await seed();
+    it(`preserves identity and content for rename versus edit (${order})`, async ({ world }) => {
+      const { a, b } = world;
+      await seed(world);
       const entryId = await a.runtime.getEntryIdForPath("note.md");
       await a.rename("note.md", "moved.md");
       await b.write("note.md", "edited during rename\n");
@@ -416,8 +432,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     });
   }
 
-  it("deduplicates identical concurrent edits", async () => {
-    await seed();
+  it("deduplicates identical concurrent edits", async ({ world }) => {
+    const { a, b } = world;
+    await seed(world);
     await a.write("note.md", "same\n"); await b.write("note.md", "same\n");
     await world.syncInOrder(a, b);
     await world.expectFiles({ "note.md": "same\n" });
@@ -425,7 +442,8 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("preserves different files independently created at the same path", async () => {
+  it("preserves different files independently created at the same path", async ({ world }) => {
+    const { a, b } = world;
     await a.write("same.md", "left\n"); await b.write("same.md", "right\n");
     if (!legacy) {
       // A different entry ID cannot claim an occupied name. Resume once it is free.
@@ -443,8 +461,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("rebases after a real stale revision rejection and retries the encrypted commit", async () => {
-    await seedMergeBase();
+  it("rebases after a real stale revision rejection and retries the encrypted commit", async ({ world }) => {
+    const { a, b } = world;
+    await seedMergeBase(world);
     await a.write("note.md", "ONE\ntwo\nthree\n");
     await b.write("note.md", "one\ntwo\nTHREE\n");
     await b.network.controls.during("commit", async () => {
@@ -462,8 +481,9 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  for (const failure of ["wrong key", "tampered blob"] as const) it(`rejects ${failure} without losing local data or skipping the update`, async () => {
-    await seed();
+  for (const failure of ["wrong key", "tampered blob"] as const) it(`rejects ${failure} without losing local data or skipping the update`, async ({ world }) => {
+    const { a, b } = world;
+    await seed(world);
     const before = await b.snapshot();
     const checkpoint = await b.store.readSyncConnection();
     await a.write("note.md", "remote replacement\n");

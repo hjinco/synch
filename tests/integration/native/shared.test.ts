@@ -1,12 +1,11 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
-import { createVault, signUpSession } from "@synch/sync-testkit/account";
-import { startServer, type TestServer } from "@synch/sync-testkit/server";
+import { describe, expect, it, vi, type TestContext } from "bun:test";
+import { createVault } from "@synch/sync-testkit/account";
 import { recordPass } from "../../harness/coverage";
 import { executeActions, expectIdentities, sharedScenarios } from "../../harness/scenarios";
 import type { Scenario } from "../../harness/scenario-schema";
-import { testRuntimes } from "../../harness/server";
+import { suiteAccount, testRuntimes } from "../../harness/server";
 import { cli } from "../adaptive/cli";
 
 type Peer = Awaited<ReturnType<typeof cli>>;
@@ -205,18 +204,12 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
 }
 
 describe.each(testRuntimes())("native sync (%s)", runtime => {
-  let server: TestServer;
-  let session: Awaited<ReturnType<typeof signUpSession>>;
-  beforeAll(async () => {
-    server = await startServer(runtime);
-    session = await signUpSession(server.baseUrl);
-  });
-  afterAll(async () => server?.close());
-  async function newVault() {
-    const { cookie, bearer } = session;
+  const account = suiteAccount(runtime);
+  async function newVault(context?: TestContext) {
+    const { baseUrl, cookie, bearer } = account();
     if (!bearer) throw new Error("Missing local test session");
-    const vault = await createVault(server.baseUrl, cookie);
-    return () => cli(server.baseUrl, bearer, vault.id, false, { shared: true });
+    const vault = await createVault(baseUrl, cookie);
+    return () => cli(baseUrl, bearer, vault.id, false, { shared: true, context });
   }
   it.runIf(runtime === "self-host")("requires the selected transfer and closes the paused CLI on edit failure", async () => {
     const connect = await newVault();
@@ -230,10 +223,10 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
     expect(await peer.note()).toBe("draft");
     expect(await peer.sync()).toMatchObject({ pending: false, cursor: 1 });
   });
-  for (const scenario of sharedScenarios) {
-    it("shared sync / " + scenario.name, async () => {
-      await run(scenario, await newVault());
-      recordPass("native-" + runtime, scenario.name);
-    });
-  }
+  // Each case owns a remote vault and its local CLI processes. Only the
+  // server and login are shared. The case still drives its own sync order.
+  it.concurrent.for(sharedScenarios)("shared sync / $name", async (scenario, context) => {
+    await run(scenario, await newVault(context));
+    recordPass("native-" + runtime, scenario.name);
+  });
 });

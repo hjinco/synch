@@ -1,5 +1,5 @@
-import { createVault, openVault, signUpSession } from "@synch/sync-testkit/account";
-import { startServer } from "@synch/sync-testkit/server";
+import { createVault, openVault } from "@synch/sync-testkit/account";
+import { suiteAccount } from "../../harness/server";
 import { describe, expect, it, onTestFinished } from "bun:test";
 import { vaultSaveEvents } from "../../../apps/obsidian-plugin/src/test-support/vault-save-events";
 import { recordPass } from "../../harness/coverage";
@@ -7,6 +7,8 @@ import { expectIdentities, sharedScenarios } from "../../harness/scenarios";
 import { waitForAutomaticSync } from "../../harness/world";
 import { cli } from "./cli";
 import { offlinePeer } from "./offline-peer";
+
+const account = suiteAccount();
 
 type PluginPeer = Awaited<ReturnType<typeof offlinePeer>>;
 type Scenario = typeof sharedScenarios[number];
@@ -37,10 +39,7 @@ async function expectPluginFiles(peer: Omit<PluginPeer, "restart">, files: Scena
 async function setup(name: string) {
   const scenario = sharedScenarios.find(test => test.name === name);
   if (!scenario) throw new Error(`Missing shared scenario ${name}`);
-  const server = await startServer("self-host");
-  onTestFinished(() => server.close());
-  const { baseUrl } = server;
-  const { cookie, bearer } = await signUpSession(baseUrl);
+  const { baseUrl, cookie, bearer } = account();
   if (!bearer) throw new Error("Missing local test session");
   const remote = await createVault(baseUrl, cookie);
   const plugin = await offlinePeer(baseUrl, cookie, true, remote);

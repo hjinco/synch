@@ -1,6 +1,6 @@
-import { createVault, signUp } from "@synch/sync-testkit/account";
-import { startServer } from "@synch/sync-testkit/server";
-import { expect, it, onTestFinished } from "bun:test";
+import { createVault } from "@synch/sync-testkit/account";
+import { expect, it } from "bun:test";
+import { suiteAccount } from "../../harness/server";
 import { seedPlugin070Store } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
 import { seedLegacy } from "../../harness/legacy";
 import rows from "./obsidian-0.7.0.json";
@@ -9,6 +9,7 @@ import { offlinePeer } from "./offline-peer";
 // Raw Dexie entries from 0.7.0 (6cc4947d), using a public all-zero test key.
 // Sync four notes once, disconnect, edit two, rename one and delete the last.
 // Keep the actual pending envelopes. A current client would add dispatch markers.
+const account = suiteAccount();
 const encode = (text: string) => new TextEncoder().encode(text);
 const original = encode("first\nsecond\nthird\n");
 const local = encode("local\nsecond\nthird\n");
@@ -16,10 +17,7 @@ const incoming = encode("remote\nsecond\nthird\n");
 const note = rows.filter(row => row.basePath === "note.md");
 
 async function migration(entries: typeof rows, accepted?: typeof rows[number]) {
-  const server = await startServer("self-host");
-  onTestFinished(() => server.close());
-  const base = server.baseUrl;
-  const cookie = await signUp(base);
+  const { baseUrl: base, cookie } = account();
   const remote = { ...await createVault(base, cookie), key: new Uint8Array(32) };
   const files = Object.fromEntries(entries.map(row => [row.basePath, original]));
   const recorded = Object.fromEntries(entries.map(row => [row.basePath, { entryId: row.entryId, blobId: row.baseBlobId }]));
