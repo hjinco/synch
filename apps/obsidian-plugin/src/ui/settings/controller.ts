@@ -32,6 +32,7 @@ export interface SynchSettingsController {
   openBillingManagementPage(): void;
   openUpgradePage(): void;
   getAuthReadiness(): AuthReadiness | { state: "checking" };
+  retryConnection(): Promise<void>;
   ensureAuthDisplayName(): Promise<void>;
   getAuthStatusLabel(): string;
   getSyncState(): SynchSyncState;
