@@ -2,17 +2,12 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi, type TestContext } from "bun:test";
 import { createVault } from "@synch/sync-testkit/account";
 import { recordPass } from "../../harness/coverage";
-import { executeActions, expectIdentities, fileBytes, sharedScenarios } from "../../harness/scenarios";
+import { executeActions, expectIdentities, fileBytes, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
 import type { Scenario } from "../../harness/scenario-schema";
 import { suiteAccount, testRuntimes } from "../../harness/server";
 import { cli } from "../adaptive/cli";
-import { checkFiles, nativeDevice, save, type NativeState, type Peer } from "../adaptive/native-device";
-
-async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Promise<NativeState> {
-  const state = peer.report(await peer.command([command]));
-  expect(state).toMatchObject({ cursor, pending: false, uploads: 0, commits: 0 });
-  return state;
-}
+import { expectReplicas } from "../../harness/observations";
+import { catchUp, nativeDevice, observeNative, quiet, save, type NativeState, type Peer } from "../adaptive/native-device";
 
 async function run(s: Scenario, connect: () => Promise<Peer>) {
   const peers = new Map<string, Peer>();
@@ -23,7 +18,9 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
   const seed: NativeState = await a.sync();
   expect(seed.pending).toBe(false);
   for (const peer of all.slice(1)) expect((await quiet(peer, "pull", seed.cursor)).ids).toEqual(seed.ids);
-  for (const peer of all) await checkFiles(peer, s.initial);
+  const observe = () => Promise.all([...peers].map(([name, peer]) => observeNative(peer, name)));
+  const initial = expectReplicas(await observe(), fixtureFiles(s.initial), seed.cursor);
+  expect(Object.fromEntries(initial)).toEqual(seed.ids);
   const cursor = seed.cursor + s.changes;
   const stops = [];
   if (s.sync === "automatic") {
@@ -36,40 +33,46 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
   }
 
   await executeActions(s, new Map([...peers].map(([name, peer]) => [name, nativeDevice(peer, s.initial, seed.cursor)])));
-  switch (s.sync) {
-    default:
-      for (const name of s.sync) await peers.get(name)!.sync();
-      break;
-    case "together": await Promise.all(all.map(peer => peer.sync())); break;
-    case "automatic":
-      // No pull, scan or shutdown until both disks show the expected bytes.
-      await vi.waitFor(async () => {
-        for (const peer of all) {
-          await checkFiles(peer, s.expected);
-          expect(await peer.inspect()).toMatchObject({ cursor, pending: false, recovering: false });
-        }
-      }, { timeout: 15000 });
-      for (const stop of stops) await stop();
-      break;
+  const expected = fixtureFiles(s.expected);
+  async function checkOutcome() {
+    const ids = expectReplicas(await observe(), expected, cursor);
+    expectIdentities(s, initial, ids);
+    return ids;
   }
 
-  const states = [];
-  for (const peer of all) {
-    states.push(await quiet(peer, "pull", cursor));
-    await checkFiles(peer, s.expected);
+  let ids: Map<string, string>;
+  if (s.sync === "automatic") {
+    // Require convergence while the watchers are still live. Neither a pull
+    // nor the shutdown flush may deliver the change under test.
+    ids = await vi.waitFor(checkOutcome, { timeout: 15000 });
+    for (const stop of stops) await stop();
+    expect(await checkOutcome()).toEqual(ids);
+  } else {
+    // Actions such as publish and writeDuringCommit can advance the server
+    // before the first command. Each round must see every earlier revision.
+    const prior = await Promise.all(all.map(peer => peer.inspect()));
+    let known = Math.max(seed.cursor, ...prior.map(state => state.cursor));
+    const rounds = s.sync === "together" ? [all] : s.sync.map(name => [peers.get(name)!]);
+    const required = new Map<Peer, number>();
+    for (const round of rounds) {
+      for (const peer of round) required.set(peer, known);
+      const states: NativeState[] = await Promise.all(round.map(peer => peer.sync()));
+      known = Math.max(known, ...states.map(state => state.cursor));
+    }
+    // The last ordered publisher must already be at the target.
+    if (Array.isArray(s.sync)) required.set(rounds.at(-1)![0], cursor);
+    for (const [peer, minimum] of required) await catchUp(peer, { known: minimum, target: cursor });
+    ids = await checkOutcome();
   }
-  const ids = states[0].ids;
-  for (const state of states.slice(1)) expect(state.ids).toEqual(ids);
-  expect(Object.keys(ids).sort()).toEqual(s.expected.map(f => f.path).sort());
-  expect(new Set(Object.values(ids)).size).toBe(s.expected.length);
-  expectIdentities(s, new Map(Object.entries(seed.ids)), new Map(Object.entries(ids)));
+
   const fresh = await connect();
-  expect((await quiet(fresh, "pull", cursor)).ids).toEqual(ids);
-  await checkFiles(fresh, s.expected);
+  const reference = Object.fromEntries(ids);
+  expect((await quiet(fresh, "pull", cursor)).ids).toEqual(reference);
+  expect(expectReplicas([await observeNative(fresh, "fresh")], expected, cursor)).toEqual(ids);
   for (const peer of [...all, fresh]) {
-    expect((await quiet(peer, "sync", cursor)).ids).toEqual(ids);
-    await checkFiles(peer, s.expected);
+    expect((await quiet(peer, "sync", cursor)).ids).toEqual(reference);
   }
+  expect(expectReplicas([...await observe(), await observeNative(fresh, "fresh")], expected, cursor)).toEqual(ids);
 }
 
 describe.each(testRuntimes())("native sync (%s)", runtime => {
@@ -96,6 +99,8 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
     expect(await reader.inspect()).toEqual(clean);
     await writer.write("note.md", "draft");
     expect(await writer.inspect()).toEqual(clean);
+    const unnoticed = await observeNative(writer);
+    expect(() => expectReplicas([unnoticed], unnoticed.files, seed.cursor)).toThrow("stale file contents at note.md");
     expect(await writer.note()).toBe("draft");
     await writer.offlineScan();
     const draft = { ...clean, pending: true, entries: [{ path: "note.md", id, hash: hash("draft") }] };
@@ -105,6 +110,10 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
       expect(await reader.inspect()).toEqual(clean);
       expect(await reader.note()).toBe("published");
     });
+    expect(await reader.inspect()).toEqual(clean);
+    const published = (await writer.inspect()).cursor;
+    // Model a reader that missed a revision known before its sync command.
+    await expect(catchUp(reader, { known: published, target: published })).rejects.toThrow("missed a prior revision");
     expect(await reader.inspect()).toEqual(clean);
     expect(await reader.note()).toBe("published");
     expect(await reader.pull()).toBe(seed.cursor + 1);

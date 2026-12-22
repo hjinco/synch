@@ -261,6 +261,21 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(await a.vault.readText("note.md")).toBe("before");
   });
 
+  it("refuses to join or rescan over an unnoticed new file", async ({ world }) => {
+    await world.seed({ "note.md": "published" }, { connected: true });
+    const { a, b } = world;
+    const cursor = await b.store.getCursor();
+    const uploads = b.network.uploads.length, commits = b.network.commitSizes.length;
+    await b.vault.writeText("draft.md", "unsent");
+    await expect(world.join()).rejects.toThrow("missing local entry at draft.md");
+    await expect(world.resyncAndExpectStable()).rejects.toThrow("missing local entry at draft.md");
+    expect(await a.vault.exists("draft.md")).toBe(false);
+    expect(await b.vault.readText("draft.md")).toBe("unsent");
+    expect(await b.store.getCursor()).toBe(cursor);
+    expect(b.network.uploads).toHaveLength(uploads);
+    expect(b.network.commitSizes).toHaveLength(commits);
+  });
+
   it("rejects duplicate and replaced devices before syncing the first", async ({ world }) => {
     const { a } = world;
     let { b } = world;

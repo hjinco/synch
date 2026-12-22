@@ -149,6 +149,21 @@ See `four-ordered-editors` for a custom sync order,
    simulation failure into a [behavioral regression](../simulation/README.md#reproduce-a-user-report)
    that still applies if the scheduler changes.
 
+### Observe a replica
+
+Collect a [replica observation](harness/observations.ts) before joining a fresh
+device or asking for another sync. `expectReplicas` accepts captured state and
+fixture bytes. It checks the expected cursor, local file hashes, one ID per
+path and outstanding work. `expectIdentities` checks which original file each
+ID belongs to. A missed save should fail these checks even when it happened
+on every device.
+
+The native test build reads SQLite in a read-only transaction without loading
+credentials or opening an API client. The Wasm and plugin observers read the
+store and separately check the file index. The native watcher must converge
+before shutdown. In ordered and concurrent one-shot runs, `catchUp` explicitly
+pulls later revisions on clients whose commands have already exited.
+
 ### Add an action
 
 Define the action and its required fields once in the [Zod schema](harness/scenario-schema.ts).

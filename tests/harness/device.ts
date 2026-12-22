@@ -114,9 +114,13 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     await this.vault.remove(path);
     await this.change({ operation: "delete", path });
   }
-  async snapshot() {
+  async readFiles() {
     const files = await this.vault.listFiles();
-    return Object.fromEntries(await Promise.all(files.sort((a, b) => a.path.localeCompare(b.path)).map(async file => [file.path, Buffer.from(await file.readBytes()).toString("base64")])));
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    return new Map(await Promise.all(files.map(async file => [file.path, Buffer.from(await file.readBytes())] as const)));
+  }
+  async snapshot() {
+    return Object.fromEntries([...(await this.readFiles())].map(([path, bytes]) => [path, bytes.toString("base64")]));
   }
   async debug() {
     return { device: this.name, files: await this.snapshot(), connection: await this.store.readSyncConnection(),

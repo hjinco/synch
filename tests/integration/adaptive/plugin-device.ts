@@ -1,13 +1,14 @@
 import { expect } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { CONFIG_DIR } from "../../harness/device";
+import { observeStore } from "../../harness/observations";
 import type { TestDevice } from "../../harness/scenarios";
 import type { pluginPeer } from "./plugin-peer";
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;
 type Session = Omit<PluginPeer, "restart">;
 
-export async function pluginFiles(peer: Session) {
+async function pluginFiles(peer: Session) {
   const { storage } = peer.vault;
   const files = new Map<string, Buffer>();
   async function visit(folder: string) {
@@ -19,6 +20,13 @@ export async function pluginFiles(peer: Session) {
   }
   await visit("");
   return files;
+}
+
+export async function observePlugin(peer: Session) {
+  const state = await observeStore(peer.name, peer.store, await pluginFiles(peer),
+    async path => (await peer.store.getEntryByPath(path))?.entryId ?? null);
+  expect(peer.errors, peer.name).toEqual([]);
+  return { ...state, pending: state.pending || await peer.pending(), inFlight: peer.inFlight() };
 }
 
 /** Every action targets the current load of the same Obsidian vault. */

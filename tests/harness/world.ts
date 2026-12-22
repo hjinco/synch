@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { expect, vi } from "bun:test";
 import { createVault, type TestVault } from "@synch/sync-testkit/account";
 import { Device } from "./device";
+import { checkedReplica, expectReplicas, observeStore } from "./observations";
 
 type Files = Readonly<Record<string, string | Uint8Array>>;
 
@@ -39,31 +39,20 @@ function writes(device: Device) {
   return { uploads: device.network.uploads.length, commits: device.network.commitSizes.length };
 }
 
-// Only check settled devices. During convergence the vault and its store can
-// still be applying a download, and a legacy conflict copy can stay untracked.
+async function observe(device: Device) {
+  const state = await observeStore(device.name, device.store, await device.readFiles(),
+    path => device.runtime.getEntryIdForPath(path));
+  expect(device.errors, device.name).toEqual([]);
+  return {
+    ...state,
+    pending: state.pending || await device.runtime.hasPendingMutations(),
+    inFlight: device.runtime.hasInFlightSyncWork(),
+  };
+}
+
 async function checkedSnapshot(device: Device) {
-  const state = await snapshot(device);
-  const remaining = new Map(Object.entries(state.ids));
-  const [entries] = await device.store.readEntries(["all"]);
-  for (const { localPathKey, entryId, localHash, localV3 } of entries) {
-    // Tombstones can retain their old name without a visible local path.
-    if (localPathKey == null) continue;
-    if (remaining.get(localPathKey) !== entryId) {
-      throw new Error(`${device.name}: unexpected local entry at ${localPathKey}`);
-    }
-    remaining.delete(localPathKey);
-    // Legacy entries may lack a digest.
-    if ((localV3 || localHash != null) &&
-      createHash("sha256").update(state.files[localPathKey], "base64").digest("hex") !== localHash) {
-      throw new Error(`${device.name}: stale file contents at ${localPathKey}`);
-    }
-  }
-  for (const [path, id] of remaining) {
-    if (id) throw new Error(`${device.name}: missing local entry at ${path}`);
-  }
-  expect(await device.runtime.hasPendingMutations()).toBe(false);
-  expect(device.errors).toEqual([]);
-  return state;
+  const copies = new Set(device.conflicts.flatMap(event => event.conflictPath ? [event.conflictPath] : []));
+  return checkedReplica(await observe(device), copies);
 }
 
 async function replicaStates(devices: readonly Device[]) {
@@ -182,19 +171,9 @@ export class SyncWorld {
   }
 
   /** Read-only. Check paths, bytes, identity and cursor on every replica. */
-  async expectFiles(expected: Files) {
-    const files = Object.fromEntries(Object.entries(expected).map(([path, bytes]) =>
-      [path, Buffer.from(bytes).toString("base64")]));
-    const reference = await checkedSnapshot(this.a);
-    expect(reference.files).toEqual(files);
-    const ids = new Map<string, string>();
-    for (const [path, id] of Object.entries(reference.ids)) {
-      if (!id) throw new Error(`Missing entry ID for ${path}`);
-      ids.set(path, id);
-    }
-    expect(new Set(ids.values()).size).toBe(ids.size);
-    for (const device of this.devices.slice(1)) expect(await checkedSnapshot(device)).toEqual(reference);
-    return ids;
+  async expectFiles(expected: Files, cursor?: number) {
+    const files = new Map(Object.entries(expected).map(([path, bytes]) => [path, Buffer.from(bytes)]));
+    return expectReplicas(await Promise.all(this.devices.map(observe)), files, cursor);
   }
 
   /** A clean device must restore the vault entirely from the server. */

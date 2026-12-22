@@ -2,33 +2,43 @@ import { createVault, openVault } from "@synch/sync-testkit/account";
 import { suiteAccount } from "../../harness/server";
 import { describe, expect, it } from "bun:test";
 import { recordPass } from "../../harness/coverage";
-import { executeActions, expectIdentities, fileBytes, sharedScenarios } from "../../harness/scenarios";
+import { executeActions, expectIdentities, fileBytes, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
+import { expectReplicas } from "../../harness/observations";
 import { cli } from "./cli";
 import { pluginPeer } from "./plugin-peer";
-import { pluginDevice, pluginFiles } from "./plugin-device";
-import { checkFiles, nativeDevice } from "./native-device";
+import { observePlugin, pluginDevice } from "./plugin-device";
+import { catchUp, nativeDevice, observeNative, quiet } from "./native-device";
 
 const account = suiteAccount();
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;
 type Scenario = typeof sharedScenarios[number];
 
-// Read physical files and the persisted entries independently of the running plugin.
-async function expectPluginFiles(peer: Omit<PluginPeer, "restart">, files: Scenario["initial"], cursor: number) {
-  const actual = await pluginFiles(peer);
-  expect([...actual.keys()].sort()).toEqual(files.map(file => file.path).sort());
-  expect(await peer.store.getCursor()).toBe(cursor);
-  expect(await peer.pending()).toBe(false);
-  expect(peer.errors).toEqual([]);
-  const ids = new Map<string, string>();
-  for (const { path, content } of files) {
-    expect(actual.get(path), path).toEqual(Buffer.from(content));
-    const id = (await peer.store.getEntryByPath(path))?.entryId;
-    if (!id) throw new Error(`Missing identity for ${path}`);
-    ids.set(path, id);
+type Session = Omit<PluginPeer, "restart">;
+
+async function expectPluginFiles(peer: Session, files: Scenario["initial"], cursor: number) {
+  return expectReplicas([await observePlugin(peer)], fixtureFiles(files), cursor);
+}
+
+/** These are active checks. Run them only after the original devices have
+ * converged and passed the independent file and identity assertions. */
+async function verifyPluginRecovery(
+  peers: Session[], freshPeer: () => Promise<PluginPeer>, scenario: Scenario, cursor: number, ids: Map<string, string>,
+) {
+  const writes = (peer: Session) => ({ uploads: peer.network.uploads.length, commits: peer.network.commitSizes.length });
+  const before = [...peers.map(writes), { uploads: 0, commits: 0 }];
+  const fresh = await freshPeer();
+  const all = [...peers, fresh];
+  async function check() {
+    await Promise.all(all.map(peer => peer.waitForSync(cursor)));
+    const observations = await Promise.all(all.map(observePlugin));
+    expect(expectReplicas(observations, fixtureFiles(scenario.expected), cursor)).toEqual(ids);
+    expect(all.map(writes)).toEqual(before);
   }
-  expect(new Set(ids.values()).size).toBe(ids.size);
-  return ids;
+  await fresh.connect();
+  await check();
+  await Promise.all(all.map(peer => peer.sync()));
+  await check();
 }
 
 async function setup(name: string) {
@@ -69,12 +79,11 @@ describe("plugin", () => {
         for (const id of scenario.sync) await replicas.get(id)!.reconnect();
       }
       const cursor = before + scenario.changes;
-      await Promise.all(all.map(device => device.current.waitForSync(cursor)));
-      const ids = await expectPluginFiles(all[0].current, scenario.expected, cursor);
+      const peers = all.map(device => device.current);
+      await Promise.all(peers.map(peer => peer.waitForSync(cursor)));
+      const ids = expectReplicas(await Promise.all(peers.map(observePlugin)), fixtureFiles(scenario.expected), cursor);
       expectIdentities(scenario, originals, ids);
-      for (const device of all.slice(1)) {
-        expect(await expectPluginFiles(device.current, scenario.expected, cursor)).toEqual(ids);
-      }
+      await verifyPluginRecovery(peers, freshPeer, scenario, cursor, ids);
       recordPass("plugin", name);
     });
   }
@@ -88,7 +97,7 @@ describe("native + plugin", () => {
     expect(scenario.sync).toBe("together");
     const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });
     expect(await native.pull()).toBe(before);
-    await checkFiles(native, scenario.initial);
+    expect(expectReplicas([await observeNative(native)], fixtureFiles(scenario.initial), before)).toEqual(originals);
     plugin.disconnect();
     const obsidian = await pluginDevice(plugin);
     await executeActions(scenario, new Map([
@@ -99,26 +108,39 @@ describe("native + plugin", () => {
     const [synced] = await Promise.all([native.sync(), obsidian.reconnect()]);
     expect(synced.metrics.stageTimings.http.calls).toBeGreaterThan(0);
     const cursor = before + scenario.changes;
-    const state = native.report(await native.command(["pull"]));
-    expect(state).toMatchObject({ cursor, pending: false, uploads: 0, commits: 0 });
+    await catchUp(native, { known: before, target: cursor });
     await obsidian.current.waitForSync(cursor);
-    await checkFiles(native, scenario.expected);
-    const ids = await expectPluginFiles(obsidian.current, scenario.expected, cursor);
-    expect(state.ids).toEqual(Object.fromEntries(ids));
+    const expected = fixtureFiles(scenario.expected);
+    const ids = expectReplicas([await observeNative(native), await observePlugin(obsidian.current)], expected, cursor);
     expectIdentities(scenario, originals, ids);
 
-    const fresh = await freshPeer();
-    await fresh.connect();
-    await fresh.waitForSync(cursor);
-    expect(await expectPluginFiles(fresh, scenario.expected, cursor)).toEqual(ids);
-    expect(fresh.network.uploads).toHaveLength(0);
-    expect(fresh.network.commitSizes).toHaveLength(0);
+    await verifyPluginRecovery([obsidian.current], freshPeer, scenario, cursor, ids);
+    expect((await quiet(native, "sync", cursor)).ids).toEqual(Object.fromEntries(ids));
+    expect(expectReplicas([await observeNative(native)], expected, cursor)).toEqual(ids);
     recordPass("native-plugin", name);
   });
 });
 
 describe("plugin lifecycle", () => {
   const bytes = (value: string) => new TextEncoder().encode(value);
+
+  it("detects an unreported save without repairing it during observation", async () => {
+    const { plugin, before, originals, freshPeer } = await setup("automatic-save");
+    const reader = await freshPeer();
+    await reader.connect();
+    await reader.waitForSync(before);
+    const uploaded = plugin.network.uploads.length;
+    const committed = plugin.network.commitSizes.length;
+    await plugin.vault.storage.writeBinary("note.md", bytes("draft").buffer);
+    const expected = [{ path: "note.md", content: "draft" }];
+    await expect(expectPluginFiles(plugin, expected, before)).rejects.toThrow("stale file contents at note.md");
+    expect(plugin.network.uploads).toHaveLength(uploaded);
+    expect(plugin.network.commitSizes).toHaveLength(committed);
+    expect(await expectPluginFiles(reader, [{ path: "note.md", content: "before" }], before)).toEqual(originals);
+    await plugin.sync();
+    await reader.waitForSync(before + 1);
+    expect(await expectPluginFiles(reader, expected, before + 1)).toEqual(originals);
+  });
 
   it("restores an offline move before scanning a replacement at the original path", async () => {
     const { plugin, before, originals, freshPeer } = await setup("automatic-save");

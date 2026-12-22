@@ -1,8 +1,9 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { expect } from "bun:test";
+import { checkedReplica } from "../../harness/observations";
 import type { Scenario } from "../../harness/scenario-schema";
-import type { TestDevice } from "../../harness/scenarios";
+import { fixtureFiles, type TestDevice } from "../../harness/scenarios";
 import type { cli } from "./cli";
 
 export type Peer = Awaited<ReturnType<typeof cli>>;
@@ -45,16 +46,30 @@ async function snapshot(peer: Peer) {
   return files;
 }
 
-export async function checkFiles(peer: Peer, files: Scenario["initial"]) {
-  const actual = await snapshot(peer);
-  expect([...actual.keys()]).toEqual(files.map(f => f.path).sort());
-  for (const { path, content } of files) expect(actual.get(path), path).toEqual(Buffer.from(content));
+export async function observeNative(peer: Peer, name = "native") {
+  return { name, ...await peer.inspect(), files: await snapshot(peer) };
+}
+
+export async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Promise<NativeState> {
+  const state = peer.report(await peer.command([command]));
+  expect(state).toMatchObject({ cursor, pending: false, uploads: 0, commits: 0 });
+  return state;
+}
+
+/** A one-shot process ends before a later editor can publish. Catch up only
+ * on those revisions. An up-to-date cursor must stand on its own. */
+export async function catchUp(peer: Peer, { known, target }: { known: number; target: number }) {
+  const current = checkedReplica(await observeNative(peer));
+  if (current.cursor < known) {
+    throw new Error(`Native sync missed a prior revision: expected at least ${known}, got ${current.cursor}`);
+  }
+  if (current.cursor < target) await quiet(peer, "pull", target);
 }
 
 /** Each CLI invocation reopens the same vault. Track the last clean disk
  * separately so an interrupted transfer cannot silently discard a draft. */
 export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: number): TestDevice {
-  let baseline = { cursor, files: new Map<string, Buffer>(initial.map(f => [f.path, Buffer.from(f.content)])) };
+  let baseline = { cursor, files: fixtureFiles(initial) };
   async function published(state: NativeState) {
     expect(state.pending).toBe(false);
     const files = await snapshot(peer);

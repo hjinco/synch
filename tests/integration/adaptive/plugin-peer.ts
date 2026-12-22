@@ -114,6 +114,7 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       name, network, store, errors, vault, layoutReady, pending, connect, disconnect, reconnect, resume, expectOffline, waitForSync,
       sync: () => app.syncNow(),
       state: () => app.sync.getSyncState(),
+      inFlight: () => app.sync.hasInFlightSync(),
       stop: close,
     };
   }

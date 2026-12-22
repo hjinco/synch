@@ -7,6 +7,10 @@ export function fileBytes(content: Scenario["initial"][number]["content"]) {
   return typeof content === "string" ? new TextEncoder().encode(content) : Uint8Array.from(content);
 }
 
+export function fixtureFiles(files: Scenario["initial"]) {
+  return new Map<string, Buffer>(files.map(file => [file.path, Buffer.from(file.content)]));
+}
+
 /** While a transfer is paused the editor changes only the disk. The host
  * decides when it is safe to report that change to the sync engine. */
 export interface FileEdits {

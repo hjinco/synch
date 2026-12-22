@@ -69,9 +69,9 @@ Append ` / reuse-moved-name` to a test filter to run that case alone.
    expected server cursor increase since seeding, including accepted changes
    with lost replies. A batch can contain multiple changes.
 
-Rust, Wasm and native tests check the devices before joining a fresh replica. They also check
-that another sync leaves file identities and contents intact and causes no
-additional uploads or commits.
+Each shared test [checks the original replicas](../tests/README.md#observe-a-replica)
+before joining a fresh device. It then verifies that another sync keeps file
+identities and contents intact and causes no additional uploads or commits.
 
 ## Control a transfer
 

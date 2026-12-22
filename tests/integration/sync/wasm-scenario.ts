@@ -84,9 +84,8 @@ export async function runScenario(world: SyncWorld, scenario: Scenario) {
   if (sync === "automatic") await world.waitForAutomaticSync(before + scenario.changes);
   else if (sync === "together") await world.converge();
   else await world.syncInOrder(...sync.map(participant));
-  const ids = await world.expectFiles(files(scenario.expected));
+  const ids = await world.expectFiles(files(scenario.expected), before + scenario.changes);
   expectIdentities(scenario, initial, ids);
-  expect(await world.b.store.getCursor()).toBe(before + scenario.changes);
   await world.join();
   await world.resyncAndExpectStable();
 }
