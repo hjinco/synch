@@ -14,7 +14,7 @@ mod events;
 mod isolated;
 pub use isolated::AuxiliaryHost;
 pub mod pull;
-pub use driver::{TransferHost, Upload};
+pub use driver::{LegacyHost, LegacyTransfers, TransferHost, Upload};
 pub use events::{Handshake, SessionFiles};
 mod resources;
 pub use resources::LiveSession;

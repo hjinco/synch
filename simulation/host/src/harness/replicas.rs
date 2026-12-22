@@ -39,8 +39,19 @@ impl World {
         })
     }
 
+    /// Install the application watcher before delivering any online edits.
+    pub fn start_watching(&self) -> Result<()> {
+        for device in &self.devices {
+            // Seeding may have left a transfer-only connection open.
+            device.session.engine.stop_auto_sync(device, true)?;
+        }
+        for peer in 0..self.devices.len() {
+            self.online(peer, Request::StartWatching)?;
+        }
+        Ok(())
+    }
+
     /// A connected save delivers a watcher notification only for queued work.
-    /// Seeding has already started every peer's scheduler.
     pub fn write_online(&self, peer: usize, path: &str, bytes: &[u8]) -> Result<()> {
         if self.write_observed(peer, path, bytes.to_vec())? {
             self.online(peer, Request::LocalChange)?;
@@ -63,7 +74,9 @@ impl World {
         let before = self.cursor();
         self.clock.run(self.devices[peer].transfer(request))?;
         if self.cursor() > before {
-            let listeners = self.devices.iter().enumerate().filter(|(i, _)| *i != peer);
+            let listeners = self.devices.iter().enumerate().filter(|(i, device)| {
+                *i != peer && device.session.engine.active_protocol().is_some()
+            });
             self.clock.run(try_join_all(
                 listeners.map(|(_, device)| device.transfer(Request::CursorChanged)),
             ))?;
@@ -88,11 +101,18 @@ impl World {
         {
             return Err("sync order requires distinct devices in this world".into());
         }
-        self.push(order[0])?;
-        for &peer in &order[1..] {
-            self.pull(peer)?;
-            self.push(peer)?;
+        for &peer in order {
+            self.sync_once(peer)?;
         }
+        self.pull_all()
+    }
+
+    /// Start the same manual command on each peer before waiting for any
+    /// one editor to finish. Earlier devices may need a final catch-up pull.
+    pub fn sync_together(&self) -> Result<()> {
+        self.clock.run(try_join_all(
+            self.devices.iter().map(|d| d.transfer(Request::SyncOnce)),
+        ))?;
         self.pull_all()
     }
 
@@ -159,13 +179,12 @@ impl World {
         let ids = self.expect_snapshot(&files)?;
         let before = self.writes();
         let fresh = self.join()?;
-        self.pull(fresh)?;
+        self.sync_once(fresh)?;
         if self.check_files(fresh, &files)? != ids || self.writes() != before {
             return Err("fresh replica changed identities or wrote to the server".into());
         }
         for peer in 0..=fresh {
-            self.scan(peer)?;
-            self.push(peer)?;
+            self.sync_once(peer)?;
             if self.check_files(peer, &files)? != ids || self.writes() != before {
                 return Err(format!("peer {peer} rescan not stable").into());
             }
@@ -191,6 +210,64 @@ mod tests {
     #[test]
     fn a_scenario_needs_an_initial_device() {
         assert!(World::new(0, |ready| ready[0]).is_err());
+    }
+
+    #[test]
+    fn the_watcher_and_manual_scan_keep_excluded_files_local() -> Result<()> {
+        let world = World::pair()?;
+        world.seed(&[])?;
+        world.start_watching()?;
+        let before = world.writes();
+        for path in [".private/secret.md", "file.bin", ".obsidian/app.json"] {
+            world.write_online(0, path, b"private")?;
+            assert_eq!(world.writes(), before);
+            world.manual_sync(0)?;
+            assert_eq!(world.writes(), before);
+            assert_eq!(world.files(0)[path], b"private");
+            assert!(world.files(1).is_empty());
+        }
+        world.write_online(0, "public.md", b"shared")?;
+        assert_eq!(world.files(1).len(), 1);
+        assert_eq!(world.files(1)["public.md"], b"shared");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reopened_watcher_scans_offline_edits_and_publishes_later_saves() -> Result<()> {
+        for writer in [0, 1] {
+            let mut world = World::pair()?;
+            let ids = world.seed(&[("note.md", b"before")])?;
+            let before = world.cursor();
+            world.write_unnoticed(writer, "note.md", b"offline");
+            world.reopen(writer)?;
+            world.start_watching()?;
+            assert_eq!(world.expect_files(&[("note.md", b"offline")])?, ids);
+            world.write_online(writer, "note.md", b"online")?;
+            assert_eq!(world.expect_files(&[("note.md", b"online")])?, ids);
+            assert_eq!(world.cursor(), before + 2);
+            world.expect_stable()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_before_the_debounce_preserves_the_draft_for_reopen() -> Result<()> {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("note.md", b"before")])?;
+        world.start_watching()?;
+        let before = world.writes();
+        world.write(0, "note.md", b"draft")?;
+        let device = &world.devices[0];
+        world
+            .clock
+            .run(device.session.engine.stop_watching(device))?;
+        assert_eq!(world.writes(), before);
+        assert_eq!(world.files(1)["note.md"], b"before");
+        world.reopen(0)?;
+        world.start_watching()?;
+        assert_eq!(world.expect_files(&[("note.md", b"draft")])?, ids);
+        assert_eq!(world.cursor(), before.0 + 1);
+        Ok(())
     }
 
     #[test]

@@ -294,6 +294,9 @@ impl Case {
             .map(|f| (f.path.as_str(), f.content.bytes()))
             .collect();
         let original = world.seed(&initial)?;
+        if matches!(order, Order::Automatic) {
+            world.start_watching()?;
+        }
         let before = world.cursor();
         let mut unconfirmed = HashSet::new();
         for (index, action) in self.actions.iter().enumerate() {
@@ -303,9 +306,7 @@ impl Case {
         }
         match order {
             Order::Serial(indices) => world.sync_sequence(&indices)?,
-            Order::Together => {
-                world.converge()?;
-            }
+            Order::Together => world.sync_together()?,
             // Delivering watcher and socket events already drove the virtual
             // clock. A manual sync here could hide a missing notification.
             Order::Automatic => {}

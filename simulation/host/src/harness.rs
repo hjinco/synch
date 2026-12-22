@@ -30,6 +30,7 @@ mod scans;
 #[cfg(test)]
 mod server_state;
 mod timeline;
+pub use crate::session::Request;
 use crate::{
     Config, Device, Error, Result,
     clock::{Clock, Environment, Link},
@@ -42,7 +43,6 @@ use std::{
     rc::Rc,
 };
 use sync_platform::{Crypto, native_crypto::MappedCrypto};
-pub use sync_runtime::application::blocks::benchmark::Request;
 use sync_runtime::local::events::Change;
 use sync_vault_io::Writer;
 pub use timeline::{Activity, Event, Step};
@@ -105,6 +105,7 @@ impl World {
             readers: 2,
             batch_size: 4,
             memory_mib: 128,
+            file_rules: Default::default(),
         };
         let clock = Clock::new(&config.environment);
         let control = Controller(Rc::new(Control {
@@ -155,7 +156,7 @@ impl World {
             None => (Change::Create, false),
         };
         d.vault.put(path, bytes);
-        let result = d.observe(path, change).await;
+        let result = d.observe_change(path, change).await;
         // A repeated save can refresh the file stat without queuing a revision.
         // A suppressed watcher also reports IgnoredEdit, but misses that refresh.
         if unchanged && result == Err(Error::IgnoredEdit) {
@@ -166,7 +167,7 @@ impl World {
                 return Ok(false);
             }
         }
-        result.map(|()| true)
+        result
     }
 
     pub fn rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {
@@ -196,7 +197,7 @@ impl World {
     pub fn reopen(&mut self, peer: usize) -> Result<()> {
         crate::admission::checked(&self.devices[peer])?;
         self.devices[peer] = self.devices[peer].restart(&self.key)?;
-        self.devices[peer].session.invalidate();
+        self.devices[peer].session.engine.invalidate_file_rules();
         self.devices[peer].budget.enable_metrics();
         Ok(())
     }

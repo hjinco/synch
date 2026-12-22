@@ -5,8 +5,10 @@ the pinned Bun version and running `pnpm install --frozen-lockfile`.
 
 ## Reproduce a user report
 
-Add one case to [scenarios.json](runner/scenarios.json). The Rust runner drives
-the sync scheduler with a virtual clock and the Bun/SQLite server worker. The
+Add one case to [scenarios.json](runner/scenarios.json). The Rust runner uses
+the same [SyncRuntime](../crates/sync-runtime/src/application/runtime.rs) as
+native and Wasm. Its [host](host/src/session.rs) supplies an in-memory vault
+and store, a virtual clock and a Bun/SQLite server worker. The
 Wasm tests start independent sessions with in-memory vaults and stores against
 local self-host and Cloudflare servers. Native CLI tests use temporary
 on-disk vaults. All three hosts read the same file.
@@ -73,6 +75,10 @@ or [SyncWorld](../tests/harness/world.ts) in Wasm tests. Assertions
 like `expect_files` and `expectFiles` read the current replicas. Call `converge`
 explicitly when a test should let devices catch up.
 
+- Use `start_watching` before online edits. The runtime registers the watcher,
+  scans offline changes and starts the session. A manual command runs a scan
+  and a transfer. Use directional `push` and `pull` only for setup, explicit
+  catch-up or experiments that require a particular transfer.
 - Rust [interruptions](host/src/harness/faults.rs) target one device and
   operation. After an I/O error, `retry` drives the failed batch.
 - Wasm [network controls](../tests/harness/controls.ts) can hold an

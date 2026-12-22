@@ -2,7 +2,7 @@
 //! selects pages and advances the durable cursor.
 use super::{Host, Id, KeyVersion, Remote, SyncProtocol};
 use crate::{
-    application::TransferHost,
+    application::LegacyTransfers,
     operations::{FileOperation, LocalHost, Runtime},
     scheduler::connection::Socket,
 };
@@ -19,7 +19,7 @@ pub enum Task<'a> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
+pub trait Session: LegacyTransfers<Store: crate::application::pull::PullStore> {
     async fn open_block<'a>(
         &'a self,
         socket: Self::Socket,

@@ -169,6 +169,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_upload_experiment_after_restart_cannot_trigger_a_download() -> Result<()> {
+        let mut world = World::pair()?;
+        world.seed(&[("note.md", b"base")])?;
+        world.write(0, "note.md", "other")?;
+        world.push(0)?;
+        world.reopen(1)?;
+        let result = world.interrupt_on(1, Request::Push, Fault::AfterWrite, 0);
+        assert!(result.unwrap_err().to_string().contains("missed fault"));
+        assert_eq!(world.files(1)["note.md"], b"base");
+        world.sync_once(1)?;
+        world.expect_files(&[("note.md", b"other")])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_save_while_waiting_for_retry_keeps_both_edits() -> Result<()> {
+        let mut world = World::pair()?;
+        world.seed(&[])?;
+        world.start_watching()?;
+        world.write(0, "a.md", "first")?;
+        assert!(world.retry(0).is_err());
+        assert_eq!(world.cursor(), 0);
+        world.interrupt_on(0, Request::LocalChange, Fault::NetworkError, 0)?;
+        world.write(0, "b.md", "second")?;
+        world.retry(0)?;
+        world.pull_all()?;
+        world.expect_files(&[("a.md", b"first"), ("b.md", b"second")])?;
+        assert_eq!(world.cursor(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn a_missed_download_cannot_change_the_file_or_interrupt_a_later_pull() -> Result<()> {
         let mut world = World::pair()?;
         world.seed(&[("note.md", b"base")])?;

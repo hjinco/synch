@@ -22,6 +22,7 @@ fn offline_edits_cross_multiple_pages_without_serializing_independent_notes() {
         readers: 4,
         batch_size: 256,
         memory_mib: 256,
+        file_rules: Default::default(),
     };
     let remote = Rc::new(RefCell::new(Remote::default()));
     let key = [42; 32];

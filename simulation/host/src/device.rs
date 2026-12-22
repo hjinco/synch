@@ -1,3 +1,4 @@
+use crate::session::Socket;
 use crate::{
     Config, Error, Metrics, Result, clock::Clock, remote::Remote, store::Store, vault::Vault,
 };
@@ -16,16 +17,13 @@ use sync_content::{
 };
 use sync_platform::native_crypto::MappedCrypto;
 use sync_runtime::{
-    application::blocks::{
-        self, Host,
-        benchmark::{Request, Session},
-        manifest,
-    },
+    application::blocks::{self, Host, manifest},
     memory::{ByteBudget, ContentReservation, Hold, ResourceLimits, ResourceProfile, StageQueue},
     push::commit::{BatchReply, ServerRejection},
     realtime::{BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation},
     rules,
 };
+use sync_runtime::{operations::FileOperation, scheduler::connection::Socket as _};
 use sync_vault_io::Writer;
 use zeroize::Zeroizing;
 
@@ -37,18 +35,30 @@ fn identifier(n: u64) -> Id {
     format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap()
 }
 
+// Only the clone serving a block drain owns this snapshot. The underlying
+// peer and its runtime never retain a reference back to themselves.
+struct BlockSession {
+    policy: FileOperation<Device>,
+    socket: Socket,
+}
+
 #[derive(Clone)]
 pub struct Device {
+    transfer: Option<Rc<BlockSession>>,
     inner: Rc<Peer>,
     // Concurrent attempts on the same peer can be admitted for different sizes.
     grant: Option<ContentReservation<Vec<u8>, Error>>,
     verification_limit: u64,
+    pub(crate) directional: bool,
+    pub(crate) lookup: bool,
+    #[cfg(test)]
+    pub(crate) deferred: Option<String>,
 }
 
 pub struct Peer {
     #[cfg(feature = "correctness")]
     pub(crate) peer: u64,
-    pub session: Session,
+    pub(crate) session: crate::session::Session,
     pub store: Store,
     pub vault: Rc<Vault>,
     pub remote: Rc<RefCell<Remote>>,
@@ -58,7 +68,7 @@ pub struct Peer {
     pub config: Config,
     next: Rc<Cell<u64>>,
     cache: blocks::Cache<Vec<u8>, Error>,
-    stages: Option<StageQueue<Vec<u8>, Error>>,
+    pub(crate) stages: Option<StageQueue<Vec<u8>, Error>>,
 }
 
 impl Deref for Device {
@@ -86,7 +96,7 @@ impl Device {
         first: u64,
         clock: Clock,
     ) -> Result<Self> {
-        let store = Store::default();
+        let store = Store::new(identifier(first).to_string());
         let vault = Rc::new(Vault::new(clock.clone(), store.metrics().clone()));
         Self::open(
             config,
@@ -140,17 +150,54 @@ impl Device {
             remote,
             next,
             config: config.clone(),
-            session: Session::default(),
+            session: crate::session::Session::new(config.file_rules.clone()),
             cipher: Cipher::new(
                 MappedCrypto(|e| e.to_string().into()),
                 Zeroizing::new(key.to_vec()),
             ),
         });
-        Ok(Self {
+        let device = Self {
             inner,
+            transfer: None,
             grant: None,
             verification_limit: 0,
-        })
+            directional: false,
+            lookup: true,
+            #[cfg(test)]
+            deferred: None,
+        };
+        device.attach()?;
+        Ok(device)
+    }
+
+    pub(crate) fn on_socket(&self, socket: Socket, policy: FileOperation<Device>) -> Self {
+        Self {
+            transfer: Some(Rc::new(BlockSession { socket, policy })),
+            ..self.clone()
+        }
+    }
+
+    fn block_session(&self) -> Result<&BlockSession> {
+        self.transfer
+            .as_deref()
+            .ok_or_else(|| "Missing block session".into())
+    }
+
+    pub(crate) fn negotiated(&self) -> NegotiatedSession {
+        let batch = (self.config.batch_size > 1).then_some(BlockBatch {
+            max_items: self.config.batch_size,
+            max_item_cipher_bytes: BlockBatch::MAX_ITEM_CIPHER_BYTES,
+        });
+        NegotiatedSession {
+            protocol: SyncProtocol::V3,
+            capabilities: Capabilities {
+                deployment: Deployment::SelfHosted,
+                api_version: None,
+                presence: false,
+                block_put_batch: batch,
+                block_get_batch: batch,
+            },
+        }
     }
 
     fn verification_hold(&self, limit: u64) -> Result<Hold> {
@@ -178,23 +225,6 @@ impl Device {
     }
     pub fn stats(&self) -> &Metrics {
         self.store.metrics()
-    }
-    pub async fn drain(&self, upload: bool) -> Result<()> {
-        self.transfer(if upload { Request::Push } else { Request::Pull })
-            .await
-    }
-
-    pub(crate) async fn transfer(&self, request: Request) -> Result<()> {
-        self.session
-            .drain(
-                self.clone(),
-                &self.store,
-                vault_id(),
-                request,
-                async || self.scan().await.map(drop),
-                async |delay| self.clock.wait(crate::clock::Lane::Timer, delay).await,
-            )
-            .await
     }
 }
 
@@ -255,24 +285,18 @@ impl Host for Device {
     fn cache(&self) -> Result<blocks::Cache<Vec<u8>, Error>> {
         Ok(self.cache.clone())
     }
-    fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession> {
-        self.cancellation_session()
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+        let transfer = self.block_session()?;
+        transfer.policy.check_block(path, upload)?;
+        transfer.socket.negotiated()
     }
     fn cancellation_session(&self) -> Result<NegotiatedSession> {
-        let batch = (self.config.batch_size > 1).then_some(BlockBatch {
-            max_items: self.config.batch_size,
-            max_item_cipher_bytes: BlockBatch::MAX_ITEM_CIPHER_BYTES,
-        });
-        Ok(NegotiatedSession {
-            protocol: SyncProtocol::V3,
-            capabilities: Capabilities {
-                deployment: Deployment::SelfHosted,
-                api_version: None,
-                presence: false,
-                block_put_batch: batch,
-                block_get_batch: batch,
-            },
-        })
+        let transfer = self.block_session()?;
+        transfer.policy.check("push")?;
+        transfer.socket.negotiated()
+    }
+    fn config_path(&self, path: &str) -> Result<rules::ConfigPath> {
+        self.block_session()?.policy.config_path(path)
     }
     async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
         self.list_page(request).await
@@ -316,7 +340,11 @@ impl Host for Device {
         self.budget.check()
     }
     async fn exclusion(&self, path: &str) -> Result<rules::Exclusion> {
-        Ok(rules::Exclusion::Rule(self.vault.protected(path)?))
+        let decision = self.block_session()?.policy.excluded(path).await?;
+        if !decision.excluded() && self.vault.protected(path)? {
+            return Ok(rules::Exclusion::Storage(true));
+        }
+        Ok(decision)
     }
     fn reader(&self) -> Option<manifest::Reader> {
         Some(manifest::Reader::Snapshot {

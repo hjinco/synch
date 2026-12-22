@@ -52,9 +52,14 @@ fn a_concurrent_save_does_not_hide_another_new_file_from_the_scan() -> Result<()
         let mut scan = std::pin::pin!(device.scan());
         device.until(Boundary::Listing, scan.as_mut()).await?;
         device.vault.put("a.md", b"after save".to_vec());
-        device.observe("a.md", Change::Create).await?;
+        // The production watcher reserves a slot behind the active scan.
+        let watcher = device.observe("a.md", Change::Create);
         device.vault.put("b.md", b"new".to_vec());
-        scan.await
+        let (observed, scanned) = futures_util::future::join(watcher, scan).await;
+        match observed {
+            Ok(()) | Err(Error::IgnoredEdit) => scanned,
+            Err(error) => Err(error),
+        }
     })?;
     assert_eq!(world.files(0)["b.md"], b"new");
     world.push(0)?;
