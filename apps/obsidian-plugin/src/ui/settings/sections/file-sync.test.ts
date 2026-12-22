@@ -34,6 +34,7 @@ function createFileRules(overrides: Partial<SyncFileRules> = {}): SyncFileRules 
     includeOtherFiles: false,
     excludedFolders: [],
     includedHiddenFolders: [],
+    excludedPatterns: [],
     ...overrides,
   };
 }

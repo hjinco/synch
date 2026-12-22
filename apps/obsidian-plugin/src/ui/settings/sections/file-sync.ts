@@ -2,7 +2,7 @@ import type { SyncFileRules } from "@synch/sync-runtime/rules";
 import { App, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
-import { FolderSelectionModal } from "../modals";
+import { FolderSelectionModal, IgnorePatternsModal } from "../modals";
 import { RefreshSettings } from "./shared";
 
 export type FolderRuleKind = "excluded" | "hidden";
@@ -58,6 +58,34 @@ const FOLDER_RULE_CONFIGS: Record<FolderRuleKind, FolderRuleConfig> = {
       controller.updateIncludedHiddenFolders(paths),
   },
 };
+
+export function populateIgnorePatternsSetting(
+  setting: Setting,
+  app: App,
+  controller: SynchSettingsController,
+  refresh: RefreshSettings,
+  fileRules: SyncFileRules,
+): void {
+  setting
+    .setName(t("ignorePatterns.header"))
+    .setDesc(
+      fileRules.excludedPatterns.length > 0
+        ? t("ignorePatterns.count", { count: fileRules.excludedPatterns.length })
+        : t("ignorePatterns.none"),
+    )
+    .addButton((button) =>
+      button.setButtonText(t("manage")).onClick(() => {
+        new IgnorePatternsModal(app, {
+          initialPatterns: fileRules.excludedPatterns,
+          vaultFilePaths: controller.listVaultFilePaths(),
+          onSubmit: async (patterns) => {
+            await controller.updateExcludedPatterns(patterns);
+            refresh();
+          },
+        }).open();
+      }),
+    );
+}
 
 export function populateFolderRuleSetting(
   setting: Setting,

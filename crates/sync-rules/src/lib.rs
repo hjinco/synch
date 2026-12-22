@@ -2,11 +2,13 @@
 //! be eligible for a remote update even when this device excludes its content.
 mod config;
 mod files;
+mod glob;
 mod portable;
 mod settings;
 
 pub use config::{ConfigRules, denied};
 pub use files::*;
+pub use glob::{GlobError, matches_pattern, normalize_patterns, validate_pattern};
 pub use portable::*;
 use serde::{Deserialize, Serialize};
 

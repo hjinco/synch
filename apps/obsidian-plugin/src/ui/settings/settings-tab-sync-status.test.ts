@@ -214,7 +214,7 @@ describe("SynchSettingTab sync status", () => {
       t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"),
     ]);
     expect(buttonTexts().at(-1)).toBe(t("diagnostics.open"));
-    const dropdown = getDropdownComponents()[0];
+    const dropdown = getDropdownComponents().find((control) => control.options.has("180000"));
     expect(dropdown?.value).toBe("180000");
     expect([...dropdown?.options.entries() ?? []]).toContainEqual([
       "0",

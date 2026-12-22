@@ -15,6 +15,7 @@ import {
   populateDeletedFilesSetting,
   populateFolderRuleRow,
   populateFolderRuleSetting,
+  populateIgnorePatternsSetting,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -429,6 +430,21 @@ function buildFileSyncItems(
       t("fileSync.otherDesc"),
       "includeOtherFiles",
     ),
+  ];
+
+  items.push(
+    {
+      name: t("ignorePatterns.header"),
+      render: (setting) => {
+        populateIgnorePatternsSetting(
+          setting,
+          host.app,
+          controller,
+          requestRefresh,
+          fileRules,
+        );
+      },
+    },
     {
       name: t("excluded.header"),
       render: (setting) => {
@@ -442,7 +458,7 @@ function buildFileSyncItems(
         );
       },
     },
-  ];
+  );
 
   for (const folder of fileRules.excludedFolders) {
     items.push({

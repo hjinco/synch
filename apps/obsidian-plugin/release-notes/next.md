@@ -5,6 +5,9 @@
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
 
+- Added glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
+- Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
+
 ## Changed
 
 - Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
@@ -14,6 +17,7 @@
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
 - Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
+- Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 
 ## Fixed
 

@@ -9,11 +9,11 @@ const production = [
   "filterSyncPaths", "findConflictPaths", "formatDiagnosticError", "formatDiagnosticEvent",
   "formatDiagnosticText", "getConflictOriginalPath", "isForbiddenVaultPath", "isImagePath",
   "isManagedSyncHost", "isPortableVaultPath", "isReservedSyncPath", "isServerPause",
-  "isSyncableVaultPath", "memoryBudget", "minimumApiVersion", "normalizeSyncConflictPolicy",
+  "isSyncableVaultPath", "matchExcludedPatterns", "memoryBudget", "minimumApiVersion", "normalizeSyncConflictPolicy",
   "normalizeSyncFileRules", "normalizeVaultConfigSyncRules", "normalizeVaultPath",
   "queryEntries", "runEntryOp", "serverUpgradeDeadline", "shouldSyncPath",
   "shouldSyncVaultConfigFolder", "shouldSyncVaultConfigPath",
-  "socketDefaults", "socketUrl", "syncPercent", "vaultPathAliasKey",
+  "socketDefaults", "socketUrl", "syncPercent", "validateGlobPattern", "vaultPathAliasKey",
   "sharedbudget_dispose", "sharedbudget_resourceLimits", "sharedbudget_new",
   ...[
     "attachVault", "clearPresence", "closeStore", "detachLocalVaultFromServer",
