@@ -14,6 +14,8 @@ import type { SetupUriProtocolParams } from "../setup-uri/codec";
 import { ExportSetupModal } from "../ui/setup-uri/export-setup-modal";
 import { ImportSetupModal, type ImportedSetupResult } from "../ui/setup-uri/import-setup-modal";
 import { SharingModal } from "../ui/sharing/sharing-modal";
+import { DeletedFilesModal } from "../ui/settings/modals";
+import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
@@ -103,6 +105,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly settingsStore = new SynchSettingsStore(this.pluginDataStore);
   private needsMoreStorage = false;
   private pendingSetupImport: ImportedSetupResult | null = null;
+  private pendingConnectionRetry: Promise<void> | null = null;
   private readonly sessionStore = new SynchPluginSessionStore({
     plugin: this.plugin,
     refreshUi: () => {
@@ -447,6 +450,26 @@ export class SynchPluginController implements SynchSettingsController {
     return this.startup.isPending ? { state: "checking" } : this.authManager.getReadiness();
   }
 
+  retryConnection(): Promise<void> {
+    this.pendingConnectionRetry ??= this.runConnectionRetry().finally(() => {
+      this.pendingConnectionRetry = null;
+    });
+    return this.pendingConnectionRetry;
+  }
+
+  private async runConnectionRetry(): Promise<void> {
+    try {
+      const readiness = await this.authManager.refreshReadiness();
+      if (readiness.state === "pending_network") {
+        this.syncController.markOffline();
+        return;
+      }
+      await this.readinessCoordinator.ensureAutoSyncState();
+    } finally {
+      this.refreshUi();
+    }
+  }
+
   hasAuthenticatedSession(): boolean {
     return !this.startup.isPending && this.authManager.hasAuthenticatedSession();
   }
@@ -525,6 +548,33 @@ export class SynchPluginController implements SynchSettingsController {
 
   subscribeSyncLogs(listener: () => void): () => void {
     return this.diagnostics.subscribe(listener);
+  }
+
+  openSyncLogs(): void {
+    new SyncLogsModal(this.plugin.app, {
+      getSyncLogs: () => this.getSyncLogs(),
+      clearSyncLogs: () => this.clearSyncLogs(),
+      subscribeSyncLogs: (listener) => this.subscribeSyncLogs(listener),
+    }).open();
+  }
+
+  openDeletedFiles(): void {
+    new DeletedFilesModal(this.plugin.app, {
+      listDeletedFiles: async (before, limit) =>
+        await this.listDeletedFiles(before, limit),
+      previewDeletedFile: async (entryId, fallbackPath) =>
+        await this.previewDeletedFile(entryId, fallbackPath),
+      restoreDeletedFiles: async (files) => {
+        const result = await this.restoreDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+      purgeDeletedFiles: async (files) => {
+        const result = await this.purgeDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+    }).open();
   }
 
   private syncEnabledRequest = 0;
@@ -798,7 +848,10 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async updateApiBaseUrl(value: string): Promise<void> {
-    if (this.hasAuthenticatedSession()) {
+    if (
+      this.hasAuthenticatedSession() ||
+      this.getAuthReadiness().state === "pending_network"
+    ) {
       throw new Error("Sign out before changing the API server.");
     }
     if (this.isDeviceLoginInProgress()) {
@@ -866,9 +919,17 @@ export class SynchPluginController implements SynchSettingsController {
 
   async signOutDevice(): Promise<void> {
     this.clearPendingSetupImport();
+    let signedOutLocallyOnly = false;
     try {
-      await this.remoteVaultController.disconnectRemoteVault();
-      await this.authManager.signOutDevice();
+      try {
+        await this.remoteVaultController.disconnectRemoteVault();
+      } finally {
+        try {
+          await this.authManager.signOutDevice();
+        } catch {
+          signedOutLocallyOnly = true;
+        }
+      }
     } finally {
       this.subscriptionService.clearSubscriptionStatus();
       this.clearSyncTokenState();
@@ -877,6 +938,10 @@ export class SynchPluginController implements SynchSettingsController {
       await this.clearPendingInitialSync();
       await this.readinessCoordinator.resetSyncConnection();
       this.clearStorageIssue();
+      this.refreshUi();
+    }
+    if (signedOutLocallyOnly) {
+      new Notice(t("auth.signedOutLocally"));
     }
   }
 

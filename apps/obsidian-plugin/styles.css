@@ -126,7 +126,7 @@ button.synch-status-bar-button:focus-visible {
   border-radius: 50%;
   bottom: calc(1rem + env(safe-area-inset-bottom));
   box-shadow: 0 2px 8px var(--background-modifier-box-shadow);
-  color: var(--text-error);
+  color: var(--text-muted);
   cursor: pointer;
   display: inline-flex;
   height: 2.5rem;
@@ -140,6 +140,16 @@ button.synch-status-bar-button:focus-visible {
 
 .synch-mobile-status-indicator.synch-mobile-status-indicator-hidden {
   display: none;
+}
+
+.synch-mobile-status-indicator.synch-status-up-to-date {
+  color: var(--text-success);
+}
+
+.synch-mobile-status-indicator.synch-status-offline,
+.synch-mobile-status-indicator.synch-status-attention-needed,
+.synch-mobile-status-indicator.synch-status-update-required {
+  color: var(--text-error);
 }
 
 .synch-mobile-status-indicator.synch-status-storage-warning {
@@ -688,6 +698,12 @@ button.synch-status-bar-button:focus-visible {
   font-size: 1.4em;
   font-weight: var(--font-medium);
   overflow-wrap: anywhere;
+}
+
+.synch-connect h2[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--background-modifier-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
 }
 
 /* Override Obsidian 1.13 modal row chrome, not other plugin settings. */
@@ -1440,9 +1456,11 @@ button.synch-conflict-row-name:hover {
   text-decoration: underline;
 }
 
-button.synch-conflict-row-name:focus-visible {
+button.synch-conflict-row-name:focus-visible,
+button.synch-conflict-refresh:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 2px;
+  border-radius: var(--radius-s);
 }
 
 .synch-conflict-row.is-missing-original button.synch-conflict-row-name {
@@ -1974,3 +1992,14 @@ button.synch-conflict-row-name:focus-visible {
   padding-top: var(--size-4-3);
 }
 
+.synch-sr-only {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}

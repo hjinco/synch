@@ -23,6 +23,7 @@ import { openConfirmModal } from "../modals/confirm-modal";
 type DisableableControl = {
   setDisabled(disabled: boolean): unknown;
 };
+import { labelSettingControl } from "../accessible-form";
 
 export class SharingModal extends Modal {
   private closed = false;
@@ -558,6 +559,7 @@ export class SharingModal extends Modal {
     if (!key) return;
     let code = "";
     setting.addText((text) => {
+      labelSettingControl(setting, text.inputEl, { label: t("sharing.code") });
       text.setPlaceholder(t("sharing.code")).setDisabled(this.busy).onChange((value) => {
         code = value;
       });

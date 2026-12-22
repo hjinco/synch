@@ -1,6 +1,7 @@
 import { App, Modal, Setting, setIcon, type ToggleComponent } from "obsidian";
 
 import { t } from "../../../i18n";
+import { FOCUS_KEY_ATTR } from "../../focus";
 
 export function findCoveringParent(
   folder: string,
@@ -158,19 +159,21 @@ export class FolderSelectionModal extends Modal {
     }
 
     const actionsSetting = new Setting(contentEl)
-      .addButton((button) =>
+      .addButton((button) => {
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:cancel");
         button.setButtonText(t("cancel")).onClick(() => {
           this.close();
-        }),
-      )
-      .addButton((button) =>
+        });
+      })
+      .addButton((button) => {
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
         button.setButtonText(t("done")).setCta().onClick(() => {
           void this.options.onSubmit(
             [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
           );
           this.close();
-        }),
-      );
+        });
+      });
     actionsSetting.settingEl.addClass("synch-modal-actions");
   }
 
@@ -239,6 +242,7 @@ export class FolderSelectionModal extends Modal {
         .setName(node.path)
         .addToggle((toggle) => {
           rowToggle = toggle;
+          toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, `folder:toggle:${node.path}`);
           toggle.onChange((value) => {
             if (this.syncingToggles) {
               return;

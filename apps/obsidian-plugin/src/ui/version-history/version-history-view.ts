@@ -9,6 +9,8 @@ import type {
 } from "../contracts";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { formatBytes } from "../settings/format";
+import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
+import { LiveRegionAnnouncer } from "../live-region";
 import { VersionPreviewModal } from "./version-preview-modal";
 
 export const SYNCH_VERSION_HISTORY_VIEW_TYPE = "synch-version-history";
@@ -45,6 +47,9 @@ export class SynchVersionHistoryView extends ItemView {
   private state: VersionHistoryViewState | null = null;
   private versions: SynchEntryVersion[] = [];
   private nextBefore: SynchEntryVersionCursor | null = null;
+  private pendingFocusKey: string | null = null;
+  private loadError = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -67,6 +72,8 @@ export class SynchVersionHistoryView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.containerEl);
     await this.refresh();
   }
 
@@ -75,6 +82,8 @@ export class SynchVersionHistoryView extends ItemView {
     this.requestId++;
     this.loading = false;
     this.pendingRefresh = false;
+    this.announcer?.destroy();
+    this.announcer = null;
     return Promise.resolve();
   }
 
@@ -111,6 +120,7 @@ export class SynchVersionHistoryView extends ItemView {
     this.pendingRefresh = false;
     this.versions = [];
     this.nextBefore = null;
+    this.pendingFocusKey = source === "manual" ? "history:refresh" : null;
     await this.loadPage(null, source);
   }
 
@@ -146,10 +156,20 @@ export class SynchVersionHistoryView extends ItemView {
         return;
       }
 
+      this.loadError = false;
       this.state = state;
       if (state.status === "ready") {
         this.versions = before ? [...this.versions, ...state.versions] : state.versions;
         this.nextBefore = state.nextBefore;
+        if (before !== null) {
+          const firstNew = state.versions[0];
+          this.pendingFocusKey =
+            firstNew !== undefined
+              ? `history:preview:${firstNew.versionId}`
+              : this.nextBefore
+                ? "history:load-more"
+                : "history:refresh";
+        }
       } else {
         this.versions = [];
         this.nextBefore = null;
@@ -158,6 +178,7 @@ export class SynchVersionHistoryView extends ItemView {
       if (requestId !== this.requestId) {
         return;
       }
+      this.loadError = true;
       this.state = {
         status: "not_connected",
         message: error instanceof Error ? error.message : String(error),
@@ -174,79 +195,106 @@ export class SynchVersionHistoryView extends ItemView {
 
   private render(): void {
     const root = this.contentEl;
-    root.empty();
-    root.addClass("synch-history-view");
-
-    new Setting(root).setName(t("version.header")).setHeading();
-
-    if ((this.loading && !this.state) || this.state?.status === "waiting_for_store") {
-      root.createEl("p", {
-        text: t("version.loadingHistory"),
-        cls: "synch-history-muted",
-      });
-      return;
+    const targetKey = this.loading ? null : this.pendingFocusKey;
+    if (!this.loading) {
+      this.pendingFocusKey = null;
     }
 
-    if (!this.state) {
-      root.createEl("p", {
-        text: t("version.openSyncedFile"),
-        cls: "synch-history-muted",
-      });
-      return;
-    }
+    withPreservedFocus(
+      root,
+      () => {
+        root.empty();
+        root.addClass("synch-history-view");
 
-    if (this.state.status !== "ready") {
-      if (this.state.path) {
+        const heading = new Setting(root).setName(t("version.header")).setHeading();
+        heading.settingEl.setAttribute("tabindex", "-1");
+        heading.settingEl.setAttribute(FOCUS_KEY_ATTR, "history:heading");
+
+        if ((this.loading && !this.state) || this.state?.status === "waiting_for_store") {
+          this.announcer?.polite(t("version.loadingHistory"));
+          root.createEl("p", {
+            text: t("version.loadingHistory"),
+            cls: "synch-history-muted",
+          });
+          return;
+        }
+
+        if (!this.state) {
+          this.announcer?.polite(t("version.openSyncedFile"));
+          root.createEl("p", {
+            text: t("version.openSyncedFile"),
+            cls: "synch-history-muted",
+          });
+          return;
+        }
+
+        if (this.state.status !== "ready") {
+          if (this.state.path) {
+            root.createDiv({
+              text: this.state.path,
+              cls: "synch-history-path",
+            });
+          }
+          root.createEl("p", {
+            text: this.state.message,
+            cls: "synch-history-muted",
+          });
+          if (this.loadError) this.announcer?.assertive(this.state.message);
+          else this.announcer?.polite(this.state.message);
+          this.renderRefreshButton(root);
+          return;
+        }
+
         root.createDiv({
           text: this.state.path,
           cls: "synch-history-path",
         });
-      }
-      root.createEl("p", {
-        text: this.state.message,
-        cls: "synch-history-muted",
-      });
-      this.renderRefreshButton(root);
-      return;
-    }
+        if (this.state.dirty) {
+          this.announcer?.assertive(t("version.dirty"));
+          root.createEl("p", {
+            text: t("version.dirty"),
+            cls: "synch-history-warning",
+          });
+        }
 
-    root.createDiv({
-      text: this.state.path,
-      cls: "synch-history-path",
-    });
-    if (this.state.dirty) {
-      root.createEl("p", {
-        text: t("version.dirty"),
-        cls: "synch-history-warning",
-      });
-    }
+        if (this.versions.length === 0) {
+          this.announcer?.polite(this.loading ? t("version.loadingHistory") : t("version.empty"));
+          root.createEl("p", {
+            text: this.loading ? t("version.loadingHistory") : t("version.empty"),
+            cls: "synch-history-muted",
+          });
+          this.renderRefreshButton(root);
+          return;
+        }
 
-    if (this.versions.length === 0) {
-      root.createEl("p", {
-        text: this.loading ? t("version.loadingHistory") : t("version.empty"),
-        cls: "synch-history-muted",
-      });
-      this.renderRefreshButton(root);
-      return;
-    }
+        const list = root.createDiv({ cls: "synch-history-list" });
+        for (const version of this.versions) {
+          this.renderVersionRow(list, version, this.state.dirty);
+        }
 
-    const list = root.createDiv({ cls: "synch-history-list" });
-    for (const version of this.versions) {
-      this.renderVersionRow(list, version, this.state.dirty);
-    }
-
-    const actions = root.createDiv({ cls: "synch-history-actions" });
-    if (this.nextBefore) {
-      const more = actions.createEl("button", {
-        text: this.loading ? t("loading") : t("loadMore"),
-        cls: "mod-cta",
-      });
-      more.disabled = this.loading;
-      more.addEventListener("click", () => {
-        void this.loadPage(this.nextBefore, "manual");
-      });
-    }
-    this.renderRefreshButton(actions);
+        const actions = root.createDiv({ cls: "synch-history-actions" });
+        if (this.nextBefore) {
+          const more = actions.createEl("button", {
+            text: this.loading ? t("loading") : t("loadMore"),
+            cls: "mod-cta",
+            attr: { [FOCUS_KEY_ATTR]: "history:load-more" },
+          });
+          more.disabled = this.loading;
+          more.addEventListener("click", () => {
+            void this.loadPage(this.nextBefore, "manual");
+          });
+        }
+        this.renderRefreshButton(actions);
+      },
+      {
+        rowSelector: ".synch-history-row",
+        fallbackSelector: [
+          `[${FOCUS_KEY_ATTR}="history:refresh"]`,
+          `[${FOCUS_KEY_ATTR}="history:heading"]`,
+        ],
+        targetKey,
+      },
+    );
   }
 
   private renderVersionRow(
@@ -269,6 +317,7 @@ export class SynchVersionHistoryView extends ItemView {
     const preview = buttons.createEl("button", {
       text: t("preview"),
       cls: "synch-history-preview",
+      attr: { [FOCUS_KEY_ATTR]: `history:preview:${version.versionId}` },
     });
     preview.disabled = this.loading;
     preview.addEventListener("click", () => {
@@ -278,6 +327,7 @@ export class SynchVersionHistoryView extends ItemView {
     const button = buttons.createEl("button", {
       text: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
       cls: "synch-history-restore",
+      attr: { [FOCUS_KEY_ATTR]: `history:restore:${version.versionId}` },
     });
     button.disabled = restoreDisabled || this.loading;
     button.addEventListener("click", () => {
@@ -289,6 +339,7 @@ export class SynchVersionHistoryView extends ItemView {
     const refresh = container.createEl("button", {
       text: this.loading ? t("refreshing") : t("refresh"),
       cls: "synch-history-refresh",
+      attr: { [FOCUS_KEY_ATTR]: "history:refresh" },
     });
     refresh.disabled = this.loading;
     refresh.addEventListener("click", () => {

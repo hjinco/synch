@@ -2,6 +2,9 @@
 
 ## Added
 
+- Added a native status menu on desktop status bar and mobile status indicator with quick actions to pause or resume sync, run `Sync now`, view and copy logs, open deleted files, open conflicts, and open Synch settings.
+- Added keyboard activation (`Tab`, `Enter`, `Space`) for the desktop status bar item.
+- Added Command Palette commands to stop/start sync, view and copy sync logs, and open deleted files.
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
 - Encrypted Setup URI (`obsidian://synch-setup`) and locally generated QR code onboarding to export and import server URL and vault encryption key using a short transfer passphrase.
@@ -11,9 +14,12 @@
 
 - Added glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
 - Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
+- Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 
 ## Changed
 
+- Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
+- Kept the `Sync now` button available in Settings when Real-time sync is selected.
 - Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
 - Moved vault disconnect out of the connected Sync row into a dedicated Account group alongside Authentication and Sign out, and added confirmation modals with destructive button styling for disconnecting a vault or signing out.
 - Always show the Vault sharing button in Vault management settings across Free, Starter, Plus, and self-hosted plans, with inline Sync Plus upgrade and paused-sharing restore actions.
@@ -26,6 +32,7 @@
 - Check organization vault limits before opening the Create vault password and backup flow, showing a limit dialog with a direct Upgrade link when at capacity.
 - Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
 - Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
+- Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
 
 ## Fixed
 
@@ -48,3 +55,5 @@
 - Improved automatic three-way Markdown merging to use a linear-space Myers diff so long notes (> 1,413 lines) merge cleanly and quickly without hitting capacity limits.
 - Preserve a captured original when replacing a binary file on mobile storage that overwrites occupied copy destinations. Recover it after an interrupted write and keep an edit that appeared at the original path before publication.
 - Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
+- Preserve keyboard focus and scroll position across rerenders and screen transitions in folder selection, deleted files, conflicts, version history, and vault connection views.
+- Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals.

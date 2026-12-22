@@ -89,6 +89,7 @@ export function createSettingsTab(
 ): DeclarativeTestSettingTab {
   const controller: SynchSettingsController = {
     getAuthReadiness: () => ({ state: "anonymous" }),
+    retryConnection: vi.fn(async () => {}),
     ensureAuthDisplayName: vi.fn(async () => {}),
     getAuthStatusLabel: () => "Not signed in.",
     getSyncState: () => "not_ready",

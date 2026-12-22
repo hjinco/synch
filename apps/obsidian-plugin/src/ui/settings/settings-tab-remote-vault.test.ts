@@ -58,15 +58,20 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("only offers create, connect, and sign out before connection", () => {
+  it("only offers create, connect, sign out, and diagnostics before connection", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+    ]);
     expect(getSettingNames()).not.toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
     expect(getSettingNames()).toContain(t("subscription.label"));
-    expect(getSettingNames()).not.toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
   });
 
   it("returns to create and connect after confirmed disconnection", async () => {
@@ -86,7 +91,12 @@ describe("SynchSettingTab remote vault settings", () => {
 
     resetObsidianMocks();
     tab.open();
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+    ]);
   });
 
   it("aborts disconnection when confirmation is cancelled", async () => {

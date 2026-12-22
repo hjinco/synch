@@ -4,8 +4,11 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   findButton,
   getCreatedElementTexts,
+  getCreatedElements,
+  getDropdownComponents,
   getExtraButtonComponents,
   getSettingDescriptions,
+  getSettings,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -114,5 +117,59 @@ describe("create vault modal", () => {
     expect(passwordToggle?.icon).toBe("eye");
     expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
     expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+  });
+
+  it("exposes accessible names, descriptions, and live error state across controls", async () => {
+    void openCreateRemoteVaultModal(new App(), "Personal", [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Beta" },
+    ]);
+
+    const settings = getSettings();
+    const orgSetting = settings.find((s) => s.nameEl.text === t("sharing.organization"))!;
+    const nameSetting = settings.find((s) => s.nameEl.text === t("vault.name"))!;
+    const passwordSetting = settings.find((s) => s.nameEl.text === t("vault.password"))!;
+    const confirmSetting = settings.find((s) => s.nameEl.text === t("vault.confirmPassword"))!;
+
+    const orgDropdown = getDropdownComponents()[0]!;
+    const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
+
+    expect(orgDropdown.selectEl.getAttribute("aria-labelledby")).toBe(orgSetting.nameEl.id);
+    expect(orgDropdown.selectEl.getAttribute("aria-describedby")).toBeNull();
+
+    expect(nameInput!.inputEl.getAttribute("aria-labelledby")).toBe(nameSetting.nameEl.id);
+    expect(nameInput!.inputEl.getAttribute("aria-describedby")).toBe(nameSetting.descEl.id);
+
+    expect(passwordInput!.inputEl.getAttribute("aria-labelledby")).toBe(passwordSetting.nameEl.id);
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(passwordSetting.descEl.id);
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-labelledby")).toBe(confirmSetting.nameEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(confirmSetting.descEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+
+    const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))!;
+    expect(errorEl.attributes.role).toBe("alert");
+    expect(errorEl.attributes["aria-atomic"]).toBe("true");
+    expect(errorEl.attributes.id).toBeTruthy();
+
+    await passwordInput!.change("correct horse battery staple");
+    await confirmPasswordInput!.change("different horse battery staple");
+
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(
+      `${passwordSetting.descEl.id} ${errorEl.attributes.id}`,
+    );
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(
+      `${confirmSetting.descEl.id} ${errorEl.attributes.id}`,
+    );
+
+    await confirmPasswordInput!.change("correct horse battery staple");
+
+    expect(passwordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-invalid")).toBeNull();
+    expect(passwordInput!.inputEl.getAttribute("aria-describedby")).toBe(passwordSetting.descEl.id);
+    expect(confirmPasswordInput!.inputEl.getAttribute("aria-describedby")).toBe(confirmSetting.descEl.id);
   });
 });

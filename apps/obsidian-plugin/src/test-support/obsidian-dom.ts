@@ -51,5 +51,8 @@ export function installObsidianDom(): void {
         this.classList.toggle(cls, enabled);
       }
     },
-  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass">);
+    setText(this: Element, value: string | DocumentFragment) {
+      this.textContent = typeof value === "string" ? value : value.textContent ?? "";
+    },
+  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass" | "setText">);
 }
