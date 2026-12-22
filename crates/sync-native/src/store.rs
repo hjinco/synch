@@ -89,6 +89,9 @@ impl Store {
                 "Replica belongs to another server or vault".into(),
             ));
         }
+        // Additive indexes also stay current when an older writer opens a
+        // v1 replica. Read-only inspection never needs to install them.
+        tx.execute_batch(entries::WATCH_INDEXES)?;
         tx.commit()?;
         Ok(Self(Rc::new(Inner {
             db,

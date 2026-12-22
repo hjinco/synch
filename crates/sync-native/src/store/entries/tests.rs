@@ -91,6 +91,7 @@ fn scan_does_not_decode_unselected_columns() {
 #[test]
 fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order() {
     let db = database();
+    db.execute_batch(WATCH_INDEXES).unwrap();
     let draft = Record {
         pending_status: Some(Status::Pending),
         pending_blocked_reason: None,
@@ -135,6 +136,85 @@ fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order(
     assert_eq!(owners(None), ["copy", "deleted"]);
     assert_eq!(owners(Some("new-hash")), ["copy", "deleted", "same"]);
     assert_eq!(owners(Some("other")), ["copy", "deleted", "other"]);
+    db.execute(
+        "UPDATE entries SET extra=NULL, pending_hash='moved' WHERE id='copy'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE entries SET pending_status='blocked' WHERE id='deleted'",
+        [],
+    )
+    .unwrap();
+    assert!(owners(None).is_empty());
+    assert_eq!(owners(Some("moved")), ["copy"]);
+}
+
+#[test]
+fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_pending_uploads() {
+    use crate::app_data::AppData;
+    use rusqlite::StatementStatus;
+
+    let data = tempfile::tempdir().unwrap();
+    let vault = tempfile::tempdir().unwrap();
+    let (replica, store) = AppData::at(data.path())
+        .unwrap()
+        .connect(vault.path(), "server", "vault")
+        .unwrap();
+    let db = store.db();
+    db.execute_batch("DROP INDEX pending_recovery; DROP INDEX pending_content;")
+        .unwrap();
+    let mut draft = Record {
+        pending_status: Some(Status::Pending),
+        pending_blocked_reason: None,
+        local_path_key: None,
+        remote_path_key: None,
+        ..edited_file()
+    };
+    for i in 0..256 {
+        draft.entry_id = format!("file-{i}");
+        draft.pending_hash = Some(format!("hash-{i}"));
+        put(db, std::slice::from_ref(&draft)).unwrap();
+    }
+    drop(store);
+
+    // Count SQLite VM instructions instead of relying on a wall-clock limit.
+    let cost = |db: &Connection| {
+        let mut query = db.prepare(PENDING_OWNERS).unwrap();
+        let result = query
+            .query_map(["hash-42"], read_record)
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].entry_id, "file-42");
+        query.get_status(StatementStatus::VmStep)
+    };
+    let before = cost(replica.inspect().unwrap().db());
+    let after = cost(replica.open("server", "vault").unwrap().db());
+    assert!(
+        after * 10 < before,
+        "lookup took {after} steps, formerly {before}"
+    );
+    assert_eq!(cost(replica.inspect().unwrap().db()), after);
+}
+
+#[test]
+fn malformed_extensions_do_not_prevent_opening_or_hide_pending_owners() {
+    let db = database();
+    put(&db, &[edited_file()]).unwrap();
+    db.execute(
+        "UPDATE entries SET pending_status='pending', extra='invalid'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch(WATCH_INDEXES).unwrap();
+    let lookup = Lookup::Pending {
+        limit: None,
+        exclude: vec![],
+        event: Some(sync_vault_store::PendingEvent { hash: None }),
+    };
+    assert!(lookups(&db, &[lookup]).is_err());
 }
 
 #[test]
