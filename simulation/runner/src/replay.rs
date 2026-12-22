@@ -49,6 +49,14 @@ pub struct Failure {
 }
 
 impl Failure {
+    #[cfg(test)]
+    pub fn worker_error() -> Self {
+        Self {
+            timeline: false,
+            cause: sync_simulation_host::Error::Worker("closed".into()),
+        }
+    }
+
     pub fn worker_failed(&self) -> bool {
         matches!(self.cause, sync_simulation_host::Error::Worker(_))
     }

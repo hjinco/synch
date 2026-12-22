@@ -3,7 +3,7 @@ set -euo pipefail
 
 max_seed=4294967295
 window=10000
-race_edits=false
+mode=ordinary
 
 case "$GITHUB_EVENT_NAME" in
   schedule)
@@ -21,7 +21,7 @@ case "$GITHUB_EVENT_NAME" in
     # Split the existing nightly budget between ordinary editing and
     # saving or moving files while their transfer is still in flight.
     if (( shard % 2 )); then
-      race_edits=true
+      mode=race-edits
     fi
     ;;
   workflow_dispatch)
@@ -34,7 +34,7 @@ case "$GITHUB_EVENT_NAME" in
       exit 2
     fi
     case ${RACE_EDITS:-false} in
-      true) race_edits=true ;;
+      true) mode=race-edits ;;
       false) ;;
       *) echo "Invalid race_edits input." >&2; exit 2 ;;
     esac
@@ -53,15 +53,18 @@ run_range() {
   if [[ $mode == race-edits ]]; then
     command+=(--race-edits)
   fi
+  if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+    command+=(--keep-going)
+  fi
   {
     echo "### V3 sync simulation ($mode)"
     echo
     echo "Commit \`$GITHUB_SHA\` | seeds $start..$last"
     echo
     echo "\`${command[*]} $start $size\`"
-  } | tee -a "$GITHUB_STEP_SUMMARY"
+  } | tee -a "$GITHUB_STEP_SUMMARY" || return $?
 
-  "${command[@]}" "$start" "$size"
+  "${command[@]}" "$start" "$size" | tee -a "$GITHUB_STEP_SUMMARY"
 }
 
 if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -71,8 +74,35 @@ if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == pull_request ]]; then
   exit "$status"
 fi
 
-if [[ $race_edits == true ]]; then
-  run_range "$first" "$count" race-edits
-else
-  run_range "$first" "$count" ordinary
+if [[ $GITHUB_EVENT_NAME != schedule ]]; then
+  run_range "$first" "$count" "$mode"
+  exit 0
 fi
+
+# Bound each worker's lifetime. Exit 3 means the runner finished every seed
+# in the batch but found failures. All other errors stop this shard.
+status=0
+end=$((first + count))
+for ((start = first; start < end; start += size)); do
+  size=$((end - start))
+  if (( size > 250 )); then
+    size=250
+  fi
+  if run_range "$start" "$size" "$mode"; then
+    continue
+  else
+    code=$?
+  fi
+  if (( code == 3 )); then
+    status=1
+    continue
+  fi
+  {
+    echo "Incomplete batch $start..$((start + size - 1)) (exit $code)."
+    if (( start + size < end )); then
+      echo "Unrun batches: $((start + size))..$((end - 1))"
+    fi
+  } | tee -a "$GITHUB_STEP_SUMMARY"
+  exit "$code"
+done
+exit "$status"

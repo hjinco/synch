@@ -147,9 +147,23 @@ cargo run --locked --profile simulation -p sync-simulation-runner -- --replay /t
 ```
 
 The two numbers select the first seed and count. `--race-edits` also edits
-files during transfers. The runner saves failing traces in
-`target/simulation-failures` or `SYNCH_SIMULATION_OUTPUT`. If reduction
-succeeds, try the smaller `*-reduced.json` first. Replay checks the recorded
+files during transfers. Local ranges stop at the first failure by default.
+`pnpm test:simulation` and the PR workflow run seeds 1–32 in each mode.
+
+The [nightly workflow](../.github/workflows/sync-simulation.yml) divides
+10,000 seeds among four shards, two per mode. Each shard runs batches of
+250 with `--keep-going`. The runner continues after a failed scenario and
+retries a broken worker once per batch. A second worker failure, a worker
+failure during reduction or a trace I/O failure stops the shard. The log
+and job summary identify the commit, mode, ranges, last passing seed,
+failures and any unrun tail. Exit code 3 signals a completed batch with
+failures. The next batch still runs and the job stays failed.
+
+Look under `target/simulation-failures` or `SYNCH_SIMULATION_OUTPUT` for
+`ordinary/<seed>/original.json` or `race-edits/<seed>/original.json`.
+Repeated attempts get separate directories. The runner groups equal
+failures within a batch and attempts to shrink the first example of each.
+Try `reduced.json` beside that original first. Replay checks the recorded
 schedule and can report a mismatch if scheduling has changed.
 
 Turn the smallest reproducing sequence into a regression test using device

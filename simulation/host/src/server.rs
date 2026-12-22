@@ -115,7 +115,7 @@ impl Server {
             .with(|slot| slot.take())
             .map_or_else(Worker::start, Ok)?;
         if worker.call(json!({"op":"reset"}))? != true {
-            return Err("failed to initialize isolated vault".into());
+            return Err(Error::Worker("failed to initialize isolated vault".into()));
         }
         Ok(Self {
             worker: RefCell::new(Some(worker)),
