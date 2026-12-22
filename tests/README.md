@@ -53,7 +53,8 @@ pnpm test:integration:adaptive -t "shared sync / automatic-save"
 
 For shared cases, follow the [scenario format](../simulation/README.md#reproduce-a-user-report).
 The [execution contract](../simulation/runner/scenario-contract.json) is read by
-Rust, Wasm and native tests. See `four-ordered-editors` for a custom sync order and
+Rust, Wasm and native tests. See `four-ordered-editors` for a custom sync order,
+`reopen-during-upload` and `delete-during-download` for in-flight actions, and
 `save-during-peer-commit` for a save before a different device sends a commit.
 
 1. Use an isolated account and synthetic vault data. Keep user files,

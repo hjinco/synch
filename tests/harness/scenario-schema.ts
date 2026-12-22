@@ -2,6 +2,7 @@ import { z } from "zod";
 import contract from "../../simulation/runner/scenario-contract.json";
 
 export const device = z.string().min(1);
+export const transfer = z.enum(["upload", "download"]);
 export const path = z.string().min(1);
 export const content = z.union([z.string(), z.array(z.int().min(0).max(255))]);
 const file = z.strictObject({ path, content });
@@ -13,6 +14,10 @@ export const action = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("rename"), device, from: path, to: path }),
   z.strictObject({ op: z.literal("delete"), device, path }),
   z.strictObject({ op: z.literal("reopen"), device }),
+  z.strictObject({ op: z.literal("publish"), device }),
+  z.strictObject({ op: z.literal("renameDuringTransfer"), device, transfer, from: path, to: path }),
+  z.strictObject({ op: z.literal("deleteDuringTransfer"), device, transfer, path }),
+  z.strictObject({ op: z.literal("reopenDuringTransfer"), device, transfer }),
   z.strictObject({ op: z.literal("loseCommitReply"), device }),
 ]);
 const schema = z.strictObject({
@@ -33,6 +38,7 @@ const schema = z.strictObject({
   const first = contract.first[sync];
   return { ...scenario, sync: [first, ...devices.filter(id => id !== first)] };
 });
+export type Transfer = z.infer<typeof transfer>;
 export type Scenario = z.infer<typeof schema>;
 export type Action = z.infer<typeof action>;
 

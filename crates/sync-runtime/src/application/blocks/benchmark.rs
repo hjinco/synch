@@ -25,6 +25,8 @@ pub enum Request {
     LocalChange,
     CursorChanged,
     ManualSync,
+    /// Start a disconnected scheduler and drive a full manual pass.
+    SyncOnce,
 }
 
 impl Session {
@@ -111,9 +113,18 @@ impl Session {
                 }
             }
             Request::CursorChanged => scheduler.request_pull(&run).await?,
-            Request::ManualSync => {
+            Request::ManualSync | Request::SyncOnce => {
                 (run.scan)().await?;
-                scheduler.sync_now(&run).await?;
+                if matches!(request, Request::SyncOnce) {
+                    let mut schedule = scheduler.schedule.borrow_mut();
+                    schedule.start().map_err(H::invalid)?;
+                    schedule.dispatch(Event::Connected);
+                }
+                let complete = scheduler.sync_now(&run).await?;
+                if matches!(request, Request::SyncOnce) && !complete && run.error.borrow().is_none()
+                {
+                    return Err(H::invalid("Incomplete one-shot sync"));
+                }
             }
             Request::Push | Request::Pull => {
                 {

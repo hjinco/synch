@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
@@ -25,7 +25,16 @@ async function save(peer: Peer, { path, content }: Scenario["initial"][number]) 
   await writeFile(dest, typeof content === "string" ? content : Uint8Array.from(content));
 }
 
-async function checkFiles(peer: Peer, files: Scenario["initial"]) {
+async function move(peer: Peer, from: string, to: string) {
+  const dest = file(peer, to);
+  await mkdir(dirname(dest), { recursive: true });
+  if ((await readdir(dirname(dest))).includes(basename(dest))) {
+    throw new Error("Occupied destination: " + to);
+  }
+  await rename(file(peer, from), dest);
+}
+
+async function snapshot(peer: Peer) {
   const paths: string[] = [];
   async function visit(prefix: string) {
     for (const entry of await readdir(join(peer.vault, prefix), { withFileTypes: true })) {
@@ -35,10 +44,15 @@ async function checkFiles(peer: Peer, files: Scenario["initial"]) {
     }
   }
   await visit("");
-  expect(paths.sort()).toEqual(files.map(f => f.path).sort());
-  for (const { path, content } of files) {
-    expect(await readFile(file(peer, path)), path).toEqual(Buffer.from(content));
-  }
+  const files = new Map<string, Buffer>();
+  for (const path of paths.sort()) files.set(path, await readFile(file(peer, path)));
+  return files;
+}
+
+async function checkFiles(peer: Peer, files: Scenario["initial"]) {
+  const actual = await snapshot(peer);
+  expect([...actual.keys()]).toEqual(files.map(f => f.path).sort());
+  for (const { path, content } of files) expect(actual.get(path), path).toEqual(Buffer.from(content));
 }
 
 async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Promise<State> {
@@ -68,28 +82,40 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
     }
   }
 
-  const drafts = new Map(all.map(peer => [peer, new Map<string, Buffer>(s.initial.map(f => [f.path, Buffer.from(f.content)]))]));
-  const baselines = new Map(all.map(peer => [peer, { cursor: seed.cursor, files: new Map(drafts.get(peer)!) }]));
+  const baselines = new Map(all.map(peer => [peer, {
+    cursor: seed.cursor, files: new Map<string, Buffer>(s.initial.map(f => [f.path, Buffer.from(f.content)])),
+  }]));
+  async function published(peer: Peer, state: State) {
+    expect(state.pending).toBe(false);
+    const files = await snapshot(peer);
+    expect(Object.keys(state.ids).sort()).toEqual([...files.keys()]);
+    baselines.set(peer, { cursor: state.cursor, files });
+  }
+  // A one-shot sync can finish other downloads before reaching the requested
+  // transfer. Preserve unsent local edits when refreshing the clean baseline.
+  async function observeProgress(peer: Peer, before: Map<string, Buffer>, cursor: number) {
+    const baseline = baselines.get(peer)!;
+    const current = await snapshot(peer);
+    for (const path of before.keys()) if (!current.has(path)) baseline.files.delete(path);
+    for (const [path, bytes] of current) {
+      if (!before.get(path)?.equals(bytes)) baseline.files.set(path, bytes);
+    }
+    baseline.cursor = cursor;
+    return current;
+  }
   await executeActions(s, async action => {
     const peer = peers.get(action.device)!;
-    const draft = drafts.get(peer)!;
     const baseline = baselines.get(peer)!;
     switch (action.op) {
       case "write":
       case "writeUnnoticed":
         await save(peer, action);
-        draft.set(action.path, Buffer.from(action.content));
         break;
       case "delete":
         await rm(file(peer, action.path));
-        draft.delete(action.path);
         break;
       case "rename": {
-        const dest = file(peer, action.to);
-        await mkdir(dirname(dest), { recursive: true });
-        await rename(file(peer, action.from), dest);
-        draft.set(action.to, draft.get(action.from)!);
-        draft.delete(action.from);
+        await move(peer, action.from, action.to);
         // Persist the move before a later save can reuse its old path.
         const stats = await peer.offlineScan();
         expect(stats).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor });
@@ -97,10 +123,38 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
       }
       case "reopen": {
         // The offline process exits. The next command reopens its SQLite store.
+        const draft = await snapshot(peer);
         const pending = draft.size !== baseline.files.size ||
           [...baseline.files].some(([name, bytes]) => !draft.get(name)?.equals(bytes));
         expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor, pending });
         expect(await peer.command(["status"])).toContain("Pending local changes: " + (pending ? "yes" : "no"));
+        break;
+      }
+      case "publish": await published(peer, await peer.sync()); break;
+      case "renameDuringTransfer":
+      case "deleteDuringTransfer": {
+        let disk = await snapshot(peer);
+        const state: State = await peer.during(action.transfer, async cursor => {
+          await observeProgress(peer, disk, cursor);
+          if (action.op === "renameDuringTransfer") await move(peer, action.from, action.to);
+          else await rm(file(peer, action.path));
+          disk = await snapshot(peer);
+        });
+        // The process had no watcher while the file was moved or removed.
+        // Record the disk change before a later action can reuse the name.
+        const stats: State = await peer.offlineScan();
+        expect(stats).toMatchObject({ uploads: 0, commits: 0, cursor: state.cursor });
+        if (stats.pending) await observeProgress(peer, disk, stats.cursor);
+        else await published(peer, stats);
+        break;
+      }
+      case "reopenDuringTransfer": {
+        let disk = await snapshot(peer);
+        await peer.during(action.transfer, async cursor => {
+          disk = await observeProgress(peer, disk, cursor);
+        }, true);
+        expect((await peer.command(["status"])).split("\n")).toContain("Last pulled cursor: " + baseline.cursor);
+        expect(await snapshot(peer)).toEqual(disk);
         break;
       }
       case "manualSync": await peer.sync(); break;
@@ -109,13 +163,7 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
     }
   }, async (sender, save) => {
     const peer = peers.get(sender)!;
-    const state: State = await peer.duringCommit(save);
-    expect(state.pending).toBe(false);
-    // The sender has completed a real sync, including any remote changes.
-    const files = new Map<string, Buffer>();
-    for (const name of Object.keys(state.ids)) files.set(name, await readFile(file(peer, name)));
-    baselines.set(peer, { cursor: state.cursor, files });
-    drafts.set(peer, new Map(files));
+    await published(peer, await peer.during("commit", save));
   });
 
   switch (s.sync) {
@@ -164,12 +212,27 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
     session = await signUpSession(server.baseUrl);
   });
   afterAll(async () => server?.close());
+  async function newVault() {
+    const { cookie, bearer } = session;
+    if (!bearer) throw new Error("Missing local test session");
+    const vault = await createVault(server.baseUrl, cookie);
+    return () => cli(server.baseUrl, bearer, vault.id, false, { shared: true });
+  }
+  it.runIf(runtime === "self-host")("requires the selected transfer and closes the paused CLI on edit failure", async () => {
+    const connect = await newVault();
+    const peer = await connect();
+    const edit = vi.fn(async () => {});
+    await expect(peer.during("download", edit)).rejects.toThrow("Exited before download");
+    expect(edit).not.toHaveBeenCalled();
+    await peer.write("note.md", "draft");
+    const failure = new Error("could not move note");
+    await expect(peer.during("upload", async () => { throw failure; })).rejects.toBe(failure);
+    expect(await peer.note()).toBe("draft");
+    expect(await peer.sync()).toMatchObject({ pending: false, cursor: 1 });
+  });
   for (const scenario of sharedScenarios) {
     it("shared sync / " + scenario.name, async () => {
-      const { cookie, bearer } = session;
-      if (!bearer) throw new Error("Missing local test session");
-      const vault = await createVault(server.baseUrl, cookie);
-      await run(scenario, () => cli(server.baseUrl, bearer, vault.id, false, { shared: true }));
+      await run(scenario, await newVault());
       recordPass("native-" + runtime, scenario.name);
     });
   }

@@ -5,7 +5,10 @@ use super::{Result, World};
 use actions::Action;
 use serde::Deserialize;
 use std::{collections::HashSet, fs::OpenOptions, io::Write};
-use sync_simulation_host::{Error, Unresolved, harness::Fault};
+use sync_simulation_host::{
+    Error, Unresolved,
+    harness::{Fault, TransferEdit},
+};
 
 const CASES: &str = include_str!("../../scenarios.json");
 
@@ -92,6 +95,16 @@ impl Action {
             Self::Rename { from, to, .. } => world.rename(peer, from, to),
             Self::Delete { path, .. } => world.delete(peer, path),
             Self::Reopen { .. } => world.reopen(peer),
+            Self::Publish { .. } => world.sync_once(peer),
+            Self::RenameDuringTransfer {
+                transfer, from, to, ..
+            } => world.during_transfer(peer, *transfer, TransferEdit::Rename(from, to)),
+            Self::DeleteDuringTransfer { transfer, path, .. } => {
+                world.during_transfer(peer, *transfer, TransferEdit::Delete(path))
+            }
+            Self::ReopenDuringTransfer { transfer, .. } => {
+                world.during_transfer(peer, *transfer, TransferEdit::Reopen)
+            }
             Self::LoseCommitReply { .. } => {
                 let before = world.cursor();
                 world.interrupt(peer, Fault::AfterCommit)?;
@@ -433,6 +446,14 @@ mod tests {
             ("/actions/0/path", json!("")),
             ("/actions/0/op", json!("writeUnnoticed")),
             ("/actions/0", json!({"device": "a", "op": "manualSync"})),
+            (
+                "/actions/0",
+                json!({"device":"a", "op":"reopenDuringTransfer", "transfer":"commit"}),
+            ),
+            (
+                "/actions/0",
+                json!({"device":"a", "op":"reopenDuringTransfer", "transfer":{"upload":null}}),
+            ),
             (
                 "/actions/0",
                 json!({"op":"reopen","device":"a","unknown":true}),

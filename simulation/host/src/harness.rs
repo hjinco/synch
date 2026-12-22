@@ -2,6 +2,7 @@
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
 mod boundaries;
 pub(crate) use boundaries::Boundary;
+pub use boundaries::{Transfer, TransferEdit};
 #[cfg(test)]
 mod captures;
 #[cfg(test)]

@@ -95,7 +95,7 @@ impl Work {
         (self.edited || unresolved_edit)
             && matches!(
                 error,
-                Error::MissingFile | Error::Invalidated(_) | Error::SnapshotChanged
+                Error::MissingFile(_) | Error::Invalidated(_) | Error::SnapshotChanged
             )
     }
 }
@@ -700,7 +700,7 @@ mod tests {
         };
         let mut actor = Actor::default();
         for error in [
-            Error::MissingFile,
+            Error::MissingFile("note.md".into()),
             Error::SnapshotChanged,
             Error::StaleListing,
             Error::Invalidated(TransferChange::UploadSource),
@@ -723,7 +723,7 @@ mod tests {
             edited: false,
         };
         let changed = &Error::Invalidated(TransferChange::UploadSource);
-        assert!(!actor.retry(&job, &Error::MissingFile, true));
+        assert!(!actor.retry(&job, &Error::MissingFile("note.md".into()), true));
         assert!(actor.retry(&job, changed, true));
         assert!(actor.retry_due.is_some());
         assert!(!actor.push && !actor.pull);
@@ -754,7 +754,7 @@ mod tests {
         ));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Push)));
         assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
-        assert!(!actor.retry(&pull, &Error::MissingFile, false));
+        assert!(!actor.retry(&pull, &Error::MissingFile("note.md".into()), false));
         assert!(actor.retry(&pull, &Error::Injected(Fault::NetworkError), false));
         assert!(actor.retry(&pull, changed, false));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));

@@ -69,7 +69,7 @@ impl Vault {
             .borrow()
             .get(path)
             .cloned()
-            .ok_or(Error::MissingFile)
+            .ok_or_else(|| Error::MissingFile(path.into()))
     }
     pub async fn stat(&self, path: &str) -> Option<Stat> {
         self.stats.borrow_mut().stat_calls += 1;

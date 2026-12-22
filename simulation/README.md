@@ -33,6 +33,16 @@ Append ` / reuse-moved-name` to either test filter to run that case alone.
    `from` and `to` to move, and `delete` with `path` to remove. `reopen` reloads
    the same vault and store. `loseCommitReply` syncs that device, interrupts
    it after the server accepts a change and reopens it offline.
+   Use `renameDuringTransfer`, `deleteDuringTransfer` or `reopenDuringTransfer`
+   with the same fields as the ordinary action and a `transfer` direction.
+   For `upload`, queue a save on that device. For `download`, save on another
+   device and use `publish` there to sync it while the others stay offline.
+   The test holds the first binary upload before dispatch or the first
+   successful ciphertext download before delivery. It fails if there is
+   no such request. A move or removal changes disk during that pause and
+   a scan picks up the change. A restart interrupts the transfer and checks
+   the files before resuming. See `rename-during-download` for an example.
+
    In `together` mode, `writeDuringCommit` starts a sync on `sender` and
    saves `path` and `content` on a different `device` immediately before
    sending the first commit. Queue a change on the sender first. The test

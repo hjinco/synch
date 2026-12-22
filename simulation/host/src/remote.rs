@@ -490,7 +490,7 @@ impl http::Host for Device {
                 stats.download_requests += 1;
             }
         }
-        #[cfg(all(test, feature = "correctness"))]
+        #[cfg(feature = "correctness")]
         if body.is_some() {
             self.clock.1.pause(crate::harness::Boundary::Upload).await;
         }

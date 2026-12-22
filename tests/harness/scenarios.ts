@@ -53,6 +53,34 @@ async function apply(world: SyncWorld, peer: Device, action: LocalAction, unconf
       await peer.vault.writeBinary(action.path, typeof value === "string" ? new TextEncoder().encode(value) : value);
       break;
     }
+    case "publish":
+      expect((await peer.runtime.syncOnce(undefined)).complete).toBe(true);
+      break;
+    case "renameDuringTransfer":
+    case "deleteDuringTransfer":
+    case "reopenDuringTransfer": {
+      const restart = action.op === "reopenDuringTransfer";
+      let before: { files: Awaited<ReturnType<Device["snapshot"]>>; cursor: number } | undefined;
+      const result = await peer.network.controls.during(action.transfer, () => peer.runtime.syncOnce(undefined), async () => {
+        if (action.op === "renameDuringTransfer") {
+          if (await peer.vault.exists(action.to)) throw new Error(`Occupied destination: ${action.to}`);
+          await peer.vault.rename(action.from, action.to);
+        } else if (action.op === "deleteDuringTransfer") {
+          if (!await peer.vault.exists(action.path)) throw new Error(`Missing removal source: ${action.path}`);
+          await peer.vault.remove(action.path);
+        } else {
+          before = { files: await peer.snapshot(), cursor: await peer.store.getCursor() };
+          peer.network.close();
+        }
+      });
+      expect(result.complete).toBe(!restart);
+      if (restart) {
+        if (!before) throw new Error("Missing paused transfer snapshot");
+        const reopened = await world.reopen(peer);
+        expect({ files: await reopened.snapshot(), cursor: await reopened.store.getCursor() }).toEqual(before);
+      } else await peer.runtime.reconcileOnce();
+      break;
+    }
     case "manualSync":
       // The app's manual command scans the vault before transferring. The
       // harness's sync() only drains work already known to the scheduler.

@@ -21,11 +21,17 @@ impl World {
         self.expect_snapshot(&expected)
     }
 
+    /// Scan and sync only this device, leaving the others disconnected.
+    pub fn sync_once(&self, peer: usize) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(device.transfer(Request::SyncOnce))
+    }
+
     /// Hold a push immediately before sending the commit while another peer saves.
     pub fn during_commit<T>(&self, sender: usize, action: impl Future<Output = T>) -> Result<T> {
         let device = self.devices.get(sender).ok_or("unknown sender")?;
         self.clock.run(async {
-            let mut push = std::pin::pin!(device.transfer(Request::Push));
+            let mut push = std::pin::pin!(device.transfer(Request::SyncOnce));
             device.until(Boundary::Commit, push.as_mut()).await?;
             let outcome = action.await;
             push.await?;

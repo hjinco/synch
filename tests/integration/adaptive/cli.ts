@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, vi } from "bun:test";
+import type { Transfer } from "../../harness/scenario-schema";
 
 const bin = fileURLToPath(new URL(`../../../target/adaptive-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;
@@ -22,18 +23,18 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   let stderr = "";
   type Faults = {
     loseCommit?: boolean;
-    holdCommit?: boolean;
+    hold?: Transfer | "commit";
     offlineScan?: boolean;
     cancel?: boolean;
     diskFull?: "open" | "append" | "install";
     expectedError?: string;
   };
-  function launch(args: string[], { offlineScan, cancel, diskFull, loseCommit, holdCommit }: Faults = {}) {
+  function launch(args: string[], { offlineScan, cancel, diskFull, loseCommit, hold }: Faults = {}) {
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
         SYNCH_TEST_SHARED: shared ? "1" : undefined,
-        SYNCH_TEST_HOLD_COMMIT: holdCommit ? "1" : undefined,
+        SYNCH_TEST_HOLD: hold,
         SYNCH_TEST_LOSE_COMMIT: loseCommit ? "1" : undefined,
         SYNCH_TEST_OFFLINE_SCAN: offlineScan ? "1" : undefined,
         SYNCH_TEST_GRACE: upgrade ? "1" : undefined,
@@ -44,13 +45,18 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     let output = "";
     let error = "";
     child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { error += chunk.toString(); });
+    const ready = Promise.withResolvers<number>();
+    child.stderr.on("data", (chunk: Buffer) => {
+      error += chunk.toString();
+      const marker = hold && error.match(/^Waiting before (upload|download|commit) at cursor (\d+)\r?\n/m);
+      if (marker && marker[1] === hold) ready.resolve(Number(marker[2]));
+    });
     const done = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
     });
-    if (!holdCommit) child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
-    return { child, done, get output() { return output; }, get error() { return error; } };
+    if (!hold) child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
+    return { child, done, ready: ready.promise, get output() { return output; }, get error() { return error; } };
   }
   async function watch() {
     const watcher = launch(["watch"]);
@@ -96,20 +102,32 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   const file = join(vault, "large.png");
   return {
     vault, watch, command, report,
-    async duringCommit(edit: () => Promise<void>) {
-      const run = launch(["sync"], { holdCommit: true });
+    async during(hold: Transfer | "commit", paused: (cursor: number) => Promise<void>, restart = false) {
+      const run = launch(["sync"], { hold });
       try {
-        await Promise.race([
-          vi.waitFor(() => expect(run.error).toContain("Waiting before commit"), { timeout: 10000 }),
-          run.done.then(() => { throw new Error("Exited before commit: " + run.error); }),
+        const cursor = await Promise.race([
+          run.ready,
+          run.done.then(() => { throw new Error(`Exited before ${hold}: ${run.error}`); }),
         ]);
-        await edit();
+        await paused(cursor);
+        run.child.stdin.end(restart ? "restart\n" : "resume\n");
+        const status = await run.done;
+        if (restart) {
+          expect(status, run.error).toBe(87);
+          return;
+        }
+        // A one-shot CLI can detect that the editor removed the source
+        // before the final read. Its next invocation will scan the vault.
+        const stale = hold === "upload" && status === 1;
+        if (stale) expect(run.error.split(/\r?\n/)).toContain("error: Vault changed during a local read");
+        else expect(status, run.error).toBe(0);
+        const state = report(run.output);
+        if (stale) expect(state).toMatchObject({ pending: true, cursor });
+        return state;
       } finally {
-        run.child.stdin.end("resume\n");
+        if (run.child.exitCode === null) run.child.kill();
         await run.done;
       }
-      expect(await run.done, run.error).toBe(0);
-      return report(run.output);
     },
     get stderr() { return stderr; },
     async seed() {
