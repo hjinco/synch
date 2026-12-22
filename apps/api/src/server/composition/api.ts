@@ -56,7 +56,7 @@ export function createApiApplication(
 	});
 	const syncAccessFeature = createSyncAccessFeature({
 		vaultService,
-		accessReader: (userId, vaultId) => sharingFeature.access.require(userId, vaultId),
+		accessReader: (userId, vaultId, vault) => sharingFeature.access.require(userId, vaultId, vault),
 		accessVerifier: async (claims, token) =>
 			coordinator.authorizeSync(claims.vaultId, token, claims),
 		coordinator,

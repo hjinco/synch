@@ -5,7 +5,7 @@ import type { AppDb } from "../../../db/client";
 import * as schema from "../../../db/d1";
 import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
 import type { VaultAuthorizationFacts } from "../policy";
-import type { VaultKeyWrapperInput, VaultListOptions, VaultRecord } from "../types";
+import type { AccessibleVaultRecord, VaultKeyWrapperInput, VaultListOptions, VaultRecord } from "../types";
 
 export function createVaultQueries(db: AppDb) {
 	return {
@@ -74,9 +74,15 @@ export function createVaultQueries(db: AppDb) {
 			return rows.map(toVaultRecord);
 		},
 
-		async readAccessibleVaultForUser(userId: string, vaultId: string): Promise<VaultRecord | null> {
+		async readAccessibleVaultForUser(userId: string, vaultId: string): Promise<AccessibleVaultRecord | null> {
 			const row = await readAccessibleVaultRowForUser(db, userId, vaultId);
-			return row ? toVaultRecord(row) : null;
+			return row
+				? {
+						...toVaultRecord(row),
+						sharedAt: row.sharedAt,
+						accessVersion: row.accessVersion,
+					}
+				: null;
 		},
 
 		async countVaultsForOrganization(organizationId: string): Promise<number> {
@@ -178,9 +184,12 @@ export async function readAccessibleVaultRowForUser(
 	db: AppDb,
 	userId: string,
 	vaultId: string,
-): Promise<typeof schema.vault.$inferSelect | null> {
+): Promise<(typeof schema.vault.$inferSelect & { accessVersion: number }) | null> {
 	const rows = await db
-		.select(getTableColumns(schema.vault))
+		.select({
+			...getTableColumns(schema.vault),
+			accessVersion: schema.vaultMembership.accessVersion,
+		})
 		.from(schema.vault)
 		.innerJoin(schema.vaultMembership, eq(schema.vaultMembership.vaultId, schema.vault.id))
 		.innerJoin(schema.member, eq(schema.member.organizationId, schema.vault.organizationId))
