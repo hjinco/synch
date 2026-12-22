@@ -52,9 +52,7 @@
       ],
       "outputs": [
         "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/bindings.js",
-        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/bindings.d.ts",
-        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/crypto-fixtures.js",
-        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/crypto-fixtures.d.ts"
+        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/bindings.d.ts"
       ]
     },
     "sync-runtime-wasm#build:adaptive": {
@@ -69,7 +67,6 @@
       ],
       "outputs": [
         "$TURBO_ROOT$/target/adaptive-e2e/bindings.js",
-        "$TURBO_ROOT$/target/adaptive-e2e/crypto-fixtures.js",
         "$TURBO_ROOT$/target/adaptive-e2e/vault-bindings.js"
       ]
     },
