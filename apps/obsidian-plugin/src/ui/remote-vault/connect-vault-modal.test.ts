@@ -89,12 +89,11 @@ describe("connect vault onboarding", () => {
     await tick();
     expect(getTextComponents()).toHaveLength(0);
     expect(flow.blockingReason).not.toHaveBeenCalled();
-    expect(buttonTexts()).toEqual([t("sharing.refresh"), "Team notes", t("sharing.refresh")]);
+    expect(buttonTexts()).toEqual(["Team notes"]);
     await button("Team notes").click();
     expect(getTextComponents()).toHaveLength(1);
     await button(t("vault.allVaults")).click();
-    expect(getButtonComponents().at(-2)?.text).toBe("Team notes");
-    expect(getButtonComponents().at(-1)?.text).toBe(t("sharing.refresh"));
+    expect(getButtonComponents().at(-1)?.text).toBe("Team notes");
   });
 
   it("shows organizations and invitation labels, and connects on Enter", async () => {
@@ -182,16 +181,40 @@ describe("connect vault onboarding", () => {
     expect(getButtonComponents().some((entry) => entry.text === t("sharing.request"))).toBe(false);
   });
 
-  it("offers retry after a list error and explains web invitation acceptance for an empty list", async () => {
+  it("clears the loading hint when the initial list fails", async () => {
     const { open, flow } = setup();
-    flow.list.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+    flow.list.mockRejectedValueOnce(new Error("offline"));
     void open();
     await tick();
-    await button("Team notes")?.click();
     expect(inlineError("offline")).toBe(true);
-    await button(t("sharing.refresh")).click();
+    expect(getCreatedElements().some((element) => element.text === t("loading"))).toBe(false);
+    expect(buttonTexts()).toEqual([]);
+  });
+
+  it("shows only the empty list explanation without picker actions or help", async () => {
+    const { open, flow } = setup();
+    flow.list.mockResolvedValue([]);
+    void open();
+    await tick();
     expect(getCreatedElementTexts()).toContain(t("vault.noVaults"));
-    expect(getCreatedElementTexts()).toContain(t("vault.acceptOnWeb"));
+    expect(getCreatedElements().some((element) => element.tag === "details")).toBe(false);
+    expect(buttonTexts()).toEqual([]);
+  });
+
+  it("clears the selected row spinner and allows retry after a failed lookup", async () => {
+    const { open, flow } = setup();
+    void open();
+    await tick();
+    flow.list.mockRejectedValueOnce(new Error("offline"));
+    const row = button("Team notes");
+    const selection = row.click();
+    expect(row.buttonEl.ariaBusy).toBe("true");
+    expect(row.buttonEl.classes).toContain("mod-loading");
+    await selection;
+    expect(inlineError("offline")).toBe(true);
+    expect(row.buttonEl.classes).not.toContain("mod-loading");
+    await row.click();
+    expect(getTextComponents()).toHaveLength(1);
   });
 
   it("does not reveal request codes or submit after the account changes", async () => {

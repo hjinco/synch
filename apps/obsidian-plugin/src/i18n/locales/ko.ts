@@ -2,8 +2,6 @@ export const ko = {
     "vault.choose": "Vault 선택",
     "vault.yourVaults": "내 vault",
     "vault.sharedWithYou": "공유받은 vault",
-    "vault.missingShared": "공유받은 vault가 없나요?",
-    "vault.acceptOnWeb": "브라우저에서 초대를 수락한 뒤 이 목록을 새로고침하세요.",
     "vault.allVaults": "모든 vault",
     "vault.usePassword": "내 비밀번호로 연결",
     "vault.accessApproved": "접근이 승인되었습니다. 연결할 비밀번호를 설정하세요.",

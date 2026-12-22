@@ -7,8 +7,6 @@ export const zhTw = {
     "vault.choose": "選擇 vault",
     "vault.yourVaults": "我的 vault",
     "vault.sharedWithYou": "與我共用",
-    "vault.missingShared": "找不到共用的 vault？",
-    "vault.acceptOnWeb": "請在瀏覽器中接受邀請，然後重新整理此清單。",
     "vault.allVaults": "所有 vault",
     "vault.usePassword": "使用我的密碼",
     "vault.accessApproved": "存取已獲核准。請設定自己的密碼以連線。",

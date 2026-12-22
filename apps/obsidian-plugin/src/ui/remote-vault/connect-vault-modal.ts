@@ -39,8 +39,9 @@ export class ConnectVaultModal extends Modal {
     this.bodyEl = this.contentEl.createDiv();
     this.errorEl = this.contentEl.createEl("p", { cls: "synch-modal-error" });
     this.errorEl.setAttribute("role", "alert");
-    this.renderList([], true);
-    void this.run(() => this.refresh());
+    this.title(t("vault.choose"));
+    const loading = this.bodyEl.createEl("p", { text: t("loading"), cls: "synch-connect-hint" });
+    void this.run(() => this.refresh()).finally(() => loading.remove());
   }
 
   close(): void {
@@ -119,7 +120,7 @@ export class ConnectVaultModal extends Modal {
     await this.renderAccess(selected);
   }
 
-  private renderList(items: ConnectableVault[], loading = false): void {
+  private renderList(items: ConnectableVault[]): void {
     this.resetScreen();
     this.title(t("vault.choose"));
     for (const owned of [true, false]) {
@@ -147,11 +148,7 @@ export class ConnectVaultModal extends Modal {
         arrow.setAttribute("aria-hidden", "true");
       }
     }
-    if (!items.length) this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
-    const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
-    help.createEl("summary", { text: t("vault.missingShared") });
-    help.createEl("p", { text: t("vault.acceptOnWeb") });
-    this.addButton(this.row("synch-connect-secondary"), t("sharing.refresh"), () => this.refresh());
+    if (!items.length) this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
   }
 
   private async renderAccess(item: ConnectableVault): Promise<void> {

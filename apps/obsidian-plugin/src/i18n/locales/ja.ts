@@ -7,8 +7,6 @@ export const ja = {
     "vault.choose": "Vaultを選択",
     "vault.yourVaults": "自分のvault",
     "vault.sharedWithYou": "共有されたvault",
-    "vault.missingShared": "共有されたvaultが見つかりませんか？",
-    "vault.acceptOnWeb": "ブラウザーで招待を承諾してから、この一覧を更新してください。",
     "vault.allVaults": "すべてのvault",
     "vault.usePassword": "自分のパスワードで接続",
     "vault.accessApproved": "アクセスが承認されました。接続用のパスワードを設定してください。",

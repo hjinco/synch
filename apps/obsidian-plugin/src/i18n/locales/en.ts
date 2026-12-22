@@ -2,8 +2,6 @@ export const en = {
     "vault.choose": "Choose a vault",
     "vault.yourVaults": "Your vaults",
     "vault.sharedWithYou": "Shared with you",
-    "vault.missingShared": "Missing a shared vault?",
-    "vault.acceptOnWeb": "Accept the invitation in your browser, then refresh this list.",
     "vault.allVaults": "All vaults",
     "vault.usePassword": "Use my password",
     "vault.accessApproved": "Access approved. Set your own password to connect.",

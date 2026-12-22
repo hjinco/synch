@@ -7,8 +7,6 @@ export const de = {
     "vault.choose": "Vault auswählen",
     "vault.yourVaults": "Deine Vaults",
     "vault.sharedWithYou": "Mit dir geteilt",
-    "vault.missingShared": "Fehlt ein geteilter Vault?",
-    "vault.acceptOnWeb": "Nimm die Einladung im Browser an und aktualisiere diese Liste.",
     "vault.allVaults": "Alle Vaults",
     "vault.usePassword": "Mit meinem Passwort verbinden",
     "vault.accessApproved": "Zugriff genehmigt. Lege dein eigenes Passwort fest, um dich zu verbinden.",

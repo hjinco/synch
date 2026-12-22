@@ -581,9 +581,9 @@
 .synch-connect-choice button {
   width: 100%;
   height: auto;
-  min-height: 68px;
+  min-height: 60px;
   margin: 0 0 8px;
-  padding: 12px 14px;
+  padding: 8px 14px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -624,6 +624,20 @@
 
 .synch-connect-vault-icon svg,
 .synch-connect-chevron svg {
+  width: 18px;
+  height: 18px;
+}
+
+.synch-connect-choice button.mod-loading .synch-connect-chevron {
+  display: none;
+}
+
+/* Keep Obsidian's spinner in the flex row where the chevron was. */
+.synch-connect-choice button.mod-loading::after {
+  position: static;
+  margin: 0;
+  flex-shrink: 0;
+  box-sizing: border-box;
   width: 18px;
   height: 18px;
 }

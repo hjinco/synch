@@ -7,8 +7,6 @@ export const zhCn = {
     "vault.choose": "选择 vault",
     "vault.yourVaults": "我的 vault",
     "vault.sharedWithYou": "与我共享",
-    "vault.missingShared": "找不到共享的 vault？",
-    "vault.acceptOnWeb": "请在浏览器中接受邀请，然后刷新此列表。",
     "vault.allVaults": "所有 vault",
     "vault.usePassword": "使用我的密码",
     "vault.accessApproved": "访问已获批准。请设置自己的密码以连接。",
