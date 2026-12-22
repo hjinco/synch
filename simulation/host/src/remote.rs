@@ -1,6 +1,6 @@
 //! In-process peer for the V3 operations exercised by the scenarios. It sees
 //! public revisions and encrypted objects only. Unexpected routes fail closed.
-use crate::{Device, Result, clock::Lane, digest};
+use crate::{Device, Error, Result, clock::Lane, digest};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -330,7 +330,7 @@ impl Remote {
             ("GET", ["transfers", transfer]) => self
                 .transfers
                 .get(*transfer)
-                .ok_or("upload_not_found")?
+                .ok_or_else(|| Error::Http("upload_not_found".into()))?
                 .clone(),
             ("PUT", ["roots", _, "reads", _]) => json!({}),
             ("DELETE", ["roots", _, "reads", _]) => return Ok(Reply::Empty),
@@ -346,7 +346,7 @@ impl Remote {
                     .map(|item| json!({"blobId":item["blobId"],"kind":item["kind"],"sizeBytes":item["sizeBytes"]})).collect();
                 json!({"parentId":parent,"children":children,"after":after})
             }
-            _ => return Err(format!("Unsupported {} endpoint", req.method())),
+            _ => return Err(format!("Unsupported {} endpoint", req.method()).into()),
         };
         Ok(Reply::Json(value))
     }
@@ -401,7 +401,7 @@ impl Device {
             let reply = server.http(self.peer, request, body);
             remote.stale_rejections += match &reply {
                 Ok((_, Reply::Json(value))) => stale(value),
-                Err(e) if e == "stale_revision" => 1,
+                Err(e) if e.code() == Some("stale_revision") => 1,
                 _ => 0,
             };
             return reply;
@@ -427,7 +427,7 @@ impl Device {
         self.clock
             .request(json_size(request), json_size(&page))
             .await;
-        serde_json::from_value(page).map_err(|e| e.to_string())
+        serde_json::from_value(page).map_err(|e| e.to_string().into())
     }
 
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
@@ -459,14 +459,14 @@ impl Device {
                 .first_note_commit_ack_ms
                 .get_or_insert(self.clock.elapsed());
         }
-        serde_json::from_value(result).map_err(|e| e.to_string())
+        serde_json::from_value(result).map_err(|e| e.to_string().into())
     }
 }
 
 impl http::Host for Device {
     type Bytes = Vec<u8>;
-    type Error = String;
-    fn invalid(message: &'static str) -> String {
+    type Error = Error;
+    fn invalid(message: &'static str) -> Error {
         message.into()
     }
     async fn execute(

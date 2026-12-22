@@ -24,7 +24,43 @@ pub struct Trace {
 
 pub struct Run {
     pub trace: Trace,
-    pub result: Result<Outcome, String>,
+    pub result: Result<Outcome, Failure>,
+}
+
+impl Run {
+    // A dead worker truncates the trace. Comparing it with a recorded
+    // execution would hide the IPC failure behind a schedule mismatch.
+    pub fn require_worker(self) -> Result<Self, Failure> {
+        match self {
+            Self {
+                result: Err(error), ..
+            } if error.worker_failed() => Err(error),
+            completed => Ok(completed),
+        }
+    }
+}
+
+// Shrinking must reproduce the same failure in the same phase, even when
+// two unrelated errors happen to have the same display text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure {
+    timeline: bool,
+    cause: sync_simulation_host::Error,
+}
+
+impl Failure {
+    pub fn worker_failed(&self) -> bool {
+        matches!(self.cause, sync_simulation_host::Error::Worker(_))
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.timeline {
+            f.write_str("timeline: ")?;
+        }
+        write!(f, "{}", self.cause)
+    }
 }
 
 pub fn record(s: Scenario) -> Run {
@@ -47,7 +83,9 @@ impl Trace {
                 .next()
                 .filter(|id| ready.contains(id))
                 .unwrap_or(ready[0])
-        });
+        })
+        .require_worker()
+        .map_err(|error| error.to_string())?;
         if run.trace.decisions != self.decisions {
             let step = self
                 .decisions
@@ -60,7 +98,7 @@ impl Trace {
         if self.activity != run.trace.activity {
             return Err("replay diverged in device activity".into());
         }
-        run.result
+        run.result.map_err(|error| error.to_string())
     }
 }
 
@@ -86,11 +124,15 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied())
                 .unwrap_or("unknown panic");
-            Err(format!("simulation panic: {msg}"))
+            Err(format!("simulation panic: {msg}").into())
         })
     } else {
         Err("invalid scenario".into())
     };
+    let result = result.map_err(|cause| Failure {
+        timeline: activity.is_some(),
+        cause,
+    });
     Run {
         trace: Trace {
             scenario: s,
@@ -153,6 +195,40 @@ mod tests {
             );
         }
         assert!(hits.iter().any(|&(_, peer, _)| peer > 0));
+    }
+
+    #[test]
+    fn reduction_distinguishes_phases_and_worker_failures_from_identical_messages() {
+        let failure = |timeline, cause| Failure { timeline, cause };
+        let worker = failure(true, sync_simulation_host::Error::Worker("closed".into()));
+        let diagnostic = failure(true, "Bun IPC: closed".into());
+        assert_eq!(worker.to_string(), diagnostic.to_string());
+        assert_ne!(worker, diagnostic);
+        assert!(worker.worker_failed());
+        assert!(!diagnostic.worker_failed());
+        assert_ne!(diagnostic, failure(false, "Bun IPC: closed".into()));
+    }
+
+    #[test]
+    fn only_ipc_failures_interrupt_trace_comparison() {
+        let interrupted = |cause| Run {
+            trace: Trace {
+                scenario: Scenario::generate(1),
+                activity: None,
+                decisions: vec![],
+            },
+            result: Err(Failure {
+                timeline: false,
+                cause,
+            }),
+        };
+        let worker = interrupted(sync_simulation_host::Error::Worker("closed".into()));
+        assert!(matches!(worker.require_worker(), Err(e) if e.to_string() == "Bun IPC: closed"));
+        assert!(
+            interrupted("Bun IPC: closed".into())
+                .require_worker()
+                .is_ok()
+        );
     }
 
     #[test]

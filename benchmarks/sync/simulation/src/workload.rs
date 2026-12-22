@@ -152,7 +152,7 @@ fn prepare(input: &Input, key: &[u8]) -> Result<(Device, Option<Device>)> {
                     if install {
                         device.checkpoint().await?;
                     }
-                    Ok::<_, String>(())
+                    Ok::<_, sync_simulation_host::Error>(())
                 })?;
             } else {
                 let writer = Device::new(&config.host, remote, key, 1 << 36)?;
@@ -220,7 +220,7 @@ async fn priority(device: &Device, entries: &[Entry]) -> Result<()> {
                 .insert(entry.path.clone(), device.clock.elapsed());
             device.observe(&entry.path, Change::Create).await?;
         }
-        Ok::<_, String>(())
+        Ok::<_, sync_simulation_host::Error>(())
     };
     futures_util::future::try_join(device.drain(true), saves).await?;
     if !device.stats().borrow().edits.is_empty() {
@@ -400,7 +400,8 @@ pub fn run(input: Input) -> Result<Value> {
         return Err(format!(
             "Expected {changed} file completions, got {}",
             metrics["filesApplied"]
-        ));
+        )
+        .into());
     }
     let expected = entries
         .iter()

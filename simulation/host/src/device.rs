@@ -1,4 +1,6 @@
-use crate::{Config, Metrics, Result, clock::Clock, remote::Remote, store::Store, vault::Vault};
+use crate::{
+    Config, Error, Metrics, Result, clock::Clock, remote::Remote, store::Store, vault::Vault,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -35,14 +37,11 @@ fn identifier(n: u64) -> Id {
     format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap()
 }
 
-const DEFERRED_SNAPSHOT: &str = "File no longer fits snapshot";
-pub(crate) const SNAPSHOT_CHANGED: &str = "File changed during read";
-
 #[derive(Clone)]
 pub struct Device {
     inner: Rc<Peer>,
     // Concurrent attempts on the same peer can be admitted for different sizes.
-    grant: Option<ContentReservation<Vec<u8>, String>>,
+    grant: Option<ContentReservation<Vec<u8>, Error>>,
     verification_limit: u64,
 }
 
@@ -54,12 +53,12 @@ pub struct Peer {
     pub vault: Rc<Vault>,
     pub remote: Rc<RefCell<Remote>>,
     pub clock: Clock,
-    pub budget: ByteBudget<Vec<u8>, String>,
-    pub cipher: Cipher<MappedCrypto>,
+    pub budget: ByteBudget<Vec<u8>, Error>,
+    pub cipher: Cipher<MappedCrypto<Error>>,
     pub config: Config,
     next: Rc<Cell<u64>>,
-    cache: blocks::Cache<Vec<u8>, String>,
-    stages: Option<StageQueue<Vec<u8>, String>>,
+    cache: blocks::Cache<Vec<u8>, Error>,
+    stages: Option<StageQueue<Vec<u8>, Error>>,
 }
 
 impl Deref for Device {
@@ -127,7 +126,7 @@ impl Device {
             disk_reads: config.readers,
             ..Default::default()
         };
-        let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, str::to_owned)?;
+        let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, |s| s.into())?;
         let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
         let inner = Rc::new(Peer {
             #[cfg(feature = "correctness")]
@@ -142,7 +141,10 @@ impl Device {
             next,
             config: config.clone(),
             session: Session::default(),
-            cipher: Cipher::new(MappedCrypto::default(), Zeroizing::new(key.to_vec())),
+            cipher: Cipher::new(
+                MappedCrypto(|e| e.to_string().into()),
+                Zeroizing::new(key.to_vec()),
+            ),
         });
         Ok(Self {
             inner,
@@ -162,12 +164,12 @@ impl Device {
         let stat = self.vault.file(path)?.stat();
         let size = stat.size as u64;
         if size > limit || (exact && size != limit) {
-            return Err(DEFERRED_SNAPSHOT.into());
+            return Err(Error::DeferredSnapshot);
         }
         self.vault
             .read_listed(path, stat)
             .await
-            .ok_or_else(|| SNAPSHOT_CHANGED.into())
+            .ok_or(Error::SnapshotChanged)
     }
 
     pub fn next_id(&self) -> Id {
@@ -195,32 +197,31 @@ impl Device {
 }
 
 impl Host for Device {
-    type Error = String;
+    type Error = Error;
     type Bytes = Vec<u8>;
-    type Crypto = MappedCrypto;
+    type Crypto = MappedCrypto<Error>;
     type Http = Self;
     type Writer = Vault;
-    fn invalid(message: &str) -> String {
+    fn invalid(message: &str) -> Error {
         message.into()
     }
-    fn server_code(error: &String) -> Option<String> {
-        Some(error.clone())
+    fn invalidated(change: blocks::TransferChange) -> Error {
+        Error::Invalidated(change)
     }
-    fn transfer_missing(error: &String) -> bool {
-        error == "upload_not_found"
+    fn server_code(error: &Error) -> Option<String> {
+        error.code().map(str::to_owned)
     }
-    fn transfer_closed(error: &String) -> bool {
-        error == "upload_closed" || error == "upload_expired"
+    fn transfer_missing(error: &Error) -> bool {
+        error.code() == Some("upload_not_found")
     }
-    fn rejected(&self, error: ServerRejection) -> String {
-        if error.code == "invalid_reference" {
-            "commit rejected: invalid_reference".into()
-        } else {
-            error.code
-        }
+    fn transfer_closed(error: &Error) -> bool {
+        matches!(error.code(), Some("upload_closed" | "upload_expired"))
     }
-    fn batch_error(code: String) -> String {
-        code
+    fn rejected(&self, error: ServerRejection) -> Error {
+        Error::Rejected(error.code)
+    }
+    fn batch_error(code: String) -> Error {
+        Error::Http(code)
     }
     fn uuid(&self) -> Result<Id> {
         Ok(self.next_id())
@@ -234,22 +235,22 @@ impl Host for Device {
     fn writer(&self) -> &Vault {
         &self.vault
     }
-    fn budget(&self) -> &ByteBudget<Vec<u8>, String> {
+    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
         &self.budget
     }
-    fn for_grant(&self, grant: &ContentReservation<Vec<u8>, String>) -> Self {
+    fn for_grant(&self, grant: &ContentReservation<Vec<u8>, Error>) -> Self {
         Self {
             grant: Some(grant.clone()),
             ..self.clone()
         }
     }
-    fn stages(&self) -> Option<&StageQueue<Vec<u8>, String>> {
+    fn stages(&self) -> Option<&StageQueue<Vec<u8>, Error>> {
         self.stages.as_ref()
     }
-    fn cipher(&self) -> &Cipher<MappedCrypto> {
+    fn cipher(&self) -> &Cipher<MappedCrypto<Error>> {
         &self.cipher
     }
-    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, String>> {
+    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, Error>> {
         Ok(self.cache.clone())
     }
     fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession> {
@@ -373,8 +374,8 @@ impl Host for Device {
             .await?
             .is_some_and(|n| n <= self.verification_limit))
     }
-    fn deferred_snapshot(&self, error: &String) -> bool {
-        error == DEFERRED_SNAPSHOT
+    fn deferred_snapshot(&self, error: &Error) -> bool {
+        matches!(error, Error::DeferredSnapshot)
     }
     async fn snapshot(&self, path: &str, limit: u64, _hold: Hold) -> Result<Vec<u8>> {
         let bytes = self.read_bounded(path, limit, true).await?;
@@ -396,7 +397,7 @@ impl Host for Device {
     }
     async fn begin_download(
         &self,
-        grant: &ContentReservation<Vec<u8>, String>,
+        grant: &ContentReservation<Vec<u8>, Error>,
         _: &str,
         file: FileDigest,
         _: bool,
@@ -405,10 +406,10 @@ impl Host for Device {
     }
     async fn upload_source(
         &self,
-        grant: &ContentReservation<Vec<u8>, String>,
+        grant: &ContentReservation<Vec<u8>, Error>,
         path: &str,
         expected: FileDigest,
-    ) -> Result<impl manifest::Source<Error = String, Bytes = Vec<u8>>> {
+    ) -> Result<impl manifest::Source<Error = Error, Bytes = Vec<u8>>> {
         manifest::Buffered::open(self.clone(), grant, path, expected).await
     }
     fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
@@ -425,12 +426,12 @@ impl manifest::SnapshotHost for Device {
     }
 }
 impl manifest::Scratch for Scratch {
-    type Error = String;
+    type Error = Error;
     type Index = MemoryIndex;
     fn index(&self) -> MemoryIndex {
         MemoryIndex::default()
     }
-    fn full(_: &String) -> bool {
+    fn full(_: &Error) -> bool {
         false
     }
     async fn remember(&self, id: Id, page: Page) -> Result<()> {

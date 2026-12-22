@@ -1,4 +1,4 @@
-use crate::{Metrics, Result, clock::Clock};
+use crate::{Error, Metrics, Result, clock::Clock};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -69,7 +69,7 @@ impl Vault {
             .borrow()
             .get(path)
             .cloned()
-            .ok_or_else(|| "Missing file".into())
+            .ok_or(Error::MissingFile)
     }
     pub async fn stat(&self, path: &str) -> Option<Stat> {
         self.stats.borrow_mut().stat_calls += 1;
@@ -229,10 +229,10 @@ impl Vault {
 }
 
 impl Writer for Vault {
-    type Error = String;
+    type Error = Error;
     type Bytes = Vec<u8>;
     type Text = String;
-    fn invalid(message: &str) -> String {
+    fn invalid(message: &str) -> Error {
         message.into()
     }
     fn protected(&self, path: &str) -> Result<bool> {

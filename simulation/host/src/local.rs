@@ -1,4 +1,4 @@
-use crate::{Device, Result, device::vault_id, digest};
+use crate::{Device, Error, Result, device::vault_id, digest};
 use sync_content::v3::{Metadata, Revision};
 use sync_runtime::{
     VAULT_KEY_VERSION,
@@ -22,8 +22,8 @@ struct Local<'a> {
 }
 
 impl Writer for Local<'_> {
-    type Error = String;
-    fn invalid(message: &str) -> String {
+    type Error = Error;
+    fn invalid(message: &str) -> Error {
         message.into()
     }
     fn uuid(&self) -> Result<String> {
@@ -41,7 +41,7 @@ impl Writer for Local<'_> {
             .v3(vault_id(), VAULT_KEY_VERSION)
             .seal_revision(revision, metadata)
             .await
-            .map_err(|e| e.into_host(str::to_owned))
+            .map_err(|e| e.into_host(|m| m.into()))
     }
     async fn encrypt(
         &self,
@@ -59,7 +59,7 @@ impl Writer for Local<'_> {
                 &context,
             )
             .await
-            .map_err(|e| e.into_host(str::to_owned))
+            .map_err(|e| e.into_host(|m| m.into()))
     }
 }
 
@@ -76,11 +76,14 @@ impl Paths for Local<'_> {
             )
             .await
             .map(|metadata| metadata.path)
-            .map_err(|e| e.into_host(str::to_owned))
+            .map_err(|e| e.into_host(|m| m.into()))
     }
 }
 
 impl Events for Local<'_> {
+    fn unresolved(pending: events::Unresolved) -> Error {
+        Error::Unresolved(pending)
+    }
     async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
         Ok(Some(vault_id()))
     }
@@ -99,7 +102,7 @@ impl Events for Local<'_> {
 }
 
 impl Observer for Local<'_> {
-    type Reservation = (u64, ContentReservation<Vec<u8>, String>);
+    type Reservation = (u64, ContentReservation<Vec<u8>, Error>);
     #[cfg(feature = "correctness")]
     fn scan_pending(&self) -> bool {
         self.device.session.scan_pending()
@@ -133,8 +136,6 @@ impl Observer for Local<'_> {
         }))
     }
 }
-
-pub(crate) const STALE_LISTING: &str = "Stale listing";
 
 struct Listing<'a> {
     #[cfg(test)]
@@ -172,7 +173,7 @@ impl Device {
                     listing.deferred = Some(path.to_owned());
                     Ok(listing)
                 },
-                |error| error == STALE_LISTING,
+                |error| matches!(error, Error::StaleListing),
                 self.clone(),
                 Options::new(true, false, false, None),
             )
@@ -187,7 +188,7 @@ impl Device {
         self.session
             .scan(
                 async || Ok(self.listing()),
-                |error| error == STALE_LISTING,
+                |error| matches!(error, Error::StaleListing),
                 self.clone(),
                 Options::new(lookup, false, false, Some(self.config.readers as f64)),
             )
@@ -213,14 +214,14 @@ impl Device {
             return Ok(());
         }
         if !matches!(outcome, Outcome::Queued { .. }) {
-            return Err("Local edit was ignored".into());
+            return Err(Error::IgnoredEdit);
         }
         self.session.observed(&outcome);
         Ok(())
     }
 }
 
-impl ScanRules<String> for Device {
+impl ScanRules<Error> for Device {
     fn included(&self, path: &str) -> Result<bool> {
         Ok(!self.vault.protected(path)?)
     }
@@ -233,7 +234,7 @@ impl ScanRules<String> for Device {
 }
 
 impl<'a> Scan for Listing<'a> {
-    type Error = String;
+    type Error = Error;
     type Local = Local<'a>;
     type Budget = ();
     fn local(&self) -> &Self::Local {
@@ -244,8 +245,8 @@ impl<'a> Scan for Listing<'a> {
         self.deferred.as_deref() != Some(&file.path)
     }
     fn budget(&self) {}
-    fn stale(&self) -> String {
-        STALE_LISTING.into()
+    fn stale(&self) -> Error {
+        Error::StaleListing
     }
     fn file_count(&self, source: FileSource) -> Result<usize> {
         Ok(if source == FileSource::Config {

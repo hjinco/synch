@@ -20,7 +20,7 @@ fn notify(world: &World, destination: &str, included: bool) -> Result<()> {
         },
     ));
     match outcome {
-        Err(e) if e == "Local edit was ignored" => Ok(()),
+        Err(Error::IgnoredEdit) => Ok(()),
         other => other,
     }
 }

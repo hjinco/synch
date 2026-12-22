@@ -35,11 +35,11 @@ impl Device {
         let encrypted = cipher
             .seal_revision(revision, &metadata)
             .await
-            .map_err(|e| e.into_host(str::to_owned))?;
+            .map_err(|e| e.into_host(|m| m.into()))?;
         let body = cipher
             .seal_block(block, &bytes)
             .await
-            .map_err(|e| e.into_host(str::to_owned))?;
+            .map_err(|e| e.into_host(|m| m.into()))?;
         let seq = self
             .remote
             .borrow_mut()

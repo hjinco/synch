@@ -97,7 +97,7 @@ fn a_concurrent_change_to_a_deleted_name_preserves_the_other_move() -> Result<()
                 .1
                 .armed
                 .set(Some((Fault::NetworkError, 0)));
-            assert_eq!(world.push(0).err().as_deref(), Some(INJECTED));
+            assert_eq!(world.push(0), Err(Error::Injected(Fault::NetworkError)));
             world.write(1, "a.md", b"first edit".to_vec())?;
             world.push(1)?;
         }

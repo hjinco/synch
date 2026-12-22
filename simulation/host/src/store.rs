@@ -1,6 +1,6 @@
 //! Indexed host for the production store plans. Avoid copying or scanning a
 //! whole vault for a point lookup or a single-row transaction.
-use crate::{Metrics, Result};
+use crate::{Error, Metrics, Result};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -399,10 +399,7 @@ impl Store {
             || info.length != Some(length as u64)
             || row.local_size.is_some_and(|size| size != length as f64)
         {
-            return Err(format!(
-                "Installed V3 content mismatch for {}",
-                row.entry_id
-            ));
+            return Err(format!("Installed V3 content mismatch for {}", row.entry_id).into());
         }
         Ok(())
     }
@@ -426,7 +423,7 @@ impl Store {
                 db.parts.len(),
                 db.entries.len(),
                 files.len()
-            ));
+            ).into());
         }
         for row in db.entries.values() {
             if row.remote_deleted
@@ -453,7 +450,7 @@ impl Store {
 }
 
 impl Tables for Store {
-    type Error = String;
+    type Error = Error;
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>> {
         let db = self.0.db.borrow();
         let rows: Vec<_> = lookups.iter().map(|q| db.find(q)).collect();
@@ -518,14 +515,14 @@ impl Tables for Store {
 }
 
 impl SessionStore for Store {
-    type Error = String;
-    fn missing() -> String {
+    type Error = Error;
+    fn missing() -> Error {
         "Missing store".into()
     }
-    fn changed() -> String {
+    fn changed() -> Error {
         "Store changed".into()
     }
-    fn tables(&self) -> &impl Tables<Error: Into<String>> {
+    fn tables(&self) -> &impl Tables<Error: Into<Error>> {
         self
     }
     fn deferred(&self) -> bool {
@@ -575,7 +572,7 @@ impl PullStore for Store {
 }
 
 impl coordinator::Store for Store {
-    type Error = String;
+    type Error = Error;
     async fn owner(&self, path: &str) -> Result<Option<String>> {
         Ok(self.0.db.borrow().local.get(path).cloned())
     }
@@ -588,11 +585,11 @@ impl coordinator::Store for Store {
             .get(entry)
             .and_then(|r| r.local_path.clone()))
     }
-    fn stale(&self) -> String {
-        "Stale file".into()
+    fn stale(&self) -> Error {
+        Error::StaleFile
     }
-    fn changed(&self, error: &String) -> bool {
-        error == "Stale file"
+    fn changed(&self, error: &Error) -> bool {
+        matches!(error, Error::StaleFile)
     }
 }
 

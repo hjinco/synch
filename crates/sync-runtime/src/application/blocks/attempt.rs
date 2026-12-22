@@ -100,7 +100,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
             }
             if !owner.exclusive() {
-                return Err(H::invalid("Block path ownership changed"));
+                return Err(H::invalidated(TransferChange::PathOwner));
             }
             owner.state
         } else {
@@ -108,7 +108,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await?
         };
         if current != old {
-            return Err(H::invalid("Upload edit changed before planning"));
+            return Err(H::invalidated(TransferChange::UploadPlan));
         }
         // Cancelling an unrecoverable transfer can go directly from a
         // dispatch to a fresh plan. A save during cancellation still counts.
@@ -178,7 +178,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .as_ref()
             != Some(snapshot)
         {
-            return Err(H::invalid("Upload edit changed"));
+            return Err(H::invalidated(TransferChange::UploadEdit));
         }
         Ok(())
     }
@@ -218,7 +218,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<ownership::Ownership, H::Error> {
         let owner = self.ownership(entry, &[source, path]).await?;
         if !owner.permits(&[path]) {
-            return Err(H::invalid("Block path ownership changed"));
+            return Err(H::invalidated(TransferChange::PathOwner));
         }
         Ok(owner)
     }
@@ -244,7 +244,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let appeared = !recovering && self.host.writer().exists(base).await?;
         let owner = self.rename_snapshot(entry, base, path).await?;
         if appeared && !owner.recreated_source() {
-            return Err(H::invalid("Rename source reappeared"));
+            return Err(H::invalidated(TransferChange::RenameSource));
         }
         Ok(owner.state)
     }

@@ -18,14 +18,14 @@ fn check_contents(mut files: Files, expected: &Files, race: Race) -> Result<()> 
     }
     for (path, bytes) in expected {
         let Some(actual) = files.remove(path) else {
-            return Err(format!("missing file {path}"));
+            return Err(format!("missing file {path}").into());
         };
         if actual != *bytes {
-            return Err(format!("wrong file contents at {path}"));
+            return Err(format!("wrong file contents at {path}").into());
         }
     }
     if let Some(path) = files.keys().next() {
-        return Err(format!("unexpected file {path}"));
+        return Err(format!("unexpected file {path}").into());
     }
     Ok(())
 }
@@ -68,13 +68,11 @@ pub(super) fn verify(
         }
         for i in 0..=fresh {
             if world.files(i) != outcome.files || world.verify_store(i)? != outcome.ids {
-                return Err(format!("divergent peer {i} on pass {pass}"));
+                return Err(format!("divergent peer {i} on pass {pass}").into());
             }
         }
         if world.writes() != outcome.writes {
-            return Err(format!(
-                "unexpected server writes on verification pass {pass}"
-            ));
+            return Err(format!("unexpected server writes on verification pass {pass}").into());
         }
     }
     Ok(outcome)

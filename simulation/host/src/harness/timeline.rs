@@ -1,14 +1,16 @@
 //! An external action races the running peer queues. Each timer competes
 //! with real I/O tickets, so an action can land inside an upload or install.
-use super::{Fault, INJECTED, World};
-use crate::{Device, Result, clock::Lane, local::STALE_LISTING};
+use super::{Fault, World};
+use crate::{Device, Error, Result, clock::Lane};
 use std::{
     collections::BTreeMap,
     future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
 };
-use sync_runtime::{coordinator::Store as _, local::events::Change};
+use sync_runtime::{
+    application::blocks::TransferChange, coordinator::Store as _, local::events::Change,
+};
 use sync_vault_io::Writer;
 
 pub struct Step {
@@ -83,27 +85,17 @@ impl Work {
 
     // Only retry these specific stale reads when a concurrent or
     // unresolved watcher event could have invalidated the snapshot.
-    fn invalidated(&self, error: &str, unresolved_edit: bool) -> bool {
+    fn invalidated(&self, error: &Error, unresolved_edit: bool) -> bool {
         // A drain can scan too. After the runtime exhausts its bounded
         // pre-write attempts, only a watcher overlapping this job can
         // request a fresh pass. An older deferred edit cannot keep it alive.
-        if error == STALE_LISTING {
+        if matches!(error, Error::StaleListing) {
             return self.edited;
         }
         (self.edited || unresolved_edit)
             && matches!(
                 error,
-                "Missing file"
-                    | "Upload source changed"
-                    | "Upload edit changed"
-                    | "Upload edit changed before planning"
-                    | "Local metadata edit changed"
-                    | "Rename source reappeared"
-                    | crate::device::SNAPSHOT_CHANGED
-                    | "Block path ownership changed"
-                    | "Changed block destination"
-                    | "Remote edit snapshot changed"
-                    | "Queued edit changed during authorization"
+                Error::MissingFile | Error::Invalidated(_) | Error::SnapshotChanged
             )
     }
 }
@@ -127,24 +119,18 @@ struct Actor {
 }
 
 impl Actor {
-    fn retry(&mut self, job: &Work, error: &str, reopened: bool) -> bool {
-        if reopened && !matches!(job.operation, Operation::Scan) && error == "Upload source changed"
-        {
-            // A network error can split the move and its cancellation over
-            // two drains. Let the runtime consume its own rescan request.
+    fn retry(&mut self, job: &Work, error: &Error, reopened: bool) -> bool {
+        let changed_upload = !matches!(job.operation, Operation::Scan)
+            && matches!(error, Error::Invalidated(TransferChange::UploadSource));
+        if changed_upload && (reopened || self.rename_recovery) {
+            // A network failure can split a move and its cancellation over
+            // two drains. One verified cancellation permits one retry.
             self.rename_recovery = false;
-        } else if error != INJECTED {
-            // A dispatched rename can survive its first failure. Cancelling
-            // it in the next drain can expose the same edit a second time.
-            let cancelled = self.rename_recovery
-                && !matches!(job.operation, Operation::Scan)
-                && error == "Upload source changed";
-            if !cancelled && !job.invalidated(error, self.unresolved_edit) {
+        } else if !matches!(error, Error::Injected(_)) {
+            if !job.invalidated(error, self.unresolved_edit) {
                 return false;
             }
-            if cancelled {
-                self.rename_recovery = false;
-            } else if job.edited && error == "Rename source reappeared" {
+            if job.edited && matches!(error, Error::Invalidated(TransferChange::RenameSource)) {
                 self.rename_recovery = true;
             }
         }
@@ -460,7 +446,7 @@ impl Schedule<'_> {
         let (path, change) = match event {
             Event::Create(path, bytes) | Event::Reuse(path, bytes) => {
                 if d.vault.files.borrow().contains_key(&path) {
-                    return Err(format!("create would overwrite {path}"));
+                    return Err(format!("create would overwrite {path}").into());
                 }
                 actor.rename_recovery |= d.store.dispatched_move_from(&path);
                 d.vault.put(&path, bytes);
@@ -509,15 +495,18 @@ impl Schedule<'_> {
         }
         self.activity.offline_edits += usize::from(actor.offline);
 
-        match self.progress(Some(i), d.observe(&path, change)).await {
+        // Only the watcher for this edit may defer it. A concurrent scan
+        // (even on another peer) can fail with the same stale-file error.
+        let mut observed = Ok(());
+        self.progress(Some(i), async {
+            observed = d.observe(&path, change).await;
+            Ok(())
+        })
+        .await?;
+        match observed {
             Err(e)
                 if d.store.changed(&e)
-                    || matches!(
-                        e.as_str(),
-                        "Unresolved v3 revision"
-                            | "Unresolved v3 deletion"
-                            | "Local edit was ignored"
-                    ) =>
+                    || matches!(e, Error::Unresolved(_) | Error::IgnoredEdit) =>
             {
                 self.actors[i].unresolved_edit = true;
                 self.actors[i].rescan = true;
@@ -592,6 +581,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_save_does_not_hide_another_peers_stale_scan_commit() -> Result<()> {
+        let mut world = World::new(2, |ready| ready[0])?;
+        let clock = world.clock.clone();
+        let mut schedule = Schedule {
+            world: &mut world,
+            actors: vec![Actor::default(), Actor::default()],
+            activity: &mut Activity::default(),
+            history: History::default(),
+            step: 0,
+            race_edits: true,
+        };
+        // The first peer's scan loses its commit while the second peer saves.
+        schedule.actors[0].job = Some(Work {
+            operation: Operation::Scan,
+            task: Box::pin(async { Err(Error::StaleFile) }),
+            edited: false,
+        });
+        let save = Event::Save("mine.md".into(), b"mine".to_vec());
+        assert_eq!(clock.run(schedule.edit(1, save)), Err(Error::StaleFile));
+        Ok(())
+    }
+
+    #[test]
     fn a_save_during_backoff_is_not_a_concurrent_transfer_edit() -> Result<()> {
         // Wake the editor before the newly scheduled retry timer.
         let mut world = World::new(2, |ready| ready[0])?;
@@ -642,6 +654,29 @@ mod tests {
     }
 
     #[test]
+    fn matching_diagnostics_do_not_authorize_a_retry() {
+        let job = Work {
+            operation: Operation::Push,
+            task: Box::pin(async { Ok(()) }),
+            edited: true,
+        };
+        let mut actor = Actor::default();
+        for error in [
+            Error::MissingFile,
+            Error::SnapshotChanged,
+            Error::StaleListing,
+            Error::Invalidated(TransferChange::UploadSource),
+            Error::Invalidated(TransferChange::RenameSource),
+            Error::Injected(Fault::NetworkError),
+        ] {
+            let message = error.to_string();
+            assert!(!actor.retry(&job, &Error::Other(message.clone()), true));
+            assert!(!actor.retry(&job, &Error::Http(message), true));
+        }
+        assert!(!actor.busy());
+    }
+
+    #[test]
     fn a_verified_cancellation_retries_the_drain_without_injecting_a_scan() {
         let mut actor = Actor::default();
         let job = Work {
@@ -649,8 +684,8 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: false,
         };
-        let changed = "Upload source changed";
-        assert!(!actor.retry(&job, "Missing file", true));
+        let changed = &Error::Invalidated(TransferChange::UploadSource);
+        assert!(!actor.retry(&job, &Error::MissingFile, true));
         assert!(actor.retry(&job, changed, true));
         assert!(actor.retry_due.is_some());
         assert!(!actor.push && !actor.pull);
@@ -672,19 +707,27 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: false,
         };
-        let changed = "Upload source changed";
+        let changed = &Error::Invalidated(TransferChange::UploadSource);
         assert!(!actor.retry(&pull, changed, false));
-        assert!(actor.retry(&rename, "Rename source reappeared", false));
+        assert!(actor.retry(
+            &rename,
+            &Error::Invalidated(TransferChange::RenameSource),
+            false
+        ));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Push)));
         assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
-        assert!(!actor.retry(&pull, "Missing file", false));
-        assert!(actor.retry(&pull, INJECTED, false));
+        assert!(!actor.retry(&pull, &Error::MissingFile, false));
+        assert!(actor.retry(&pull, &Error::Injected(Fault::NetworkError), false));
         assert!(actor.retry(&pull, changed, false));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
         assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
         assert!(!actor.retry(&pull, changed, false));
 
-        assert!(actor.retry(&rename, "Rename source reappeared", false));
+        assert!(actor.retry(
+            &rename,
+            &Error::Invalidated(TransferChange::RenameSource),
+            false
+        ));
         actor.completed(Operation::Push);
         assert!(!actor.retry(&pull, changed, false));
     }
@@ -700,12 +743,12 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: true,
         };
-        assert!(actor.retry(&job, STALE_LISTING, false));
+        assert!(actor.retry(&job, &Error::StaleListing, false));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
         assert!(std::mem::take(&mut actor.rescan));
         assert!(!actor.scan_before_retry);
         job.operation = Operation::Scan;
-        assert!(actor.retry(&job, STALE_LISTING, false));
+        assert!(actor.retry(&job, &Error::StaleListing, false));
         actor.stop(&mut Activity::default());
         assert!(actor.scan_before_retry && actor.rescan);
         assert!(actor.retry_due.is_none());
@@ -718,12 +761,12 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: false,
         };
-        let error = "Rename source reappeared";
+        let error = &Error::Invalidated(TransferChange::RenameSource);
         assert!(!job.invalidated(error, false));
         assert!(job.invalidated(error, true));
         job.edited = true;
         assert!(job.invalidated(error, false));
-        assert!(!job.invalidated("Duplicate store key", true));
+        assert!(!job.invalidated(&"Duplicate store key".into(), true));
     }
 
     #[test]
@@ -733,12 +776,12 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: false,
         };
-        assert!(!job.invalidated(STALE_LISTING, true));
-        assert!(job.invalidated("Upload source changed", true));
-        assert!(!job.invalidated(crate::device::SNAPSHOT_CHANGED, false));
+        assert!(!job.invalidated(&Error::StaleListing, true));
+        assert!(job.invalidated(&Error::Invalidated(TransferChange::UploadSource), true));
+        assert!(!job.invalidated(&Error::SnapshotChanged, false));
         job.edited = true;
-        assert!(job.invalidated(crate::device::SNAPSHOT_CHANGED, false));
-        assert!(job.invalidated(STALE_LISTING, false));
-        assert!(!job.invalidated("commit failed", true));
+        assert!(job.invalidated(&Error::SnapshotChanged, false));
+        assert!(job.invalidated(&Error::StaleListing, false));
+        assert!(!job.invalidated(&"commit failed".into(), true));
     }
 }

@@ -1,6 +1,6 @@
 //! Synchronous IPC makes each server operation atomic relative to the virtual
 //! clock. Reuse the interpreter across seeds, never the vault or its clock.
-use crate::{Result, clock::Clock};
+use crate::{Error, Result, clock::Clock};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -16,7 +16,7 @@ use sync_runtime::transport::v3::{self as http, Reply};
 struct Worker {
     child: Child,
     requests: Option<Sender<Value>>,
-    replies: Receiver<Result<Value>>,
+    replies: Receiver<std::result::Result<Value, String>>,
 }
 thread_local! {
     static IDLE: RefCell<Option<Worker>> = const { RefCell::new(None) };
@@ -33,7 +33,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("start Bun API via pnpm: {e}"))?;
+            .map_err(|e| Error::Worker(format!("start Bun API via pnpm: {e}")))?;
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut input = child.stdin.take().unwrap();
         let (requests, queue) = mpsc::channel();
@@ -42,7 +42,7 @@ impl Worker {
         // cannot advance while the scheduler is waiting for the server.
         thread::spawn(move || {
             for request in queue {
-                let mut exchange = || -> Result<Value> {
+                let mut exchange = || -> std::result::Result<Value, String> {
                     writeln!(input, "{request}").map_err(|e| format!("write to Bun: {e}"))?;
                     let mut line = String::new();
                     if output.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
@@ -67,11 +67,11 @@ impl Worker {
             .as_ref()
             .unwrap()
             .send(request)
-            .map_err(|_| "Bun IPC: closed")?;
+            .map_err(|_| Error::Worker("closed".into()))?;
         self.replies
             .recv_timeout(Duration::from_secs(30))
-            .map_err(|e| format!("Bun IPC: {e}"))?
-            .map_err(|e| format!("Bun IPC: {e}"))
+            .map_err(|e| Error::Worker(e.to_string()))?
+            .map_err(Error::Worker)
     }
 }
 
@@ -142,7 +142,7 @@ impl Server {
         let reply = self.call(peer, json!({"op":"versions","data":request}))?;
         serde_json::from_value(reply)
             .map(Some)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
     }
 
     pub fn heads(&self) -> Result<Vec<Value>> {
@@ -200,10 +200,12 @@ impl Server {
             "headers":req.headers(),"body":body.map(|data|STANDARD.encode(data)), "json":req.json_body()}))?;
         let status = result["status"].as_u64().ok_or("missing HTTP status")? as u16;
         if !(200..300).contains(&status) {
-            return Err(result["json"]["error"]
-                .as_str()
-                .unwrap_or("unexpected HTTP error")
-                .into());
+            return Err(Error::Http(
+                result["json"]["error"]
+                    .as_str()
+                    .unwrap_or("unexpected HTTP error")
+                    .into(),
+            ));
         }
         let reply = if status == 204 {
             Reply::Empty

@@ -260,7 +260,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn owned(&self, id: Id, paths: &[&str]) -> Result<Option<StateRow>, H::Error> {
         let owner = self.ownership(id, paths).await?;
         if !owner.exclusive() {
-            return Err(H::invalid("Block path ownership changed"));
+            return Err(H::invalidated(TransferChange::PathOwner));
         }
         Ok(owner.state)
     }
@@ -298,7 +298,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .flatten()
                 .any(|p| !paths.contains(&p))
         }) {
-            return Err(H::invalid("Block path ownership changed"));
+            return Err(H::invalidated(TransferChange::PathOwner));
         }
         let state = record.map(|r| r.state());
         let overlap = self.overlap(

@@ -27,7 +27,7 @@ pub(super) fn publish_base(world: &mut World, s: &Scenario) -> Result<String> {
     let initial = Files::from([(NOTE.to_owned(), ORIGINAL.to_vec())]);
     for i in 0..s.peers {
         if world.files(i) != initial || world.verify_store(i)? != ids {
-            return Err(format!("base note not recovered on peer {i}"));
+            return Err(format!("base note not recovered on peer {i}").into());
         }
     }
     Ok(id)

@@ -2,6 +2,7 @@
 //! actually be reached before the test can interrupt or edit the file.
 use super::*;
 use std::pin::Pin;
+use sync_runtime::application::blocks::TransferChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Boundary {
@@ -54,7 +55,7 @@ impl Device {
             }
             progress.map(|result| {
                 marker.take();
-                result.and(Err(format!("operation finished before {at:?}")))
+                result.and(Err(format!("operation finished before {at:?}").into()))
             })
         })
         .await
@@ -74,7 +75,7 @@ impl World {
     // outstanding upload is resolved. Never swallow unrelated errors.
     pub(super) fn move_during_upload(&self, from: &str, to: &str) -> Result<()> {
         match self.rename(0, from, to) {
-            Err(e) if e == "Unresolved v3 revision" => Ok(()),
+            Err(Error::Unresolved(sync_runtime::local::events::Unresolved::Revision)) => Ok(()),
             other => other,
         }
     }
@@ -95,14 +96,9 @@ impl World {
 
     pub(super) fn push_completed(result: Result<()>) -> Result<bool> {
         match result {
-            Err(e)
-                if matches!(
-                    e.as_str(),
-                    "Upload source changed" | "Local metadata edit changed"
-                ) =>
-            {
-                Ok(false)
-            }
+            Err(Error::Invalidated(
+                TransferChange::UploadSource | TransferChange::LocalMetadata,
+            )) => Ok(false),
             other => other.map(|_| true),
         }
     }

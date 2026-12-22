@@ -86,7 +86,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
         }
         let verify = async |expected: &StateRow| {
-            let changed = || H::invalid("Local metadata edit changed");
+            let changed = || H::invalidated(TransferChange::LocalMetadata);
             blocks.admit(source, true).await?;
             if !deleted {
                 blocks.admit(path, true).await?;
@@ -220,7 +220,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             blocks.persist(Some(journal), installed(row)).await?;
         } else {
             if !owner.permits(&[path]) {
-                return Err(H::invalid("Block path ownership changed"));
+                return Err(H::invalidated(TransferChange::PathOwner));
             }
             let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());
             blocks.acknowledge(journal, row, entry, true).await?;

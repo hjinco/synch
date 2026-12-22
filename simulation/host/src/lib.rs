@@ -11,6 +11,8 @@ pub mod admission;
 mod baseline;
 mod clock;
 mod device;
+mod error;
+pub use error::Error;
 mod local;
 mod remote;
 mod store;
@@ -20,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-pub type Result<T> = std::result::Result<T, String>;
+pub type Result<T> = std::result::Result<T, Error>;
 type Metrics = Rc<RefCell<Counters>>;
 
 pub fn digest(data: &[u8]) -> String {

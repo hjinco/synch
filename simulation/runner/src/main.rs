@@ -44,7 +44,8 @@ fn check(
     let Err(error) = run.result else {
         return run.trace.activity.ok_or_else(|| "missing timeline".into());
     };
-    eprintln!("Seed {seed} failed: {error}\n{:?}", run.trace.scenario);
+    let message = error.to_string();
+    eprintln!("Seed {seed} failed: {message}\n{:?}", run.trace.scenario);
     let command = "cargo run --locked --profile simulation -p sync-simulation-runner --";
     let mode = if race_edits { " --race-edits" } else { "" };
     eprintln!("Repeat seed with {command}{mode} {seed}");
@@ -57,19 +58,27 @@ fn check(
     eprintln!("Recorded {}", file.display());
     eprintln!("Replay downloaded trace with {command} --replay {seed}.json");
     // Repeating a stalled worker can consume the entire CI deadline.
-    if error.contains("Bun IPC:") {
-        return Err(error);
+    if error.worker_failed() {
+        return Err(message);
     }
+    let rerun = |scenario| {
+        record(scenario).require_worker().map_err(|worker| {
+            format!(
+                "{message}\nStopped reduction: {worker}\nOriginal trace: {}",
+                file.display()
+            )
+        })
+    };
     let minimized = minimize(run.trace.scenario, |s| {
-        record(s.clone()).result.err().as_ref() == Some(&error)
-    });
-    let reduced = record(minimized);
+        rerun(s.clone()).map(|candidate| candidate.result.err().as_ref() == Some(&error))
+    })?;
+    let reduced = rerun(minimized)?;
     if reduced.result.err().as_ref() == Some(&error) {
         let file = dir.join(format!("{seed}-reduced.json"));
         save(&file, &reduced.trace).map_err(|e| e.to_string())?;
         eprintln!("Reduced trace {}", file.display());
     }
-    Err(error)
+    Err(message)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -176,7 +185,10 @@ mod tests {
                 ..s.clone()
             },
         ] {
-            assert_eq!(record(invalid).result.unwrap_err(), "invalid scenario");
+            assert_eq!(
+                record(invalid).result.unwrap_err().to_string(),
+                "invalid scenario"
+            );
         }
     }
 }

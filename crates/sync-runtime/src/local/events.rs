@@ -17,8 +17,26 @@ pub(super) enum Source {
     PossibleMove,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unresolved {
+    Revision,
+    Deletion,
+}
+
+impl Unresolved {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Revision => "Unresolved v3 revision",
+            Self::Deletion => "Unresolved v3 deletion",
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Events: Paths {
+    fn unresolved(pending: Unresolved) -> Self::Error {
+        Self::invalid(pending.message())
+    }
     /// A v3-capable device can scan while offline, before negotiation.
     /// Keep a possible v2 dispatch until its outcome has been checked.
     fn protect_legacy(&self) -> bool {
@@ -71,7 +89,7 @@ async fn deleted<E: Events>(
                 && state.base.path.as_deref() == Some(path)
             {
                 if !state.editable_v3(crate::VAULT_KEY_VERSION) {
-                    return Err(E::invalid("Unresolved v3 deletion"));
+                    return Err(E::unresolved(Unresolved::Deletion));
                 }
                 return Ok(state.local);
             }
@@ -247,7 +265,7 @@ async fn edit_base<E: Events>(
         {
             return Ok(Base::Pending(Recording::Rescan));
         }
-        return Err(E::invalid("Unresolved v3 revision"));
+        return Err(E::unresolved(Unresolved::Revision));
     }
     if protected
         && let Some(s) = &state

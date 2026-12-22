@@ -60,7 +60,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
         world.rename(0, "a.md", "b.md")?;
         world.write(0, "b.md", b"latest".to_vec())?;
         device.clock.1.armed.set(Some((Fault::NetworkError, 0)));
-        assert_eq!(world.push(0).err().as_deref(), Some(INJECTED));
+        assert_eq!(world.push(0), Err(Error::Injected(Fault::NetworkError)));
         assert!(remote(&world, &status).is_ok());
         if other_device {
             // The same vault database can be reopened by another editor.
@@ -140,7 +140,7 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
                 new?;
                 assert!(old.is_err());
             }
-            Ok::<_, String>(transfer)
+            Ok::<_, Error>(transfer)
         })?;
         if recover_first {
             world.rename(0, "a.md", "b.md")?;

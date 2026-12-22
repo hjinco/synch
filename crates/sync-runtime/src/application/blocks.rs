@@ -75,6 +75,37 @@ impl<T> Comparison<T> {
 
 pub use crate::scheduler::status::InstallDeferral;
 
+/// A transfer observed a different local edit or owner than the one it
+/// admitted. Callers must still decide whether the operation can retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferChange {
+    UploadSource,
+    UploadEdit,
+    UploadPlan,
+    LocalMetadata,
+    RenameSource,
+    PathOwner,
+    Destination,
+    RemoteEdit,
+    Authorization,
+}
+
+impl TransferChange {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::UploadSource => "Upload source changed",
+            Self::UploadEdit => "Upload edit changed",
+            Self::UploadPlan => "Upload edit changed before planning",
+            Self::LocalMetadata => "Local metadata edit changed",
+            Self::RenameSource => "Rename source reappeared",
+            Self::PathOwner => "Block path ownership changed",
+            Self::Destination => "Changed block destination",
+            Self::RemoteEdit => "Remote edit snapshot changed",
+            Self::Authorization => "Queued edit changed during authorization",
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
     type Error: Clone;
@@ -84,6 +115,9 @@ pub trait Host: Clone + 'static {
     type Writer: Writer<Bytes = Self::Bytes, Error = Self::Error>;
 
     fn invalid(message: &str) -> Self::Error;
+    fn invalidated(change: TransferChange) -> Self::Error {
+        Self::invalid(change.message())
+    }
     async fn list(&self, request: &crate::pull::Request) -> Result<Page, Self::Error>;
     async fn versions(
         &self,

@@ -18,7 +18,7 @@ mod replacement;
 mod retirement;
 mod timeline;
 use crate::{
-    Config, Device, Result,
+    Config, Device, Error, Result,
     clock::{Clock, Environment, Link},
     remote::Remote,
 };
@@ -43,8 +43,6 @@ pub enum Fault {
     NetworkError,
     WriteError,
 }
-
-const INJECTED: &str = "simulated I/O failure";
 
 type Selector = Box<dyn FnMut(&[u64]) -> u64>;
 
@@ -94,7 +92,7 @@ impl Faults {
         self.triggered.set(Some(point));
         match point {
             Fault::AfterCommit | Fault::AfterWrite => pending().await,
-            Fault::NetworkError | Fault::WriteError => Err(INJECTED.into()),
+            Fault::NetworkError | Fault::WriteError => Err(Error::Injected(fault)),
         }
     }
 }
@@ -268,15 +266,18 @@ impl World {
         control.armed.take();
         if control.triggered.take().is_none() {
             result?;
-            return Err(format!("missed fault {fault:?}"));
+            return Err(format!("missed fault {fault:?}").into());
         }
         match fault {
             Fault::AfterWrite | Fault::AfterCommit => {
                 result?;
                 self.reopen(peer)
             }
-            _ if result.as_ref().err().map(String::as_str) == Some(INJECTED) => Ok(()),
-            _ => Err(format!("unexpected fault result {result:?}")),
+            _ => match result {
+                Err(Error::Injected(actual)) if actual == fault => Ok(()),
+                Err(error) => Err(error),
+                Ok(()) => Err(format!("operation ignored {fault:?}").into()),
+            },
         }
     }
 
@@ -349,7 +350,7 @@ impl Device {
         let mut last_retry = None;
         loop {
             match self.transfer(request).await {
-                Err(e) if e == "invalid_reference" => {
+                Err(e) if e.retired_reference() => {
                     let remote = self.remote.borrow().cursor;
                     let local = self.store.cursor_value();
                     if local >= remote || last_retry.is_some_and(|p| (remote, local) <= p) {

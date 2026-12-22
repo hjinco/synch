@@ -185,21 +185,21 @@ impl Model {
                 let text = std::str::from_utf8(content).map_err(|_| "invalid note text")?;
                 let lines = text.strip_prefix(BASE).ok_or("missing note header")?;
                 if !bodies.insert(content) || (name != path && lines.is_empty()) {
-                    return Err(format!("spurious conflict copy for {path}"));
+                    return Err(format!("spurious conflict copy for {path}").into());
                 }
                 if !text.ends_with('\n') || text.contains('\r') {
-                    return Err(format!("changed line endings in {path}"));
+                    return Err(format!("changed line endings in {path}").into());
                 }
                 let mut unique = BTreeSet::new();
                 for line in lines.lines() {
                     if !unique.insert(line) || !self.lines[slot].contains(line) {
-                        return Err(format!("unexpected line in {path}: {line}"));
+                        return Err(format!("unexpected line in {path}: {line}").into());
                     }
                     seen.insert(line.to_owned());
                 }
             }
             if let Some(missing) = self.lines[slot].difference(&seen).next() {
-                return Err(format!("lost edit in {path}: {missing}"));
+                return Err(format!("lost edit in {path}: {missing}").into());
             }
         }
         if private != self.private {
@@ -207,7 +207,8 @@ impl Model {
                 "private files differ: expected {:?}, got {:?}",
                 self.private.keys(),
                 private.keys()
-            ));
+            )
+            .into());
         }
         Ok(())
     }
@@ -234,7 +235,7 @@ fn settle(world: &World, peers: usize) -> Result<()> {
 fn verify_moves(expected: &BTreeMap<String, String>, ids: &BTreeMap<String, String>) -> Result<()> {
     for (path, original) in expected {
         if ids.get(path) != Some(original) {
-            return Err(format!("moved file lost its history: {path}"));
+            return Err(format!("moved file lost its history: {path}").into());
         }
     }
     Ok(())
@@ -262,7 +263,7 @@ pub fn execute(
     verify_moves(&moved, &ids)?;
     for path in SHARED {
         if !files.contains_key(path) || ids.get(path) != initial.get(path) {
-            return Err(format!("shared note identity lost: {path}"));
+            return Err(format!("shared note identity lost: {path}").into());
         }
     }
     let before = world.writes();
@@ -275,17 +276,15 @@ pub fn execute(
             .chain(replica.keys())
             .find(|path| files.get(*path) != replica.get(*path))
         {
-            return Err(format!("peers 0 and {i} diverged at {path} after healing"));
+            return Err(format!("peers 0 and {i} diverged at {path} after healing").into());
         }
         if world.verify_store(i)? != ids {
-            return Err(format!(
-                "peer {i} has different file identities after healing"
-            ));
+            return Err(format!("peer {i} has different file identities after healing").into());
         }
         world.scan(i)?;
         world.push(i)?;
         if world.files(i) != files || world.verify_store(i)? != ids || world.writes() != before {
-            return Err(format!("peer {i} rescan not stable"));
+            return Err(format!("peer {i} rescan not stable").into());
         }
     }
     model.verify(&files)?;
@@ -516,7 +515,13 @@ mod tests {
             )
             .unwrap();
         let mut files = Files::from([(SHARED[0].into(), BASE.as_bytes().to_vec())]);
-        assert!(model.verify(&files).unwrap_err().contains("lost edit"));
+        assert!(
+            model
+                .verify(&files)
+                .unwrap_err()
+                .to_string()
+                .contains("lost edit")
+        );
         files.insert(
             "team (conflict other).md".into(),
             format!("{BASE}peer 1 edit 9\n").into_bytes(),

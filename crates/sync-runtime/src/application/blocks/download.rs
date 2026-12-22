@@ -438,7 +438,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
-            return Err(H::invalid("Changed block destination"));
+            return Err(H::invalidated(TransferChange::Destination));
         }
         self.stage(
             ResourceStage::ReadAndHash,

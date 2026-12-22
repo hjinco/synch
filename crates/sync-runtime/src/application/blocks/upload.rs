@@ -175,7 +175,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                     .edit_snapshot(entry, path, verified, EditCheck::Recover)
                     .await?;
                 if verified.is_some() && current.as_ref() != verified {
-                    return Err(H::invalid("Queued edit changed during authorization"));
+                    return Err(H::invalidated(TransferChange::Authorization));
                 }
                 current
             }
@@ -274,7 +274,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 .plan_upload(path, scope, Some(&snapshot), &mut source)
                 .await?;
             if plan.file() != expected {
-                return Err(H::invalid("Upload source changed"));
+                return Err(H::invalidated(TransferChange::UploadSource));
             }
             let target = target(plan.reference());
             match plan {
@@ -333,7 +333,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                     .rename_snapshot(target.revision.entry_id, base, path)
                     .await?;
                 if owner.state.as_ref() != Some(pending) {
-                    return Err(H::invalid("Upload edit changed"));
+                    return Err(H::invalidated(TransferChange::UploadEdit));
                 }
                 if !owner.recreated_source() {
                     return Ok(None);
@@ -548,7 +548,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         pending: &StateRow,
         fresh: Option<Fresh>,
     ) -> Result<Option<u64>, H::Error> {
-        let error = H::invalid("Upload source changed");
+        let error = H::invalidated(TransferChange::UploadSource);
         if let Some(fresh) = fresh {
             self.cancel_fresh(target, transfer, pending, fresh).await?;
             return Err(error);

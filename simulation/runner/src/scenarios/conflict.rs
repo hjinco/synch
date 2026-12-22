@@ -38,7 +38,8 @@ pub(super) fn race(s: &Scenario, world: &World, expected: &mut Files) -> Result<
             "unexpected commit count for {:?}: {}",
             s.race,
             world.cursor() - before
-        ));
+        )
+        .into());
     }
     let (name, bytes): (&str, &[u8]) = match s.race {
         Merge | ConcurrentMerge => (NOTE, "updated\n\n본문\n".as_bytes()),

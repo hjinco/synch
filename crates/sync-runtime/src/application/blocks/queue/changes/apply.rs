@@ -5,7 +5,7 @@ use super::{
     Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, manifest, replacement,
     resolved,
 };
-use crate::local::events::EventGate;
+use crate::{application::blocks::TransferChange, local::events::EventGate};
 use replacement::Replacement;
 use sync_vault_io::Writer;
 use sync_vault_store::{RemoteRow, StateRow, Tables};
@@ -42,7 +42,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
         if owner.state.as_ref() != Some(&state) {
-            return Err(H::invalid("Remote edit snapshot changed"));
+            return Err(H::invalidated(TransferChange::RemoteEdit));
         }
         if let Some(moved) = owner.replacing_move() {
             // A deletion or remote move can release the name. Only install
