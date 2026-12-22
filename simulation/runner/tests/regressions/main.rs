@@ -5,3 +5,4 @@ mod interrupted_moves;
 mod moves;
 mod path_reuse;
 mod receipts;
+mod recovery;

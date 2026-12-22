@@ -1,6 +1,10 @@
 //! Recovery contracts expressed as edits, I/O interruptions and replica state.
 //! These run without the random scenario generator or a recorded poll order.
-use super::*;
+use std::collections::BTreeMap;
+use sync_simulation_host::{
+    Result,
+    harness::{Fault, Request, UploadStage, World},
+};
 
 const NOTE: &str = "note.md";
 const MOVED: &str = "archive/note.md";
@@ -9,11 +13,6 @@ fn published() -> Result<(World, String)> {
     let world = World::pair()?;
     let id = world.seed(&[(NOTE, b"initial\n")])?[NOTE].clone();
     Ok((world, id))
-}
-
-fn pull_and_check_replicas(world: &mut World) -> Result<BTreeMap<String, String>> {
-    world.pull_all()?;
-    world.expect_stable()
 }
 
 #[test]
@@ -26,9 +25,9 @@ fn a_newer_download_supersedes_an_interrupted_installation() -> Result<()> {
         world.write(0, NOTE, b"latest\n")?;
         world.push(0)?;
         world.reopen(1)?;
-        let ids = pull_and_check_replicas(&mut world)?;
-        assert_eq!(ids, BTreeMap::from([(NOTE.into(), id)]));
-        assert_eq!(world.files(1)[NOTE], b"latest\n");
+        world.pull_all()?;
+        assert_eq!(world.expect_files(&[(NOTE, b"latest\n")])?[NOTE], id);
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -37,9 +36,7 @@ fn a_newer_download_supersedes_an_interrupted_installation() -> Result<()> {
 fn offline_rename_survives_a_lost_notification_and_a_later_save() -> Result<()> {
     for restart_before_scan in [true, false] {
         let (mut world, id) = published()?;
-        world
-            .clock
-            .run(world.devices[0].vault.rename(NOTE, MOVED))?;
+        world.rename_unnoticed(0, NOTE, MOVED)?;
         if restart_before_scan {
             world.reopen(0)?;
         }
@@ -47,9 +44,9 @@ fn offline_rename_survives_a_lost_notification_and_a_later_save() -> Result<()> 
         world.scan(0)?;
         world.write(0, MOVED, b"final edit\n")?;
         world.push(0)?;
-        let ids = pull_and_check_replicas(&mut world)?;
-        assert_eq!(ids, BTreeMap::from([(MOVED.into(), id)]));
-        assert_eq!(world.files(1)[MOVED], b"final edit\n");
+        world.pull_all()?;
+        assert_eq!(world.expect_files(&[(MOVED, b"final edit\n")])?[MOVED], id);
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -67,86 +64,57 @@ fn deleting_or_moving_a_file_after_a_lost_receipt_survives_restart() -> Result<(
         world.reopen(0)?;
         world.scan(0)?;
         world.settle_edits(0)?;
-        let ids = pull_and_check_replicas(&mut world)?;
+        world.pull_all()?;
         if delete {
-            assert!(ids.is_empty());
-            assert!(world.files(1).is_empty());
+            world.expect_files(&[])?;
         } else {
-            assert_eq!(ids, BTreeMap::from([(MOVED.into(), id)]));
-            assert_eq!(world.files(1)[MOVED], b"initial\n");
+            assert_eq!(world.expect_files(&[(MOVED, b"initial\n")])?[MOVED], id);
         }
+        world.expect_stable()?;
     }
     Ok(())
 }
 
 #[test]
 fn an_offline_replacement_cannot_take_the_history_of_a_dispatched_move() -> Result<()> {
-    for cut in [Boundary::Upload, Boundary::Commit] {
+    for cut in [UploadStage::Upload, UploadStage::Commit] {
         let (mut world, id) = published()?;
         world.rename(0, NOTE, MOVED)?;
         world.write(0, MOVED, b"edited\n")?;
-        world.cancel_at(0, Request::Push, cut)?;
+        world.cancel_upload(0, cut)?;
         world.reopen(0)?;
         world.write(0, NOTE, b"replacement\n")?;
         world.scan(0)?;
         world.settle_edits(0)?;
-        let ids = pull_and_check_replicas(&mut world)?;
-        assert_eq!(ids.len(), 2);
+        world.pull_all()?;
+        let ids = world.expect_files(&[(NOTE, b"replacement\n"), (MOVED, b"edited\n")])?;
         assert_eq!(ids[MOVED], id);
         assert_ne!(ids[NOTE], id);
-        let files = world.files(1);
-        assert_eq!(files[NOTE], b"replacement\n");
-        assert_eq!(files[MOVED], b"edited\n");
-    }
-    Ok(())
-}
-
-#[test]
-fn an_append_during_a_scan_reaches_the_other_devices_in_full() -> Result<()> {
-    for startup in [false, true] {
-        let (mut world, id) = published()?;
-        world.devices[0]
-            .vault
-            .put(NOTE, b"initial\nfirst\n".to_vec());
-        if startup {
-            world.reopen(0)?;
-        }
-        let latest = b"initial\nfirst\nlast edit is larger\n";
-        let d = &world.devices[0];
-        world.clock.run(async {
-            let mut scan = std::pin::pin!(async {
-                if startup {
-                    d.sync(false).await
-                } else {
-                    d.scan().await.map(drop)
-                }
-            });
-            d.until(Boundary::Reading, scan.as_mut()).await?;
-            d.vault.put(NOTE, latest.to_vec());
-            scan.await
-        })?;
-        world.push(0)?;
-        assert_eq!(pull_and_check_replicas(&mut world)?[NOTE], id);
-        assert_eq!(world.files(1)[NOTE], latest);
+        world.expect_stable()?;
     }
     Ok(())
 }
 
 #[test]
 fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
-    for cut in [Boundary::Reading, Boundary::Upload, Boundary::Commit] {
+    for cut in [
+        UploadStage::Reading,
+        UploadStage::Upload,
+        UploadStage::Commit,
+    ] {
         let (mut world, id) = published()?;
         world.write(0, NOTE, b"first save")?;
-        world.cancel_at(0, Request::Push, cut)?;
+        world.cancel_upload(0, cut)?;
         world.reopen(0)?;
-        world.devices[0]
-            .vault
-            .put(NOTE, b"last, longer save".to_vec());
+        world.write_unnoticed(0, NOTE, b"last, longer save");
         world.scan(0)?;
         world.settle_edits(0)?;
-        let ids = pull_and_check_replicas(&mut world)?;
-        assert_eq!(ids, BTreeMap::from([(NOTE.into(), id)]));
-        assert_eq!(world.files(1)[NOTE], b"last, longer save");
+        world.pull_all()?;
+        assert_eq!(
+            world.expect_files(&[(NOTE, b"last, longer save")])?[NOTE],
+            id
+        );
+        world.expect_stable()?;
     }
     Ok(())
 }
@@ -159,9 +127,7 @@ fn an_append_after_an_interrupted_download_survives_later_remote_edits() -> Resu
     world.push(0)?;
     world.interrupt(1, Fault::AfterWrite)?;
     assert_eq!(world.files(1)[NOTE], installed);
-    world.devices[1]
-        .vault
-        .put(NOTE, [installed.as_slice(), b"offline\n"].concat());
+    world.write_unnoticed(1, NOTE, &[installed.as_slice(), b"offline\n"].concat());
     // Several rapid updates can share one history interval.
     for suffix in [b"draft\n".as_slice(), b"later\n", b"final\n"] {
         world.write(0, NOTE, [installed.as_slice(), suffix].concat())?;
@@ -170,8 +136,7 @@ fn an_append_after_an_interrupted_download_survives_later_remote_edits() -> Resu
     world.reopen(1)?;
     world.pull(1)?;
     world.push(1)?;
-    let ids = pull_and_check_replicas(&mut world)?;
-    assert_eq!(ids[NOTE], id);
+    world.pull_all()?;
     let files = world.files(1);
     assert!(files.len() <= 2);
     for bytes in files.values() {
@@ -187,6 +152,9 @@ fn an_append_after_an_interrupted_download_survives_later_remote_edits() -> Resu
             1
         );
     }
+    // Either a clean merge or a conflict copy can retain both appends.
+    assert_eq!(world.expect_snapshot(&files)?[NOTE], id);
+    world.expect_stable()?;
     Ok(())
 }
 
@@ -196,11 +164,8 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
     // before the installation and the conflict copy have durable IDs.
     const MOVED: &str = "new/one.md";
     const MINE: &[u8] = b"mine\nmiddle\nlast\n";
-    let mut world = World::new(4, |ready| ready[0])?;
-    world.write(0, NOTE, b"first\nmiddle\nlast\n")?;
-    world.push(0)?;
-    world.pull_all()?;
-    let original = world.verify_store(0)?[NOTE].clone();
+    let mut world = World::replicas(4)?;
+    let original = world.seed(&[(NOTE, b"first\nmiddle\nlast\n")])?;
     world.write(0, NOTE, b"remote\nmiddle\nlast\n")?;
     world.write(1, NOTE, MINE)?;
     for peer in 0..2 {
@@ -209,23 +174,23 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
     world.reopen(1)?;
     world.push(0)?;
 
-    world.cancel_at(1, Request::Pull, Boundary::Published(MOVED))?;
+    world.cancel_after_install(1, MOVED)?;
     assert_eq!(world.files(1)[MOVED], b"remote\nmiddle\nlast\n");
     world.reopen(1)?;
-    world.devices[1]
-        .vault
-        .put(MOVED, b"remote\nmiddle\nlast\nthird save\n".to_vec());
+    let saved = b"remote\nmiddle\nlast\nthird save\n";
+    world.write_unnoticed(1, MOVED, saved);
     world.pull(1)?;
     world.push(1)?;
-    let ids = pull_and_check_replicas(&mut world)?;
-    let files = world.files(0);
-    assert_eq!(ids[MOVED], original);
-    assert_eq!(files[MOVED], b"remote\nmiddle\nlast\nthird save\n");
-    assert_eq!(files.len(), 2);
-    let (name, bytes) = files.iter().find(|(p, _)| p.as_str() != MOVED).unwrap();
-    assert!(name.ends_with(".md"));
-    assert_ne!(ids[name], original);
-    assert_eq!(bytes, MINE);
+    world.pull_all()?;
+    let copy = world
+        .files(0)
+        .into_keys()
+        .find(|p| p != MOVED && p.ends_with(".md"))
+        .ok_or("missing conflict copy")?;
+    let ids = world.expect_files(&[(MOVED, saved), (&copy, MINE)])?;
+    assert_eq!(ids[MOVED], original[NOTE]);
+    assert_ne!(ids[&copy], original[NOTE]);
+    world.expect_stable()?;
     Ok(())
 }
 
@@ -266,8 +231,37 @@ fn an_upload_retries_the_queued_save_without_a_second_watcher_event() -> Result<
     world.retry(0)?;
     assert_eq!(world.cursor(), before + 1);
     world.pull(1)?;
-    assert_eq!(world.files(1)[NOTE], b"edited");
-    assert_eq!(world.verify_store(1)?[NOTE], id);
+    assert_eq!(world.expect_files(&[(NOTE, b"edited")])?[NOTE], id);
     assert!(world.retry(0).is_err());
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_move_interrupted_after_publication_can_resume_on_reopen() -> Result<()> {
+    for delete in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"initial")])?;
+        if delete {
+            world.delete(0, "a.md")?;
+        } else {
+            world.rename(0, "a.md", "b.md")?;
+        }
+        world.push(0)?;
+        world.interrupt(1, Fault::WriteError)?;
+        assert_eq!(world.files(1)["a.md"], b"initial");
+        world.interrupt(1, Fault::AfterWrite)?;
+        assert_eq!(world.files(0), world.files(1));
+        world.pull_all()?;
+        if delete {
+            world.expect_files(&[])?;
+        } else {
+            assert_eq!(
+                world.expect_files(&[("b.md", b"initial")])?["b.md"],
+                ids["a.md"]
+            );
+        }
+        world.expect_stable()?;
+    }
     Ok(())
 }

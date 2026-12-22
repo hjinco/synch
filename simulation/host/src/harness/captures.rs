@@ -155,30 +155,6 @@ fn moves_check_the_admitted_size_on_capture_and_recovery() -> Result<()> {
 }
 
 #[test]
-fn a_move_interrupted_after_publication_can_resume_on_reopen() -> Result<()> {
-    for delete in [false, true] {
-        let mut world = World::pair()?;
-        world.write(0, "a.md", b"initial")?;
-        world.push(0)?;
-        world.pull(1)?;
-        if delete {
-            world.delete(0, "a.md")?;
-        } else {
-            world.rename(0, "a.md", "b.md")?;
-        }
-        world.push(0)?;
-        world.interrupt(1, Fault::WriteError)?;
-        assert_eq!(world.files(1)["a.md"], b"initial");
-        world.interrupt(1, Fault::AfterWrite)?;
-        assert_eq!(world.files(0), world.files(1));
-        world.pull_all()?;
-        assert_eq!(world.files(0), world.files(1));
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
-    }
-    Ok(())
-}
-
-#[test]
 fn block_readers_enforce_their_own_limits_before_reading_file_bytes() -> Result<()> {
     let world = World::pair()?;
     let device = &world.devices[0];

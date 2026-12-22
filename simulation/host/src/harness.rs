@@ -16,8 +16,6 @@ mod occupied_move;
 #[cfg(test)]
 mod receipts;
 #[cfg(test)]
-mod recovery;
-#[cfg(test)]
 mod replacement;
 mod replicas;
 #[cfg(test)]

@@ -288,3 +288,37 @@ fn returning_an_untracked_save_with_the_same_stat_keeps_the_verified_edit() -> R
     }
     Ok(())
 }
+
+#[test]
+fn an_append_during_a_scan_reaches_the_other_devices_in_full() -> Result<()> {
+    const NOTE: &str = "note.md";
+    for startup in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[(NOTE, b"initial\n")])?;
+        world.devices[0]
+            .vault
+            .put(NOTE, b"initial\nfirst\n".to_vec());
+        if startup {
+            world.reopen(0)?;
+        }
+        let latest = b"initial\nfirst\nlast edit is larger\n";
+        let d = &world.devices[0];
+        world.clock.run(async {
+            let mut scan = std::pin::pin!(async {
+                if startup {
+                    d.sync(false).await
+                } else {
+                    d.scan().await.map(drop)
+                }
+            });
+            d.until(Boundary::Reading, scan.as_mut()).await?;
+            d.vault.put(NOTE, latest.to_vec());
+            scan.await
+        })?;
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.expect_files(&[(NOTE, latest)])?, ids);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
