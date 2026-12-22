@@ -92,6 +92,16 @@ export class SyncWorld {
     }
   }
 
+  async addThird() {
+    if (this.devices.length !== 2) throw new Error("Expected a pair");
+    await this.add("C", await this.remote.unlock());
+  }
+
+  get c() {
+    if (!this.devices[2]) throw new Error("Missing third device");
+    return this.devices[2];
+  }
+
   get a() { return this.devices[0]; }
   get b() { return this.devices[1]; }
 

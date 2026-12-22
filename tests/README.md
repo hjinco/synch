@@ -51,6 +51,11 @@ pnpm test:integration:adaptive -t "shared sync / automatic-save"
 
 ## Write a regression
 
+For shared cases, follow the [scenario format](../simulation/README.md#reproduce-a-user-report).
+The [execution contract](../simulation/runner/scenario-contract.json) is read by
+Rust, Wasm and native tests. See `three-offline-editors` for a third device and
+`save-during-peer-commit` for a save before a different device sends a commit.
+
 1. Use an isolated account and synthetic vault data. Keep user files,
    credentials, and production endpoints out of tests and replay traces.
 2. Specify the user actions and expected files independently of the sync

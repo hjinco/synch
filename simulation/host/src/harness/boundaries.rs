@@ -18,7 +18,6 @@ pub(crate) enum Boundary {
     Upload,
     #[cfg(test)]
     Uploaded,
-    #[cfg(test)]
     Commit,
 }
 

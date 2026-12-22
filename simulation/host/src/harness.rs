@@ -144,13 +144,17 @@ impl World {
     }
 
     fn write_observed(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
-        let d = &self.devices[peer];
+        self.clock.run(self.observe_write(peer, path, bytes))
+    }
+
+    pub async fn observe_write(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
+        let d = self.devices.get(peer).ok_or("unknown writer")?;
         let (change, unchanged) = match d.vault.files.borrow().get(path) {
             Some(file) => (Change::Modify, file.bytes.as_ref() == &bytes),
             None => (Change::Create, false),
         };
         d.vault.put(path, bytes);
-        let result = self.clock.run(d.observe(path, change));
+        let result = d.observe(path, change).await;
         // A repeated save can refresh the file stat without queuing a revision.
         // A suppressed watcher also reports IgnoredEdit, but misses that refresh.
         if unchanged && result == Err(Error::IgnoredEdit) {

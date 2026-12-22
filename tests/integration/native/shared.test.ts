@@ -4,11 +4,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { recordPass } from "../../harness/coverage";
-import { expectIdentities, sharedScenarios } from "../../harness/scenarios";
+import { executeActions, expectIdentities, sharedScenarios, syncOrder, type Scenario } from "../../harness/scenarios";
 import { testRuntimes } from "../../harness/server";
 import { cli } from "../adaptive/cli";
 
-type Scenario = typeof sharedScenarios[number];
 type Peer = Awaited<ReturnType<typeof cli>>;
 type State = { cursor: number; ids: Record<string, string>; pending: boolean; uploads: number; commits: number };
 
@@ -50,27 +49,34 @@ async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Prom
 async function run(s: Scenario, connect: () => Promise<Peer>) {
   const a = await connect();
   const b = await connect();
-  const peers = { a, b };
+  const c = s.devices === 3 ? await connect() : undefined;
+  const all = c ? [a, b, c] : [a, b];
+  const peers = { a, b, get c() {
+    if (!c) throw new Error("Missing third device");
+    return c;
+  } };
   for (const entry of s.initial) await save(a, entry);
   const seed: State = await a.sync();
   expect(seed.pending).toBe(false);
-  expect((await quiet(b, "pull", seed.cursor)).ids).toEqual(seed.ids);
-  for (const peer of [a, b]) await checkFiles(peer, s.initial);
+  for (const peer of all.slice(1)) expect((await quiet(peer, "pull", seed.cursor)).ids).toEqual(seed.ids);
+  for (const peer of all) await checkFiles(peer, s.initial);
   const cursor = seed.cursor + s.changes;
   const stops = [];
   if (s.sync === "automatic") {
     // Withhold the writer's watcher for an unnoticed save. The receiving
     // client still needs a real socket notification to catch up.
     const first = s.actions[0];
-    for (const peer of [a, b]) {
+    for (const peer of all) {
       if (first.op !== "writeUnnoticed" || peer !== peers[first.device]) stops.push(await peer.watch());
     }
   }
 
-  const drafts = new Map([a, b].map(peer => [peer, new Map(s.initial.map(f => [f.path, Buffer.from(f.content)]))]));
-  for (const action of s.actions) {
+  const drafts = new Map(all.map(peer => [peer, new Map<string, Buffer>(s.initial.map(f => [f.path, Buffer.from(f.content)]))]));
+  const baselines = new Map(all.map(peer => [peer, { cursor: seed.cursor, files: new Map(drafts.get(peer)!) }]));
+  await executeActions(s, async action => {
     const peer = peers[action.device];
     const draft = drafts.get(peer)!;
+    const baseline = baselines.get(peer)!;
     switch (action.op) {
       case "write":
       case "writeUnnoticed":
@@ -89,30 +95,41 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
         draft.delete(action.from);
         // Persist the move before a later save can reuse its old path.
         const stats = await peer.offlineScan();
-        expect(stats).toMatchObject({ uploads: 0, commits: 0, cursor: seed.cursor });
+        expect(stats).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor });
         break;
       }
       case "reopen": {
         // The offline process exits. The next command reopens its SQLite store.
-        const pending = draft.size !== s.initial.length ||
-          s.initial.some(f => !draft.get(f.path)?.equals(Buffer.from(f.content)));
-        expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: seed.cursor, pending });
+        const pending = draft.size !== baseline.files.size ||
+          [...baseline.files].some(([name, bytes]) => !draft.get(name)?.equals(bytes));
+        expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor, pending });
         expect(await peer.command(["status"])).toContain("Pending local changes: " + (pending ? "yes" : "no"));
         break;
       }
       case "manualSync": await peer.sync(); break;
       case "loseCommitReply": await peer.command(["sync"], { loseCommit: true }); break;
     }
-  }
+  }, async (sender, save) => {
+    const peer = peers[sender];
+    const state: State = await peer.duringCommit(save);
+    expect(state.pending).toBe(false);
+    // The sender has completed a real sync, including any remote changes.
+    const files = new Map<string, Buffer>();
+    for (const name of Object.keys(state.ids)) files.set(name, await readFile(file(peer, name)));
+    baselines.set(peer, { cursor: state.cursor, files });
+    drafts.set(peer, new Map(files));
+  });
 
   switch (s.sync) {
-    case "a-first": await a.sync(); await b.sync(); break;
-    case "b-first": await b.sync(); await a.sync(); break;
-    case "together": await Promise.all([a.sync(), b.sync()]); break;
+    case "a-first":
+    case "b-first":
+      for (const device of syncOrder(s.sync)) await peers[device].sync();
+      break;
+    case "together": await Promise.all(all.map(peer => peer.sync())); break;
     case "automatic":
       // No pull, scan or shutdown until both disks show the expected bytes.
       await vi.waitFor(async () => {
-        for (const peer of [a, b]) {
+        for (const peer of all) {
           await checkFiles(peer, s.expected);
           const status = await peer.command(["status"]);
           expect(status.split("\n")).toContain("Last pulled cursor: " + cursor);
@@ -124,19 +141,19 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
   }
 
   const states = [];
-  for (const peer of [a, b]) {
+  for (const peer of all) {
     states.push(await quiet(peer, "pull", cursor));
     await checkFiles(peer, s.expected);
   }
   const ids = states[0].ids;
-  expect(states[1].ids).toEqual(ids);
+  for (const state of states.slice(1)) expect(state.ids).toEqual(ids);
   expect(Object.keys(ids).sort()).toEqual(s.expected.map(f => f.path).sort());
   expect(new Set(Object.values(ids)).size).toBe(s.expected.length);
   expectIdentities(s, new Map(Object.entries(seed.ids)), new Map(Object.entries(ids)));
   const fresh = await connect();
   expect((await quiet(fresh, "pull", cursor)).ids).toEqual(ids);
   await checkFiles(fresh, s.expected);
-  for (const peer of [a, b, fresh]) {
+  for (const peer of [...all, fresh]) {
     expect((await quiet(peer, "sync", cursor)).ids).toEqual(ids);
     await checkFiles(peer, s.expected);
   }

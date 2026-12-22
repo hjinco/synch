@@ -21,6 +21,18 @@ impl World {
         self.expect_snapshot(&expected)
     }
 
+    /// Hold a push immediately before sending the commit while another peer saves.
+    pub fn during_commit<T>(&self, sender: usize, action: impl Future<Output = T>) -> Result<T> {
+        let device = self.devices.get(sender).ok_or("unknown sender")?;
+        self.clock.run(async {
+            let mut push = std::pin::pin!(device.transfer(Request::Push));
+            device.until(Boundary::Commit, push.as_mut()).await?;
+            let outcome = action.await;
+            push.await?;
+            Ok(outcome)
+        })
+    }
+
     /// A connected save delivers a watcher notification only for queued work.
     /// Seeding has already started every peer's scheduler.
     pub fn write_online(&self, peer: usize, path: &str, bytes: &[u8]) -> Result<()> {

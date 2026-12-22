@@ -1,5 +1,53 @@
 [
   {
+    "name": "three-offline-editors",
+    "devices": 3,
+    "initial": [{ "path": "shared.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "a.md", "content": "A" },
+      { "device": "b", "op": "write", "path": "b.md", "content": "B" },
+      { "device": "c", "op": "write", "path": "shared.md", "content": "after" },
+      { "device": "c", "op": "reopen" }
+    ],
+    "sync": "together",
+    "changes": 3,
+    "expected": [
+      { "path": "a.md", "content": "A" },
+      { "path": "b.md", "content": "B" },
+      { "path": "shared.md", "content": "after", "from": "shared.md" }
+    ]
+  },
+  {
+    "name": "save-during-peer-commit",
+    "devices": 3,
+    "initial": [],
+    "actions": [
+      { "device": "c", "op": "write", "path": "image.png", "content": [1, 255] },
+      { "device": "b", "op": "writeDuringCommit", "sender": "c", "path": "note.md", "content": "saved while sending" },
+      { "device": "c", "op": "reopen" }
+    ],
+    "sync": "together",
+    "changes": 2,
+    "expected": [
+      { "path": "image.png", "content": [1, 255] },
+      { "path": "note.md", "content": "saved while sending" }
+    ]
+  },
+  {
+    "name": "unchanged-save-during-peer-commit",
+    "initial": [{ "path": "note.md", "content": "same" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "new.md", "content": "added" },
+      { "device": "b", "op": "writeDuringCommit", "sender": "a", "path": "note.md", "content": "same" }
+    ],
+    "sync": "together",
+    "changes": 1,
+    "expected": [
+      { "path": "new.md", "content": "added" },
+      { "path": "note.md", "content": "same", "from": "note.md" }
+    ]
+  },
+  {
     "name": "rename-before-edit",
     "initial": [
       { "path": "notes.md", "content": "before" },

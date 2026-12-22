@@ -42,6 +42,7 @@ struct Expected {
 enum Device {
     A = 0,
     B = 1,
+    C = 2,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +50,12 @@ enum Device {
 enum Action {
     Write {
         device: Device,
+        path: String,
+        content: Content,
+    },
+    WriteDuringCommit {
+        device: Device,
+        sender: Device,
         path: String,
         content: Content,
     },
@@ -78,9 +85,23 @@ enum Action {
 }
 
 impl Action {
+    fn device(&self) -> Device {
+        match *self {
+            Self::Write { device, .. }
+            | Self::WriteDuringCommit { device, .. }
+            | Self::WriteUnnoticed { device, .. }
+            | Self::ManualSync { device }
+            | Self::Rename { device, .. }
+            | Self::Delete { device, .. }
+            | Self::Reopen { device }
+            | Self::LoseCommitReply { device } => device,
+        }
+    }
+
     fn valid_paths(&self) -> bool {
         match self {
             Self::Write { path, .. }
+            | Self::WriteDuringCommit { path, .. }
             | Self::WriteUnnoticed { path, .. }
             | Self::Delete { path, .. } => !path.is_empty(),
             Self::Rename { from, to, .. } => !from.is_empty() && !to.is_empty(),
@@ -99,11 +120,23 @@ impl Action {
                 device,
                 path,
                 content,
+            }
+            | Self::WriteDuringCommit {
+                device,
+                path,
+                content,
+                ..
             } => {
                 if matches!(order, Order::Automatic) {
                     return world.write_online(*device as usize, path, content.bytes());
                 }
-                let result = world.write(*device as usize, path, content.bytes());
+                let result = if let Self::WriteDuringCommit { sender, .. } = self {
+                    let save =
+                        world.observe_write(*device as usize, path, content.bytes().to_vec());
+                    world.during_commit(*sender as usize, save)?.map(drop)
+                } else {
+                    world.write(*device as usize, path, content.bytes())
+                };
                 // The disk write succeeded. A watcher may have to wait for the
                 // original receipt before it can queue the next revision.
                 if unconfirmed.contains(device)
@@ -140,7 +173,7 @@ impl Action {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 enum Order {
     AFirst,
@@ -149,21 +182,58 @@ enum Order {
     Automatic,
 }
 
+#[derive(Deserialize)]
+struct Mode {
+    counts: Vec<usize>,
+    order: Option<[Device; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contract {
+    devices: Vec<Device>,
+    modes: std::collections::HashMap<Order, Mode>,
+    offline: Vec<String>,
+    together_only: Vec<String>,
+    automatic: Vec<Vec<String>>,
+}
+
+static CONTRACT: std::sync::LazyLock<Contract> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../scenario-contract.json"))
+        .expect("invalid scenario contract")
+});
+
+impl Action {
+    fn op(&self) -> &'static str {
+        match self {
+            Self::Write { .. } => "write",
+            Self::WriteDuringCommit { .. } => "writeDuringCommit",
+            Self::WriteUnnoticed { .. } => "writeUnnoticed",
+            Self::ManualSync { .. } => "manualSync",
+            Self::Rename { .. } => "rename",
+            Self::Delete { .. } => "delete",
+            Self::Reopen { .. } => "reopen",
+            Self::LoseCommitReply { .. } => "loseCommitReply",
+        }
+    }
+}
+
 impl Order {
     fn supports(&self, actions: &[Action]) -> bool {
-        use Action::*;
-        match self {
-            // Rust drives the push timer after each save. Wasm may coalesce
-            // rapid saves, so only one delivery can have a shared change count.
-            Self::Automatic => match actions {
-                [Write { .. } | WriteUnnoticed { .. }] => true,
-                [WriteUnnoticed { device, .. }, ManualSync { device: target }] => device == target,
-                _ => false,
-            },
-            _ => actions
-                .iter()
-                .all(|action| !matches!(action, WriteUnnoticed { .. } | ManualSync { .. })),
+        if matches!(self, Self::Automatic) {
+            return CONTRACT.automatic.iter().any(|sequence| {
+                sequence
+                    .iter()
+                    .map(String::as_str)
+                    .eq(actions.iter().map(Action::op))
+                    && actions.iter().all(|a| a.device() == actions[0].device())
+            });
         }
+        actions.iter().all(|action| {
+            CONTRACT.offline.iter().any(|op| op == action.op())
+                || (matches!(self, Self::Together)
+                    && CONTRACT.together_only.iter().any(|op| op == action.op()))
+        })
     }
 }
 
@@ -174,6 +244,8 @@ struct Case {
     // Wasm can additionally run a case against the legacy server.
     #[serde(default, rename = "legacy")]
     _legacy: bool,
+    #[serde(default = "pair")]
+    devices: usize,
     initial: Vec<File>,
     actions: Vec<Action>,
     sync: Order,
@@ -181,8 +253,25 @@ struct Case {
     expected: Vec<Expected>,
 }
 
+fn pair() -> usize {
+    2
+}
+
 impl Case {
     fn validate(&self) -> Result<()> {
+        if !CONTRACT.modes[&self.sync].counts.contains(&self.devices) {
+            return Err("three devices require together mode; otherwise use two".into());
+        }
+        for action in &self.actions {
+            if !CONTRACT.devices[..self.devices].contains(&action.device()) {
+                return Err("unknown device".into());
+            }
+            if let Action::WriteDuringCommit { device, sender, .. } = action
+                && (sender == device || !CONTRACT.devices[..self.devices].contains(sender))
+            {
+                return Err("commit requires a different sender in together mode".into());
+            }
+        }
         if self.actions.is_empty() {
             return Err("missing actions".into());
         }
@@ -213,7 +302,7 @@ impl Case {
     }
 
     fn execute(&self) -> Result<()> {
-        let mut world = World::pair()?;
+        let mut world = World::new(self.devices, |ready| ready[0])?;
         let initial: Vec<_> = self
             .initial
             .iter()
@@ -228,8 +317,12 @@ impl Case {
                 .map_err(|e| format!("action {}: {e}", index + 1))?;
         }
         match self.sync {
-            Order::AFirst => world.sync_in_order(0, 1)?,
-            Order::BFirst => world.sync_in_order(1, 0)?,
+            Order::AFirst | Order::BFirst => {
+                let [first, second] = CONTRACT.modes[&self.sync]
+                    .order
+                    .ok_or("missing sync order")?;
+                world.sync_in_order(first as usize, second as usize)?;
+            }
             Order::Together => {
                 world.converge()?;
             }
@@ -372,6 +465,26 @@ mod tests {
         automatic["sync"] = json!("automatic");
         automatic["actions"] = json!([{"op": "reopen", "device": "a"}]);
         assert!(parse(&json!([automatic]).to_string()).is_err());
+    }
+
+    #[test]
+    fn commit_save_requires_an_active_peer_and_a_real_commit() {
+        let mut case = named_case("save-during-peer-commit");
+        case.devices = 2;
+        assert!(case.validate().is_err());
+        case.devices = 3;
+        case.actions.remove(0);
+        case.validate().unwrap();
+        assert!(
+            case.execute()
+                .unwrap_err()
+                .to_string()
+                .contains("before Commit")
+        );
+        if let Action::WriteDuringCommit { sender, .. } = &mut case.actions[0] {
+            *sender = Device::B;
+        }
+        assert!(case.validate().is_err());
     }
 
     #[test]

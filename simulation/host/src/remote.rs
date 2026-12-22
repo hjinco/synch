@@ -431,7 +431,7 @@ impl Device {
     }
 
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        #[cfg(all(test, feature = "correctness"))]
+        #[cfg(feature = "correctness")]
         self.clock.1.pause(crate::harness::Boundary::Commit).await;
         let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
         self.clock.request(json_size(&messages), 0).await;

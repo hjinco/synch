@@ -22,16 +22,18 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   let stderr = "";
   type Faults = {
     loseCommit?: boolean;
+    holdCommit?: boolean;
     offlineScan?: boolean;
     cancel?: boolean;
     diskFull?: "open" | "append" | "install";
     expectedError?: string;
   };
-  function launch(args: string[], { offlineScan, cancel, diskFull, loseCommit }: Faults = {}) {
+  function launch(args: string[], { offlineScan, cancel, diskFull, loseCommit, holdCommit }: Faults = {}) {
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
         SYNCH_TEST_SHARED: shared ? "1" : undefined,
+        SYNCH_TEST_HOLD_COMMIT: holdCommit ? "1" : undefined,
         SYNCH_TEST_LOSE_COMMIT: loseCommit ? "1" : undefined,
         SYNCH_TEST_OFFLINE_SCAN: offlineScan ? "1" : undefined,
         SYNCH_TEST_GRACE: upgrade ? "1" : undefined,
@@ -47,7 +49,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       child.once("error", reject);
       child.once("close", resolve);
     });
-    child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
+    if (!holdCommit) child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
     return { child, done, get output() { return output; }, get error() { return error; } };
   }
   async function watch() {
@@ -94,6 +96,21 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   const file = join(vault, "large.png");
   return {
     vault, watch, command, report,
+    async duringCommit(edit: () => Promise<void>) {
+      const run = launch(["sync"], { holdCommit: true });
+      try {
+        await Promise.race([
+          vi.waitFor(() => expect(run.error).toContain("Waiting before commit"), { timeout: 10000 }),
+          run.done.then(() => { throw new Error("Exited before commit: " + run.error); }),
+        ]);
+        await edit();
+      } finally {
+        run.child.stdin.end("resume\n");
+        await run.done;
+      }
+      expect(await run.done, run.error).toBe(0);
+      return report(run.output);
+    },
     get stderr() { return stderr; },
     async seed() {
       const hash = createHash("sha256");

@@ -8,10 +8,15 @@ it("shared sync rejects ambiguous names, paths, identities and invalid actions",
   const scenario = {
     name: "save", initial: [file], actions: [write], sync: "b-first" as const, changes: 1, expected: [saved],
   };
-  expect(parseScenarios([scenario])).toEqual([{ ...scenario, legacy: false }]);
+  expect(parseScenarios([scenario])).toEqual([{ ...scenario, devices: 2, legacy: false }]);
   expect(() => parseScenarios([])).toThrow();
   expect(() => parseScenarios([scenario, scenario])).toThrow("Duplicate scenario");
+  const during = { ...write, op: "writeDuringCommit", sender: "c" };
   for (const invalid of [
+    { devices: 1 }, { devices: 3 }, { devices: 4, sync: "together" },
+    { sync: "together", actions: [during] },
+    { sync: "together", actions: [{ ...during, sender: "b" }] },
+    { actions: [{ ...during, sender: "a" }] },
     { name: "all" }, { changes: -1 }, { sync: "later" }, { actions: [] },
     { initial: [file, file] }, { expected: [saved, saved] }, { unknown: true },
     { expected: [{ ...saved, from: "missing.md" }] },

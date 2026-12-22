@@ -69,6 +69,15 @@ impl Probe {
     }
 
     pub(crate) fn commit(&self) {
+        // Only the test CLI participates in this parent/child rendezvous.
+        if self.commits.get() == 0 && std::env::var_os("SYNCH_TEST_HOLD_COMMIT").is_some() {
+            eprintln!("Waiting before commit");
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .expect("commit barrier");
+            assert_eq!(line.trim(), "resume", "commit barrier closed");
+        }
         self.commits.set(self.commits.get() + 1);
     }
 
