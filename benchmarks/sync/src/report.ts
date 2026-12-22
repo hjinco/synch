@@ -371,7 +371,7 @@ function renderInitialTransfers(reports: Report[]) {
 export function renderReport(input: Report | Comparison): string {
   validateReport(input);
   const reports = input.kind === "comparison" ? [input.base, input.candidate] : [input];
-  let text = `<!-- synch-sync-client-benchmark -->\n## Sync benchmark (${reports[0].runtime})\n\n`;
+  let text = `## Sync benchmark (${reports[0].runtime})\n\n`;
   if (input.kind === "comparison" && input.base.source.commit === input.candidate.source.commit
     && input.base.source.dirtyHash === input.candidate.source.dirtyHash) {
     text += "A/A comparison on identical source. Differences show run-to-run variation.\n\n";
