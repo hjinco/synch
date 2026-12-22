@@ -28,6 +28,9 @@ interface DialogProps {
   onSuccess: (name: string) => void;
 }
 
+type CreateVaultErrorTarget = "name" | "password" | "confirmation" | "form";
+type CreateVaultError = { target: CreateVaultErrorTarget; message: string } | null;
+
 export function CreateVaultDialog({
   t,
   organizationId,
@@ -38,35 +41,40 @@ export function CreateVaultDialog({
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<CreateVaultError>(null);
+
+  const nameInvalid = error?.target === "name";
+  const passwordInvalid = error?.target === "password";
+  const confirmationInvalid = error?.target === "confirmation";
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t("nameRequired"));
+      setError({ target: "name", message: t("nameRequired") });
       return;
     }
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       let vaultCrypto: Awaited<ReturnType<typeof loadVaultCrypto>>;
       try {
         vaultCrypto = await loadVaultCrypto();
       } catch {
-        setError(t("cryptoLoadFailed"));
+        setError({ target: "form", message: t("cryptoLoadFailed") });
         return;
       }
       const validation = vaultCrypto.validateVaultPassword(password);
       if (!validation.ok) {
-        setError(
-          t(passwordErrors[validation.code], { count: validation.count ?? "" }),
-        );
+        setError({
+          target: "password",
+          message: t(passwordErrors[validation.code], { count: validation.count ?? "" }),
+        });
         return;
       }
       if (password !== confirmation) {
-        setError(t("passwordMismatch"));
+        setError({ target: "confirmation", message: t("passwordMismatch") });
         return;
       }
       // Production-strength Argon2id and key wrapping run only in the browser.
@@ -86,7 +94,10 @@ export function CreateVaultDialog({
       setConfirmation("");
       onSuccess(trimmedName);
     } catch (error) {
-      setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
+      setError({
+        target: "form",
+        message: error instanceof ApiError ? error.message : t("apiUnavailable"),
+      });
     } finally {
       setBusy(false);
     }
@@ -112,59 +123,65 @@ export function CreateVaultDialog({
             </p>
           </div>
           <div className="flex flex-col gap-3">
-            <Field>
+            <Field data-invalid={nameInvalid || undefined}>
               <FieldLabel htmlFor="create-name">
                 {t("createNameLabel")}
               </FieldLabel>
               <Input
                 id="create-name"
+                aria-invalid={nameInvalid || undefined}
                 autoComplete="off"
                 autoFocus
                 value={name}
                 disabled={busy}
                 onChange={(event) => {
                   setName(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
+              {nameInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            <Field>
+            <Field data-invalid={passwordInvalid || undefined}>
               <FieldLabel htmlFor="create-password">
                 {t("createPasswordLabel")}
               </FieldLabel>
               <Input
                 id="create-password"
                 aria-describedby="create-password-hint"
+                aria-invalid={passwordInvalid || undefined}
                 type="password"
                 autoComplete="new-password"
                 value={password}
                 disabled={busy}
                 onChange={(event) => {
                   setPassword(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
               <p id="create-password-hint" className={cn(typeClass("caption", "compact"), "text-muted-foreground")}>
                 {t("createPasswordHint")}
               </p>
+              {passwordInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            <Field>
+            <Field data-invalid={confirmationInvalid || undefined}>
               <FieldLabel htmlFor="create-password-confirm">
                 {t("createConfirmPasswordLabel")}
               </FieldLabel>
               <Input
                 id="create-password-confirm"
+                aria-invalid={confirmationInvalid || undefined}
                 type="password"
                 autoComplete="new-password"
                 value={confirmation}
                 disabled={busy}
                 onChange={(event) => {
                   setConfirmation(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
+              {confirmationInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            {error && <FieldError id="create-error">{error}</FieldError>}
+            {error?.target === "form" && <FieldError id="create-error">{error.message}</FieldError>}
           </div>
         </div>
         <DialogFooter>
@@ -243,18 +260,22 @@ export function DeleteVaultDialog({
               {t("deleteCopy", { name: vault.name })}
             </BannerDescription>
           </Banner>
-          <Field>
+          <Field data-invalid={Boolean(error) || undefined}>
             <FieldLabel htmlFor="confirm-name">{t("confirmLabel")}</FieldLabel>
             <Input
               id="confirm-name"
+              aria-invalid={Boolean(error) || undefined}
               autoComplete="off"
               autoFocus
               disabled={busy}
               value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
+              onChange={(event) => {
+                setConfirmation(event.target.value);
+                setError("");
+              }}
             />
+            {error && <FieldError>{error}</FieldError>}
           </Field>
-          {error && <FieldError>{error}</FieldError>}
         </div>
         <DialogFooter>
           <Button
