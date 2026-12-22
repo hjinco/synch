@@ -70,6 +70,8 @@ jobs:
 
       - run: pnpm -C apps/api typecheck
 
+      - run: pnpm -C apps/api typecheck:storybook
+
       - run: pnpm -C apps/api test:web
 
       - run: pnpm -C apps/api test:unit
@@ -148,6 +150,9 @@ jobs:
 
       - name: Build Cloudflare managed artifact
         run: pnpm -C apps/api build:cloudflare:managed
+
+      - name: Build Storybook bundle
+        run: pnpm -C apps/api build:storybook
 
   docker-upgrade:
     needs: prepare
