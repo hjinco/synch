@@ -33,6 +33,8 @@ pub trait SessionStore: Clone {
     fn missing() -> Self::Error;
     fn changed() -> Self::Error;
     fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<Self::Error>>;
+    /// Whether this attachment supports persistent deferred-file markers,
+    /// including when the marker table is empty.
     fn deferred(&self) -> bool;
     /// Isolated v3 readers cannot run the normal pre-scan recovery pass.
     async fn has_write_journals(&self) -> Result<bool, Self::Error>;

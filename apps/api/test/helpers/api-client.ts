@@ -64,7 +64,6 @@ const tokenResponse = z.object({
 	vaultId: z.string(),
 	localVaultId: z.string(),
 	expiresAt: z.number(),
-	syncFormatVersion: z.literal(2),
 });
 
 export function createTestApiClient(request: ReturnType<typeof createApiRequest>) {

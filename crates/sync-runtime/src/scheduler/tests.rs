@@ -728,3 +728,46 @@ mod driver {
         assert!(h.timers.borrow().is_empty());
     }
 }
+
+#[test]
+fn a_paused_pull_resumes_after_one_foreground_push_or_a_failed_attempt() {
+    for retry in [false, true] {
+        let mut s = Schedule::default();
+        s.start().unwrap();
+        let run = s.status().generation;
+        s.queue(Work::Pull);
+        assert_eq!(s.begin_batch(run), Some(Action::Pull));
+        assert!(!s.pause_for_saves());
+        s.saved("saved.md");
+        s.saved("saved.md");
+        assert!(s.pause_for_saves());
+        assert_eq!(
+            s.advance_batch(run, Completed::Pull),
+            Some(Action::Push {
+                priority_entry_ids: vec![]
+            })
+        );
+        assert!(!s.should_yield_push(run));
+        assert_eq!(s.take_saves(), ["saved.md"]);
+        if retry {
+            s.requeue(None);
+        } else {
+            assert_eq!(
+                s.advance_batch(
+                    run,
+                    Completed::Push {
+                        has_more: true,
+                        should_pull_after_push: false,
+                        stop_reason: None,
+                    }
+                ),
+                None
+            );
+        }
+        assert!(!s.pull_paused());
+        assert_eq!(s.begin_batch(run), Some(Action::Pull));
+        s.saved("old.md");
+        s.stop();
+        assert!(!s.has_saves());
+    }
+}

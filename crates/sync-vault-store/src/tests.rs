@@ -254,6 +254,29 @@ fn a_shared_base_is_read_once_but_checked_against_every_edit() {
 }
 
 #[test]
+fn adding_the_other_side_at_the_same_path_only_updates_the_record() {
+    for remote_first in [false, true] {
+        let store = Memory::default();
+        let local = json!({"applyLocal": local("a", "note.md")});
+        let remote = json!({"applyRemote": remote("a", "note.md", 1)});
+        let (first, second) = if remote_first {
+            (remote, local)
+        } else {
+            (local, remote)
+        };
+        apply(&store, first).unwrap();
+        let plan = Plan::new(serde_json::from_value(second).unwrap());
+        let rows = block_on(store.read(&plan.reads().entries)).unwrap();
+        let writes = plan.decide(rows, vec![]).unwrap().unwrap();
+        assert!(writes.remove.is_empty());
+        assert_eq!(writes.put.len(), 1);
+        let row = &writes.put[0];
+        assert_eq!(row.local_path_key.as_deref(), Some("note.md"));
+        assert_eq!(row.remote_path_key, row.local_path_key);
+    }
+}
+
+#[test]
 fn swaps_unique_paths_within_one_batch() {
     let store = Memory::default();
     let batch = |a: &str, b: &str| {
@@ -291,6 +314,36 @@ fn later_changes_see_earlier_ones_and_unchanged_records_are_not_written() {
     let plan = Plan::new(serde_json::from_value(json!({"ensure": "a"})).unwrap());
     let writes = plan.decide(vec![vec![row]], vec![]).unwrap().unwrap();
     assert_eq!(writes, Writes::default());
+}
+
+#[test]
+fn repeated_scan_ids_keep_first_read_order_and_respect_intermediate_deletions() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("z", "old.md", 3)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "keep.md")})).unwrap();
+    let plan = Plan::new(
+        serde_json::from_value(json!({"reconcile": [
+            {"entryId": "z", "deleteEntry": true},
+            {"entryId": "a", "local": local("a", "keep.md")},
+            {"entryId": "z", "local": local("z", "new.md")},
+            {"entryId": "b", "local": local("b", "other.md")},
+            {"entryId": "b", "deleteEntry": true},
+        ]}))
+        .unwrap(),
+    );
+    assert_eq!(
+        plan.reads().entries,
+        ["z", "a", "b"].map(|id| Lookup::Id(id.to_owned()))
+    );
+    let rows = block_on(store.read(&plan.reads().entries)).unwrap();
+    let writes = plan.decide(rows, vec![]).unwrap().unwrap();
+    assert_eq!(writes.put.len(), 1);
+    let recreated = &writes.put[0];
+    assert_eq!(recreated.entry_id, "z");
+    assert_eq!(recreated.local_path.as_deref(), Some("new.md"));
+    assert!(!recreated.remote_known);
+    assert_eq!(recreated.base_revision, 0);
+    assert!(writes.remove.is_empty());
 }
 
 #[test]
@@ -687,6 +740,16 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
     check(&store, read::States(&ids), json!({"states":ids}));
     for path in ["old.md", "new.md"] {
         check(&store, read::EntryAt(path.into()), json!({"entryAt":path}));
+    }
+    for path in ["old.md", "new.md", "free.md"] {
+        let claims = block_on(query(&store, read::OwnersAt(path))).unwrap();
+        assert_eq!(claims.visible.as_deref(), (path == "new.md").then_some("a"));
+        assert_eq!(
+            claims.remote.as_ref().map(|r| r.entry_id.as_str()),
+            (path == "old.md").then_some("a")
+        );
+        assert!(!claims.claimed_by_other("a"));
+        assert_eq!(claims.claimed_by_other("b"), path != "free.md");
     }
     check(&store, read::pending(), json!({"pending":{"exclude":[]}}));
     let mut blocked = mutation("b");

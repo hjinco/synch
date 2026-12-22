@@ -10,10 +10,21 @@ import {
 } from "@synch/sync-transport/http";
 
 export type SharingRole = "owner" | "admin" | "member";
+export interface SharingOrganizationPlan {
+  id: string;
+  name: string;
+  limits: {
+    syncedVaults: number;
+    storageLimitBytes: number;
+    versionHistoryRetentionDays?: number;
+  };
+}
 export interface SharingOrganizationSummary {
   id: string;
   name: string;
   role: SharingRole;
+  billingUrl?: string | null;
+  plan?: SharingOrganizationPlan;
 }
 
 /** Only the collection endpoint can establish that a server predates sharing. */
@@ -38,8 +49,35 @@ export interface SharingVault {
     status: string;
   }[];
 }
+export interface SharingOrganizationMember {
+  id: string;
+  name: string;
+  email: string;
+  role: SharingRole;
+}
+export interface SharingInvitation {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: SharingRole | null;
+  status: string;
+  expiresAt: string | number;
+  createdAt: string | number;
+  inviterId: string;
+}
+export interface SharingInvitationDelivery {
+  id: string;
+  url: string;
+  emailSent: boolean;
+}
+export interface SharingMemberRemovalResult {
+  pending: boolean;
+}
 export interface SharingOrganization extends SharingOrganizationSummary {
+  billingUrl?: string | null;
   sharing: { enabled: boolean; memberLimit: number };
+  members?: SharingOrganizationMember[];
+  invitations?: SharingInvitation[];
   vaults: SharingVault[];
 }
 export interface VaultKeyRequest {
@@ -84,9 +122,47 @@ export class SharingClient {
     return Promise.all(
       organizations.map((org) =>
         this.request<SharingOrganization>(
-          `/v1/organizations/${encodeURIComponent(org.id)}`,
+          organizationPath(org.id),
         ),
       ),
+    );
+  }
+  inviteMember(
+    organizationId: string,
+    email: string,
+    role: "admin" | "member" = "member",
+  ): Promise<SharingInvitationDelivery> {
+    return this.request<SharingInvitationDelivery>(
+      `${organizationPath(organizationId)}/invitations`,
+      "POST",
+      { email, role },
+    );
+  }
+  resendInvitation(
+    organizationId: string,
+    invitationId: string,
+  ): Promise<SharingInvitationDelivery> {
+    return this.request<SharingInvitationDelivery>(
+      `${invitationPath(organizationId, invitationId)}/resend`,
+      "POST",
+    );
+  }
+  async cancelInvitation(
+    organizationId: string,
+    invitationId: string,
+  ): Promise<void> {
+    await this.request(
+      `${invitationPath(organizationId, invitationId)}/cancel`,
+      "POST",
+    );
+  }
+  removeMember(
+    organizationId: string,
+    userId: string,
+  ): Promise<SharingMemberRemovalResult> {
+    return this.request<SharingMemberRemovalResult>(
+      `${organizationPath(organizationId)}/members/${encodeURIComponent(userId)}`,
+      "DELETE",
     );
   }
   async requests(vaultId: string): Promise<VaultKeyRequest[]> {
@@ -141,6 +217,14 @@ export class SharingClient {
       body,
     });
   }
+}
+
+function organizationPath(organizationId: string) {
+  return `/v1/organizations/${encodeURIComponent(organizationId)}`;
+}
+
+function invitationPath(organizationId: string, invitationId: string) {
+  return `${organizationPath(organizationId)}/invitations/${encodeURIComponent(invitationId)}`;
 }
 
 function requestsPath(vaultId: string) {

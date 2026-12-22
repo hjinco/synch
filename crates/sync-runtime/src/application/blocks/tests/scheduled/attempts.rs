@@ -10,6 +10,90 @@ fn draft(client: &Client, bytes: &[u8]) {
 }
 
 #[test]
+fn a_new_direct_file_only_needs_the_two_live_digest_checks() {
+    use sync_content::v3::MIN_BLOCK;
+    for length in [0, 4096, MIN_BLOCK, MIN_BLOCK + 1] {
+        let server = Rc::default();
+        let client = Client::with_budget(&server, pricing::mobile(64 << 20));
+        client.0.upload_limit.set(u32::MAX.into());
+        client.budget().enable_metrics();
+        let bytes = vec![42; length];
+        draft(&client, &bytes);
+        let draft_root = client.state().local.unwrap().v3.unwrap().content_ref;
+        let report = crate::test_support::run_ready(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        let timing = client.budget().metrics().unwrap().stage_timings.unwrap();
+        let state = client.state();
+        let root = state.base.v3.unwrap().content_ref;
+        assert_ne!(root, draft_root);
+        assert_eq!(
+            state.base.hash,
+            Some(digest(&FileDigest::of(&bytes).sha256))
+        );
+        if length <= MIN_BLOCK {
+            assert!(matches!(root, Some(ContentRef::Block(_))));
+            assert_eq!(timing.read_and_hash.calls, 2);
+        } else {
+            assert_eq!(timing.read_and_hash.calls, 3);
+        }
+        assert_eq!(client.budget().usage().reserved, 0.);
+    }
+}
+
+#[test]
+fn a_same_length_replacement_cannot_be_sent_under_the_scanned_digest() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    draft(&client, b"note");
+    client.write(b"save");
+    assert_eq!(
+        block_on(client.queue().push(vec![], || false))
+            .err()
+            .as_deref(),
+        Some("Upload source changed")
+    );
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.received(), b"save");
+    let state = client.state();
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
+    assert_eq!(state.local.unwrap().local_mtime, None);
+    client.edit(b"save");
+    assert_eq!(
+        block_on(client.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(
+        client.state().base.hash,
+        Some(digest(&FileDigest::of(b"save").sha256))
+    );
+}
+
+#[test]
+fn a_direct_create_rechecks_the_queued_draft_before_opening_the_file() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    draft(&client, b"note");
+    let old = client.state();
+    client.edit(b"save");
+    let current = client.state();
+    let result = block_on(client.blocks().push_checked(
+        id(2),
+        PATH,
+        0,
+        FileDigest::of(b"note"),
+        Some(&old),
+        false,
+    ));
+    assert!(result.is_err());
+    assert_eq!(client.0.snapshot_reads.get(), 0);
+    assert_eq!(client.state(), current);
+    assert!(server.requests.borrow().is_empty());
+}
+
+#[test]
 fn interrupted_scans_and_completed_declarations_are_unsent_until_dispatch() {
     for point in [Point::UploadScan, Point::BeforeEntryCommit] {
         let server = Rc::default();
@@ -152,6 +236,251 @@ fn changed_source_reopens_only_a_proven_precommit_transfer() {
             Some(digest(&FileDigest::of(b"save").sha256))
         );
     }
+}
+
+#[test]
+fn undoing_an_interrupted_rename_cancels_the_transfer_before_rescanning() {
+    for bytes in [b"edited".to_vec(), manifests::sample()] {
+        let (_, first) = changes::pair();
+        let server = &first.0.server;
+        let moved = "moved.md";
+        first.change(Some((moved, &bytes)));
+        first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let dispatched = first.state();
+        assert!(dispatched.sending());
+        let next = stale::restart(&first);
+        next.writer().files.borrow_mut().remove(moved);
+        next.write(&bytes);
+        scan::scan(&next);
+        assert_eq!(next.state(), dispatched);
+        if bytes.len() <= sync_content::v3::MIN_BLOCK {
+            server.cancel_error.set(true);
+            assert_eq!(
+                block_on(next.queue().push(vec![], || false))
+                    .err()
+                    .as_deref(),
+                Some("lost cancellation")
+            );
+            assert_eq!(next.state(), dispatched);
+            assert_eq!(server.commits.borrow().len(), 1);
+            server.cancel_error.set(false);
+        }
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .err()
+                .as_deref(),
+            Some("Upload source changed")
+        );
+        assert!(server.cancelled.get());
+        assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
+        assert!(next.0.tables.uploads.borrow().is_empty());
+        assert_eq!(server.commits.borrow().len(), 1);
+        let result = block_on(next.queue().push(vec![], || false)).unwrap();
+        assert_eq!(result.mutations_pushed, 1);
+        assert_eq!(server.commits.borrow().len(), 2);
+        assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(&bytes).sha256))
+        );
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), bytes);
+        assert!(!next.writer().files.borrow().contains_key(moved));
+    }
+}
+
+#[test]
+fn a_move_during_an_old_precommit_upload_keeps_the_published_id() {
+    let (_, first) = changes::pair();
+    let server = &first.0.server;
+    first.change(Some(("middle.md", b"edited")));
+    first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    let dispatched = first.state();
+    assert!(dispatched.sending());
+
+    let next = stale::restart(&first);
+    next.0
+        .now
+        .set(dispatched.dirty.as_ref().unwrap().created_at as u64 + 86_400_000);
+    next.writer().files.borrow_mut().remove("middle.md");
+    next.write_at("final.md", b"edited");
+    scan::scan(&next);
+    assert_eq!(next.state(), dispatched);
+    assert!(
+        block_on(store::local_at(&next.0.tables, "final.md"))
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(
+        block_on(next.queue().push(vec![], || false))
+            .err()
+            .as_deref(),
+        Some("Upload source changed")
+    );
+    assert!(server.cancelled.get());
+    let result = block_on(next.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(next.state().base.path.as_deref(), Some("final.md"));
+    assert_eq!(next.state().base.revision, 2);
+    assert_eq!(server.commit.borrow()["entryId"], dispatched.entry_id);
+    assert_eq!(next.writer().files.borrow()["final.md"], b"edited");
+}
+
+#[test]
+fn an_undone_rename_in_the_commit_gap_needs_a_definitive_receipt() {
+    for accepted in [false, true] {
+        let (_, first) = changes::pair();
+        let server = &first.0.server;
+        let moved = "moved.md";
+        first.change(Some((moved, b"edited")));
+        if accepted {
+            server.lose_ack.set(true);
+        } else {
+            first.0.tables.faults.fail(Point::EntryStored, 3);
+        }
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let pending = first.state();
+        assert!(pending.committing());
+        let next = stale::restart(&first);
+        next.writer().files.borrow_mut().remove(moved);
+        next.write(b"edited");
+        scan::scan(&next);
+        assert_eq!(next.state(), pending);
+        if accepted {
+            server.receipt.replace(Some(server.commit.take()));
+        } else {
+            server.reject_once.set(Some("invalid_upload"));
+        }
+        let result = block_on(next.queue().push(vec![], || false));
+        assert!(server.cancelled.get());
+        assert!(server.receipt.borrow().is_none());
+        if accepted {
+            assert_eq!(result.unwrap().mutations_pushed, 1);
+            assert_eq!(next.state().base.path.as_deref(), Some(moved));
+            assert_eq!(next.state().base.revision, 2);
+        } else {
+            assert_eq!(result.err().as_deref(), Some("Upload source changed"));
+            assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+            assert_eq!(next.state().base.revision, 1);
+        }
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(next.state().base.path.as_deref(), Some(PATH));
+        assert_eq!(next.state().base.revision, if accepted { 3 } else { 2 });
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), b"edited");
+        assert!(!next.writer().files.borrow().contains_key(moved));
+    }
+}
+
+#[test]
+fn a_save_skipped_during_dispatch_is_rescanned_when_the_upload_is_reopened() {
+    for (bytes, committing, cancelled) in [
+        (b"note".to_vec(), false, true),
+        (b"note".to_vec(), true, false),
+        (manifests::sample(), false, false),
+    ] {
+        let server = Rc::default();
+        let first = Client::new(&server);
+        draft(&first, &bytes);
+        let point = if committing {
+            Point::EntryStored
+        } else {
+            Point::BeforeEntryCommit
+        };
+        first.0.tables.faults.fail(point, 3);
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        let next = stale::restart(&first);
+        let saved = b"a longer replacement";
+        next.write(saved);
+        scan::scan(&next);
+        assert_eq!(next.state(), first.state());
+        if committing {
+            server.reject_once.set(Some("upload_expired"));
+        }
+        if cancelled {
+            // Drop the task after the queue write but before it can report
+            // the changed source to the caller.
+            next.0.tables.faults.pause(Point::EntryStored, 1);
+            let queue = next.queue();
+            let mut push = Box::pin(queue.push(vec![], || false));
+            assert!(push.as_mut().now_or_never().is_none());
+            next.0.tables.faults.assert_paused(Point::EntryStored);
+        } else {
+            assert_eq!(
+                block_on(next.queue().push(vec![], || false))
+                    .err()
+                    .as_deref(),
+                Some("Upload source changed")
+            );
+        }
+        assert!(server.cancelled.get());
+        assert!(next.state().dirty.unwrap().queued_block());
+        let scans = Cell::new(0);
+        let report = block_on(next.queue().push_with_scan(
+            vec![],
+            || false,
+            async || {
+                assert_eq!(next.budget().usage().reserved, 0.);
+                scans.set(scans.get() + 1);
+                scan::rescan(&next).await
+            },
+        ))
+        .unwrap();
+        assert_eq!(scans.get(), 1);
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(saved).sha256))
+        );
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.received(), saved);
+    }
+}
+
+#[test]
+fn a_save_while_cancelling_a_cache_miss_survives_interrupted_replanning() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    draft(&first, b"note");
+    server.open.set(true);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    let next = stale::restart(&first);
+    server.open.set(false);
+    let saved = b"saved while cancelling";
+    let faults = &next.0.tables.faults;
+    faults.pause(Point::BeforeEntryCommit, 1);
+    {
+        let queue = next.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::BeforeEntryCommit);
+        assert!(server.cancelled.get());
+        assert!(next.state().sending());
+        next.write(saved);
+        faults.resume();
+        faults.pause(Point::EntryStored, 1);
+        assert!(push.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+    }
+    assert_eq!(
+        next.state().dirty.unwrap().upload_phase(),
+        Some(store::UploadPhase::Planning)
+    );
+    let report = block_on(next.queue().push(vec![], || false)).unwrap();
+    assert_eq!(report.mutations_pushed, 1);
+    assert_eq!(
+        next.state().base.hash,
+        Some(digest(&FileDigest::of(saved).sha256))
+    );
+    assert!(next.state().dirty.is_none());
 }
 
 #[test]

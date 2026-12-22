@@ -1,5 +1,14 @@
-import { isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
+import { measured, median, paired, renderCosts, renderWork } from "./summary.ts";
+import { isDeepStrictEqual } from "node:util";
+import { changedFiles, datasetSize, plannedScenario, type Plan } from "./plans.ts";
+import { initialSync, initialLatency, isSchedulingScenario, localScenarios, schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
+// Schema v1 archives can include the former comparison labels. Normalize
+// only for lookup so old reports remain readable without adding runnable modes.
+function workloadId(id: string) {
+  return id.replace(/-fixed$/, "-adaptive");
+}
+
 const reconcileFields = [
   "filesScanned", "filesQueuedForUpsert", "filesQueuedForDelete", "filesPerSec", "effectiveMiBPerSec",
   "storeTransactions", "storeRowsWritten", "listMs", "readCalls", "readBytes", "statCalls", "storeWriteMs", "sampledRssIncreaseBytes", "maxEventLoopDelayMs",
@@ -8,12 +17,17 @@ const reconcileFields = [
 const phaseFields = ["loadEntriesMs", "selectionMs", "hashingMs", "prepareChangesMs", "commitMs"] as const;
 const hashTimings = ["preStatSumMs", "readSumMs", "digestSumMs", "postStatSumMs"] as const;
 type ReconcileFields = typeof hashTimings[number] | typeof reconcileFields[number] | typeof phaseFields[number];
-type Metrics = Partial<Record<ReconcileFields, number>> & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>> & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
-const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
+const workFields = ["writeCalls", "writtenBytes", "storeReads", "storeRowsRead", "httpRequests", "listPages", "budgetBytes"] as const;
+export type Metrics = Partial<Record<typeof workFields[number] | "virtualMs" | "interruptedAt" | "completionEvents"
+  | "resumeToFirstFileMs" | "watchMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
+  & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>>
+  & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanAndTransferMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
+const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup", "snapshot", "restore"] as const;
 export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
 export type Sample = {
   rehearsal: boolean; status: "passed" | "failed"; preparationMs: number; verificationMs: number;
   preparationPhasesMs?: PreparationTimings;
+  wallMs?: number;
   metrics: Metrics | null; error: string | null;
   fixture: { fingerprint: string; files: number; bytes: number; changedBytes: number } | null;
   policy: { storageLimitBytes: number } | null;
@@ -22,16 +36,13 @@ export type Report = {
   schemaVersion: 1; kind: "run"; runtime: Runtime; definition: string;
   source: { commit: string; dirtyHash: string | null; lockfile: string; cargoLockfile?: string; server?: "bun" | "node" };
   environment: Record<string, string | number>;
-  options: { iterations: number; warmup: number; isolation: "fresh-process/prepared-session" | "fresh-process/local-store" };
+  options: { iterations: number; warmup: number; snapshots?: boolean; isolation: "fresh-process/simulation" | "fresh-process/prepared-session" | "fresh-process/local-store" };
+  timings?: { buildMs: number; wallMs: number };
   scenarios: { client?: Client; scenario: Scenario; samples: Sample[] }[];
 };
-export type Comparison = { schemaVersion: 1; kind: "comparison"; base: Report; candidate: Report };
+export type Comparison = { wallMs?: number; schemaVersion: 1; kind: "comparison"; base: Report; candidate: Report };
 
-export function median(values: number[]) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
+export { median } from "./summary.ts";
 export function assertComparable(base: Report, candidate: Report) {
   for (const field of ["runtime", "definition", "options", "environment"] as const) {
     if (JSON.stringify(base[field]) !== JSON.stringify(candidate[field])) throw new Error(`Incompatible comparison: ${field}`);
@@ -62,7 +73,8 @@ export function validateReport(input: unknown): asserts input is Report | Compar
   const fingerprint = (s: unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
   const oneOf = (value: unknown, choices: string[]) => typeof value === "string" && choices.includes(value);
   const value = record(input);
-  if (value.schemaVersion !== 1) fail();
+  if (value.schemaVersion !== 1 || value.wallMs !== undefined && !nonnegative(value.wallMs)) fail();
+  if (value.timings !== undefined && !Object.values(fields(value.timings, ["buildMs", "wallMs"])).every(nonnegative)) fail();
   if (value.kind === "comparison") {
     const base = value.base, candidate = value.candidate;
     validateReport(base); validateReport(candidate);
@@ -70,15 +82,18 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     assertComparable(base, candidate);
     return;
   }
-  if (value.kind !== "run" || !oneOf(value.runtime, ["self-host", "node", "cloudflare"]) || !fingerprint(value.definition)) fail();
+  if (value.kind !== "run" || !oneOf(value.runtime, ["self-host", "node", "cloudflare", "simulation"]) || !fingerprint(value.definition)) fail();
   const source = record(value.source), options = record(value.options), environment = record(value.environment);
+  if (options.snapshots !== undefined && typeof options.snapshots !== "boolean") fail();
   if (source.server !== undefined && !oneOf(source.server, ["bun", "node"])) fail();
   if (typeof source.commit !== "string" || !/^[a-f0-9]{40,64}$/.test(source.commit)
     || !nonnegative(options.iterations) || !Number.isInteger(options.iterations) || options.iterations < 1 || options.iterations > 100
     || !nonnegative(options.warmup) || !Number.isInteger(options.warmup) || options.warmup > 10) fail();
   if (!fingerprint(source.lockfile) || (source.cargoLockfile !== undefined && !fingerprint(source.cargoLockfile)) || !(source.dirtyHash === null || fingerprint(source.dirtyHash))
-    || !oneOf(options.isolation, ["fresh-process/prepared-session", "fresh-process/local-store"])
+    || !oneOf(options.isolation, ["fresh-process/prepared-session", "fresh-process/local-store", "fresh-process/simulation"])
     || Object.values(environment).some(v => !(typeof v === "string" && v.length <= 2000) && !nonnegative(v))) fail();
+  const simulation = value.runtime === "simulation";
+  if (simulation !== (options.isolation === "fresh-process/simulation") || simulation && options.snapshots) fail();
   const groups = array(value.scenarios);
   if (groups.length > 30) fail();
   const ids = new Set<string>();
@@ -86,7 +101,16 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     const group = record(rawGroup), scenario = record(group.scenario), samples = array(group.samples);
     if (typeof scenario.id !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(scenario.id)) return fail();
     const client = group.client === undefined ? "node-wasm" : group.client;
-    if (client !== "node-wasm" && client !== "rust-native") return fail();
+    if (client !== "node-wasm" && client !== "rust-native" && client !== "simulation") return fail();
+    if (simulation !== (client === "simulation")) fail();
+    let planned: Scenario | undefined;
+    if (scenario.plan !== undefined) {
+      const plan = fields(scenario.plan, ["workload", "dataset", "network", "disk", "concurrency", "batchSize", "readers", "memoryMiB"]);
+      try {
+        planned = plannedScenario(plan as Plan, client);
+        if (!isDeepStrictEqual(planned, scenario)) fail();
+      } catch { return fail(); }
+    } else if (simulation) fail();
     const key = `${client}/${scenario.id}`;
     if (ids.has(key) || samples.length > 110) fail();
     ids.add(key);
@@ -101,26 +125,51 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         previous = step.afterMs;
       }
     }
-    const reconcile = scenario.operation === "reconcile";
+    const reconcile = !simulation && scenario.operation === "reconcile";
     const delays = ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"];
-    if (scenario.version !== 1 || reconcile !== (options.isolation === "fresh-process/local-store")) fail();
+    if (scenario.version !== 1 || (options.isolation === "fresh-process/local-store" && !reconcile)
+      || (!planned && reconcile && options.isolation !== "fresh-process/local-store")) fail();
+    const id = workloadId(scenario.id);
+    const scheduled = schedulingScenarios.find(s => s.id === id);
+    const local = localScenarios.find(s => s.id === id);
+    const archivedFixed = id !== scenario.id;
+    if (scenario.scheduler !== undefined || archivedFixed) {
+      if ((!local && !scheduled) || scenario.scheduler !== (archivedFixed ? "fixed" : "adaptive")) fail();
+    }
+    if (scenario.localWork !== local?.localWork) fail();
+    if (local) {
+      if (client !== (local.localWork === "read-ahead" ? "rust-native" : "node-wasm")
+        || scenario.fixture !== local.fixture
+        || scenario.operation !== local.operation || delays.some(k => scenario[k] !== record(local)[k])
+        || scenario.bandwidth !== undefined) fail();
+    } else if (scheduled) {
+      if (client !== "node-wasm"
+        || scenario.fixture !== scheduled.fixture || scenario.operation !== scheduled.operation) fail();
+    }
     const tuning = tuningScenarios.find(s => s.id === scenario.id);
     if (tuning) {
       const widths = record(scenario.widths);
       if (!reconcile || scenario.fixture !== tuning.fixture ||
         widths.hash !== tuning.widths?.hash || widths.metadata !== tuning.widths?.metadata) fail();
     } else if (scenario.widths !== undefined) fail();
-    if (reconcile) {
+    const initial = [...initialSync, ...initialLatency].find(s => s.id === scenario.id);
+    if (!planned && scenario.priorityEdits !== initial?.priorityEdits) fail();
+    if (initial) {
+      if ((initialLatency.includes(initial) && client !== "node-wasm")
+        || scenario.fixture !== initial.fixture || scenario.operation !== initial.operation
+        || scenario.bandwidth !== undefined || delays.some(k => scenario[k] !== record(initial)[k])) fail();
+    } else if (!planned && reconcile) {
       if (value.runtime === "cloudflare" || group.client !== "node-wasm"
         || (!tuning && (!reconcileIds.some(id => scenario.id === id) || scenario.fixture !== scenario.id))
         || scenario.bandwidth !== undefined || delays.some(k => scenario[k] !== 0)) fail();
-    } else if (!oneOf(scenario.fixture, ["bulk", "notes", "mixed", "large", "large-batch"])
+    } else if (!planned && (!oneOf(scenario.fixture, ["bulk", "notes", "mixed", "large", "large-batch"])
       || !oneOf(scenario.operation, ["pull", "push", "incremental"])
-      || delays.some(k => !nonnegative(scenario[k]))) fail();
+      || delays.some(k => !nonnegative(scenario[k])))) fail();
     for (const rawSample of samples) {
       const sample = record(rawSample);
       if (!oneOf(sample.status, ["passed", "failed"]) || typeof sample.rehearsal !== "boolean") fail();
       if (!(sample.error === null || typeof sample.error === "string" && sample.error.length <= 4000)) fail();
+      if (sample.wallMs !== undefined && !nonnegative(sample.wallMs)) fail();
       if (sample.preparationPhasesMs !== undefined) {
         const phases = record(sample.preparationPhasesMs);
         if (Object.entries(phases).some(([key, duration]) =>
@@ -134,14 +183,21 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         const policy = record(sample.policy);
         if (!nonnegative(policy.storageLimitBytes)) fail();
       }
-      if (reconcile && sample.policy !== null) fail();
-      if (sample.status === "passed" && (!sample.metrics || !sample.fixture || (!reconcile && !sample.policy))) fail();
+      if ((reconcile || simulation) && sample.policy !== null) fail();
+      if (sample.status === "passed" && (!sample.metrics || !sample.fixture || (!simulation && !reconcile && !sample.policy))) fail();
       const metrics = sample.metrics == null ? {} : record(sample.metrics);
       for (const n of [sample.preparationMs, sample.verificationMs]) {
         if (n !== null && !nonnegative(n)) fail();
       }
       for (const [key, metric] of Object.entries(metrics)) {
-        if (key === "scheduling") {
+        if (key === "local") {
+          const stats = fields(metric, ["scanFiles", "scanBytes", "scanReadMs", "scanDigestMs", "cpuChanges", "diskChanges"]);
+          if (![stats.scanFiles, stats.scanBytes, stats.cpuChanges, stats.diskChanges].every(count)
+            || !nonnegative(stats.scanReadMs) || !nonnegative(stats.scanDigestMs)) fail();
+        } else if (key === "planning") {
+          const stats = fields(metric, ["calls", "bytes", "discardedBytes", "peakReadBytes", "windowChanges"]);
+          if (!Object.values(stats).every(count) || Number(stats.discardedBytes) > Number(stats.bytes)) fail();
+        } else if (key === "scheduling") {
           const peaks = fields(metric, [
             "peakCpuJobs", "peakDiskReads", "peakHttpRequests", "peakBulkHttpRequests",
             "peakBulkPayloads", "peakProtectedPayloads", "peakWaitingPayloads", "targetChanges",
@@ -156,9 +212,83 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed") {
+        const { firstUploadDispatchMs: first, lastUploadDispatchMs: last,
+          uploadDispatchGapP95Ms: p95, uploadDispatchGapMaxMs: max } = metrics;
+        // Older and non-Wasm reports may omit the entire group.
+        if ([first, last, p95, max].some(t => t != null)) {
+          if (!nonnegative(first) || !nonnegative(last) || last < first || last > Number(metrics.totalMs)
+            || !count(metrics.uploadRequests) || !metrics.uploadRequests) fail();
+          if (metrics.uploadRequests === 1) {
+            if (first !== last || p95 !== null || max !== null) fail();
+          } else if (!nonnegative(p95) || !nonnegative(max) || p95 > max || max > Number(last) - Number(first)) fail();
+        }
+      }
+      if (sample.status === "passed" && planned) {
+        const fixture = record(sample.fixture);
+        const plan = planned.plan!;
+        const { files, bytes } = datasetSize(plan);
+        const changed = changedFiles(planned, files);
+        if (fixture.files !== files || fixture.bytes !== bytes || fixture.changedBytes !== (changed === files ? bytes : changed * 4096)
+          || metrics.filesApplied !== (planned.operation === "reconcile" ? 0 : changed)) fail();
+        if (planned.operation !== "reconcile" && plan.dataset !== "attachments") {
+          const first = metrics[planned.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs"];
+          const end = Number(simulation ? metrics.virtualMs : metrics.totalMs);
+          if (!nonnegative(first) || first > end || !nonnegative(metrics.noteAppliedP95Ms) || metrics.noteAppliedP95Ms > end) fail();
+        }
+        if (plan.workload === "single-push" && metrics.uploadRequests !== 1) fail();
+        if (plan.workload === "single-pull" && metrics.downloadRequests !== 1) fail();
+        if (plan.workload === "watch-create" && (!nonnegative(metrics.watchMs) || metrics.watchMs > Number(metrics.totalMs))) fail();
+        if (plan.workload === "resume" && (!count(metrics.interruptedAt) || Number(metrics.interruptedAt) < Math.floor(files / 3)
+          || Number(metrics.interruptedAt) >= files)) fail();
+        if (metrics.idReadCalls !== undefined && (!count(metrics.idReadCalls) || Number(metrics.idReadCalls) > Number(metrics.storeReads))) fail();
+        if (metrics.resumeToFirstFileMs !== undefined && (plan.workload !== "resume" || !nonnegative(metrics.resumeToFirstFileMs)
+          || metrics.resumeToFirstFileMs > Number(simulation ? metrics.virtualMs : metrics.totalMs))) fail();
+        if (simulation) {
+          if (!nonnegative(metrics.virtualMs) || !nonnegative(metrics.peakChargedBytes)
+            || metrics.budgetBytes !== plan.memoryMiB * 1024 ** 2
+            || Number(metrics.peakChargedBytes) > Number(metrics.budgetBytes) + Number(metrics.peakExclusiveOverageBytes ?? 0)
+            || [...workFields, "statCalls", "readCalls", "readBytes", "storeTransactions", "storeRowsWritten",
+              "downloadRequests", "uploadRequests", "downloadedBytes", "uploadedBytes", "commitRequests", "pageRequests"]
+              .some(k => !count(metrics[k]))) fail();
+          for (const field of ["firstNoteAppliedMs", "firstNoteCommitAckMs", "noteAppliedP95Ms", "fileAppliedP95Ms", "priorityEditP95Ms"]) {
+            const t = metrics[field];
+            if (t !== null && (!nonnegative(t) || t > Number(metrics.virtualMs))) fail();
+          }
+        }
+        if (planned.priorityEdits && (metrics.priorityEdits !== planned.priorityEdits || !nonnegative(metrics.priorityEditP95Ms))) fail();
+        if (plan.workload === "reopen" && (metrics.readCalls !== 0 || fixture.changedBytes !== 0)) fail();
+        if (plan.workload === "move" && metrics.uploadedBytes !== 0) fail();
+      }
+      if (sample.status === "passed" && initial) {
+        if (metrics.filesApplied !== record(sample.fixture).files || !nonnegative(metrics.scanAndTransferMs)
+          || !nonnegative(metrics.filesPerSec) || !nonnegative(metrics.peakChargedBytes)) fail();
+        if (initial.priorityEdits && (metrics.priorityEdits !== initial.priorityEdits || !nonnegative(metrics.priorityEditP95Ms))) fail();
+      }
+      if (sample.status === "passed" && local) {
+        const stats = record(metrics.local), fixture = record(sample.fixture), scheduling = record(metrics.scheduling);
+        const mode = local.localWork;
+        if (!nonnegative(metrics.noteAppliedP95Ms) || metrics.noteAppliedP95Ms > Number(metrics.totalMs)
+          || !nonnegative(metrics.scanMs) || !nonnegative(metrics.peakChargedBytes) || !scheduling.peakHttpRequests
+          || metrics.filesApplied !== fixture.files || stats.scanFiles !== fixture.files || stats.scanBytes !== fixture.bytes
+          || (archivedFixed && scheduling.targetChanges !== 0)
+          || ((archivedFixed || mode === "disk" || mode === "read-ahead") && stats.cpuChanges !== 0)
+          || ((archivedFixed || mode === "cpu" || mode === "read-ahead") && stats.diskChanges !== 0)) fail();
+        if (mode === "read-ahead") {
+          const plan = record(metrics.planning);
+          if (!plan.calls || (archivedFixed && plan.windowChanges !== 0)
+            || Number(plan.bytes) - Number(plan.discardedBytes) !== fixture.bytes) fail();
+        } else if (!nonnegative(metrics.maxEventLoopDelayMs) || metrics.planning !== undefined) fail();
+      }
+      if (sample.status === "passed" && scheduled) {
+        if (!nonnegative(metrics.noteAppliedP95Ms) || !nonnegative(metrics.effectiveMiBPerSec)
+          || !nonnegative(metrics.peakChargedBytes) || !nonnegative(metrics.peakSampledRssBytes)
+          || !record(metrics.scheduling).peakHttpRequests
+          || (archivedFixed && record(metrics.scheduling).targetChanges !== 0)) fail();
+      }
       if (sample.status === "passed" && reconcile) {
         const fixture = record(sample.fixture);
-        const reopen = scenario.id === "reopen-unchanged-10k";
+        const reopen = scenario.id === "reopen-unchanged-10k" || planned?.plan?.workload === "reopen";
         if (reconcileFields.some(k => !nonnegative(metrics[k]))
           || phaseFields.some(k => metrics[k] !== undefined && !nonnegative(metrics[k]))
           || (hashTimings.some(k => metrics[k] !== undefined) && !hashTimings.every(k => nonnegative(metrics[k])))
@@ -176,7 +306,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
   }
 }
 export function successful(report: Report): boolean {
-  return report.scenarios.length > 0 && report.scenarios.every(g => g.samples.length === report.options.iterations + report.options.warmup && g.samples.every(s => s.status === "passed") && g.samples.filter(s => !s.rehearsal).length === report.options.iterations);
+  return report.scenarios.length > 0 && report.scenarios.every(g => g.samples.length === report.options.iterations + report.options.warmup && g.samples.every((s, i) => s.status === "passed" && s.rehearsal === (i < report.options.warmup)));
 }
 function otherMs(metrics: Metrics) {
   if (metrics.listMs === undefined) return;
@@ -222,34 +352,76 @@ function renderReconcile(reports: Report[]) {
   return text + "\nMedian sums of per-file latencies (ms). Concurrent operations overlap, so these sums can exceed elapsed hashing time.\n" + hashing + resources;
 }
 
+function renderInitialTransfers(reports: Report[]) {
+  const ids = new Set([...initialSync, ...initialLatency].map(s => s.id));
+  if (!reports[0].scenarios.some(group => ids.has(group.scenario.id))) return "";
+  let text = "\n### Initial sync medians\n\n";
+  text += "| Client | Scenario | Run | Scan + transfer (ms) | Files/s | HTTP stages | Body requests | Items p50 / p95 | Commits | Items p95 | Save p95 (ms) | Peak charged (KiB) | RSS (MiB) |\n";
+  text += "| --- | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |\n";
+  for (const [index, report] of reports.entries()) {
+    const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+    for (const { client, scenario, samples } of report.scenarios) {
+      if (!ids.has(scenario.id)) continue;
+      const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
+      const format = (read: (metrics: Metrics) => number | undefined | null, divisor = 1) => {
+        const values = measured.map(read).filter((n): n is number => typeof n === "number");
+        return median(values.map(n => n / divisor))?.toFixed(1) ?? "—";
+      };
+      const push = scenario.operation === "push";
+      const fields = [
+        client ?? "node-wasm", scenario.id, label, format(m => m.scanAndTransferMs), format(m => m.filesPerSec),
+        format(m => m.stageTimings?.http.calls), format(m => push ? m.uploadRequests : m.downloadRequests),
+        format(m => m.transferItemsP50) + " / " + format(m => m.transferItemsP95),
+        push ? format(m => m.commitRequests) : "—", push ? format(m => m.commitItemsP95) : "—",
+        format(m => m.priorityEditP95Ms), format(m => m.peakChargedBytes, 1024), format(m => m.peakSampledRssBytes, 1024 ** 2),
+      ];
+      text += `| ${fields.join(" | ")} |\n`;
+    }
+  }
+  return text + "\nHTTP stages include control traffic. Body and commit counts come from the Node/Wasm transport. Items per request include singles. Percentiles are calculated within each sample.\n";
+}
+
 export function renderReport(input: Report | Comparison): string {
   validateReport(input);
   const reports = input.kind === "comparison" ? [input.base, input.candidate] : [input];
-  let text = `<!-- synch-sync-client-benchmark -->\n## Sync benchmark (${reports[0].runtime})\n\n`;
+  let text = `## Sync benchmark (${reports[0].runtime})\n\n`;
   if (input.kind === "comparison" && input.base.source.commit === input.candidate.source.commit
     && input.base.source.dirtyHash === input.candidate.source.dirtyHash) {
     text += "A/A comparison on identical source. Differences show run-to-run variation.\n\n";
   }
   const reconcile = reports[0].options.isolation === "fresh-process/local-store";
-  text += reconcile
-    ? "Offline reconcile on filesystem vaults using Node/Wasm and a fresh in-memory store per sample.\n\n"
+  const simulation = reports[0].runtime === "simulation";
+  text += simulation ? "Virtual time models shared disk and network I/O. CPU work runs on the host and appears in measured real time. Each sample has its own encrypted in-memory vault and remote.\n\n"
+    : reconcile ? "Offline reconcile on filesystem vaults using Node/Wasm and a fresh in-memory store per sample.\n\n"
     : "Filesystem vaults and prepared sessions. Node/Wasm uses an in-memory store. Rust native uses SQLite.\n\n";
-  text += "| Client | Scenario | Base median | Candidate median | Candidate min–max | Change | Samples |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n";
   const current = reports.at(-1)!;
-  for (let i = 0; i < current.scenarios.length; i++) {
-    const values = (r: Report) => r.scenarios[i].samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!.totalMs);
-    const before = input.kind === "comparison" ? median(values(input.base)) : null;
-    const timings = values(current);
-    const after = median(timings);
-    const range = timings.length ? `${Math.min(...timings).toFixed(1)}–${Math.max(...timings).toFixed(1)} ms` : "—";
+  const comparing = input.kind === "comparison";
+  text += comparing
+    ? "| Client | Scenario | Clock | Base median | Candidate median | Paired change | Median absolute gap | Faster / tied / slower | Pairs |\n| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+    : "| Client | Scenario | Clock | Median | Min–max | Samples |\n| --- | --- | --- | ---: | ---: | ---: |\n";
+  const duration = (ms: number | null) => ms === null ? "—" : `${ms.toFixed(2)} ms`;
+  for (const [i, group] of current.scenarios.entries()) {
     const complete = reports.every(r => successful({ ...r, scenarios: [r.scenarios[i]] }));
-    const delta = complete && before && after ? `${((after / before - 1) * 100).toFixed(1)}%` : "—";
-    text += `| ${current.scenarios[i].client ?? "node-wasm"} | ${current.scenarios[i].scenario.id} | ${before?.toFixed(1) ?? "—"} ms | ${after?.toFixed(1) ?? "—"} ms | ${range} | ${delta} | ${values(current).length}/${current.options.iterations}${complete ? "" : " (failed/incomplete)"} |\n`;
+    for (const clock of simulation ? ["virtualMs", "totalMs"] as const : ["totalMs"] as const) {
+      const values = (r: Report) => measured(r.scenarios[i].samples).map(s => s.metrics![clock]!);
+      const timings = values(current);
+      const before = comparing ? values(input.base) : [];
+      const pairs = comparing && complete ? paired(before, timings) : null;
+      const range = timings.length ? `${Math.min(...timings).toFixed(2)}–${duration(Math.max(...timings))}` : "—";
+      const count = comparing ? Math.min(timings.length, before.length) : timings.length;
+      const columns = comparing
+        ? [duration(median(before)), duration(median(timings)), pairs ? `${pairs.delta.toFixed(1)}%` : "—",
+          pairs ? `${pairs.absolute.toFixed(1)}%` : "—", pairs ? `${pairs.faster} / ${pairs.tied} / ${pairs.slower}` : "—"]
+        : [duration(median(timings)), range];
+      text += "| " + [group.client ?? "node-wasm", group.scenario.id, clock === "virtualMs" ? "Virtual" : "Real",
+        ...columns, `${count}/${current.options.iterations}${complete ? "" : " (failed/incomplete)"}`].join(" | ") + " |\n";
+    }
   }
-  text += "\nNegative change means faster. Partial/failed runs are not valid performance comparisons. Raw JSON includes individual samples. Node/Wasm also reports process RSS and JavaScript memory.\n";
+  if (comparing) text += "\nNegative change means faster. Each pair compares adjacent base and candidate samples. A/A absolute gaps estimate noise. Failed, incomplete or zero-baseline runs have no delta.\n";
+  text += renderCosts(input, reports) + renderWork(reports);
   if (reconcile) {
     text += renderReconcile(reports);
-  } else {
+  } else if (!current.scenarios.some(g => g.scenario.plan)) {
     text += "\n| Client | Scenario | First note event | Base (ms) | Current (ms) | Base scan (ms) | Current scan (ms) |\n| --- | --- | --- | ---: | ---: | ---: | ---: |\n";
     for (const [i, group] of current.scenarios.entries()) {
       const push = group.scenario.operation === "push";
@@ -261,6 +433,46 @@ export function renderReport(input: Report | Comparison): string {
       const note = push ? "firstNoteCommitAckMs" : "firstNoteAppliedMs";
       const base = input.kind === "comparison" ? input.base : undefined;
       text += `| ${group.client ?? "node-wasm"} | ${group.scenario.id} | ${event} | ${base ? duration(base, note) : "—"} | ${duration(current, note)} | ${push && base ? duration(base, "scanMs") : "—"} | ${push ? duration(current, "scanMs") : "—"} |\n`;
+    }
+  }
+  text += renderInitialTransfers(reports);
+  if (current.scenarios.some(group => group.scenario.localWork)) {
+    text += "\n### Local work medians\n\n";
+    text += "| Scenario | Run | Scan (ms) | Max loop delay (ms) | Note p95 (ms) | Peak charged (MiB) | CPU changes | Disk changes | Plan reads | Discarded bytes | Window changes |\n";
+    text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const [index, report] of reports.entries()) {
+      const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+      for (const { scenario, samples } of report.scenarios) {
+        if (!scenario.localWork) continue;
+        const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
+        const format = (read: (m: Metrics) => number | undefined) =>
+          median(measured.map(read).filter((n): n is number => n !== undefined))?.toFixed(1) ?? "—";
+        const values = [
+          format(m => m.scanMs), format(m => m.maxEventLoopDelayMs), format(m => m.noteAppliedP95Ms!),
+          format(m => m.peakChargedBytes! / 1024 ** 2), format(m => m.local?.cpuChanges), format(m => m.local?.diskChanges),
+          format(m => m.planning?.calls), format(m => m.planning?.discardedBytes), format(m => m.planning?.windowChanges),
+        ];
+        text += `| ${scenario.id} | ${label} | ${values.join(" | ")} |\n`;
+      }
+    }
+  }
+  if (current.scenarios.some(group => isSchedulingScenario(workloadId(group.scenario.id)))) {
+    text += "\n### Scheduling medians\n\n";
+    text += "| Scenario | Run | MiB/s | Note completion p95 (ms) | Peak charged (MiB) | Peak RSS (MiB) | Peak HTTP | Target changes |\n";
+    text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const [index, report] of reports.entries()) {
+      const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+      for (const { scenario, samples } of report.scenarios) {
+        if (!isSchedulingScenario(workloadId(scenario.id))) continue;
+        const measured = samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!);
+        const format = (read: (m: Metrics) => number) => median(measured.map(read))?.toFixed(1) ?? "—";
+        const values = [
+          format(m => m.effectiveMiBPerSec!), format(m => m.noteAppliedP95Ms!),
+          format(m => m.peakChargedBytes! / 1024 ** 2), format(m => m.peakSampledRssBytes! / 1024 ** 2),
+          format(m => m.scheduling!.peakHttpRequests), format(m => m.scheduling!.targetChanges),
+        ];
+        text += `| ${scenario.id} | ${label} | ${values.join(" | ")} |\n`;
+      }
     }
   }
   if (current.scenarios.some(group => isMemoryScenario(group.scenario))) {

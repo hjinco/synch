@@ -2,7 +2,10 @@ import { testId } from "../../../../test/helpers/uuid";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SqliteCoordinatorStorageHandle } from "./storage-handle";
+import { CoordinatorHealthStore } from "../../../server/engine/adapters/sqlite/health-store";
+import { restoredSessions, uploadPlan } from "../../../../test/helpers/upload-sessions";
+import { sealUpload } from "../../../../test/helpers/v3-commit";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 import {
 	closeAllTestSqliteCoordinators,
@@ -15,6 +18,23 @@ afterEach(() => {
 });
 
 describe("sqlite backend: storage lifecycle", () => {
+	it("counts uploads committed after reopening a vault and before its next summary", async () => {
+		const { sqlite, healthStore } = await createSqliteCoordinator();
+		expect(healthStore.readHealthSnapshot(100, 0)).toMatchObject({ entryCount: 0, liveBlobCount: 0 });
+		const path = sqlite.filename;
+		sqlite.close(true);
+
+		using reopened = openExclusiveSqliteConnection(path);
+		await new SqliteCoordinatorStorage(reopened).migrate();
+		const handle = new SqliteCoordinatorStorageHandle(reopened);
+		const { uploads, commitV3 } = restoredSessions(handle, () => 200);
+		const session = testSession();
+		const file = await sealUpload(uploads, session, uploadPlan("after-restart"));
+		expect((await commitV3(session, { mutations: [file] })).broadcastCursor).toBe(1);
+		const health = new CoordinatorHealthStore(handle, { count: () => 0 });
+		expect(health.readHealthSnapshot(200, 0)).toMatchObject({ entryCount: 1, liveBlobCount: 1 });
+	});
+
 	it("opens independent WAL databases from the migrated schema", async () => {
 		const first = await createSqliteCoordinator(testId("first"));
 		const second = await createSqliteCoordinator(testId("second"));
@@ -47,7 +67,7 @@ describe("sqlite backend: storage lifecycle", () => {
 	});
 
 	it("purgeVaultState() clears rows but leaves the schema intact for reuse", async () => {
-		const { sqlite, commitEntries, cursorStore, entryStore } =
+		const { sqlite, commitEntries, cursorStore, entryStore, healthStore } =
 			await createSqliteCoordinator();
 		await commitEntries(testSession(), {
 			mutations: [
@@ -62,12 +82,14 @@ describe("sqlite backend: storage lifecycle", () => {
 			],
 		});
 		expect(entryStore.readEntry(testId("entry-1"))).not.toBeNull();
+		expect(healthStore.readHealthSnapshot(100, 0)?.entryCount).toBe(1);
 
 		const lifecycle = new SqliteCoordinatorStorage(sqlite);
 		const handle = new SqliteCoordinatorStorageHandle(sqlite);
 		await lifecycle.purgeVaultState();
 
 		expect(entryStore.readEntry(testId("entry-1"))).toBeNull();
+		expect(healthStore.readHealthSnapshot(100, 0)).toBeNull();
 		expect(handle.exec("SELECT * FROM coordinator_state").toArray()).toEqual(
 			[],
 		);
@@ -78,5 +100,6 @@ describe("sqlite backend: storage lifecycle", () => {
 			versionHistoryRetentionDays: 1,
 		});
 		expect(cursorStore.readVaultId()).toBe(testId("vault-1"));
+		expect(healthStore.readHealthSnapshot(100, 0)).toMatchObject({ entryCount: 0, liveBlobCount: 0 });
 	});
 });

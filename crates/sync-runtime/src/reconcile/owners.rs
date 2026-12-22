@@ -1,5 +1,9 @@
 use super::*;
-use crate::local::{Paths, Spellings};
+use crate::{
+    coordinator::{MoveTarget, Watch},
+    local::{Paths, Spellings},
+};
+use std::collections::BTreeMap;
 use sync_vault_store::Row;
 
 // Preserve listing order when stale spellings are removed and reinserted.
@@ -59,9 +63,169 @@ pub(super) struct Owners {
     local: HashMap<String, usize>,
     visible: HashMap<String, usize>,
     deletes: HashMap<String, usize>,
+    targets: BTreeMap<usize, MoveTarget>,
+    occupied: HashSet<String>,
+    deferred: HashSet<String>,
     pub missing: Vec<usize>,
+    pub deleted_moves: HashSet<usize>,
 }
 impl Owners {
+    pub fn track_moves(&mut self, entries: &[Entry], watch: &Watch) {
+        if !watch.has_moves() {
+            return;
+        }
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(local) = &entry.local
+                && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                && watch.deleted_move(&entry.entry_id, path, hash)
+                && self.local.get(path) == Some(&i)
+            {
+                self.deleted_moves.insert(i);
+                if !self.missing.contains(&i) {
+                    self.missing.push(i);
+                }
+                self.local.remove(path);
+                if let Some(base) = live(entry.remote.as_ref())
+                    && self.visible.get(base) == Some(&i)
+                {
+                    self.visible.remove(base);
+                }
+                continue;
+            }
+            if let Some(local) = &entry.local
+                && (entry.base_is_v3 || local.v3.is_some())
+                && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())
+                && self.local.get(path) == Some(&i)
+                && let Some(target) = watch.move_target(&entry.entry_id, path, hash)
+            {
+                if target.occupant.is_some() {
+                    self.occupied.insert(target.path.clone());
+                }
+                self.targets.insert(i, target);
+            }
+        }
+    }
+
+    pub fn move_path(&self, path: &str) -> bool {
+        self.occupied.contains(path)
+            || !self.targets.is_empty()
+                && self
+                    .local
+                    .get(path)
+                    .is_some_and(|i| self.targets.contains_key(i))
+    }
+
+    pub fn deferred(&self, path: &str) -> bool {
+        self.deferred.contains(path)
+    }
+
+    // A destination observed during dispatch can be saved again before
+    // its receipt. Reserve that exact path before hash-only matches.
+    pub fn recover_moves(
+        &mut self,
+        entries: &[Entry],
+        files: &[Listed],
+        hashes: &[String],
+        possible_rename: bool,
+        watch: &Watch,
+    ) -> HashMap<String, usize> {
+        let mut reserved = HashMap::new();
+        if self.targets.is_empty() {
+            return reserved;
+        }
+        let mut by_path = HashMap::new();
+        let mut unclaimed = HashMap::new();
+        for (file, hash) in files.iter().zip(hashes) {
+            let path = file.path.as_str();
+            by_path.insert(path, hash.as_str());
+            if self.rows(entries, path) == (None, None) {
+                unclaimed
+                    .entry(hash.as_str())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(path));
+            }
+        }
+        let mut destinations = HashSet::new();
+        for target in self.targets.values() {
+            if !destinations.insert(&target.path) {
+                by_path.remove(target.path.as_str());
+            }
+        }
+        for (i, target) in std::mem::take(&mut self.targets) {
+            let path = target.path.as_str();
+            let hash = target.hash.as_str();
+            // Never assign a destination before its occupant can either
+            // move or be deleted. A deferred file could belong to either.
+            if possible_rename
+                && let Some(id) = &target.occupant
+                && let Some(&previous) = self.local.get(path)
+                && entries[previous].entry_id == *id
+            {
+                watch.wait_for_occupant(id, path);
+                self.deferred.insert(target.path.clone());
+                for entry in [&entries[i], &entries[previous]] {
+                    if let Some(row) = &entry.local {
+                        if let Some(from) = row.live_path() {
+                            self.deferred.insert(from.to_owned());
+                        }
+                        if let Some(hash) = &row.hash
+                            && let Some(Some(name)) = unclaimed.get(hash.as_str())
+                        {
+                            self.deferred.insert((*name).to_owned());
+                        }
+                    }
+                }
+                continue;
+            }
+            if by_path.get(path) != Some(&hash) {
+                continue;
+            }
+            if self.rows(entries, path) != (None, None) {
+                let Some(&previous) = self.local.get(path) else {
+                    continue;
+                };
+                let prior = &entries[previous];
+                if target.occupant.as_ref() != Some(&prior.entry_id)
+                    || live(prior.local.as_ref()) != Some(path)
+                    || !prior.base_is_v3
+                    || self
+                        .visible
+                        .get(path)
+                        .is_some_and(|&owner| owner != previous)
+                {
+                    continue;
+                }
+                // Resolve the former occupant like any other missing
+                // file. It might itself have moved without a watcher.
+                self.local.remove(path);
+                self.visible.remove(path);
+                self.missing.push(previous);
+            }
+            let original =
+                live(entries[i].remote.as_ref()).filter(|&p| self.visible.get(p) == Some(&i));
+            // Without a watcher only displace the fallback owner if the
+            // published name has different content and the match is unique.
+            if !target.observed
+                && !(original
+                    .and_then(|p| by_path.get(p))
+                    .is_some_and(|&h| h != hash)
+                    && unclaimed.get(hash) == Some(&Some(path)))
+            {
+                continue;
+            }
+            // A different file may also have appeared at the upload
+            // source. Give it its own draft in the same transaction.
+            if let Some(from) = live(entries[i].local.as_ref()) {
+                self.local.remove(from);
+            }
+            if let Some(original) = original {
+                self.visible.remove(original);
+            }
+            reserved.insert(target.path, i);
+        }
+        reserved
+    }
+
     pub fn pending_delete(&self, entries: &[Entry], path: &str) -> bool {
         self.tracked(entries, path)
             .and_then(|e| e.dirty.as_ref())
@@ -81,6 +245,112 @@ impl Owners {
                     .and_then(|&i| entries[i].remote.as_ref()),
             )
         }
+    }
+}
+
+// A lost receipt can hide the only owner of a file moved again while
+// offline. Leave a matching new name unclaimed until the receipt rescan.
+struct Dispatch {
+    entry: String,
+    local: String,
+    base: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct DispatchedMoves {
+    inferred: HashMap<String, Option<Dispatch>>,
+    observed: HashMap<String, (String, Dispatch)>,
+}
+
+impl DispatchedMoves {
+    pub fn track(
+        &mut self,
+        state: &sync_vault_store::StateRow,
+        local: &str,
+        watch: &Watch,
+        files: &Files,
+    ) {
+        let Some(hash) = state.dirty.as_ref().and_then(|p| p.hash.as_ref()) else {
+            return;
+        };
+        if state.base.revision == 0 && !state.committing() {
+            return;
+        }
+        // Use the same validity checks as receipt recovery without
+        // touching the real journal, including first uploads with no base.
+        let mut draft = state.clone();
+        draft.dirty.as_mut().unwrap().reopen();
+        // A journaled displacement cannot be edited until its adapter
+        // finishes. Its matching bytes at a new name must wait too.
+        if !draft.editable_v3(crate::VAULT_KEY_VERSION)
+            && draft.pending_displacement_path().is_none()
+        {
+            return;
+        }
+        let dispatch = Dispatch {
+            entry: state.entry_id.clone(),
+            local: local.to_owned(),
+            base: state.base.path.clone().filter(|p| p != local),
+        };
+        if let Some(target) = watch.move_target(&state.entry_id, local, hash)
+            && target.observed
+            && (files.contains(&target.path) || dispatch.base.as_ref() == Some(&target.path))
+        {
+            self.observed.insert(target.path, (target.hash, dispatch));
+        } else if !files.contains(local) || watch.is_replaced(&state.entry_id, local) {
+            self.inferred
+                .entry(hash.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(dispatch));
+        }
+    }
+
+    // Several new files with the same bytes (e.g. empty notes) do not
+    // identify a move. Only wait for one unambiguous, unclaimed path.
+    pub fn exclude_duplicates(
+        &mut self,
+        owners: &Owners,
+        entries: &[Entry],
+        files: &[Listed],
+        hashes: &[String],
+    ) {
+        if self.inferred.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for (file, hash) in files.iter().zip(hashes) {
+            if self.inferred.contains_key(hash)
+                && owners.rows(entries, &file.path) == (None, None)
+                && !seen.insert(hash)
+            {
+                self.inferred.remove(hash);
+            }
+        }
+    }
+
+    pub async fn owner<E>(
+        &self,
+        path: &str,
+        hash: &str,
+        missing_owner: bool,
+        rules: &impl ScanRules<E>,
+        exclusions: &mut selection::Exclusions,
+    ) -> Result<Option<&str>, E> {
+        let Some(dispatch) = self
+            .observed
+            .get(path)
+            .filter(|(h, _)| h == hash)
+            .map(|(_, d)| d)
+            .or_else(|| self.inferred.get(hash)?.as_ref().filter(|_| !missing_owner))
+        else {
+            return Ok(None);
+        };
+        for path in std::iter::once(&dispatch.local).chain(&dispatch.base) {
+            if !rules.included(path)? || exclusions.excluded(rules, path).await? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(&dispatch.entry))
     }
 }
 
@@ -217,6 +487,13 @@ pub(super) async fn index<S: Scan>(
         match scan.resolve(e, path).await? {
             Resolution::Excluded => continue,
             Resolution::Found(actual) if actual == path => continue,
+            // A case-insensitive lookup can find the original spelling
+            // after a case-only rename was reversed. Reconcile it below.
+            Resolution::Found(actual)
+                if e.base_is_v3 && live(e.remote.as_ref()) == Some(actual.as_str()) =>
+            {
+                scan.owners.missing.push(i);
+            }
             Resolution::Found(actual) if !scan.owners.local.contains_key(&actual) => {
                 scan.owners.local.insert(actual, i);
                 continue;
@@ -247,5 +524,23 @@ pub(super) async fn index<S: Scan>(
             scan.owners.visible.entry(actual).or_insert(i);
         }
     }
+    // A queued V3 move can be undone and edited before the next scan.
+    // Prefer its now-visible base name to a hash-only rename guess. A
+    // live destination or another local owner still owns its own spelling.
+    scan.owners.missing.retain(|&i| {
+        let e = &entries[i];
+        if e.base_is_v3
+            && let Some(original) = live(e.remote.as_ref())
+            && live(e.local.as_ref()) != Some(original)
+            && scan.files.contains(original)
+            && !scan.owners.local.contains_key(original)
+            && !scan.owners.deletes.contains_key(original)
+            && !scan.owners.visible.contains_key(original)
+        {
+            scan.owners.visible.insert(original.to_owned(), i);
+            return false;
+        }
+        true
+    });
     Ok(scan.owners)
 }

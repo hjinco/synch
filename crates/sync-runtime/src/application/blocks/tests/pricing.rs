@@ -1,15 +1,21 @@
 use super::*;
-use crate::memory::{FixedProfile, ResourceLimits};
+use crate::memory::{ResourceLimits, ResourceProfile};
 use futures_util::FutureExt;
 use manifest::Reader;
 use sync_content::v3::{MAX_BLOCK, MAX_FILE, MIN_BLOCK, OVERHEAD};
 
 pub(super) fn mobile(cap: u64) -> ByteBudget<Vec<u8>, String> {
-    ByteBudget::fixed(
-        FixedProfile::ObsidianMobile,
+    ByteBudget::adaptive(
+        ResourceProfile::ObsidianMobile,
         None,
         ResourceLimits {
             bytes: cap,
+            // Force contention even with a single attachment and one note.
+            max_blocks: 1,
+            lookahead: 2,
+            disk_reads: 1,
+            cpu_jobs: 1,
+            http_requests: 2,
             ..Default::default()
         },
         Default::default(),
@@ -28,8 +34,8 @@ fn only_markdown_notes_get_note_upload_priority() {
 
 #[test]
 fn cli_metadata_keeps_small_note_admission() {
-    let budget = ByteBudget::fixed(
-        FixedProfile::Cli,
+    let budget = ByteBudget::adaptive(
+        ResourceProfile::Cli,
         None,
         ResourceLimits {
             bytes: 32 << 20,
@@ -43,6 +49,30 @@ fn cli_metadata_keeps_small_note_admission() {
     let blocks = client.blocks();
     let upload = blocks.upload_cost(PATH, 4096).unwrap();
     assert_eq!(blocks.verification_cost(PATH, 4096), Some(upload));
+}
+
+#[test]
+fn fresh_notes_reserve_every_payload_copy_without_the_manifest_index() {
+    let client = Client::with_budget(&Rc::default(), mobile(64 << 20));
+    client.0.upload_limit.set(u32::MAX.into());
+    let blocks = client.blocks();
+    for n in [0, 4096, 128 << 10, MIN_BLOCK as u64] {
+        let fresh = blocks.attempt_cost(PATH, n, true).unwrap();
+        let prior = blocks.upload_cost(PATH, n).unwrap();
+        assert!(fresh.bytes < prior.bytes);
+        assert!(fresh.bytes >= 2 * n + 4 * (n + OVERHEAD as u64));
+        assert!(fresh.bytes >= 2 * fresh.verification_limit);
+        assert_eq!(fresh.verification_limit, prior.verification_limit);
+        assert_eq!(
+            blocks.attempt_cost("a.bin", n, true),
+            blocks.upload_cost("a.bin", n)
+        );
+    }
+    let legacy = Client::new(&Rc::default());
+    assert_eq!(
+        legacy.blocks().attempt_cost(PATH, 4096, true),
+        legacy.blocks().upload_cost(PATH, 4096),
+    );
 }
 
 #[test]

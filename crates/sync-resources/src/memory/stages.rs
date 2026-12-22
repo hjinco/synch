@@ -4,11 +4,12 @@ use super::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 use sync_platform::Bytes;
 
-type Tickets<B> = Rc<RefCell<Vec<Weak<Lease<Scope, B>>>>>;
+type Tickets<B> = Rc<RefCell<VecDeque<Weak<Lease<Scope, B>>>>>;
 
 pub struct StageQueue<B, E> {
     pub(super) budget: ByteBudget<B, E>,
@@ -31,9 +32,15 @@ pub(super) struct Pending<B, E> {
 
 impl<B, E> Drop for Pending<B, E> {
     fn drop(&mut self) {
-        self.tickets
-            .borrow_mut()
-            .retain(|ticket| ticket.as_ptr() != Rc::as_ptr(&self.lease));
+        // Grants are usually claimed in queue order. Stop at the matching
+        // ticket instead of revisiting every unclaimed job on each poll.
+        let mut tickets = self.tickets.borrow_mut();
+        if let Some(index) = tickets
+            .iter()
+            .position(|t| t.as_ptr() == Rc::as_ptr(&self.lease))
+        {
+            tickets.remove(index);
+        }
     }
 }
 
@@ -53,7 +60,7 @@ impl<B: Bytes + Clone, E: Clone> Pending<B, E> {
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn stages(&self) -> Option<StageQueue<B, E>> {
-        self.fixed_limits()?;
+        self.resource_limits()?;
         Some(StageQueue {
             budget: self.clone(),
             generation: Cell::new(Some(0)),
@@ -130,7 +137,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         };
         // Admission may wake an executor that invalidates this generation.
         self.check(generation)?;
-        self.tickets.borrow_mut().push(Rc::downgrade(&lease));
+        self.tickets.borrow_mut().push_back(Rc::downgrade(&lease));
         Ok(Some(Pending {
             budget,
             lease,
@@ -174,7 +181,12 @@ impl<B, E> StageQueue<B, E> {
                 .filter_map(Weak::upgrade)
                 .filter_map(|lease| lease.reclaim(&mut budget))
                 .collect::<Vec<_>>();
-            budget.fixed.as_mut().unwrap().flow.notify_all(&mut wake);
+            // Sessions can have interleaved tickets. Unlink this generation
+            // once and preserve the relative order of every other session.
+            if !tickets.is_empty() {
+                budget.waiting.discard_released();
+            }
+            budget.schedule.as_mut().unwrap().flow.notify_all(&mut wake);
             wake.extend(budget.drain());
             wake
         };

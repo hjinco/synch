@@ -1,10 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
 import {
-  ArrowLeft,
   ArrowUpRight,
   Check,
   Copy01,
-  CreditCard01,
   RefreshCw01,
   UserPlus01,
 } from "@untitledui/icons";
@@ -14,7 +12,6 @@ import {
   BannerDescription,
   BannerActions,
 } from "@/components/ui/banner";
-import { AppLink } from "@/components/app-link";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, Field } from "@/components/ui/field";
 import {
@@ -25,7 +22,8 @@ import {
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { AccountMenu } from "../components/account-menu";
+import { AppLink } from "@/components/app-link";
+import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
 import {
@@ -54,11 +52,11 @@ import { Elevated } from "@/lib/elevated";
 import { typeClass } from "@/lib/size-context";
 import {
   canManage,
-  localizedBillingUrl,
   organizationPath,
   organizationVaultsPath,
   rememberOrganization,
   preferredOrganization,
+  safeLocalizedBillingUrl,
   type Invitation,
   type Member,
   type Organization,
@@ -110,7 +108,14 @@ export function OrganizationsPage({
     setOrganization(detail);
     setOrganizations((items) =>
       items.map((item) =>
-        item.id === detail.id ? { ...item, name: detail.name } : item,
+        item.id === detail.id
+          ? {
+              ...item,
+              name: detail.name,
+              sharing: detail.sharing,
+              billingUrl: detail.billingUrl,
+            }
+          : item,
       ),
     );
     const url = new URL(location.href);
@@ -283,41 +288,28 @@ export function OrganizationsPage({
       }
     : null;
 
-  const billingUrl = organization?.billingUrl && localizedBillingUrl(organization.billingUrl, locale);
+  const billingUrl = safeLocalizedBillingUrl(organization?.billingUrl, locale);
+  const activeOrganizationSummary =
+    organization ?? organizations.find((item) => item.id === selectedId) ?? null;
 
   const showDetail = organization && pendingAction !== "switch";
 
   return (
     <>
-      <header className="flex min-h-11 w-full items-start gap-2 px-4 py-2">
-        <Button
-          variant="tertiary"
-          size="compact"
-          leadingIcon={ArrowLeft}
-          asChild
-        >
-          <AppLink
-            id="vaults-link"
-            href={localUrl(organization ? organizationVaultsPath(organization.id) : "/vaults", locale)}
-          >
-            {t("vaults")}
-          </AppLink>
-        </Button>
-        {user && (
-          <AccountMenu
-            user={user}
-            t={t}
-            locale={locale}
-            disabled={busy}
-            organizations={organizations}
-            selectedId={selectedId}
-            onSelect={(id) => {
-              setSelectedId(id);
-              void perform(async () => {}, "switch", id);
-            }}
-          />
-        )}
-      </header>
+      <AuthenticatedHeader
+        activeRoute="organizations"
+        locale={locale}
+        t={t}
+        user={user}
+        disabled={busy}
+        organizations={organizations}
+        selectedOrganizationId={selectedId || null}
+        activeOrganization={activeOrganizationSummary}
+        onSelectOrganization={(id) => {
+          setSelectedId(id);
+          void perform(async () => {}, "switch", id);
+        }}
+      />
       <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
         <ManagementHeader
           id="organization-header"
@@ -328,22 +320,9 @@ export function OrganizationsPage({
           }
           actions={
             showDetail ? (
-              <>
-                <Badge variant="dot" color="accent">
-                  {t(organization.role)}
-                </Badge>
-                {organization.sharing.enabled && billingUrl && (
-                  <Button
-                    variant="tertiary"
-                    size="compact"
-                    leadingIcon={CreditCard01}
-                    trailingIcon={ArrowUpRight}
-                    asChild
-                  >
-                    <a href={billingUrl}>{t("billing")}</a>
-                  </Button>
-                )}
-              </>
+              <Badge variant="dot" color="accent">
+                {t(organization.role)}
+              </Badge>
             ) : undefined
           }
         />
@@ -415,7 +394,10 @@ export function OrganizationsPage({
 
               <Members {...props} />
 
-              <Invitations key={organization.id} {...props} />
+              {(organization.sharing.enabled ||
+                organization.invitations.some(
+                  (invitation) => invitation.status === "pending",
+                )) && <Invitations key={organization.id} {...props} />}
 
               <section className="grid gap-3">
                 <div className="flex items-center justify-between gap-3">
@@ -460,7 +442,26 @@ export function OrganizationsPage({
                     ))}
                   </div>
                 ) : (
-                  <EmptyList>{t("noVaults")}</EmptyList>
+                  <div className="grid justify-items-center gap-2 py-4 text-center">
+                    <p
+                      className={cn(
+                        typeClass("body", "compact"),
+                        "text-muted-foreground",
+                      )}
+                    >
+                      {t("noVaults")}
+                    </p>
+                    <Button variant="secondary" size="compact" asChild>
+                      <AppLink
+                        href={localUrl(
+                          organizationVaultsPath(organization.id),
+                          locale,
+                        )}
+                      >
+                        {t("vaults")}
+                      </AppLink>
+                    </Button>
+                  </div>
                 )}
               </section>
 
@@ -605,12 +606,14 @@ function ActionButton({
   danger,
   pending = false,
   busy,
+  "aria-label": ariaLabel,
   onClick,
 }: {
   children: ReactNode;
   danger?: boolean;
   pending?: boolean;
   busy: boolean;
+  "aria-label"?: string;
   onClick: () => void;
 }) {
   return (
@@ -619,6 +622,7 @@ function ActionButton({
       type="button"
       disabled={busy}
       variant={danger ? "destructive" : "secondary"}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}
@@ -701,7 +705,7 @@ function MemberRow({
               );
             }}
           >
-            <SelectTrigger aria-label={t("role")} />
+            <SelectTrigger aria-label={t("roleFor", { name: label })} />
             <SelectContent>
               {(["member", "admin"] as const).map((role, idx) => (
                 <SelectItem index={idx} key={role} value={role}>
@@ -717,6 +721,7 @@ function MemberRow({
               busy={busy}
               pending={pendingAction === `remove:${member.id}`}
               danger
+              aria-label={t("removeMember", { name: label })}
               onClick={() => {
                 if (!confirm(t("removeConfirm"))) return;
                 void perform(async () => {
@@ -835,6 +840,7 @@ function InvitationRow({
           <ActionButton
             pending={pendingAction === `resend:${invitation.id}`}
             busy={busy}
+            aria-label={t("resendInvitation", { email: invitation.email })}
             onClick={() =>
               void perform(
                 () =>
@@ -853,6 +859,7 @@ function InvitationRow({
           type="button"
           variant="ghost"
           disabled={busy}
+          aria-label={t("cancelInvitation", { email: invitation.email })}
           onClick={() =>
             void perform(
               () =>
@@ -1032,7 +1039,18 @@ function Invitations({
               {t(copyStatus === "copied" ? "copied" : "copy")}
             </Button>
           </div>
-          {copyStatus === "manual" && <p role="status">{t("copyManually")}</p>}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={copyStatus === "manual" ? undefined : "sr-only"}
+          >
+            {copyStatus === "copied" ? (
+              t("copied")
+            ) : copyStatus === "manual" ? (
+              <p>{t("copyManually")}</p>
+            ) : null}
+          </div>
         </Elevated>
       )}
 

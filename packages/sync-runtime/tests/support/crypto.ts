@@ -1,8 +1,6 @@
 import type { SyncedEntryMetadata } from "../../src/store/entries";
-import { SyncCipher } from "../wasm/crypto-fixtures.js";
+import { SyncCipher } from "../wasm/bindings.js";
 import { webCryptoHost } from "../../src/crypto/web-crypto";
-
-export { encryptedBlobSize as encryptedSyncBlobSize } from "../wasm/crypto-fixtures.js";
 
 export type SyncCryptoErrorCode = "disposed";
 

@@ -3,8 +3,7 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "@synch/sync-runtime/rules";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "../vault-adapter";
-import { checkReplacements } from "./diagnostics";
-import { digest, PROBES } from "./files";
+import { checkCopy, digest, PROBES } from "./files";
 import { ROOT } from "./host-files";
 import { isInternalDelete, recentlyReplaced, recoverReplacements, replaceAttachment } from "./index";
 
@@ -90,6 +89,20 @@ describe("managed settings replacement", () => {
 });
 
 describe("attachment replacement", () => {
+  it("checks attachment contents twice when only ctime changes", async () => {
+    const { storage, expected } = await setup();
+    let clock = 0;
+    vi.spyOn(storage, "stat").mockImplementation(async () => ({
+      type: "file", size: original.length, mtime: 1, ctime: ++clock,
+    }));
+    const read = vi.spyOn(storage, "readBinary");
+    expect(await digest(storage, path, original.length)).toBe(expected);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockResolvedValueOnce(original.slice().buffer).mockResolvedValueOnce(edit.slice().buffer);
+    await expect(digest(storage, path, original.length)).rejects.toThrow("File changed during verification");
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["stage", "capture"])("respects folder exclusions changed during %s", async phase => {
     const t = await setup();
     const rules = { ...DEFAULT_SYNC_FILE_RULES, includeVideos: true, excludedFolders: [] as string[] };
@@ -498,19 +511,33 @@ describe("attachment replacement", () => {
     })).toBe(false);
   });
 
-  it("runs diagnostics independently without opening a real pending operation", async () => {
+  it("checks copy support without touching a pending replacement", async () => {
     const t = await setup();
     await t.interrupt("prepared");
     const before = t.app.loadLocalStorage(key);
     const read = vi.spyOn(t.storage, "readBinary");
-    const rename = vi.spyOn(t.storage, "rename");
-    const results = await checkReplacements(t.storage);
-    expect(results.map(r => r.check)).toEqual(["collision", "install", "recovery", "edit"]);
-    for (const result of results) expect(result.actual).toBe(result.expected);
+    expect(await checkCopy(t.storage)).toBe("protected");
     expect(read.mock.calls.every(([p]) => p.startsWith(PROBES + "/"))).toBe(true);
-    expect(rename.mock.calls.flat().every(p => p.startsWith(PROBES + "/"))).toBe(true);
     expect((await t.storage.list(PROBES)).files).toEqual([]);
     expect(t.app.loadLocalStorage(key)).toEqual(before);
     expect(await t.host.readBytes(t.source)).toEqual(original);
   });
+});
+
+it("retires a protected displacement capture only after verified publication", async () => {
+  const t = await setup();
+  const operation = t.id + "-0";
+  const to = "Media/other.mp4";
+  const duplicate = "Media/fresh.mp4";
+  expect(await t.host.hasMoveCapture(operation)).toBe(false);
+  expect(await t.host.moveVerifiedFile(path, to, t.expected, original.length, operation)).toBe(true);
+  expect(await t.host.hasMoveCapture(operation)).toBe(false);
+  expect(await t.host.readBytes(to)).toEqual(original);
+  const saved = (await t.storage.list(".trash")).files.find(name => name.startsWith(".trash/synch-restored-"));
+  expect(saved).toBeDefined();
+  expect(await t.host.readBytes(saved!)).toEqual(original);
+  await t.host.writeBinary(to, edit);
+  expect(await t.host.moveVerifiedFile(path, duplicate, t.expected, original.length, operation)).toBe(false);
+  expect(await t.host.exists(duplicate)).toBe(false);
+  expect(await t.host.readBytes(to)).toEqual(edit);
 });

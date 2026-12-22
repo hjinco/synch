@@ -26,8 +26,8 @@ export async function seedPlugin070Store(
   }
 }
 
-export function offlineVault(mobile: boolean) {
-  const vault = snapshotVault(mobile);
+export function offlineVault(mobile: boolean, configDir: string) {
+  const vault = snapshotVault(mobile, configDir);
   return Object.assign(vault, {
     async open(baseUrl: string, vaultId: string, session: string, issueSyncToken: SyncAccessClientLike["issueSyncToken"]) {
       const store = await createDexieSyncStore(vault.plugin);

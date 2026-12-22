@@ -17,7 +17,7 @@ macro_rules! scan_columns {
 }
 
 macro_rules! select_record {
-    ($filter:literal) => {
+    ($filter:expr) => {
         concat!(
             "SELECT ",
             scan_columns!(),
@@ -29,6 +29,34 @@ macro_rules! select_record {
         )
     };
 }
+
+// SQLite matches partial indexes by predicate. Share the exact expression
+// with the read. Malformed extensions must reach the normal record decoder,
+// without making the index build fail when opening an older replica.
+macro_rules! pending_recovery {
+    () => {
+        "pending_status='pending' AND (pending_op='delete' OR
+         CASE WHEN json_valid(extra) THEN json_type(extra,'$.v3Displacement')
+              ELSE extra END IS NOT NULL)"
+    };
+}
+
+pub(super) const WATCH_INDEXES: &str = concat!(
+    "CREATE INDEX IF NOT EXISTS pending_recovery ON entries(pending_status,id) WHERE ",
+    pending_recovery!(),
+    ";
+    CREATE INDEX IF NOT EXISTS pending_content ON entries(pending_hash,id)
+    WHERE pending_status='pending' AND pending_hash IS NOT NULL;"
+);
+
+// Fetch only the matching IDs from each index. A single OR over all three
+// conditions would walk pending_queue in creation order for every event.
+const PENDING_OWNERS: &str = select_record!(concat!(
+    "WHERE id IN (SELECT id FROM entries WHERE ",
+    pending_recovery!(),
+    " UNION SELECT id FROM entries WHERE pending_status='pending' AND pending_hash=?)
+    ORDER BY pending_created_at, id"
+));
 
 pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
     let mut stmt = db.prepare_cached(concat!(
@@ -179,7 +207,12 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
                 select_record!("WHERE pending_status='blocked' AND pending_blocked_reason=?"),
                 vec![reason.clone().into()],
             ),
-            Lookup::Pending { limit, exclude } => (
+            Lookup::Pending {
+                limit: None,
+                exclude,
+                event: Some(event),
+            } if exclude.is_empty() => (PENDING_OWNERS, vec![event.hash.clone().into()]),
+            Lookup::Pending { limit, exclude, .. } => (
                 select_record!(
                     "WHERE pending_status='pending'
                    AND id NOT IN (SELECT value FROM json_each(?))

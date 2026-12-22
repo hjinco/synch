@@ -22,7 +22,7 @@ impl<S: PullStore> Rejections<S::Error> for S {
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn receipt_valid(&self, created_at: f64) -> bool {
-        dispatch::receipt_valid(created_at, self.host.now())
+        crate::mutation::receipt_valid(created_at, self.host.now())
     }
 
     pub(super) async fn reject_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
@@ -114,10 +114,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             for name in &names {
                 attempt.admit(name, false).await?;
             }
-            if !attempt.still_owned(state, &names).await? {
+            let owner = attempt.ownership(entry, &names).await?;
+            attempt.check_generation()?;
+            let replaced = deleted && owner.replaced_by_move();
+            if owner.state.as_ref() != Some(state) || !(replaced || owner.permits(&[path])) {
                 return Err(H::invalid("Receipt journal changed"));
             }
-            Ok(guard)
+            Ok((guard, replaced))
         };
         drop(verify().await?);
         if !attempt.receipt_valid(p.created_at) {
@@ -125,7 +128,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         match attempt.send_commit(mutation, &sealed, proof).await? {
             Ok(_) => {
-                let _guard = verify().await?;
+                let (_guard, replaced) = verify().await?;
                 let row = RemoteRow {
                     entry_id: state.entry_id.clone(),
                     revision: revision.revision,
@@ -136,9 +139,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     blob_id: None,
                     updated_at: p.created_at,
                 };
-                attempt
-                    .acknowledge(state.clone(), row, entry, false)
-                    .await?;
+                if replaced {
+                    let _rescan = attempt.rescan_after_dispatch();
+                    attempt.persist(Some(state.clone()), installed(row)).await?;
+                } else {
+                    attempt
+                        .acknowledge(state.clone(), row, entry, false)
+                        .await?;
+                }
                 Ok(Receipt::Accepted)
             }
             Err(e) if e.code == "stale_revision" => Ok(if attempt.receipt_valid(p.created_at) {
@@ -151,6 +159,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     pub(super) async fn reopen_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
+        // A scan can skip edits and removals while a dispatch owns the
+        // source. Reconcile them once it becomes editable again. Rolling
+        // back an unsent manifest plan never needs this extra pass.
+        let dispatched = journal.dirty.as_ref().is_some_and(|p| !p.queued_block());
+        let _rescan = dispatched.then(|| self.rescan_after_dispatch());
         let write = PushWrite::observed(Some(journal.clone()), journal.clone().into(), false);
         self.write_block(write.queue_block()).await
     }

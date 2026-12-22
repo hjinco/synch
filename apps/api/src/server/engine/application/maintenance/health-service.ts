@@ -12,6 +12,7 @@ import {
 
 export class HealthService {
 	private scheduledFlushAt: number | null = null;
+	private requestedDuringFlush: number | null = null;
 	constructor(
 		private readonly now: () => number,
 		private readonly healthStore: HealthStateStore,
@@ -20,8 +21,25 @@ export class HealthService {
 		private readonly maintenanceScheduler: MaintenanceScheduler,
 	) {}
 
+	// An enqueue during an upsert can coalesce with the very job being
+	// drained. Keep the earliest such request until its replacement is saved.
+	noteSummaryRequest(dueAt: number) {
+		this.requestedDuringFlush = Math.min(this.requestedDuringFlush ?? Infinity, dueAt);
+	}
+
+	async runScheduledFlush(now: number) {
+		this.requestedDuringFlush = null;
+		const next = await this.flushSummary({ now, throwOnError: true });
+		return () => {
+			const pending = this.requestedDuringFlush;
+			this.scheduledFlushAt = pending === null ? next : Math.min(pending, next ?? Infinity);
+			return this.scheduledFlushAt;
+		};
+	}
+
 	async scheduleSummaryFlush(now = this.now()): Promise<void> {
 		const flushAt = now + DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS;
+		this.noteSummaryRequest(flushAt);
 		if (this.scheduledFlushAt !== null && this.scheduledFlushAt <= flushAt) {
 			return;
 		}

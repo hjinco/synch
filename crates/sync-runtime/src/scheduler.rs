@@ -15,10 +15,13 @@ use drain::drain;
 pub use drain::{Driver, Runtime};
 pub use runner::Control;
 use serde::Serialize;
-use std::rc::{Rc, Weak};
-pub(crate) use timers::Timer;
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+    task::Waker,
+};
 use timers::Timers;
-pub use timers::{CancelTimer, Clock, Tick};
+pub use timers::{CancelTimer, Clock, Tick, Timer};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Settled {
@@ -123,6 +126,32 @@ impl Backoff {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum Foreground {
+    #[default]
+    Idle,
+    Listing,
+    Saving,
+}
+
+// A push may have a free slot and only a slow file left. Wake it even
+// when no transfer is completing. A cancelled window drops its own waker.
+#[derive(Default)]
+pub(crate) struct SaveSignal {
+    changed: Cell<bool>,
+    waiter: Cell<Option<Waker>>,
+}
+
+impl SaveSignal {
+    pub(crate) fn changed(&self, waker: &Waker) -> bool {
+        if self.changed.take() {
+            return true;
+        }
+        self.waiter.set(Some(waker.clone()));
+        false
+    }
+}
+
 /// One per runtime. Notifications arriving during I/O stay pending for the next batch.
 #[derive(Default)]
 pub(crate) struct Schedule {
@@ -132,6 +161,10 @@ pub(crate) struct Schedule {
     pending: Batch,
     running: Batch,
     priority: Vec<String>,
+    // Only hints. The store owns the edits, even after a restart or overflow.
+    saves: Vec<String>,
+    save_signal: Weak<SaveSignal>,
+    foreground: Foreground,
     push_admission: Weak<Admission>,
     sync_retry: Backoff,
     reconnect: Backoff,
@@ -185,7 +218,52 @@ impl Schedule {
     }
 
     pub fn should_yield_push(&self, generation: u64) -> bool {
-        !self.is_current(generation) || self.pending.pull
+        !self.is_current(generation) || self.pending.pull && !self.pull_paused()
+    }
+
+    pub(crate) fn saved(&mut self, path: &str) {
+        const MAX_SAVES: usize = 32;
+        if self.execution == Execution::Draining && !self.saves.iter().any(|p| p == path) {
+            if self.saves.len() == MAX_SAVES {
+                self.saves.remove(0);
+            }
+            self.saves.push(path.into());
+            if let Some(signal) = self.save_signal.upgrade() {
+                signal.changed.set(true);
+                if let Some(waiter) = signal.waiter.take() {
+                    waiter.wake();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn watch_saves(&mut self) -> Rc<SaveSignal> {
+        let signal = Rc::default();
+        self.save_signal = Rc::downgrade(&signal);
+        signal
+    }
+
+    pub(crate) fn has_saves(&self) -> bool {
+        !self.saves.is_empty()
+    }
+
+    pub(crate) fn take_saves(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.saves)
+    }
+
+    // Only a scheduled v3 pull can pause, after a complete, gap-free page.
+    // Give the foreground edits one push turn before listing from that prefix.
+    pub(crate) fn pause_for_saves(&mut self) -> bool {
+        if self.foreground == Foreground::Listing && self.has_saves() {
+            self.running.push = true;
+            self.pending.pull = true;
+            self.foreground = Foreground::Saving;
+        }
+        self.pull_paused()
+    }
+
+    pub(crate) fn pull_paused(&self) -> bool {
+        self.foreground == Foreground::Saving
     }
 
     pub fn dispatch(&mut self, event: Event) -> Option<&'static str> {
@@ -219,6 +297,7 @@ impl Schedule {
     }
 
     pub fn requeue(&mut self, priority: Option<Vec<String>>) {
+        self.foreground = Foreground::Idle;
         if let Some(entries) = priority {
             self.priority = entries;
             self.queue(Work::Push);
@@ -245,6 +324,12 @@ impl Schedule {
         }
         self.execution = Execution::Draining;
         self.running.take_from(&mut self.pending);
+        // Never interrupt a pull needed by stale-base or ownership recovery.
+        self.foreground = if self.running.pull && self.priority.is_empty() {
+            Foreground::Listing
+        } else {
+            Foreground::Idle
+        };
         self.next()
     }
 
@@ -260,6 +345,7 @@ impl Schedule {
                 stop_reason,
             } => {
                 self.running.push = false;
+                self.foreground = Foreground::Idle;
                 if !has_more {
                     self.priority.clear();
                 }

@@ -1,8 +1,8 @@
 //! A single native vault session drives the same application runtime as Wasm.
+#[cfg(synch_adaptive_e2e)]
+pub(crate) mod adaptive_e2e;
 mod blocks;
 mod content;
-#[cfg(synch_fixed_e2e)]
-pub(crate) mod fixed_e2e;
 mod lifecycle;
 mod local;
 mod manifest;
@@ -34,10 +34,7 @@ fn invalid(s: &str) -> Error {
     Error::Local(s.into())
 }
 fn cipher_error(e: sync_runtime::crypto::Error<Error>) -> Error {
-    match e {
-        sync_runtime::crypto::Error::Format(m) => Error::Local(m),
-        sync_runtime::crypto::Error::Host(e) => e,
-    }
+    e.into_host(invalid)
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)
@@ -166,9 +163,9 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
-        #[cfg(synch_fixed_e2e)]
-        return fixed_e2e::open(store, access, key, tasks).await;
-        #[cfg(not(synch_fixed_e2e))]
+        #[cfg(synch_adaptive_e2e)]
+        return adaptive_e2e::open(store, access, key, tasks).await;
+        #[cfg(not(synch_adaptive_e2e))]
         Self::open_with_options(store, access, key, tasks, Default::default(), None).await
     }
 
@@ -187,7 +184,11 @@ impl Run {
             tasks,
             file_rules,
             observer,
-            ByteBudget::new(None, invalid)?,
+            ByteBudget::for_sync(
+                sync_resources::memory::ResourceProfile::Cli,
+                Default::default(),
+                invalid,
+            )?,
         )
         .await
     }

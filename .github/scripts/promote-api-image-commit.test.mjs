@@ -3,22 +3,22 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { nextVersion, prepareCommit } from "./promote-api-image-commit.mjs";
 
 const day = new Date("2026-12-14T08:59:59+09:00");
 const tomorrow = new Date("2026-12-14T00:00:00Z");
 
-void test("UTC dates, numeric suffixes, unpublished versions and unrelated tags", () => {
+test("UTC dates, numeric suffixes, unpublished versions and unrelated tags", () => {
 	const tags = ["0.6.0", "api-2026.12.13", "api-2026.12.13.10", "api-2026.12.13.9", "api-2026.12.13.rc"];
 	assert.equal(nextVersion(tags, "dev", day), "2026.12.13.11");
 	assert.equal(nextVersion(tags, "2026.12.13.11", day), "2026.12.13.12");
 	assert.equal(nextVersion(tags, "2026.12.13.11", tomorrow), "2026.12.14");
 });
 
-void test("updates only the metadata version on main, reuses the release on retry and rejects stale dispatches", (t) => {
+test("updates only the metadata version on main, reuses the release on retry and rejects stale dispatches", () => {
 	const cwd = mkdtempSync(path.join(tmpdir(), "synch-release-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
 	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 	git("init", "--quiet", "-b", "main");
 	git("config", "user.name", "Test");

@@ -138,6 +138,9 @@ impl<S> Events for LocalIo<S> {
     fn protect_legacy(&self) -> bool {
         self.edits.protect_legacy(self.engine.active_protocol())
     }
+    async fn upload_vault(&self) -> Result<Option<sync_content::v3::Id>> {
+        self.access.vault.parse().map(Some).map_err(invalid)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         store::local_at(&self.store, path).await
     }
@@ -146,7 +149,10 @@ impl<S> Events for LocalIo<S> {
     }
     async fn commit(&self, op: Op) -> Result<()> {
         self.stages.check()?;
-        store::run(&self.store, op).await.map(drop)
+        store::run(&self.store, op)
+            .await?
+            .then_some(())
+            .ok_or(Error::StaleLocal)
     }
 }
 pub struct Listing {
@@ -161,8 +167,8 @@ impl Scan for Listing {
     type Error = Error;
     type Local = LocalIo;
     type Budget = ();
-    async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>> {
-        self.io.store.reconcile_entries()
+    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries> {
+        self.io.store.reconcile_entries().map(Into::into)
     }
     fn budget(&self) {}
     fn local(&self) -> &LocalIo {
@@ -234,20 +240,28 @@ impl Scan for Listing {
         let vault = self.io.vault.clone();
         let path = f.path.clone();
         let stat = f.stat;
+        let budget = &self.io.live.budget;
         self.io
             .stages
             .hash(
                 upload_purpose(&f.path),
                 Vault::DIGEST_WINDOW as u64,
                 async move |hold| {
-                    blocking_read_held(&self.io.tasks, hold, move |check| {
-                        vault.digest(&path, Some(stat), check)
-                    })
-                    .await
+                    let started = budget.measure_scan().then(now);
+                    let measure = started.is_some();
+                    let (hash, bytes, read, cpu) =
+                        blocking_read_held(&self.io.tasks, hold, move |check| {
+                            vault.scan_digest(&path, Some(stat), check, measure)
+                        })
+                        .await?;
+                    self.io.stages.check()?;
+                    if let Some(started) = started {
+                        budget.scan_completed(started, now(), bytes, read, cpu);
+                    }
+                    Ok(hash)
                 },
             )
             .await
-            .map(|(hash, _)| hash)
     }
 }
 impl<S> LocalIo<S> {
@@ -316,7 +330,8 @@ impl operations::ScanHost for Run {
         impl AsyncFn() -> Result<Listing>,
     )> {
         let stages = LocalStages::new(self.live.stages.as_ref(), now);
-        let options = sync_runtime::reconcile::Options::new(true, true, true, None);
+        let width = self.live.budget.resource_limits().is_some().then_some(16.);
+        let options = sync_runtime::reconcile::Options::new(true, true, true, width);
         Ok((options, async move || {
             let vault = self.vault.clone();
             Ok(Listing {

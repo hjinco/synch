@@ -5,6 +5,8 @@ import type { SyncVaultAdapter, SyncVaultFile } from "@synch/sync-runtime/vault"
 
 /** Ordinary filesystem mutations, with no overlay or retained file contents. */
 export class FilesystemVault implements SyncVaultAdapter {
+  readonly io = { readCalls: 0, readBytes: 0, statCalls: 0, writeCalls: 0, writtenBytes: 0 };
+  onCreated?: (path: string) => void;
   readonly blockReader = "snapshot";
   readonly blockWrites = { create: true, replaceBinary: true, replaceText: true };
   constructor(readonly directory: string) {}
@@ -13,27 +15,39 @@ export class FilesystemVault implements SyncVaultAdapter {
     if (!result.startsWith(root + sep)) throw new Error(`Unsafe vault path: ${path}`);
     return result;
   }
-  async readBytes(path: string) { return new Uint8Array(await readFile(this.path(path))); }
+  async readBytes(path: string) {
+    const bytes = new Uint8Array(await readFile(this.path(path)));
+    this.io.readCalls++;
+    this.io.readBytes += bytes.byteLength;
+    return bytes;
+  }
   async statFile(path: string) {
+    this.io.statCalls++;
     const info = await stat(this.path(path));
     return { size: info.size, mtime: info.mtimeMs, ctime: info.ctimeMs };
   }
-  async getFileSize(path: string) { return (await stat(this.path(path))).size; }
+  async getFileSize(path: string) { return (await this.statFile(path)).size; }
   async exists(path: string) {
-    try { await stat(this.path(path)); return true; }
+    try { await this.statFile(path); return true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
   }
   async mkdir(path: string) { await mkdir(this.path(path), { recursive: true }); }
   async writeBytesIfAbsent(path: string, bytes: Uint8Array) {
     await mkdir(dirname(this.path(path)), { recursive: true });
-    try { await writeFile(this.path(path), bytes, { flag: "wx" }); return true; }
+    try {
+      await writeFile(this.path(path), bytes, { flag: "wx" });
+      this.io.writeCalls++;
+      this.io.writtenBytes += bytes.byteLength;
+      this.onCreated?.(path);
+      return true;
+    }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
   }
   // A benchmark worker is the sole writer of its temporary vault.
   canCompareTextForWrite() { return true; }
   async writeTextIfUnchanged(path: string, expected: string | Uint8Array, text: string) {
-    const current = await readFile(this.path(path));
-    if (!current.equals(typeof expected === "string" ? Buffer.from(expected) : expected)) return false;
+    const current = await this.readBytes(path);
+    if (!Buffer.from(current.buffer, current.byteOffset, current.byteLength).equals(typeof expected === "string" ? Buffer.from(expected) : expected)) return false;
     await this.writeText(path, text);
     return true;
   }
@@ -46,6 +60,8 @@ export class FilesystemVault implements SyncVaultAdapter {
   async writeBinary(path: string, bytes: Uint8Array) {
     await mkdir(dirname(this.path(path)), { recursive: true });
     await writeFile(this.path(path), bytes);
+    this.io.writeCalls++;
+    this.io.writtenBytes += bytes.byteLength;
   }
   async writeText(path: string, text: string) { await this.writeBinary(path, new TextEncoder().encode(text)); }
   async remove(path: string) { await rm(this.path(path), { force: true }); }

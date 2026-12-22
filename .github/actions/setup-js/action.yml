@@ -1,0 +1,27 @@
+name: Set up Bun and pnpm
+description: Use the workspace pins for Bun scripts and pnpm, with Node for package tooling.
+inputs:
+  cache-scope:
+    description: Set of dependencies installed by this job.
+    default: workspace
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        package-manager-cache: false
+    # Filtered installs populate only part of the store. Exact hits are immutable.
+    - id: store
+      shell: bash
+      run: |
+        echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        echo "version=$(pnpm --version)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        path: ${{ steps.store.outputs.path }}
+        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.version }}-${{ inputs.cache-scope }}-${{ hashFiles('pnpm-lock.yaml') }}
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: .bun-version

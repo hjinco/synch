@@ -8,8 +8,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: publish-api-image
@@ -21,6 +20,11 @@ jobs:
   publish:
     if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
 
     env:
       IMAGE_REVISION: ${{ inputs.revision }}
@@ -32,9 +36,9 @@ jobs:
           ref: ${{ inputs.revision }}
           fetch-depth: 0
 
-      - uses: actions/setup-node@v6
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
+          bun-version-file: .bun-version
 
       - uses: docker/setup-qemu-action@v4
 
@@ -48,7 +52,7 @@ jobs:
 
       - name: Read release version and existing commit image
         id: release
-        run: node .github/scripts/promote-api-image-release.mjs prepare
+        run: bun --no-env-file .github/scripts/promote-api-image-release.mjs prepare
 
       - name: Build and publish commit image
         if: steps.release.outputs.digest == ''
@@ -71,10 +75,21 @@ jobs:
             type=gha,scope=api-image
             type=gha,scope=api-ci-amd64
             type=gha,scope=api-ci-arm64
-          cache-to: type=gha,mode=max,scope=api-image
+          # Native CI already exports the intermediate layers for both platforms.
+          cache-to: type=gha,mode=min,scope=api-image
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest image build provenance
+        if: steps.release.outputs.digest == ''
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest
-        run: node .github/scripts/promote-api-image-release.mjs publish
+        run: bun --no-env-file .github/scripts/promote-api-image-release.mjs publish
         env:
           VERSION: ${{ steps.release.outputs.version }}
           IMAGE_DIGEST: ${{ steps.release.outputs.digest || steps.build.outputs.digest }}

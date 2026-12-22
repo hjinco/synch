@@ -18,11 +18,15 @@ on:
         default: false
         type: boolean
       skip_sync_e2e:
-        description: Skip Sync E2E before release.
+        description: Skip sync integration and CLI E2E checks before release.
         type: boolean
         default: false
       skip_rehearsal:
         description: Skip the Obsidian release rehearsal.
+        type: boolean
+        default: false
+      skip_obsidian_review:
+        description: Skip the official Obsidian scanner before pushing the release.
         type: boolean
         default: false
 
@@ -34,39 +38,76 @@ permissions:
   contents: read
 
 jobs:
-  sync-e2e:
+  sync-tests:
     if: github.ref == 'refs/heads/main' && !inputs.skip_sync_e2e
-    uses: ./.github/workflows/sync-e2e.yml
+    uses: ./.github/workflows/sync-tests.yml
+    with:
+      fresh: true
 
   rehearsal:
     if: github.ref == 'refs/heads/main' && !inputs.skip_rehearsal
+    uses: ./.github/workflows/obsidian-release-rehearsal.yml
+
+  verify:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.prepare.outputs.commit }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+
+      - uses: ./.github/actions/setup-js
         with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+          cache-scope: obsidian-release
       - uses: ./.github/actions/setup-sync-wasm
-      - run: bash .github/scripts/test-obsidian-release.sh
+      # Run the pinned action entry point inside the exported plugin workspace.
+      - name: Fetch Obsidian Workflows
+        if: ${{ !inputs.skip_obsidian_review }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/obsidianmd/obsidian-workflows/8167caed39664214d82c86fdfa32e06d8d55f61d/dist/index.js -o obsidian-workflows.mjs
+          echo '0cefb01db0012943ac14b67e1f19b780a73a104aa3ab34b908ddc44bd82b49c1  obsidian-workflows.mjs' | sha256sum -c -
+      - name: Build and verify the release
+        id: prepare
+        env:
+          API_BASE_URL: ${{ vars.OBSIDIAN_PLUGIN_API_BASE_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OBSIDIAN_RELEASE_MAINTAINER: hhhjin
+          VERSION_BUMP: ${{ inputs.version_bump }}
+          SKIP_OBSIDIAN_REVIEW: ${{ inputs.skip_obsidian_review }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash .github/scripts/prepare-obsidian-release.sh "$VERSION_BUMP"
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: verified-obsidian-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/verified.bundle
+            ${{ runner.temp }}/obsidian-assets/
+          if-no-files-found: error
+          compression-level: 0
 
   release:
-    needs: [sync-e2e, rehearsal]
+    needs: [verify, sync-tests, rehearsal]
     if: |
-      !cancelled() &&
+      !cancelled() && needs.verify.result == 'success' &&
       github.ref == 'refs/heads/main' &&
-      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped')) &&
+      (needs.sync-tests.result == 'success' || (inputs.skip_sync_e2e && needs.sync-tests.result == 'skipped')) &&
       (needs.rehearsal.result == 'success' || (inputs.skip_rehearsal && needs.rehearsal.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: read
       id-token: write
       attestations: write
 
@@ -75,29 +116,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 24
-          cache: pnpm
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: ./.github/actions/setup-sync-wasm
-      - name: Verify the release and push main, release/obsidian and the version tag together
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Check verified assets and push both branches and the tag atomically
         id: release
         env:
-          API_BASE_URL: ${{ vars.OBSIDIAN_PLUGIN_API_BASE_URL }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OBSIDIAN_RELEASE_MAINTAINER: hhhjin
-          VERSION_BUMP: ${{ inputs.version_bump }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bash .github/scripts/prepare-obsidian-release.sh "$VERSION_BUMP"
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: bash .github/scripts/push-obsidian-release.sh "$RELEASE_COMMIT"
 
       - name: Attest verified release files
         uses: actions/attest@v4
@@ -106,12 +134,12 @@ jobs:
             ${{ runner.temp }}/obsidian-assets/main.js
             ${{ runner.temp }}/obsidian-assets/manifest.json
             ${{ runner.temp }}/obsidian-assets/styles.css
-            ${{ runner.temp }}/obsidian-source/release-source.json
+            ${{ runner.temp }}/release-source.json
 
       - name: Verify uploaded files and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
-          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: bash .github/scripts/publish-obsidian-release.sh "$VERSION" "$PRERELEASE" "$RELEASE_COMMIT"

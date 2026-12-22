@@ -1,55 +1,19 @@
 name: Obsidian Plugin CI
 
 on:
+  workflow_call:
+    inputs:
+      shared:
+        type: boolean
+        default: false
+      packages:
+        description: JSON list of affected packages. An empty list runs all client checks.
+        type: string
+        default: "[]"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "apps/obsidian-plugin/**"
-      - "scripts/check-sync-bundle.mjs"
-      - "packages/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "scripts/build-sync-wasm.mjs"
-      - "scripts/test-setup.mjs"
-      - ".github/actions/setup-sync-wasm/**"
-      - ".bun-version"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - "tsconfig.base.json"
-      - ".oxlintrc.json"
-      - "eslint.config.mjs"
-      - ".github/workflows/obsidian-plugin-ci.yml"
-      - ".github/actions/detect-affected/action.yml"
-  push:
-    branches:
-      - main
-    paths:
-      - "apps/obsidian-plugin/**"
-      - "scripts/check-sync-bundle.mjs"
-      - "packages/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "scripts/build-sync-wasm.mjs"
-      - "scripts/test-setup.mjs"
-      - ".github/actions/setup-sync-wasm/**"
-      - ".bun-version"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - "tsconfig.base.json"
-      - ".oxlintrc.json"
-      - "eslint.config.mjs"
-      - ".github/workflows/obsidian-plugin-ci.yml"
-      - ".github/actions/detect-affected/action.yml"
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 
 jobs:
   obsidian-plugin:
@@ -57,63 +21,39 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - uses: pnpm/action-setup@v6
-
-      - id: affected
-        uses: ./.github/actions/detect-affected
-        with:
-          package-dir: apps/obsidian-plugin
-          full-run-paths: >-
-            crates Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm
-            .oxlintrc.json eslint.config.mjs scripts/check-sync-bundle.mjs scripts/test-setup.mjs
-            .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
-
-      - uses: actions/setup-node@v6
-        if: steps.affected.outputs.affected == 'true'
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - uses: oven-sh/setup-bun@v2
-        if: steps.affected.outputs.affected == 'true'
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
-        if: steps.affected.outputs.affected == 'true'
 
       - name: Lint plugin sources before generating Wasm bindings
-        if: steps.affected.outputs.affected == 'true'
         run: pnpm lint:obsidian
 
-      - uses: ./.github/actions/setup-sync-wasm
-        if: steps.affected.outputs.affected == 'true'
+      - uses: actions/download-artifact@v8
+        if: inputs.shared
         with:
-          build: "true"
+          name: sync-bindings-${{ github.sha }}-${{ github.run_attempt }}
+          path: packages
+      - uses: ./.github/actions/setup-sync-wasm
+        if: ${{ !inputs.shared }}
+        with:
+          build: build:wasm
 
-      - name: Verify checked-in Wasm declarations
-        if: steps.affected.outputs.affected == 'true'
+      - name: Verify checked-in Wasm declarations and rule defaults
+        shell: bash
         run: |
-          git diff --exit-code -- packages/sync-runtime/src/wasm/bindings.d.ts packages/sync-runtime/tests/wasm/bindings.d.ts \
-            packages/vault-crypto/src/wasm/vault-bindings.d.ts
+          declarations=$(bash .github/scripts/wasm-outputs.sh | grep '\.ts$')
+          mapfile -t files <<< "$declarations"
+          git ls-files --error-unmatch -- "${files[@]}"
+          git diff --exit-code -- "${files[@]}"
 
-      - name: Typecheck affected packages
-        if: steps.affected.outputs.affected == 'true'
+      - name: Typecheck and test affected packages
         env:
-          # Empty when root manifests changed, so every package runs.
-          SINCE_FILTER: ${{ steps.affected.outputs.since-filter }}
-        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run typecheck
-
-      - name: Test affected packages
-        if: steps.affected.outputs.affected == 'true'
-        env:
-          SINCE_FILTER: ${{ steps.affected.outputs.since-filter }}
-        run: pnpm -r --parallel --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run test
+          PACKAGES: ${{ inputs.packages || '[]' }}
+        run: |
+          mapfile -t filters < <(jq -r '.[] | "--filter=" + .' <<< "$PACKAGES")
+          pnpm -r --if-present "${filters[@]}" --filter '!@synch/api' run typecheck
+          pnpm -r --parallel --if-present "${filters[@]}" --filter '!@synch/api' run test
 
       - name: Build without local environment configuration
-        if: steps.affected.outputs.affected == 'true'
         run: |
           pnpm -C apps/obsidian-plugin build:bundle
-          node scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js
+          bun --no-env-file scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js

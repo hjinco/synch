@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Run on a Linux runner with pnpm, Node and the pinned wasm-bindgen CLI installed.
+# The workflow checks out the source SHA and builds its vault bindings first.
 set -euo pipefail
 
 branch_ref="refs/heads/$BRANCH"
 git check-ref-format "$branch_ref"
-git checkout --detach "$SOURCE_SHA"
+git checkout --detach
 
 while true; do
-  pnpm install --frozen-lockfile
-  pnpm build:wasm
   pnpm -C apps/api build:vault-crypto
   git add -A -- apps/api/web/vendor
   if git diff --cached --quiet; then
@@ -33,6 +31,8 @@ while true; do
     exit 1
   fi
   git checkout --detach "$tip"
+  pnpm install --frozen-lockfile --filter . --filter @synch/api...
+  CARGO_INCREMENTAL=0 pnpm build:wasm:vault --cache=local:rw
 done
 
 echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

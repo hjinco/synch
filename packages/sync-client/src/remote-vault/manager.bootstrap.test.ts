@@ -133,4 +133,39 @@ describe("RemoteVaultManager bootstrap", () => {
     ).rejects.toThrow("Unable to unlock vault. Check the password and try again.");
     expect(savedVaults).toEqual([]);
   });
+
+  it("connects a remote vault directly with an unwrapped 32-byte key", async () => {
+    const savedVaults: Array<StoredRemoteVaultKeySecret | null> = [];
+    const createdWrapper = await createPasswordWrappedRemoteVaultKey("vault-password", {
+      kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
+    });
+    const notify = vi.fn();
+    const manager = createManager({
+      savedVaults,
+      notify,
+      remoteVaultClient: bootstrapClient(createdWrapper),
+    });
+
+    const summary = await manager.connectRemoteVaultWithKey({
+      vaultId: "vault-remote",
+      remoteVaultKey: createdWrapper.remoteVaultKey,
+    });
+
+    expect(summary.vaultId).toBe("vault-remote");
+    expect(summary.vaultName).toBe("Remote");
+    expect(Array.from(savedVaults[savedVaults.length - 1]?.remoteVaultKey ?? [])).toEqual(
+      Array.from(createdWrapper.remoteVaultKey),
+    );
+    expect(notify).toHaveBeenCalledWith({ type: "connected", label: "Remote" });
+  });
+
+  it("rejects connectRemoteVaultWithKey when the key length is invalid", async () => {
+    const manager = createManager({});
+    await expect(
+      manager.connectRemoteVaultWithKey({
+        vaultId: "vault-remote",
+        remoteVaultKey: new Uint8Array(16),
+      }),
+    ).rejects.toThrow("Vault key must be 32 bytes.");
+  });
 });

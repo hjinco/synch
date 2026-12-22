@@ -15,8 +15,10 @@ const markdownRenderCalls: MarkdownRenderCall[] = [];
 const settingNames: string[] = [];
 const settingDescriptions: string[] = [];
 const settingClasses: string[][] = [];
+const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
+const openedMenus: Menu[] = [];
 const notices: Array<{ message: string; timeout?: number }> = [];
 
 interface CreatedElementRecord {
@@ -28,6 +30,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
+  element: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -37,22 +40,77 @@ interface MarkdownRenderCall {
   component: unknown;
 }
 
-class MockElement {
+export class MockElement {
   text = "";
-  private readonly eventListeners = new Map<string, Array<() => void>>();
+  disabled = false;
+  private readonly children: MockElement[] = [];
+  private shown = true;
+  private readonly eventListeners = new Map<string, Array<(event: unknown) => void>>();
+  readonly attributes: Record<string, string>;
 
-  constructor(private readonly record: StoredElementRecord | null = null) {}
+  constructor(private readonly record: StoredElementRecord | null = null) {
+    this.attributes = record ? record.attributes : {};
+  }
 
-  empty(): void {}
+  get id(): string {
+    return this.attributes.id ?? "";
+  }
+
+  set id(value: string) {
+    if (value) {
+      this.attributes.id = value;
+    } else {
+      delete this.attributes.id;
+    }
+  }
+
+  get textContent(): string {
+    return this.text;
+  }
+
+  set textContent(value: string) {
+    this.setText(value);
+  }
+
+  isShown(): boolean {
+    return this.shown;
+  }
+
+  setShown(shown: boolean): void {
+    this.shown = shown;
+  }
+
+  empty(): void {
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
+  }
 
   addClass(value: string): void {
-    this.record?.classes.push(value);
+    if (!this.record) {
+      return;
+    }
+    for (const name of value.split(/\s+/).filter(Boolean)) {
+      if (!this.record.classes.includes(name)) {
+        this.record.classes.push(name);
+      }
+    }
   }
 
   removeClass(value: string): void {
     if (this.record) {
       this.record.classes = this.record.classes.filter((name) => name !== value);
     }
+  }
+
+  toggleClass(value: string, enabled: boolean): void {
+    if (enabled) {
+      this.addClass(value);
+      return;
+    }
+
+    this.removeClass(value);
   }
 
   createEl(tag: string, options?: { text?: string; cls?: string }): MockElement {
@@ -68,15 +126,17 @@ class MockElement {
   }
 
   private createChild(tag: string, options?: { text?: string; cls?: string }): MockElement {
-    const record: StoredElementRecord = {
+    const record = {
       tag,
       text: options?.text ?? "",
-      classes: [],
-      attributes: {},
+      classes: [] as string[],
+      attributes: {} as Record<string, string>,
       removed: false,
-    };
-    createdElements.push(record);
+    } as StoredElementRecord;
     const element = new MockElement(record);
+    record.element = element;
+    createdElements.push(record);
+    this.children.push(element);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -95,21 +155,53 @@ class MockElement {
   }
 
   setAttribute(name: string, value: string): void {
-    if (this.record) {
-      this.record.attributes[name] = value;
-    }
+    this.attributes[name] = value;
+  }
+
+  getAttribute(name: string): string | null {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name)
+      ? this.attributes[name]
+      : null;
+  }
+
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
   }
 
   remove(): void {
     if (this.record) {
       this.record.removed = true;
     }
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
   }
 
-  addEventListener(name: string, callback: () => void): void {
+  addEventListener(name: string, callback: (event: unknown) => void): void {
     const callbacks = this.eventListeners.get(name) ?? [];
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
+  }
+
+  click(): void {
+    if (this.disabled) {
+      return;
+    }
+    for (const callback of this.eventListeners.get("click") ?? []) {
+      callback({ type: "click" });
+    }
+  }
+
+  dispatchEvent(event: { type?: string }): boolean {
+    const name = event.type;
+    if (!name) {
+      return true;
+    }
+    for (const callback of this.eventListeners.get(name) ?? []) {
+      callback(event);
+    }
+    return true;
   }
 }
 
@@ -117,6 +209,7 @@ export class MockButtonComponent {
   buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
   text = "";
   disabled = false;
+  destructive = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
 
   setButtonText(value: string): this {
@@ -125,10 +218,12 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.buttonEl.addClass("mod-cta");
     return this;
   }
 
   setDestructive(): this {
+    this.destructive = true;
     return this;
   }
 
@@ -158,12 +253,33 @@ export class MockButtonComponent {
 
 export class MockTextComponent {
   private keydownCallback: ((event: MockKeyboardEvent) => void) | null = null;
+  private readonly inputAttributes: Record<string, string> = {};
   inputEl = {
     type: "text",
     value: "",
     autocomplete: "",
     readOnly: false,
-    setAttribute(_name: string, _value: string): void {},
+    attributes: this.inputAttributes,
+    get id(): string {
+      return this.attributes.id ?? "";
+    },
+    set id(value: string) {
+      if (value) {
+        this.attributes.id = value;
+      } else {
+        delete this.attributes.id;
+      }
+    },
+    setAttribute: (name: string, value: string): void => {
+      this.inputAttributes[name] = value;
+    },
+    getAttribute: (name: string): string | null =>
+      Object.prototype.hasOwnProperty.call(this.inputAttributes, name)
+        ? this.inputAttributes[name]
+        : null,
+    removeAttribute: (name: string): void => {
+      delete this.inputAttributes[name];
+    },
     rows: 0,
     classList: {
       add(_value: string): void {},
@@ -230,6 +346,7 @@ interface MockKeyboardEvent {
 class MockTextAreaComponent extends MockTextComponent {}
 
 export class MockToggleComponent {
+  toggleEl = new MockSettingElement();
   value = false;
   disabled = false;
   private changeCallback: ((value: boolean) => void | Promise<void>) | null = null;
@@ -271,6 +388,8 @@ export class MockProgressBarComponent {
 export class MockDropdownComponent {
   options = new Map<string, string>();
   value = "";
+  disabled = false;
+  selectEl = new MockElement();
   private changeCallback: ((value: string) => void | Promise<void>) | null = null;
 
   addOption(value: string, display: string): this {
@@ -280,6 +399,11 @@ export class MockDropdownComponent {
 
   setValue(value: string): this {
     this.value = value;
+    return this;
+  }
+
+  setDisabled(value: boolean): this {
+    this.disabled = value;
     return this;
   }
 
@@ -298,11 +422,17 @@ export class MockExtraButtonComponent {
   disabled = false;
   icon = "";
   tooltip = "";
+  private clickCallback: (() => void | Promise<void>) | null = null;
   extraSettingsEl = {
     classes: [] as string[],
+    attributes: {} as Record<string, string>,
     addClass: (value: string): void => {
       this.extraSettingsEl.classes.push(value);
     },
+    setAttribute: (name: string, value: string): void => {
+      this.extraSettingsEl.attributes[name] = value;
+    },
+    getAttribute: (name: string): string | null => this.extraSettingsEl.attributes[name] ?? null,
   };
 
   setDisabled(value: boolean): this {
@@ -318,6 +448,19 @@ export class MockExtraButtonComponent {
   setTooltip(value: string): this {
     this.tooltip = value;
     return this;
+  }
+
+  onClick(callback: () => void | Promise<void>): this {
+    this.clickCallback = callback;
+    return this;
+  }
+
+  async click(): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+
+    await this.clickCallback?.();
   }
 }
 
@@ -409,8 +552,14 @@ export class Modal {
   modalEl = new MockElement();
   containerEl = new MockElement();
   contentEl = new MockElement();
+  titleEl = new MockElement();
 
   constructor(public app: unknown) {}
+
+  setTitle(title: string): this {
+    this.titleEl.setText(title);
+    return this;
+  }
 
   open(): void {
     openModals.push(this);
@@ -475,6 +624,7 @@ export class PluginSettingTab {
 export class WorkspaceLeaf {}
 
 export class ItemView {
+  containerEl = new MockElement();
   contentEl = new MockElement();
 
   constructor(public leaf: WorkspaceLeaf) {}
@@ -528,6 +678,7 @@ export class Setting {
 
   constructor(_containerEl: unknown) {
     settingClasses.push(this.settingEl.classes);
+    settings.push(this);
   }
 
   private nameIndex: number | null = null;
@@ -593,6 +744,92 @@ export class Setting {
 
   addProgressBar(callback: (progressBar: MockProgressBarComponent) => void): this {
     return this.addComponent(progressBarComponents, new MockProgressBarComponent(), callback);
+  }
+}
+
+export class MockMenuItem {
+  title = "";
+  icon: string | null = null;
+  disabled = false;
+  isLabel = false;
+  private clickCallback: ((evt: MouseEvent | KeyboardEvent) => unknown) | null = null;
+
+  setTitle(title: string): this {
+    this.title = title;
+    return this;
+  }
+
+  setIcon(icon: string | null): this {
+    this.icon = icon;
+    return this;
+  }
+
+  setDisabled(disabled: boolean): this {
+    this.disabled = disabled;
+    return this;
+  }
+
+  setIsLabel(isLabel: boolean): this {
+    this.isLabel = isLabel;
+    return this;
+  }
+
+  onClick(callback: (evt: MouseEvent | KeyboardEvent) => unknown): this {
+    this.clickCallback = callback;
+    return this;
+  }
+
+  async click(evt: MouseEvent | KeyboardEvent = {} as MouseEvent): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+    await this.clickCallback?.(evt);
+  }
+}
+
+export type MockMenuEntry =
+  | { type: "item"; item: MockMenuItem }
+  | { type: "separator" };
+
+export class Menu {
+  entries: MockMenuEntry[] = [];
+  shownAtPosition: {
+    position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean };
+    doc?: Document;
+  } | null = null;
+  shownAtMouseEvent: MouseEvent | null = null;
+
+  addItem(callback: (item: MockMenuItem) => unknown): this {
+    const item = new MockMenuItem();
+    callback(item);
+    this.entries.push({ type: "item", item });
+    return this;
+  }
+
+  addSeparator(): this {
+    this.entries.push({ type: "separator" });
+    return this;
+  }
+
+  showAtPosition(
+    position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean },
+    doc?: Document,
+  ): this {
+    this.shownAtPosition = { position, doc };
+    openedMenus.push(this);
+    return this;
+  }
+
+  showAtMouseEvent(evt: MouseEvent): this {
+    this.shownAtMouseEvent = evt;
+    openedMenus.push(this);
+    return this;
+  }
+
+  get items(): MockMenuItem[] {
+    return this.entries
+      .filter((entry): entry is { type: "item"; item: MockMenuItem } => entry.type === "item")
+      .map((entry) => entry.item);
   }
 }
 
@@ -695,6 +932,26 @@ export function getCreatedElements(): CreatedElementRecord[] {
     }));
 }
 
+export function findCreatedElement(
+  predicate: (element: CreatedElementRecord) => boolean,
+): MockElement | undefined {
+  return [...createdElements]
+    .reverse()
+    .find((record) => !record.removed && predicate(record))?.element;
+}
+
+export function dispatchCreatedElementEvent(
+  predicate: (element: CreatedElementRecord) => boolean,
+  event: { type: string; [key: string]: unknown },
+): boolean {
+  const match = createdElements.find((element) => !element.removed && predicate(element));
+  if (!match?.element) {
+    return false;
+  }
+  match.element.dispatchEvent(event);
+  return true;
+}
+
 export function getMarkdownRenderCalls(): MarkdownRenderCall[] {
   return [...markdownRenderCalls];
 }
@@ -711,6 +968,10 @@ export function getSettingClasses(): string[][] {
   return settingClasses.map((classes) => [...classes]);
 }
 
+export function getSettings(): Setting[] {
+  return [...settings];
+}
+
 export function getNotices(): Array<{ message: string; timeout?: number }> {
   return notices.map((notice) => ({ ...notice }));
 }
@@ -719,8 +980,13 @@ export function getOpenModals(): Modal[] {
   return [...openModals];
 }
 
+export function getOpenedMenus(): Menu[] {
+  return [...openedMenus];
+}
+
 export function resetObsidianMocks(): void {
   openModals.length = 0;
+  openedMenus.length = 0;
   requestUrlMock = null;
   language = "en";
   buttonComponents.length = 0;
@@ -735,6 +1001,7 @@ export function resetObsidianMocks(): void {
   settingNames.length = 0;
   settingDescriptions.length = 0;
   settingClasses.length = 0;
+  settings.length = 0;
   notices.length = 0;
 }
 

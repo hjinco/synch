@@ -50,6 +50,13 @@ describe("billing routes", () => {
 		["portal", { returnPath: "billing" }],
 		["portal", { returnPath: "https://external.example/billing" }],
 		["portal", { returnPath: "//external.example/billing" }],
+		["portal", { returnPath: "/\\example.invalid/path" }],
+		["portal", { returnPath: "/\t/example.invalid/path" }],
+		["portal", { returnPath: "/\n/example.invalid/path" }],
+		["portal", { returnPath: "/\r/example.invalid/path" }],
+		["portal", { returnPath: "/billing\\nested" }],
+		["portal", { returnPath: "/\u0000/billing" }],
+		["portal", { returnPath: "/\u007f/billing" }],
 	] as const)("rejects invalid %s input before billing calls (%j)", async (action, body) => {
 		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService();
@@ -96,7 +103,11 @@ describe("billing routes", () => {
 		});
 	});
 
-	it("creates customer portal sessions for authenticated users", async () => {
+	it.each([
+		"/billing",
+		"/ko/billing",
+		"/ko/billing?tab=invoices",
+	])("creates customer portal sessions for authenticated users (%s)", async (returnPath) => {
 		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService();
 		const app = createTestApp(billingService);
@@ -108,7 +119,7 @@ describe("billing routes", () => {
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({
-				returnPath: "/ko/billing",
+				returnPath,
 			}),
 		});
 
@@ -118,7 +129,7 @@ describe("billing routes", () => {
 		});
 		expect(billingService.createCustomerPortalSession).toHaveBeenCalledWith(
 			"user-1",
-			"/ko/billing",
+			returnPath,
 			undefined,
 		);
 	});

@@ -8,7 +8,9 @@ import {
   getCreatedElementTexts,
   getMarkdownRenderCalls,
   getNotices,
+  getOpenModals,
   getSettingClasses,
+  getSettingDescriptions,
   getSettingNames,
   getToggleComponents,
   resetObsidianMocks,
@@ -56,28 +58,150 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("only offers create, connect, and sign out before connection", () => {
+  it("only offers create, connect, sign out, and diagnostics before connection", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+    ]);
     expect(getSettingNames()).not.toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
-    expect(getSettingNames()).not.toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("subscription.label"));
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
   });
 
-  it("returns to create and connect after disconnection", async () => {
+  it("returns to create and connect after confirmed disconnection", async () => {
     let connected = true;
     const tab = openSettingsTab({
       hasAuthenticatedSession: () => true,
       hasConnectedRemoteVault: () => connected,
       disconnectRemoteVault: async () => { connected = false; },
     });
-    await findLatestButton(t("sync.disconnect"))?.click();
+    const disconnectClick = findLatestButton(t("sync.disconnect"))?.click();
+    expect(getOpenModals()).toHaveLength(1);
+    expect(getOpenModals()[0]?.titleEl.text).toBe(t("vault.disconnectConfirmTitle"));
+    expect(getCreatedElementTexts()).toContain(t("vault.disconnectConfirm"));
+
+    await findLatestButton(t("vault.disconnect"))?.click();
+    await disconnectClick;
+
     resetObsidianMocks();
     tab.open();
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+    ]);
+  });
+
+  it("aborts disconnection when confirmation is cancelled", async () => {
+    const disconnectRemoteVault = vi.fn(async () => {});
+    openConnectedSettingsTab({ disconnectRemoteVault });
+
+    const disconnectClick = findLatestButton(t("sync.disconnect"))?.click();
+    expect(getOpenModals()).toHaveLength(1);
+    await findLatestButton(t("cancel"))?.click();
+    await disconnectClick;
+
+    expect(disconnectRemoteVault).not.toHaveBeenCalled();
+    expect(getOpenModals()).toHaveLength(0);
+  });
+
+  it("shows Account group with destructive Sign out and Disconnect buttons while connected", () => {
+    const tab = openConnectedSettingsTab({
+      getAuthStatusLabel: () => t("auth.signedIn", { name: "Alex Rivera" }),
+      getRemoteVaultStatusLabel: () => t("vault.loaded", { label: "Personal" }),
+      getSyncIntervalMs: () => 60_000,
+    });
+
+    expect(getSettingNames()).toEqual(
+      expect.arrayContaining([
+        t("sync.label"),
+        t("storage.label"),
+        t("account"),
+        t("authentication"),
+        t("vault.remote"),
+        t("vault.manage"),
+        t("deleted.header"),
+      ]),
+    );
+    expect(getSettingDescriptions()).toContain(t("auth.signedIn", { name: "Alex Rivera" }));
+    expect(getSettingDescriptions()).toContain(t("vault.loaded", { label: "Personal" }));
+
+    // Sync row contains only routine sync actions before Account buttons.
+    expect(buttonTexts().slice(0, 2)).toEqual([t("sync.stop"), t("sync.now")]);
+
+    const signOutButton = findButton(t("auth.signOut"));
+    const disconnectButton = findButton(t("sync.disconnect"));
+    expect(signOutButton?.destructive).toBe(true);
+    expect(disconnectButton?.destructive).toBe(true);
+
+    const accountGroup = tab
+      .getSettingDefinitions()
+      .find((item) => !("name" in item) && item.heading === t("account"));
+    expect(accountGroup && !("name" in accountGroup) ? accountGroup.items : []).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: t("authentication"),
+          aliases: expect.arrayContaining([t("auth.signOut")]),
+        }),
+        expect.objectContaining({
+          name: t("vault.remote"),
+          aliases: expect.arrayContaining([t("sync.disconnect"), t("vault.disconnect")]),
+        }),
+      ]),
+    );
+  });
+
+  it("confirms Sign out once and aborts when cancelled", async () => {
+    const signOutDevice = vi.fn(async () => {});
+    openConnectedSettingsTab({ signOutDevice });
+
+    const cancelClick = findLatestButton(t("auth.signOut"))?.click();
+    expect(getOpenModals()).toHaveLength(1);
+    expect(getOpenModals()[0]?.titleEl.text).toBe(t("auth.signOutConfirmTitle"));
+    expect(getCreatedElementTexts()).toContain(t("auth.signOutConfirm"));
+    await findLatestButton(t("cancel"))?.click();
+    await cancelClick;
+    expect(signOutDevice).not.toHaveBeenCalled();
+
+    const confirmClick = findButton(t("auth.signOut"))?.click();
+    expect(getOpenModals()).toHaveLength(1);
+    await findLatestButton(t("auth.signOut"))?.click();
+    await confirmClick;
+    expect(signOutDevice).toHaveBeenCalledTimes(1);
+    expect(getOpenModals()).toHaveLength(0);
+  });
+
+  it("keeps destructive confirmed Disconnect reachable when sync is blocked", async () => {
+    const disconnectRemoteVault = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      disconnectRemoteVault,
+      getServerCompatibilityStatus: () => ({
+        state: "sync_unavailable",
+        currentVersion: "1.0.0",
+        message: t("sync.unavailable"),
+      }),
+    });
+
+    const disconnectButton = findButton(t("sync.disconnect"));
+    expect(disconnectButton?.destructive).toBe(true);
+
+    const clickPromise = disconnectButton?.click();
+    expect(getOpenModals()).toHaveLength(1);
+    await findLatestButton(t("cancel"))?.click();
+    await clickPromise;
+    expect(disconnectRemoteVault).not.toHaveBeenCalled();
+
+    const confirmPromise = disconnectButton?.click();
+    await findLatestButton(t("vault.disconnect"))?.click();
+    await confirmPromise;
+    expect(disconnectRemoteVault).toHaveBeenCalledTimes(1);
   });
 
   it("shows management, disconnect and deleted file controls after connection", () => {
@@ -85,10 +209,38 @@ describe("SynchSettingTab remote vault settings", () => {
 
     expect(getSettingNames()).toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(buttonTexts()).toContain(t("sharing.title"));
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
+  });
+
+  it.each([
+    ["free", "https://api.synch.run", false],
+    ["starter", "https://api.synch.run", true],
+    ["plus", "https://api.synch.run", true],
+    ["free", "https://self-hosted.example", false],
+  ] as const)("always shows Vault sharing for %s plan on %s", async (planId, apiBaseUrl, active) => {
+    const openVaultSharing = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getApiBaseUrl: () => apiBaseUrl,
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId,
+        billingInterval: active ? "monthly" : null,
+        active,
+        status: active ? "active" : "none",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openVaultSharing,
+    });
+
+    const sharingButton = findButton(t("sharing.title"));
+    expect(sharingButton).toBeDefined();
+    await sharingButton!.click();
+    expect(openVaultSharing).toHaveBeenCalledTimes(1);
   });
 
   it("shows an empty deleted files modal", async () => {

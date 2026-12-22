@@ -15,4 +15,4 @@ export { registerVaultRoutes } from "./routes";
 export { createVaultOperations } from "./service";
 export type { VaultService } from "./service";
 export { createVaultStore } from "./storage";
-export type { VaultKeyEnvelope } from "./types";
+export type { AccessibleVaultRecord, VaultKeyEnvelope } from "./types";

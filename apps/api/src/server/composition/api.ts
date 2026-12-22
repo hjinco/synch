@@ -7,7 +7,7 @@ import { BlobTransferService, BlobCoordinatorAdapter } from "../modules/sync";
 import { blobObjectKey } from "../platform/blob/object-key";
 import { createAuthFeature } from "./auth";
 import { createAccountService } from "./account";
-import { createSharingFeature } from "./sharing";
+import { createSharingFeature, runSharingMaintenance } from "./sharing";
 import { createSyncAccessFeature } from "./sync-access";
 import { createVaultService } from "./vault";
 
@@ -56,7 +56,7 @@ export function createApiApplication(
 	});
 	const syncAccessFeature = createSyncAccessFeature({
 		vaultService,
-		accessReader: (userId, vaultId) => sharingFeature.access.require(userId, vaultId),
+		accessReader: (userId, vaultId, vault) => sharingFeature.access.require(userId, vaultId, vault),
 		accessVerifier: async (claims, token) =>
 			coordinator.authorizeSync(claims.vaultId, token, claims),
 		coordinator,
@@ -70,7 +70,7 @@ export function createApiApplication(
 		{ blobObjectKey },
 	);
 	return {
-		flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
+		flushSharingRefreshes: () => runSharingMaintenance(deps.db, coordinator),
 		app: createApp(
 			{
 				sharing: sharingFeature.service,

@@ -167,6 +167,29 @@ pub fn event(event: &Value, timestamp: &str) -> Option<Record> {
         "retry_scheduled" => (Level::Warn, b.field("attempt").field("delayMs")),
         "remote_vault_unavailable" => (Level::Error, b.field("reason")),
         "storage_quota_exceeded" => (Level::Error, b),
+        "file_snapshot_reverified" => (
+            Level::Info,
+            b.field("path")
+                .field("stage")
+                .field("expectedCtime")
+                .field("actualCtime")
+                .field("hashMatched"),
+        ),
+        "file_snapshot_changed" => (
+            Level::Warn,
+            b.field("path")
+                .field("stage")
+                .field("check")
+                .optional("expectedSize")
+                .optional("actualSize")
+                .optional("bytesRead")
+                .optional("limitBytes")
+                .optional("bufferBytes")
+                .optional("expectedMtime")
+                .optional("actualMtime")
+                .optional("expectedCtime")
+                .optional("actualCtime"),
+        ),
         "installation_deferred" => (Level::Warn, b.field("reason")),
         "rollback_rejected" => (
             Level::Warn,

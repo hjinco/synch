@@ -3,7 +3,7 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
-unset GITHUB_TOKEN GH_TOKEN
+unset GITHUB_TOKEN GH_TOKEN SKIP_OBSIDIAN_REVIEW
 export GITHUB_REF=refs/heads/main GITHUB_RUN_ID=123 GITHUB_OUTPUT="$tmp/output"
 export API_BASE_URL=https://api.synch.run
 export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/synch
@@ -22,9 +22,9 @@ git commit -qm fixture
 export GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)
 # Seed an independent snapshot history like the existing preview branch.
-previous=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m preview)
+previous=$(git commit-tree "$(git rev-parse 'HEAD^{tree}')" -m preview)
 git push -q origin HEAD:main "$previous:refs/heads/release/obsidian"
-version=$(node "$plugin/scripts/bump-release-version.mjs" patch --print)
+version=$(bun --no-env-file "$plugin/scripts/bump-release-version.mjs" patch --print)
 prepare=.github/scripts/prepare-obsidian-release.sh
 publish=.github/scripts/publish-obsidian-release.sh
 
@@ -33,7 +33,46 @@ attempt() {
   git switch -q --detach "$GITHUB_SHA"
   export RUNNER_TEMP="$tmp/$1"
   mkdir "$RUNNER_TEMP"
-  bash "$prepare" patch
+  # Exercise the review boundary without fetching external scanner dependencies.
+  cat > "$RUNNER_TEMP/obsidian-workflows.mjs" <<'MOCK'
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+const env = process.env;
+assert.equal(env.GITHUB_TOKEN, undefined);
+assert.equal(env.INPUT_MODE, "pr");
+assert.equal(env.INPUT_BUILD, "false");
+assert.equal(env.INPUT_STRICT, "true");
+assert.equal(env["INPUT_SCANNER-LINT"], "true");
+for (const file of ["main.js", "manifest.json", "styles.css"]) {
+  assert.deepEqual(readFileSync(file), readFileSync("../obsidian-assets/" + file));
+}
+writeFileSync(env.GITHUB_STEP_SUMMARY, "**Inconclusive:** 0\n");
+MOCK
+  local before commit
+  before=$(git ls-remote origin)
+  bash "$prepare" patch || return 1
+  [[ $(git ls-remote origin) == "$before" ]] || return 1
+  commit=$(sed -n 's/^commit=//p' "$GITHUB_OUTPUT" | tail -1)
+  git clone -q --no-local "$tmp/remote" "$RUNNER_TEMP/publisher"
+  (
+    cd "$RUNNER_TEMP/publisher"
+    git switch -q --detach "$GITHUB_SHA"
+    push=.github/scripts/push-obsidian-release.sh
+    if [[ $1 == first ]]; then
+      cp "$RUNNER_TEMP/obsidian-assets/main.js" "$tmp/original.js"
+      echo changed >> "$RUNNER_TEMP/obsidian-assets/main.js"
+      if bash "$push" "$commit"; then exit 1; fi
+      mv "$tmp/original.js" "$RUNNER_TEMP/obsidian-assets/main.js"
+      if GITHUB_RUN_ID=456 bash "$push" "$commit"; then exit 1; fi
+      [[ $(git ls-remote origin) == "$before" ]]
+    fi
+    bash "$push" "$commit"
+    # Retry just the publishing job with the same verified artifact.
+    git fetch -q origin --tags
+    bash "$push" "$commit"
+    cmp "$RUNNER_TEMP/release-source.json" "$RUNNER_TEMP/obsidian-source/release-source.json"
+  )
+  git fetch -q origin --tags
 }
 
 export FAKE_RELEASE="$tmp/github/$version"
@@ -65,6 +104,7 @@ MOCK
 chmod +x "$tmp/bin/gh"
 
 attempt first
+[[ -s "$RUNNER_TEMP/obsidian-review.md" ]]
 git fetch -q origin --tags
 release=$(git rev-parse "refs/tags/$version")
 metadata=$(git rev-parse origin/main)
@@ -73,17 +113,17 @@ metadata=$(git rev-parse origin/main)
 [[ $(git rev-parse "$metadata^") == "$GITHUB_SHA" ]]
 [[ $(git show "$release:release-source.json" | jq -r .commit) == "$metadata" ]]
 [[ $(git show "$release:manifest.json" | jq -r .version) == "$version" ]]
-git show "$metadata:$plugin/release-notes/latest.md" | grep -q 'Test release'
+grep -q 'Test release' <<< "$(git show "$metadata:$plugin/release-notes/latest.md")"
 mkdir "$tmp/tag"
 git archive "$release" | tar -xf - -C "$tmp/tag"
 diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
 [[ ! -e "$tmp/tag/apps/api" && ! -e "$tmp/tag/apps/cli" ]]
-# The review builder has Node and pnpm, but may have no Rust toolchain.
+# The review builder has Bun and pnpm, but may have no Rust toolchain.
 (
   cd "$tmp/tag"
   mkdir "$tmp/no-rust"
   for tool in rustc cargo rustup wasm-bindgen; do
-    printf '#!/bin/sh\necho "Unexpected build dependency: $0" >&2\nexit 1\n' > "$tmp/no-rust/$tool"
+    printf '#!/bin/sh\necho "Unexpected build dependency: %s" >&2\nexit 1\n' "$tool" > "$tmp/no-rust/$tool"
     chmod +x "$tmp/no-rust/$tool"
   done
   export PATH="$tmp/no-rust:$PATH"
@@ -143,7 +183,8 @@ bash "$publish" "$version" true "$release"
 bash "$publish" "$version" true "$release"
 
 # A published prerelease also counts as complete.
-GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456 attempt next
+SKIP_OBSIDIAN_REVIEW=true GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456 attempt next
+[[ ! -e "$RUNNER_TEMP/obsidian-review.md" ]]
 [[ $(git rev-parse origin/main^) == "$next_sha" ]]
 [[ $(git rev-parse origin/release/obsidian^) == "$release" ]]
 echo "Obsidian release rehearsal passed."

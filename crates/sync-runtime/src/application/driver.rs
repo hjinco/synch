@@ -33,7 +33,6 @@ pub trait TransferHost: Host {
     type Files<'a>: ScanHost<Error = Self::Error, FileStore = Self::Store>
     where
         Self: 'a;
-    type Workspace: pull::Workspace<Error = Self::Error>;
     fn runtime(&self) -> &Rc<SyncRuntime<Self::Socket, Self::Store>>;
     fn files(&self) -> Self::Files<'_>;
     fn progress(&self) -> &impl activity::Host<Self::Store, Error = Self::Error>;
@@ -44,6 +43,21 @@ pub trait TransferHost: Host {
     ) -> Result<(), Self::Error> {
         Ok(())
     }
+    async fn quota_exceeded(&self) -> Result<(), Self::Error>;
+    fn stale_revision(&self) -> Self::Error;
+
+    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error>
+    where
+        Self: blocks::Session,
+    {
+        pull_attached(self, socket, self.runtime().attachment()?, mode).await
+    }
+}
+
+/// Platforms that negotiate v2 supply the whole-file workspace and upload I/O.
+#[allow(async_fn_in_trait)]
+pub trait LegacyHost: TransferHost {
+    type Workspace: pull::Workspace<Error = Self::Error>;
     fn pull_workspace(
         &self,
         store: Self::Store,
@@ -58,14 +72,86 @@ pub trait TransferHost: Host {
         socket: &'a Self::Socket,
         upload: Upload<Self::Store, Self::Files<'a>>,
     ) -> Result<impl adapter::Host<Error = Self::Error> + 'a, Self::Error>;
-    async fn quota_exceeded(&self) -> Result<(), Self::Error>;
-    fn stale_revision(&self) -> Self::Error;
+}
 
-    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error>
-    where
-        Self: blocks::Session,
-    {
-        pull_attached(self, socket, self.runtime().attachment()?, mode).await
+/// V3-only hosts reject a protocol mismatch before opening any whole-file I/O.
+#[allow(async_fn_in_trait)]
+pub trait LegacyTransfers: TransferHost {
+    async fn pull_legacy(
+        &self,
+        _socket: &Self::Socket,
+        _attachment: Attachment<Self::Store>,
+        _id: u64,
+        _mode: PullMode,
+    ) -> Result<(), Self::Error> {
+        Err(Self::Socket::protocol_error())
+    }
+    async fn push_legacy(
+        &self,
+        _socket: &Self::Socket,
+        _attachment: Attachment<Self::Store>,
+        _id: u64,
+        _protocol: SyncProtocol,
+        _priority: Vec<String>,
+        _run: u64,
+    ) -> Result<PushResult, Self::Error> {
+        Err(Self::Socket::protocol_error())
+    }
+}
+
+impl<H: LegacyHost + ?Sized> LegacyTransfers for H {
+    async fn pull_legacy(
+        &self,
+        socket: &Self::Socket,
+        attachment: Attachment<Self::Store>,
+        id: u64,
+        mode: PullMode,
+    ) -> Result<(), Self::Error> {
+        self.runtime()
+            .pull::<_, H::Workspace, _>(&self.files(), attachment, mode, |store, policy| {
+                self.pull_workspace(store, policy, socket, id)
+            })
+            .await
+    }
+    async fn push_legacy(
+        &self,
+        socket: &Self::Socket,
+        attachment: Attachment<Self::Store>,
+        id: u64,
+        protocol: SyncProtocol,
+        priority: Vec<String>,
+        run: u64,
+    ) -> Result<PushResult, Self::Error> {
+        let engine = self.runtime();
+        let workers = self.upload_workers();
+        engine
+            .push(
+                &self.files(),
+                attachment,
+                adapter::Batch {
+                    protocol,
+                    report: &|snapshot| engine.report_progress(self.progress(), id, snapshot),
+                    priority,
+                    workers,
+                    generation: Some(run),
+                },
+                async || {
+                    // Scan and replay can suspend after selecting the batch.
+                    socket.negotiated()?;
+                    self.upload_vault().await
+                },
+                |store, policy, vault| {
+                    self.open_upload(
+                        socket,
+                        Upload {
+                            store,
+                            policy,
+                            vault,
+                        },
+                    )
+                },
+            )
+            .await
     }
 }
 
@@ -83,11 +169,7 @@ async fn pull_attached<H: blocks::Session + ?Sized>(
                     .await
                     .map(drop);
             }
-            engine
-                .pull::<_, H::Workspace, _>(&host.files(), attachment, mode, |store, policy| {
-                    host.pull_workspace(store, policy, socket, id)
-                })
-                .await
+            host.pull_legacy(socket, attachment, id, mode).await
         })
         .await
 }
@@ -165,37 +247,15 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
                     ))
                     .await;
                 }
-                let workers = self.upload_workers();
-                engine
-                    .push(
-                        &self.files(),
-                        session.attachment.clone(),
-                        adapter::Batch {
-                            protocol,
-                            report: &|snapshot| {
-                                engine.report_progress(self.progress(), id, snapshot)
-                            },
-                            priority,
-                            workers,
-                            generation: Some(run),
-                        },
-                        async || {
-                            // Scan and replay can suspend after selecting the batch.
-                            socket.negotiated()?;
-                            self.upload_vault().await
-                        },
-                        |store, policy, vault| {
-                            self.open_upload(
-                                socket,
-                                Upload {
-                                    store,
-                                    policy,
-                                    vault,
-                                },
-                            )
-                        },
-                    )
-                    .await
+                self.push_legacy(
+                    socket,
+                    session.attachment.clone(),
+                    id,
+                    protocol,
+                    priority,
+                    run,
+                )
+                .await
             })
             .await
     }
@@ -204,12 +264,7 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
         bound
             .watch
             .during(H::Store::changed, async || {
-                let record = store::by_id(bound.store.tables(), id)
-                    .await
-                    .map_err(Into::into)?;
-                Ok(record
-                    .and_then(|row| row.pending())
-                    .map(|pending| pending.base_revision))
+                pending_base(&bound.store, id).await
             })
             .await
     }
@@ -218,13 +273,7 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
         bound
             .watch
             .during(H::Store::changed, async || {
-                let flags = bound.store.marked(&[id.into()]).await?;
-                match flags.as_slice() {
-                    [marked] => Ok(*marked),
-                    _ => Err(<H as Host>::invalid(
-                        "Deferred file lookup returned the wrong number of entries",
-                    )),
-                }
+                deferred(&bound.store, id, <H as Host>::invalid).await
             })
             .await
     }
@@ -233,5 +282,29 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
     }
     fn stale(&self) -> Self::Error {
         self.stale_revision()
+    }
+}
+
+pub(super) async fn pending_base<S: SessionStore>(
+    store: &S,
+    id: &str,
+) -> Result<Option<u64>, S::Error> {
+    let record = store::by_id(store.tables(), id).await.map_err(Into::into)?;
+    Ok(record
+        .and_then(|row| row.pending())
+        .map(|pending| pending.base_revision))
+}
+
+pub(super) async fn deferred<S: SessionStore>(
+    store: &S,
+    id: &str,
+    invalid: impl FnOnce(&'static str) -> S::Error,
+) -> Result<bool, S::Error> {
+    let flags = store.marked(&[id.into()]).await?;
+    match flags.as_slice() {
+        [marked] => Ok(*marked),
+        _ => Err(invalid(
+            "Deferred file lookup returned the wrong number of entries",
+        )),
     }
 }

@@ -1,13 +1,15 @@
 import { DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Banner, BannerDescription } from "@/components/ui/banner";
 import { Field, FieldLabel, FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, type InputProps } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useState, type SubmitEvent } from "react";
 import { BusyButton, Modal } from "./common";
 import { ApiError, request } from "../lib/api";
+import { icons } from "@/lib/icons";
+import { nestedRadius, useShape } from "@/lib/shape-context";
 import { cn } from "@/lib/utils";
-import { typeClass } from "@/lib/size-context";
+import { typeClass, useSize } from "@/lib/size-context";
 import type { Translator } from "../lib/i18n";
 import type { Vault, DeletionStatus } from "../pages/vaults";
 
@@ -28,6 +30,64 @@ interface DialogProps {
   onSuccess: (name: string) => void;
 }
 
+type CreateVaultErrorTarget = "name" | "password" | "confirmation" | "form";
+type CreateVaultError = { target: CreateVaultErrorTarget; message: string } | null;
+
+function PasswordInput({
+  revealed,
+  onToggle,
+  showLabel,
+  hideLabel,
+  disabled,
+  className,
+  ...props
+}: Omit<InputProps, "type"> & {
+  revealed: boolean;
+  onToggle: () => void;
+  showLabel: string;
+  hideLabel: string;
+}) {
+  const shape = useShape();
+  const sizeClasses = useSize(props.size);
+  const compact = sizeClasses.variant === "compact";
+  const inset = compact ? 2 : 4;
+  const buttonRadius = nestedRadius(shape.bgRadius, inset);
+  const Icon = revealed ? icons["eye-off"] : icons.eye;
+
+  return (
+    <span data-slot="input-password" className="relative block w-full min-w-0">
+      <Input
+        {...props}
+        type={revealed ? "text" : "password"}
+        disabled={disabled}
+        className={cn(compact ? "pr-[30px]" : "pr-[40px]", className)}
+      />
+      <span
+        className="absolute inset-y-0 flex items-center"
+        style={{ right: inset }}
+      >
+        <button
+          type="button"
+          aria-label={revealed ? hideLabel : showLabel}
+          aria-pressed={revealed}
+          disabled={disabled}
+          onClick={onToggle}
+          className={cn(
+            "flex shrink-0 cursor-pointer items-center justify-center text-muted-foreground outline-none",
+            "transition-colors duration-80 hover:bg-hover hover:text-foreground",
+            "focus-visible:ring-1 focus-visible:ring-foreground/40",
+            "disabled:pointer-events-none disabled:opacity-50",
+            compact ? "size-6" : "size-7",
+          )}
+          style={{ borderRadius: buttonRadius }}
+        >
+          <Icon size={sizeClasses.icon} strokeWidth={1.5} aria-hidden />
+        </button>
+      </span>
+    </span>
+  );
+}
+
 export function CreateVaultDialog({
   t,
   organizationId,
@@ -37,36 +97,43 @@ export function CreateVaultDialog({
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<CreateVaultError>(null);
+
+  const nameInvalid = error?.target === "name";
+  const passwordInvalid = error?.target === "password";
+  const confirmationInvalid = error?.target === "confirmation";
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t("nameRequired"));
+      setError({ target: "name", message: t("nameRequired") });
       return;
     }
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       let vaultCrypto: Awaited<ReturnType<typeof loadVaultCrypto>>;
       try {
         vaultCrypto = await loadVaultCrypto();
       } catch {
-        setError(t("cryptoLoadFailed"));
+        setError({ target: "form", message: t("cryptoLoadFailed") });
         return;
       }
       const validation = vaultCrypto.validateVaultPassword(password);
       if (!validation.ok) {
-        setError(
-          t(passwordErrors[validation.code], { count: validation.count ?? "" }),
-        );
+        setError({
+          target: "password",
+          message: t(passwordErrors[validation.code], { count: validation.count ?? "" }),
+        });
         return;
       }
       if (password !== confirmation) {
-        setError(t("passwordMismatch"));
+        setError({ target: "confirmation", message: t("passwordMismatch") });
         return;
       }
       // Production-strength Argon2id and key wrapping run only in the browser.
@@ -86,7 +153,10 @@ export function CreateVaultDialog({
       setConfirmation("");
       onSuccess(trimmedName);
     } catch (error) {
-      setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
+      setError({
+        target: "form",
+        message: error instanceof ApiError ? error.message : t("apiUnavailable"),
+      });
     } finally {
       setBusy(false);
     }
@@ -112,59 +182,71 @@ export function CreateVaultDialog({
             </p>
           </div>
           <div className="flex flex-col gap-3">
-            <Field>
+            <Field data-invalid={nameInvalid || undefined}>
               <FieldLabel htmlFor="create-name">
                 {t("createNameLabel")}
               </FieldLabel>
               <Input
                 id="create-name"
+                aria-invalid={nameInvalid || undefined}
                 autoComplete="off"
                 autoFocus
                 value={name}
                 disabled={busy}
                 onChange={(event) => {
                   setName(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
+              {nameInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            <Field>
+            <Field data-invalid={passwordInvalid || undefined}>
               <FieldLabel htmlFor="create-password">
                 {t("createPasswordLabel")}
               </FieldLabel>
-              <Input
+              <PasswordInput
                 id="create-password"
                 aria-describedby="create-password-hint"
-                type="password"
+                aria-invalid={passwordInvalid || undefined}
                 autoComplete="new-password"
                 value={password}
                 disabled={busy}
+                revealed={showPassword}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowPassword((value) => !value)}
                 onChange={(event) => {
                   setPassword(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
               <p id="create-password-hint" className={cn(typeClass("caption", "compact"), "text-muted-foreground")}>
                 {t("createPasswordHint")}
               </p>
+              {passwordInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            <Field>
+            <Field data-invalid={confirmationInvalid || undefined}>
               <FieldLabel htmlFor="create-password-confirm">
                 {t("createConfirmPasswordLabel")}
               </FieldLabel>
-              <Input
+              <PasswordInput
                 id="create-password-confirm"
-                type="password"
+                aria-invalid={confirmationInvalid || undefined}
                 autoComplete="new-password"
                 value={confirmation}
                 disabled={busy}
+                revealed={showConfirmation}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowConfirmation((value) => !value)}
                 onChange={(event) => {
                   setConfirmation(event.target.value);
-                  setError("");
+                  setError(null);
                 }}
               />
+              {confirmationInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
-            {error && <FieldError id="create-error">{error}</FieldError>}
+            {error?.target === "form" && <FieldError id="create-error">{error.message}</FieldError>}
           </div>
         </div>
         <DialogFooter>
@@ -243,18 +325,22 @@ export function DeleteVaultDialog({
               {t("deleteCopy", { name: vault.name })}
             </BannerDescription>
           </Banner>
-          <Field>
+          <Field data-invalid={Boolean(error) || undefined}>
             <FieldLabel htmlFor="confirm-name">{t("confirmLabel")}</FieldLabel>
             <Input
               id="confirm-name"
+              aria-invalid={Boolean(error) || undefined}
               autoComplete="off"
               autoFocus
               disabled={busy}
               value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
+              onChange={(event) => {
+                setConfirmation(event.target.value);
+                setError("");
+              }}
             />
+            {error && <FieldError>{error}</FieldError>}
           </Field>
-          {error && <FieldError>{error}</FieldError>}
         </div>
         <DialogFooter>
           <Button

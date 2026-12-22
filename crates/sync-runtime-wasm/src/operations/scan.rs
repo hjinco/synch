@@ -34,7 +34,7 @@ impl Scan {
 }
 
 impl sync_runtime::operations::ScanHost for Run {
-    type Listing = crate::local::Io<crate::local::Listing>;
+    type Listing = crate::local::Io<crate::local::ScanSource>;
     fn prepare_listing(
         &self,
         store: super::Store,
@@ -47,7 +47,9 @@ impl sync_runtime::operations::ScanHost for Run {
     > {
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
-        let width = scan.workers();
+        let width = scan
+            .workers()
+            .or_else(|| self.live.budget.resource_limits().is_some().then_some(16.));
         #[cfg(feature = "test-support")]
         let width = store.scan_hash_concurrency().or(width);
         let options = sync_runtime::reconcile::Options::new(
@@ -58,6 +60,9 @@ impl sync_runtime::operations::ScanHost for Run {
         );
         let stages =
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        let index = self.scans.current();
+        // A transient edit gets a fresh listing before we defer individual reads.
+        let listed = std::cell::Cell::new(false);
         Ok((options, async move || {
             let protocol = self.edit_protocol().await?;
             let listing = stages
@@ -73,7 +78,16 @@ impl sync_runtime::operations::ScanHost for Run {
                 cipher.clone(),
                 &self.live.budget,
             )
-            .with_source(listing, stages.clone(), self.engine.clone(), protocol))
+            .with_source(
+                crate::local::ScanSource {
+                    listing,
+                    retrying: listed.replace(true),
+                    index: index.clone(),
+                },
+                stages.clone(),
+                self.engine.clone(),
+                protocol,
+            ))
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

@@ -1,4 +1,5 @@
 use super::*;
+mod batches;
 mod capabilities;
 mod dispatch;
 mod manifests;
@@ -34,6 +35,10 @@ struct Server {
     commit: RefCell<Value>,
     puts: Cell<u32>,
     gets: Cell<u32>,
+    batch_put: batches::Uploads,
+    batch_get: Cell<bool>,
+    get_batches: RefCell<Vec<usize>>,
+    get_fault: Cell<Option<&'static str>>,
     last_get: RefCell<String>,
     buffer_unavailable: Cell<bool>,
     lose_put: Cell<bool>,
@@ -49,6 +54,7 @@ struct Server {
     lose_ack: Cell<bool>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
+    save_on_get: Cell<Option<&'static [u8]>>,
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
@@ -61,6 +67,20 @@ struct Server {
 }
 
 impl Server {
+    // Run only scheduled polls up to the host I/O boundary. The number
+    // of store and transport turns depends on which peers can join.
+    fn wait_for_body(&self, mut task: std::pin::Pin<&mut impl Future>) {
+        use std::task::Poll;
+        crate::test_support::run_ready(std::future::poll_fn(|cx| {
+            assert!(task.as_mut().poll(cx).is_pending());
+            if self.late_body.borrow().is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }));
+    }
+
     fn remote(&self) -> Remote {
         let mut value = self.commit.borrow().clone();
         value["revision"] = json!(value["baseRevision"].as_u64().unwrap() + 1);
@@ -81,6 +101,7 @@ struct Device {
     selection: Rc<crate::pull::SelectionCache<(u64, u32)>>,
     excluded: RefCell<Vec<String>>,
     markers: RefCell<Vec<crate::pull::Marker>>,
+    deferred: Cell<bool>,
     snapshot_reads: Cell<usize>,
     digest_limit: Cell<u64>,
     upload_limit: Cell<u64>,
@@ -124,6 +145,7 @@ impl Client {
             selection: Rc::default(),
             excluded: RefCell::default(),
             markers: RefCell::default(),
+            deferred: Cell::new(true),
             snapshot_reads: Cell::default(),
             digest_limit: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
@@ -156,7 +178,9 @@ impl Client {
     }
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
         Blocks {
+            batches: None,
             grant: None,
+            note_queued: None,
             generation: self.stages().and_then(StageQueue::generation),
             pipeline: None,
             host: self.clone(),
@@ -220,6 +244,9 @@ impl Host for Client {
             .transpose()
             .map_err(|e| e.to_string())
     }
+    fn http_congested(error: &String) -> bool {
+        error == "throttled"
+    }
     fn server_code(error: &String) -> Option<String> {
         Some(error.clone())
     }
@@ -231,6 +258,9 @@ impl Host for Client {
     }
     fn cache(&self) -> Result<Rc<crate::memory::RetryCache<Vec<u8>, String>>, String> {
         Ok(self.0.cache.clone())
+    }
+    fn batch_error(code: String) -> String {
+        code
     }
     fn rejected(&self, e: ServerRejection) -> String {
         e.code
@@ -279,8 +309,23 @@ impl Host for Client {
         &self.0.cipher
     }
     fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession, String> {
+        self.cancellation_session()
+    }
+    fn cancellation_session(&self) -> Result<NegotiatedSession, String> {
         Ok(NegotiatedSession {
             capabilities: Capabilities {
+                block_put_batch: self.0.server.batch_put.enabled.get().then_some(
+                    crate::realtime::BlockBatch {
+                        max_items: self.0.server.batch_put.max_items(),
+                        max_item_cipher_bytes: 128 * 1024,
+                    },
+                ),
+                block_get_batch: self.0.server.batch_get.get().then_some(
+                    crate::realtime::BlockBatch {
+                        max_items: 3,
+                        max_item_cipher_bytes: 128 * 1024,
+                    },
+                ),
                 deployment: Deployment::SelfHosted,
                 api_version: None,
                 presence: false,
@@ -387,6 +432,7 @@ impl Host for Client {
         Ok(bytes.clone())
     }
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64), String> {
+        self.0.server.batch_put.before_check(path).await;
         self.0.digest_limit.set(limit);
         let file = FileDigest::from_buffer(&self.snapshot(path, limit, Default::default()).await?);
         Ok((digest(&file.sha256), file.length))
@@ -421,6 +467,9 @@ impl Host for Client {
         manifests::Snapshot::open(self.clone(), grant, path, expected).await
     }
     async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply, String> {
+        if self.0.server.batch_put.enabled.get() {
+            return self.0.server.batch_put.commit(self, items).await;
+        }
         let mut results = Vec::new();
         for item in items {
             match self.commit(*item).await {
@@ -450,10 +499,11 @@ impl Host for Client {
         }
         if m.get("transferId").is_some() {
             assert_eq!(m["mutationId"], m["transferId"]);
-            assert_eq!(
-                m["contentRef"]["rootId"],
-                s.status.borrow()["root"]["blobId"]
-            );
+            let status = s
+                .batch_put
+                .status(m["transferId"].as_str().unwrap())
+                .unwrap_or_else(|| s.status.borrow().clone());
+            assert_eq!(m["contentRef"]["rootId"], status["root"]["blobId"]);
         } else {
             assert_eq!(
                 m.get("versionId").is_some(),
@@ -465,7 +515,8 @@ impl Host for Client {
             if s.edit_on_commit.get() {
                 self.write(b"late edit");
             }
-            let reply = json!({"status":"rejected","entryId":m["entryId"],"mutationId":m["mutationId"],"code":code});
+            let reply = json!({"status":"rejected","entryId":m["entryId"],"mutationId":m["mutationId"],
+                "code":code,"receivedBaseRevision":m["baseRevision"]});
             return Ok(serde_json::from_value(json!({"results":[reply]})).unwrap());
         }
         let mut ack = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
@@ -518,6 +569,48 @@ impl http::Host for Client {
         let s = &self.0.server;
         assert!(!serde_json::to_string(r).unwrap().contains(PATH));
         self.0.now.update(|now| now + s.http_ms.get());
+        if r.path() == "/v1/sync/transfers/batch" {
+            return s.batch_put.execute(self, body.unwrap(), hold).await;
+        }
+        if r.path() == "/v1/sync/roots/batch" {
+            assert_eq!(r.method(), "POST");
+            let items: Value = serde_json::from_str(r.json_body().unwrap()).unwrap();
+            let count = items["items"].as_array().unwrap().len();
+            assert!((2..=3).contains(&count));
+            s.get_batches.borrow_mut().push(count);
+            if s.get_fault.get() == Some("stall") {
+                s.late_body.replace(Some((vec![], hold)));
+                return std::future::pending().await;
+            }
+            let fault = s.get_fault.take();
+            let mut frame = b"SGB1".to_vec();
+            frame.extend_from_slice(&(count as u16).to_be_bytes());
+            for index in (0..count).rev() {
+                let mut bytes = s.body.borrow().clone();
+                let mut code = "";
+                if index == 0
+                    && let Some(fault) = fault
+                {
+                    match fault {
+                        "tamper" => bytes[0] ^= 1,
+                        "trailing" => {}
+                        error => {
+                            code = error;
+                            bytes.clear();
+                        }
+                    }
+                }
+                frame.extend_from_slice(&(index as u16).to_be_bytes());
+                frame.extend_from_slice(&(code.len() as u16).to_be_bytes());
+                frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                frame.extend_from_slice(code.as_bytes());
+                frame.extend_from_slice(&bytes);
+            }
+            if fault == Some("trailing") {
+                frame.push(0);
+            }
+            return Ok((200, Reply::Ciphertext(frame)));
+        }
         // A listing may mix leased manifest requests with direct blocks.
         if r.path().contains("/reads/")
             || r.path().contains("?readId=")
@@ -589,6 +682,9 @@ impl http::Host for Client {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
+                if let Some(save) = s.save_on_get.take() {
+                    self.write(save);
+                }
                 if let Some(bytes) = s.retained.take() {
                     return Ok((200, Reply::Ciphertext(bytes)));
                 }
@@ -598,6 +694,10 @@ impl http::Host for Client {
                 assert!(r.path().contains("/transfers/"));
                 if let Some(error) = s.status_error.get() {
                     return Err(error.into());
+                }
+                if let Some(status) = s.batch_put.status(r.path().rsplit('/').next().unwrap()) {
+                    s.batch_put.queries.set(s.batch_put.queries.get() + 1);
+                    return Ok((200, Reply::Json(status)));
                 }
             }
             "DELETE" => {
@@ -971,7 +1071,7 @@ fn buffered_admission_counts_both_live_copies_against_one_budget() {
 
 #[test]
 fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
-    use crate::memory::{FixedProfile, ResourceLimits};
+    use crate::memory::{ResourceLimits, ResourceProfile};
     use futures_util::FutureExt;
 
     for (read_limit, reader) in [
@@ -986,8 +1086,8 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
                 protected_bytes: 1,
                 ..Default::default()
             };
-            let budget = ByteBudget::fixed(
-                FixedProfile::Cli,
+            let budget = ByteBudget::adaptive(
+                ResourceProfile::Cli,
                 None,
                 caps,
                 Default::default(),

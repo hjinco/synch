@@ -21,7 +21,7 @@ export class KeyRequestService {
 	constructor(
 		private readonly store: Store,
 		private readonly authorization: Pick<SharingAuthorization, "requireVault" | "requireSharing">,
-		private readonly refreshes: Pick<SharingRefreshService, "flush">,
+		private readonly refreshes: Pick<SharingRefreshService, "deliver">,
 	) {}
 
 	async listKeyRequests(userId: string, vaultId: string) {
@@ -108,9 +108,10 @@ export class KeyRequestService {
 				"invalid_wrapper",
 				"Password wrapper does not match this vault and user",
 			);
-		if (!(await this.store.completeKeyRequest(request, envelope)))
+		const tasks = await this.store.completeKeyRequest(request, envelope);
+		if (!tasks)
 			throw new SharingError(409, "request_changed", "Key request changed or expired");
-		await this.refreshes.flush();
+		await this.refreshes.deliver(tasks);
 		await this.store.audit(vault.organizationId, userId, "key_received", id);
 	}
 }

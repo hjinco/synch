@@ -82,7 +82,6 @@ describe.each(["/api/auth", "/v1/auth"])("auth session integration through %s", 
 		const issued = await jsonRequest<{
 			token: string;
 			vaultId: string;
-			syncFormatVersion: number;
 		}>("/v1/sync/token", {
 			method: "POST",
 			headers: {
@@ -99,7 +98,6 @@ describe.each(["/api/auth", "/v1/auth"])("auth session integration through %s", 
 		expect(issued.response.status, issued.text).toBe(200);
 		expect(issued.json?.token).toBeTruthy();
 		expect(issued.json?.vaultId).toBe(bearerAccount.vaultId);
-		expect(issued.json?.syncFormatVersion).toBe(2);
 	});
 });
 

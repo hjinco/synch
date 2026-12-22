@@ -5,6 +5,8 @@ use super::{changes::Action, *};
 use crate::conflict::merge_for_text_writer;
 use sync_merge::{MergeFailure, MergeStrategy};
 
+mod recovery;
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
@@ -31,7 +33,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .dirty
             .as_ref()
             .is_some_and(|p| dispatch::can_merge(p, remote.revision, remote.content_ref));
-        if !eligible || replay && source == path {
+        if !eligible || replay && source == path && target.path == base_path {
+            return Ok(None);
+        }
+        // A superseding head can find the preimage already aligned at
+        // the destination while the original name belongs to a new file.
+        // Other in-place replays follow ordinary conflict recovery.
+        if replay
+            && source == path
+            && !blocks
+                .ownership(remote.entry_id, &[base_path, source])
+                .await?
+                .published_source()
+        {
             return Ok(None);
         }
         let Some(strategy) = merge_for_text_writer(path) else {
@@ -134,7 +148,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             attempt.admit(name, false).await?;
         }
         let owner = attempt.ownership(remote.entry_id, &paths).await?;
-        if owner.has_other_owner || owner.state.as_ref() != Some(state) {
+        if !owner.permits(&[source, path]) || owner.state.as_ref() != Some(state) {
             return Ok(Some(Action::Defer));
         }
         let source_exists = host.writer().exists(source).await?;
@@ -144,6 +158,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if source != path && source_exists && host.writer().exists(path).await?
             || source != base_path
                 && target.path == base_path
+                && !owner.recreated_source()
                 && host.writer().exists(base_path).await?
         {
             return Ok(Some(Action::Defer));
@@ -196,19 +211,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(comparison) = host.comparison(path, &current)? else {
             return Ok(Some(Action::Defer));
         };
+        // A short save that includes the entire local edit cannot be
+        // a partial merge if their prefixes already differ.
+        let different_prefix = owner.published_source()
+            && file.length > local_file.length
+            && FileDigest::of(&merged[..local_file.length as usize]) != local_file;
         let text = H::decode_replacement(&H::Bytes::from_vec(merged))?;
         // A crash between the conditional write and the entry commit
         // must leave an editable draft. Only a proven stale dispatch can
         // be returned to the queue, still based on the original revision.
         let mut journal = state.clone();
+        if !journal.matches_upload(blocks.vault) {
+            return Ok(Some(Action::Defer));
+        }
         if let Some(p) = journal.dirty.as_mut()
-            && !p.queued_block()
+            && (!p.queued_block() || owner.published_source() && p.upload_attempt().is_some())
         {
             p.reopen();
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
             attempt.write_block(write.queue_block()).await?;
         }
-        let _events = self.events.hold(paths);
+        let _events = self.events.hold([source, path]);
         if live != path {
             // Only move once both edits have a clean, admitted merge. Keep
             // the old edit base until the conditional write also succeeds.
@@ -223,7 +246,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             attempt.admit(live, false).await?;
             attempt.admit(path, false).await?;
-            if !attempt.still_owned(&journal, &paths).await?
+            if !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
                 || host.writer().exists(path).await?
                 || !attempt
                     .stage(
@@ -237,7 +262,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 )));
             }
         }
-        if source != path {
+        if owner.published_source() {
+            // Reclaiming the base's remote path would displace the new
+            // file there. Keep both the head and the original edit until
+            // the conditional write has been verified, even on restart.
+            let output = digest(&file.sha256);
+            if journal.merge_output() != Some((output.as_str(), file.length, different_prefix)) {
+                let Some((write, prepared)) =
+                    PushWrite::prepare_merge(journal, &output, file.length, different_prefix)
+                else {
+                    return Ok(Some(Action::Defer));
+                };
+                attempt.write_block(write).await?;
+                journal = prepared;
+            }
+        } else if source != path {
             // The move and conditional write are separate operations. If
             // the second one loses a race or its receipt, the next scan
             // must find the editable bytes at the new name on the old base.
@@ -252,13 +291,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .await?;
             let mutation = aligned.dirty.as_ref().map(|p| p.mutation_id.clone());
             attempt.admit(path, true).await?;
-            if !attempt.still_owned(&journal, &paths).await? {
+            if !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
+            {
                 return Ok(Some(Action::Defer));
             }
             attempt
                 .write_block(PushWrite::observed(Some(journal), aligned, false).queue_block())
                 .await?;
-            let Some(moved) = attempt.owned(remote.entry_id, &paths).await? else {
+            let owner = attempt.ownership(remote.entry_id, &paths).await?;
+            if !owner.permits(&[source, path]) {
+                return Ok(Some(Action::Defer));
+            }
+            let Some(moved) = owner.state else {
                 return Ok(Some(Action::Defer));
             };
             if !moved.editable_v3(crate::VAULT_KEY_VERSION)
@@ -269,7 +315,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             journal = moved;
         }
         attempt.admit(path, true).await?;
-        if !host.writes(path).replace_text || !attempt.still_owned(&journal, &paths).await? {
+        if !host.writes(path).replace_text
+            || !attempt
+                .still_owns_files(&journal, &paths, &[source, path])
+                .await?
+        {
             return Ok(Some(Action::Defer));
         }
         attempt.check(path, true)?;
@@ -300,7 +350,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         attempt.admit(path, true).await?;
         if !dirty && path != target.path {
-            return Ok(Some(attempt.finish_moved(journal, row, path).await?));
+            return Ok(Some(attempt.finish_moved(journal, row, path, None).await?));
         }
         let write = PushWrite::observed(Some(journal), next, false);
         attempt
