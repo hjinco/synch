@@ -5,6 +5,7 @@ import { author, createGcFixture, createTestEngine } from "../../../../../test/h
 import type { PurgeInput } from "../../domain/replication/types";
 import { staleStagedBlobReason, STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
+import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -200,6 +201,73 @@ it("does not clear a stale blob pause while GC is waiting for the physical delet
 		await gc;
 	}
 	expect(await engine.vault.repair(author.vaultId)).toMatchObject({ status: "repaired", pause: null });
+});
+
+it("publishes the final deletion even when GC fails after settling storage and its retry finds no work", async () => {
+	const { engine, sqlite, clock, upload, statusWriter, alarm, usage } = await createGcFixture();
+	await upload(testId("last"), 8);
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	sqlite.handle.exec(`CREATE TRIGGER fail_gc_completion BEFORE UPDATE OF last_gc_at ON coordinator_state
+		BEGIN SELECT RAISE(ABORT, 'completion failed'); END`);
+	const due = alarm.getAlarm()!;
+	clock.advanceTo(due);
+	await engine.maintenance.run();
+	expect(usage()).toBe(0);
+	expect(alarm.getAlarm()).toBe(due + maintenanceRetryDelayMs(1));
+	sqlite.handle.exec("DROP TRIGGER fail_gc_completion");
+	clock.advanceTo(alarm.getAlarm()!);
+	await engine.maintenance.run();
+	expect(alarm.getAlarm()).toBe(due + DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS);
+	clock.advanceTo(alarm.getAlarm()!);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ storageUsedBytes: 0, stagedBlobCount: 0 }), clock.now(),
+	);
+	expect(alarm.getAlarm()).toBeNull();
+});
+
+it("publishes storage after repair removes the only stale object without relying on a GC pass", async () => {
+	const canApplyPolicy = vi.fn(async () => true);
+	const { engine, sqlite, clock, upload, statusWriter } = await createGcFixture({ canApplyPolicy });
+	const id = testId("stale");
+	await upload(id, 8);
+	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	sqlite.cursorStore.pauseSync(clock.now(), staleStagedBlobReason(id));
+	expect(await engine.vault.repair(author.vaultId)).toMatchObject({ deletedStagedBlobCount: 1 });
+	clock.advanceTo(clock.now() + 60_000);
+	await engine.maintenance.run();
+	expect(canApplyPolicy).not.toHaveBeenCalled();
+	expect(statusWriter.upsert).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ storageUsedBytes: 0, stagedBlobCount: 0 }), clock.now(),
+	);
+});
+
+it("refreshes a stale summary when repair finishes while it is being published", async () => {
+	const { engine, sqlite, clock, upload, statusWriter, scheduler } = await createGcFixture();
+	const id = testId("concurrent-repair");
+	await upload(id, 8);
+	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	// The pending upload is still protected by the quiet window.
+	await engine.blobs.canRead(author.vaultId, id);
+	sqlite.cursorStore.pauseSync(clock.now(), staleStagedBlobReason(id));
+	await scheduler.defer("health_summary_flush", clock.now(), clock.now());
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	statusWriter.upsert.mockImplementationOnce(() => {
+		started.resolve();
+		return release.promise;
+	});
+	const drain = engine.maintenance.run();
+	await started.promise;
+	try {
+		expect(await engine.vault.repair(author.vaultId)).toMatchObject({ deletedStagedBlobCount: 1 });
+	} finally {
+		release.resolve();
+		await drain;
+	}
+	clock.advanceTo(clock.now() + 60_000);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert.mock.calls.map(([summary]) => summary.storageUsedBytes)).toEqual([8, 0]);
 });
 
 it("hands a failed repair deletion to scheduled GC without releasing its charge early", async () => {

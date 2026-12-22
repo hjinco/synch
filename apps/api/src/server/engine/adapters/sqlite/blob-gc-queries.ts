@@ -6,7 +6,7 @@ import type {
 	DeletionClaim,
 } from "../../application/ports/blob-gc-queries";
 import { decodeId, encodeId, type StoredId } from "../../../db/do/uuid";
-import { GC_QUIET_MS } from "../../domain/blobs/gc-policy";
+import { GC_QUIET_MS, receiptGcDeadline } from "../../domain/blobs/gc-policy";
 import { compareIds, idBatches } from "./id-batches";
 import { pageState } from "./blob-collectability";
 import { activeTransfer, blobReferenceColumns, currentBlobReference, incomingEdge, lastHistoryExpiry, outgoingEdge } from "./blob-reference-facts";
@@ -57,6 +57,7 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 			       (SELECT min(expires_at) FROM transfers WHERE phase = 'closed') AS closed,
 			       (SELECT min(expires_at) FROM transfers WHERE phase = 'committed') AS committed
 		`).one();
+		if (deadlines.receipts !== null) deadlines.receipts = receiptGcDeadline(deadlines.receipts, now);
 		const due = Object.values(deadlines).filter(value => value !== null);
 		return due.length ? Math.max(now, Math.min(...due)) : null;
 	}

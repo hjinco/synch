@@ -17,7 +17,10 @@ import { SqliteMaintenanceJobStore } from "./maintenance-job-store";
 
 export class SqliteCoordinatorUnitOfWork implements CoordinatorUnitOfWork {
 	readonly stores: CoordinatorStores;
-	constructor(private readonly handle: CoordinatorStorageHandle) {
+	constructor(
+		private readonly handle: CoordinatorStorageHandle,
+		private readonly onSummaryRequested?: (dueAt: number) => void,
+	) {
 		this.stores = createStores(handle);
 	}
 	run<T>(
@@ -25,7 +28,8 @@ export class SqliteCoordinatorUnitOfWork implements CoordinatorUnitOfWork {
 			stores: CoordinatorStores,
 		) => T extends PromiseLike<unknown> ? never : T,
 	): T {
-		return this.handle.db.transaction((tx) => {
+		let summaryAt: number | null = null;
+		const result = this.handle.db.transaction((tx) => {
 			// Raw queries use the same physical connection and therefore the same transaction.
 			const stores = createStores({
 				db: tx,
@@ -39,11 +43,16 @@ export class SqliteCoordinatorUnitOfWork implements CoordinatorUnitOfWork {
 			) {
 				throw new TypeError("coordinator transactions must be synchronous");
 			}
+			summaryAt = stores.maintenance.summaryRequestedAt;
 			return result;
 		});
+		// A coalesced request still matters to an in-flight flush. Notify
+		// only after commit, never on a rolled-back write.
+		if (summaryAt !== null) this.onSummaryRequested?.(summaryAt);
+		return result;
 	}
 }
-function createStores(handle: CoordinatorStorageHandle): CoordinatorStores {
+function createStores(handle: CoordinatorStorageHandle) {
 	return {
 		maintenance: new SqliteMaintenanceJobStore(handle),
 		entries: new CoordinatorEntryStore(handle),
@@ -57,5 +66,5 @@ function createStores(handle: CoordinatorStorageHandle): CoordinatorStores {
 		connections: new CoordinatorLocalVaultConnectionStore(handle),
 		gc: new CoordinatorBlobGcQueries(handle),
 		blobReferences: new CoordinatorBlobReferenceStore(handle),
-	};
+	} satisfies CoordinatorStores;
 }

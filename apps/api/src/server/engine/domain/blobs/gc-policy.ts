@@ -8,6 +8,13 @@ export const GC_CONTINUE_AFTER_MS = 1_000;
 export const GC_POLICY_RECHECK_MS = 60 * 60_000;
 export const GC_PRESSURE_WAIT_MS = 2_000;
 export const GC_MAX_PRESSURE_PASSES = 8;
+const RECEIPT_GC_WINDOW_MS = 5 * 60_000;
+
+// Receipts pin no objects. Batch only their cleanup wake-ups, never the
+// expiry used for replay, and keep already expired pages eligible now.
+export function receiptGcDeadline(expiresAt: number, now: number) {
+	return expiresAt <= now ? now : Math.ceil(expiresAt / RECEIPT_GC_WINDOW_MS) * RECEIPT_GC_WINDOW_MS;
+}
 
 export type GcPassResult = "completed" | "busy" | "disabled";
 

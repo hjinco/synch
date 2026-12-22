@@ -14,7 +14,8 @@ afterEach(closeAllTestSqliteCoordinators);
 const day = 86_400_000;
 
 async function directFixture(kind: "whole" | "block", size = 64) {
-	const f = await createGcFixture();
+	const canApplyPolicy = vi.fn(async () => true);
+	const f = await createGcFixture({ canApplyPolicy });
 	const { entries, uploads, downloads } = f.engine;
 	const plan = uploadPlan("direct");
 	const { entryId, mutationId, root: { blobId: rootId } } = plan;
@@ -40,8 +41,48 @@ async function directFixture(kind: "whole" | "block", size = 64) {
 		contentRef: null, encryptedMetadata: envelope("removed"),
 	}] });
 	f.blobStorage.download.mockImplementation(async () => new Response(new Uint8Array(size)).body);
-	return { ...f, downloads, get, pinRows, row, remove, ref, query };
+	return { ...f, downloads, get, pinRows, row, remove, ref, query, canApplyPolicy };
 }
+
+it("reuses the crash-recovery alarm across completed downloads and skips empty cleanup", async () => {
+	const f = await directFixture("block");
+	f.clock.advanceTo(60_000);
+	await f.engine.maintenance.run();
+	const receiptAlarm = f.alarm.getAlarm();
+	f.canApplyPolicy.mockClear();
+	f.statusWriter.upsert.mockClear();
+	const leaseAlarm = f.clock.now() + READ_LEASE_MS;
+	for (let i = 0; i < 10; i++) {
+		const { body } = await f.get();
+		expect((await new Response(body).arrayBuffer()).byteLength).toBe(64);
+		expect(f.pinRows()).toEqual([]);
+		expect(f.alarm.getAlarm()).toBe(leaseAlarm);
+		f.clock.advanceTo(f.clock.now() + 60_000);
+	}
+	f.clock.advanceTo(leaseAlarm);
+	await f.engine.maintenance.run();
+	expect(f.canApplyPolicy).not.toHaveBeenCalled();
+	expect(f.statusWriter.upsert).not.toHaveBeenCalled();
+	expect(f.alarm.getAlarm()).toBe(receiptAlarm);
+	expect(f.usage()).toBe(64);
+});
+
+it("schedules collection when the last reader releases a parked legacy deletion", async () => {
+	const f = await directFixture("whole");
+	await f.remove();
+	f.clock.advanceTo(day);
+	const { body } = await f.get();
+	f.clock.advanceTo(day + 60_000);
+	await f.engine.maintenance.run();
+	expect(f.row()).toMatchObject({ state: "pending_delete", deleteAfter: null });
+	expect(f.alarm.getAlarm()).toBe(day + READ_LEASE_MS);
+	await body.cancel();
+	const due = f.alarm.getAlarm()!;
+	expect(due).toBeLessThan(day + READ_LEASE_MS);
+	f.clock.advanceTo(due);
+	await f.engine.maintenance.run();
+	expect(f.usage()).toBe(0);
+});
 
 it.each(["whole", "block"] as const)("streams one %s from its original key and keeps its lease through EOF", async kind => {
 	const f = await directFixture(kind);

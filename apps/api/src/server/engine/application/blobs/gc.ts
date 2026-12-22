@@ -85,6 +85,9 @@ export function createBlobGc({
 		const start = readTime();
 		if (trigger === "idle" && idleGcAt(start) > start) return "busy";
 		if (activity.isClosed) return "busy";
+		// A released or renewed lease can leave an early alarm behind.
+		// Recompute the continuation without contacting the policy service.
+		if (trigger === "idle" && readNextGcAt(start) !== start) return "busy";
 		if (!(await mayCollect(vaultId))) return "disabled";
 
 		// Policy verification may have yielded to a foreground operation or timeout.
