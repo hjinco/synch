@@ -70,8 +70,7 @@ function workerUpload(request: Request, storage: R2BlobObjectStorage) {
 					sizeBytes: plan.root.sizeBytes, checksum: plan.checksum,
 				});
 				if (signal.aborted) return "upload_cancelled";
-				// A legacy subarray can retain the entire batch during a slow PUT.
-				blocks.set(transferId, bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes));
+				blocks.set(transferId, bytes);
 				return null;
 			} catch (error) {
 				if (error instanceof SyncCoordinatorApplicationError) return error.code;

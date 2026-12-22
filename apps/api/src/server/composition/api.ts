@@ -7,7 +7,7 @@ import { BlobTransferService, BlobCoordinatorAdapter } from "../modules/sync";
 import { blobObjectKey } from "../platform/blob/object-key";
 import { createAuthFeature } from "./auth";
 import { createAccountService } from "./account";
-import { createSharingFeature } from "./sharing";
+import { createSharingFeature, runSharingMaintenance } from "./sharing";
 import { createSyncAccessFeature } from "./sync-access";
 import { createVaultService } from "./vault";
 
@@ -70,7 +70,7 @@ export function createApiApplication(
 		{ blobObjectKey },
 	);
 	return {
-		flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
+		flushSharingRefreshes: () => runSharingMaintenance(deps.db, coordinator),
 		app: createApp(
 			{
 				sharing: sharingFeature.service,

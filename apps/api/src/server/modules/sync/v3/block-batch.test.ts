@@ -78,8 +78,9 @@ it("rejects malformed or ambiguous frames before reserving even the first item",
 	const invalid = async (bytes: Uint8Array<ArrayBuffer>, headers?: Record<string, string>) => {
 		expect(await json(send(bytes, headers), 400)).toMatchObject({ error: "invalid_batch" });
 	};
-	for (const size of [0, 5, 6, 113, 221, 222, body.length - 1]) await invalid(body.subarray(0, size));
-	await invalid(Buffer.concat([body, Buffer.from([0])]));
+	for (const size of [0, 5, 6, 113, 221]) await invalid(body.subarray(0, size));
+	for (const size of [222, body.length - 1]) await invalid(body.subarray(0, size), { "content-length": String(size) });
+	await invalid(Buffer.concat([body, Buffer.from([0])]), { "content-length": String(body.length + 1) });
 	await invalid(await batchBody([]));
 	await invalid(await batchBody([a]));
 	await invalid(await batchBody([a, plan(object("block", 31))]));
@@ -90,9 +91,11 @@ it("rejects malformed or ambiguous frames before reserving even the first item",
 	await invalid(body, { "content-length": String(body.length + 1) });
 	await invalid(body, { "content-length": String(body.length - 1) });
 	await invalid(body, { "content-length": "1e3" });
-	const magic = Buffer.from(body);
-	magic[3] = 51;
-	await invalid(magic);
+	for (const version of [49, 51]) {
+		const magic = Buffer.from(body);
+		magic[3] = version;
+		await invalid(magic);
+	}
 	for (const offset of [6, 22, 38, 54]) {
 		const copy = Buffer.from(body);
 		copy.copy(copy, offset + 108, offset, offset + 16);
@@ -100,10 +103,10 @@ it("rejects malformed or ambiguous frames before reserving even the first item",
 		copy[offset + 108 + 8] = 0x41;
 		await invalid(copy);
 	}
-	for (const tooBig of [await batchBody(plans(33)), await batchBody([a, plan(object("block", 65569))]), new Uint8Array(1048577)]) {
+	for (const tooBig of [await batchBody(plans(257)), await batchBody([a, plan(object("block", 131073))])]) {
 		expect(await json(send(tooBig), 413)).toMatchObject({ error: "batch_too_large" });
 	}
-	expect(await json(send(body, { "content-length": "1048577" }), 413)).toMatchObject({ error: "batch_too_large" });
+	expect(await json(send(body, { "content-length": String(6 + 256 * (108 + 131072) + 1) }), 413)).toMatchObject({ error: "batch_too_large" });
 	expect((await client.send(path + "?commit=true", "PUT", body, batchHeaders)).status).toBe(400);
 	expect((await client.send(path + "/commit", "PUT", body, batchHeaders)).status).toBe(404);
 	expect((await client.status(a)).status).toBe(404);
@@ -193,7 +196,7 @@ it("admits a third batch while two bodies stall, releases them on abort and time
 	const cancel = vi.fn();
 	const body = new ReadableStream<Uint8Array>({
 		start(controller) {
-			controller.enqueue(new Uint8Array(1048576));
+			controller.enqueue(Buffer.from([0x53, 0x42, 0x54, 0x32, 0x01, 0x01]));
 			controller.enqueue(new Uint8Array(1));
 		},
 		cancel,
@@ -227,7 +230,7 @@ it("isolates a bad digest and an uncertain PUT, stops on quota, and shares singl
 });
 
 async function workerPlans(items: ReturnType<typeof plans>) {
-	const request = new Request("http://localhost/batch", { method: "PUT", headers: batchHeaders, body: await batchBody(items, 2) });
+	const request = new Request("http://localhost/batch", { method: "PUT", headers: batchHeaders, body: await batchBody(items) });
 	return (await readBlockBatch(request, request.signal)).plans;
 }
 
@@ -590,7 +593,7 @@ it.each(["abort", "timeout"])("stops before the first SBT2 ciphertext on %s", as
 	const abort = new AbortController();
 	const waiting = Promise.withResolvers<void>();
 	const cancel = vi.fn();
-	const table = (await batchBody(plans(2), 2)).subarray(0, 222);
+	const table = (await batchBody(plans(2))).subarray(0, 222);
 	const body = new ReadableStream<Uint8Array>({
 		start(c) { c.enqueue(table); },
 		pull() { waiting.resolve(); },
@@ -611,7 +614,7 @@ it.each(["abort", "timeout"])("stops before the first SBT2 ciphertext on %s", as
 it.each(["short", "trailing"])("keeps only verified SBT2 items after a %s tail and retries once", async mode => {
 	const { request, client, blobStorage } = await fixture();
 	const [a, b, c] = plans(3);
-	const bytes = await batchBody([a, b, c], 2);
+	const bytes = await batchBody([a, b, c]);
 	const first = 6 + 3 * 108 + a.root.sizeBytes;
 	const gate = barrier();
 	const body = new ReadableStream<Uint8Array>({
@@ -641,7 +644,7 @@ it("bounds unread SBT2 writes by bytes and resumes when storage drains", async (
 	const { request, blobStorage } = await fixture();
 	const count = 12;
 	const items = Array.from({ length: count }, () => plan(object("block", 131072)));
-	const bytes = await batchBody(items, 2);
+	const bytes = await batchBody(items);
 	const gate = barrier();
 	blobStorage.putCiphertext.mockImplementation(async () => { await gate.wait(); return "stored"; });
 	let read = 0;
@@ -672,7 +675,7 @@ it("validates SBT2 metadata before reading any ciphertext", async () => {
 	expect(await json(client.streamBatch(a, { ...b, entryId: a.entryId }), 400)).toMatchObject({ error: "invalid_batch" });
 	expect((await client.streamBatch(a, plan(object("block", 131073)))).status).toBe(413);
 	expect((await client.streamBatch(...plans(257))).status).toBe(413);
-	const body = await batchBody([a, b], 2);
+	const body = await batchBody([a, b]);
 	expect((await client.send(path, "PUT", body.subarray(0, -1), {
 		...batchHeaders, "content-length": String(body.length - 1),
 	})).status).toBe(400);
@@ -681,14 +684,12 @@ it("validates SBT2 metadata before reading any ciphertext", async () => {
 });
 
 it.each([
-	[1, 4, 1048577],
-	[2, 4, 6 + 256 * (108 + 131072) + 1],
-	[1, 6, 6 + 2 * (108 + 65568) + 1],
-	[2, 6, 6 + 2 * (108 + 131072) + 1],
-] as const)("rejects an impossible SBT%i length after %i bytes", async (version, read, size) => {
+	[4, 6 + 256 * (108 + 131072) + 1],
+	[6, 6 + 2 * (108 + 131072) + 1],
+] as const)("rejects an impossible SBT2 length after %i bytes", async (read, size) => {
 	const { request, blobStorage } = await fixture();
 	const cancel = vi.fn();
-	const header = (await batchBody(plans(2), version)).subarray(0, read);
+	const header = (await batchBody(plans(2))).subarray(0, read);
 	const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(header); }, cancel });
 	const headers = { ...batchHeaders, "content-length": String(size) };
 	const init = { method: "PUT", body, headers, duplex: "half" };
@@ -697,7 +698,17 @@ it.each([
 	expect(blobStorage.putCiphertext).not.toHaveBeenCalled();
 });
 
-it.each([[6, 100], [287, 286]])("rejects a mismatched SBT1 length after %i bytes without waiting for EOF", async (read, declared) => {
+it("rejects legacy SBT1 magic after 4 bytes without waiting for more input", async () => {
+	const { request, blobStorage } = await fixture();
+	const cancel = vi.fn();
+	const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(Buffer.from("SBT1")); }, cancel });
+	const init = { method: "PUT", body, headers: batchHeaders, duplex: "half" };
+	expect(await json(request(url, init), 400)).toMatchObject({ error: "invalid_batch" });
+	expect(cancel).toHaveBeenCalledOnce();
+	expect(blobStorage.putCiphertext).not.toHaveBeenCalled();
+});
+
+it.each([[6, 100], [222, 286]])("rejects a mismatched SBT2 length after %i bytes without waiting for EOF", async (read, declared) => {
 	const { request, blobStorage } = await fixture();
 	const cancel = vi.fn();
 	const prefix = (await batchBody(plans(2))).subarray(0, read);

@@ -1,12 +1,12 @@
-import { useNavigate } from "@tanstack/react-router";
-import { Plus, RefreshCw01 } from "@untitledui/icons";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import { Check, Plus, RefreshCw01 } from "@untitledui/icons";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { VaultActions } from "../components/vault-actions";
 import { VaultIcon } from "../components/vault-icon";
 import { VaultSetup } from "../components/vault-setup";
-import { AccountMenu } from "../components/account-menu";
+import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -23,7 +23,7 @@ import {
   loadVaultCrypto,
 } from "../components/vault-dialogs";
 import { ApiError, getSession, request, type User } from "../lib/api";
-import { localUrl, signIn } from "../lib/navigation";
+import { signIn } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import { typeClass } from "@/lib/size-context";
@@ -215,6 +215,25 @@ function VaultRow({
 }) {
   const { ref, isActive } = useFluidListItem(index);
   const iconTone = vault.deletionStatus ? "warning" : "default";
+  const [copyFeedback, setCopyFeedback] = useState<
+    "idle" | "id" | "cli" | "failed"
+  >("idle");
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  async function copyText(text: string, kind: "id" | "cli") {
+    const copied = await navigator.clipboard
+      ?.writeText(text)
+      .then(() => true, () => false);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    setCopyFeedback(copied ? kind : "failed");
+    copyTimer.current = window.setTimeout(() => setCopyFeedback("idle"), 2000);
+  }
 
   return (
     <article
@@ -250,12 +269,44 @@ function VaultRow({
           )}
         </div>
       </div>
-      <VaultActions
-        name={vault.name}
-        t={t}
-        disabled={actionsDisabled}
-        onDelete={onDelete}
-      />
+      <div className="flex shrink-0 items-center gap-2">
+        {copyFeedback !== "idle" && (
+          <span
+            role="status"
+            aria-live="polite"
+            className={cn(
+              typeClass("caption", "compact"),
+              "inline-flex items-center gap-1 whitespace-nowrap",
+              copyFeedback === "failed"
+                ? "text-destructive"
+                : "text-[color:var(--success)]",
+            )}
+          >
+            {copyFeedback !== "failed" && (
+              <Check width={13} height={13} strokeWidth={2} aria-hidden="true" />
+            )}
+            <span>
+              {t(
+                copyFeedback === "id"
+                  ? "vaultIdCopied"
+                  : copyFeedback === "cli"
+                    ? "cliCommandCopied"
+                    : "copyFailed",
+              )}
+            </span>
+          </span>
+        )}
+        <VaultActions
+          name={vault.name}
+          t={t}
+          disabled={actionsDisabled}
+          onCopyId={() => void copyText(vault.id, "id")}
+          onCopyCliCommand={() =>
+            void copyText(`synch vault connect --vault-id ${vault.id}`, "cli")
+          }
+          onDelete={onDelete}
+        />
+      </div>
     </article>
   );
 }
@@ -278,11 +329,21 @@ export function VaultsRoute(props: VaultsProps) {
     },
     [navigate, props.locale],
   );
+  const openOrganizations = useCallback(
+    (id: string) => {
+      void navigate({
+        to: "/organizations",
+        search: { lang: props.locale, organizationId: id },
+      });
+    },
+    [navigate, props.locale],
+  );
   return (
     <VaultsPage
       key={JSON.stringify([props.organizationId, props.locale])}
       {...props}
       openOrganization={openOrganization}
+      openOrganizations={openOrganizations}
     />
   );
 }
@@ -292,9 +353,12 @@ export function VaultsPage({
   locale,
   organizationId,
   openOrganization,
+  openOrganizations,
 }: VaultsProps & {
   openOrganization: OpenOrganization;
+  openOrganizations?: (id: string) => void;
 }) {
+  const router = useRouter({ warn: false });
   const [user, setUser] = useState<User | null>(null);
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
   const [vaults, setVaults] = useState<Vault[]>([]);
@@ -465,31 +529,34 @@ export function VaultsPage({
 
   return (
     <>
-      <header className="flex min-h-11 w-full items-start gap-2 px-4 py-2">
-        {user && (
-          <AccountMenu
-            user={user}
-            t={t}
-            locale={locale}
-            disabled={!loaded && (loading || (organizationId === null && organizations.length > 0))}
-            onDeletionOpenChange={setDeletingAccount}
-            organizations={organizations}
-            selectedId={organizationId}
-            onSelect={openOrganization}
-            settings={
-              organization && {
-                label: t("organizations"),
-                open: () =>
-                  location.assign(
-                    localUrl("/organizations", locale, {
-                      organizationId: organization.id,
-                    }),
-                  ),
+      <AuthenticatedHeader
+        activeRoute="vaults"
+        locale={locale}
+        t={t}
+        user={user}
+        disabled={!loaded && (loading || (organizationId === null && organizations.length > 0))}
+        organizations={organizations}
+        selectedOrganizationId={organizationId}
+        activeOrganization={organization ?? null}
+        onSelectOrganization={openOrganization}
+        showOrganizationLink={!loaded || organizations.length > 0}
+        onDeletionOpenChange={setDeletingAccount}
+        settings={
+          organization && {
+            label: t("organizations"),
+            open: () => {
+              if (openOrganizations) {
+                openOrganizations(organization.id);
+              } else if (router) {
+                void router.navigate({
+                  to: "/organizations",
+                  search: { lang: locale, organizationId: organization.id },
+                });
               }
-            }
-          />
-        )}
-      </header>
+            },
+          }
+        }
+      />
       <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
         <ManagementHeader
           title={t(firstVault ? "setupTitle" : "title")}

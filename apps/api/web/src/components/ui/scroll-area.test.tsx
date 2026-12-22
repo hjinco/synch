@@ -185,6 +185,8 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
         name="Personal notes"
         t={await translator("vaults", "en")}
         disabled={false}
+        onCopyId={vi.fn()}
+        onCopyCliCommand={vi.fn()}
         onDelete={vi.fn()}
       />,
     );
@@ -197,8 +199,10 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       expect(el.hasAttribute("tabindex")).toBe(false);
     }
 
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(deleteItem);
+    for (const name of ["Copy vault ID", "Copy CLI command", "Delete"]) {
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name }));
+    }
   });
 
   it.each([false, true])("renders SelectContent without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {

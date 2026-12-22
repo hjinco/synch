@@ -9,7 +9,8 @@ import {
   Status,
   type StatusValue,
 } from "../components/common";
-import { AuthFlowHeader } from "../components/auth-flow-header";
+import { AuthenticatedHeader } from "../components/authenticated-header";
+import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
 import {
   ApiError,
@@ -140,25 +141,27 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   }
 
   return (
-    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
-      <AuthFlowHeader
-        title={t("title")}
-        vaultsHref={vaultsUrl}
-        vaultsLabel={t("goToVaults")}
-        actions={
-          <>
-            {user?.email && (
-              <span
-                id="user"
-                className={cn(
-                  typeClass("caption", "compact"),
-                  "hidden truncate text-muted-foreground sm:inline",
-                )}
-              >
-                {user.email}
-              </span>
-            )}
-            {user && (
+    <>
+      <AuthenticatedHeader
+        activeRoute="invitations"
+        locale={locale}
+        t={t}
+        user={user}
+        disabled={busy}
+        rightSlot={
+          user ? (
+            <div className="flex min-w-0 items-center gap-3">
+              {user.email && (
+                <span
+                  id="user"
+                  className={cn(
+                    typeClass("caption", "compact"),
+                    "hidden truncate text-muted-foreground sm:inline",
+                  )}
+                >
+                  {user.email}
+                </span>
+              )}
               <Button
                 type="button"
                 variant="tertiary"
@@ -169,10 +172,12 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
               >
                 {t("switchAccount")}
               </Button>
-            )}
-          </>
+            </div>
+          ) : undefined
         }
       />
+      <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
+        <ManagementHeader title={t("title")} />
 
       <div className="grid max-w-2xl gap-3">
         {loading ? (
@@ -295,5 +300,6 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
         )}
       </div>
     </main>
+    </>
   );
 }

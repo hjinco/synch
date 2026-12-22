@@ -195,6 +195,61 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect(keyReq?.status).toBe("pending");
 	});
 
+	it("scopes interactive sharing endpoints so another organization's pending refresh rows stay untouched", async () => {
+		const orgA = await signUpAndCreateVault();
+		const orgB = await signUpAndCreateVault();
+		const memberA = await signUpAccount();
+		await plus(orgA.organizationId);
+		await env.DB.prepare("UPDATE user SET email_verified=1 WHERE id=?").bind(memberA.userId).run();
+
+		const db = createDb(env.DB);
+		const orgBTask = { vaultId: orgB.vaultId, revision: crypto.randomUUID(), createdAt: 1 };
+		await db.insert(sharingRefresh).values(orgBTask);
+
+		// GET /v1/organizations/:orgId does not flush refreshes
+		expect((await jsonRequest(`/v1/organizations/${orgA.organizationId}`, {
+			headers: { cookie: orgA.sessionCookie },
+		})).response.status).toBe(200);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgB.vaultId))).toEqual([orgBTask]);
+
+		// POST /v1/invitations/:id/accept flushes only Org A
+		const invite = await jsonRequest<{ id: string }>(`/v1/organizations/${orgA.organizationId}/invitations`, mutation(orgA.sessionCookie, {
+			email: memberA.email, role: "admin",
+		}));
+		expect(invite.response.status).toBe(201);
+		expect((await jsonRequest(`/v1/invitations/${invite.json!.id}/accept`, mutation(memberA.sessionCookie))).response.status).toBe(200);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgB.vaultId))).toEqual([orgBTask]);
+
+		// POST /v1/vaults/:vaultId/key-requests/:id/complete flushes only the completed vault
+		const reqId = crypto.randomUUID();
+		const path = `/v1/vaults/${orgA.vaultId}/key-requests`;
+		const transfer = await startTransfer(path, memberA.sessionCookie, reqId);
+		expect((await jsonRequest(`${path}/${reqId}/approve`, mutation(orgA.sessionCookie, {
+			envelope: transfer.envelope,
+		}))).response.status).toBe(200);
+		expect((await jsonRequest(`${path}/${reqId}/complete`, mutation(memberA.sessionCookie, {
+			envelope: { ...DEFAULT_VAULT_WRAPPER.envelope, version: 2, binding: { vaultId: orgA.vaultId, userId: memberA.userId } },
+		}))).response.status).toBe(200);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgB.vaultId))).toEqual([orgBTask]);
+
+		// PATCH /v1/organizations/:orgId/members/:userId performs zero flushes
+		expect((await jsonRequest(
+			`/v1/organizations/${orgA.organizationId}/members/${memberA.userId}`,
+			mutation(orgA.sessionCookie, { role: "member" }, "PATCH"),
+		)).response.status).toBe(200);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgB.vaultId))).toEqual([orgBTask]);
+
+		// DELETE /v1/organizations/:orgId/members/:userId flushes only Org A
+		const removed = await jsonRequest<{ pending: boolean }>(
+			`/v1/organizations/${orgA.organizationId}/members/${memberA.userId}`,
+			mutation(orgA.sessionCookie, undefined, "DELETE"),
+		);
+		expect(removed.response.status).toBe(200);
+		expect(removed.json).toEqual({ pending: false });
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgA.vaultId))).toEqual([]);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, orgB.vaultId))).toEqual([orgBTask]);
+	});
+
 	it("uses organization roles for all vault management and preserves content access on demotion", async () => {
 		const owner = await signUpAndCreateVault();
 		const admin = await signUpAccount();

@@ -3,7 +3,7 @@ import {
   localizedBillingUrl,
   type OrganizationSummary,
 } from "../lib/organizations";
-import { CreditCard01, LogOut01, Trash01 } from "@untitledui/icons";
+import { Building02, CreditCard01, LogOut01, Settings01, Trash01 } from "@untitledui/icons";
 import {
   DropdownMenu,
   DropdownContent,
@@ -133,6 +133,7 @@ export function AccountMenu({
             <MenuItem
               key={item.id}
               index={index}
+              icon={Building02}
               label={item.name}
               checked={item.id === selectedId}
               onSelect={() => {
@@ -143,6 +144,7 @@ export function AccountMenu({
           {settings && (
             <MenuItem
               index={settingsIndex}
+              icon={Settings01}
               label={settings.label}
               onSelect={settings.open}
             />
@@ -155,6 +157,9 @@ export function AccountMenu({
               disabled={busy}
               onSelect={() => location.assign(billingHref)}
             />
+          )}
+          {(choices.length > 0 || settings || billingHref) && (
+            <div className="mx-2 my-1 h-px bg-border" role="separator" />
           )}
           <MenuItem
             index={signOutIndex}

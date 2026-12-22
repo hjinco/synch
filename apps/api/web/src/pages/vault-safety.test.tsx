@@ -256,7 +256,7 @@ describe("vault safety", () => {
     render(<SwitchingVaults t={await translator("vaults", "en")} />);
     await screen.findByText("Visible");
     expect(screen.queryByText("Other organization")).toBeNull();
-    expect(screen.queryByText(organization.name)).toBeNull();
+    expect(screen.getByRole("button", { name: organization.name })).toBeTruthy();
     expect(screen.queryByText("Member vault")).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     const queuedActions = screen.getByLabelText("Actions for Visible");
@@ -277,8 +277,8 @@ describe("vault safety", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(actions));
     await userEvent.keyboard("{ArrowDown}");
-    const deleteItem = await screen.findByRole("menuitem", { name: "Delete" });
-    await waitFor(() => expect(document.activeElement).toBe(deleteItem));
+    const firstItem = await screen.findByRole("menuitem", { name: "Copy vault ID" });
+    await waitFor(() => expect(document.activeElement).toBe(firstItem));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(actions.getAttribute("aria-expanded")).toBe("false"));
     await waitFor(() => expect(document.activeElement).toBe(actions));
