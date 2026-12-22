@@ -1,16 +1,18 @@
 import { describe, expect, it } from "bun:test";
 import { recordPass } from "../../harness/coverage";
-import { executeActions, expectIdentities, fixtureFiles } from "../../harness/scenarios";
+import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
 import { expectReplicas } from "../../harness/observations";
 import { observePlugin, pluginDevice } from "../../harness/clients/plugin-device";
 import { cli } from "../../harness/clients/cli";
 import { catchUp, nativeDevice, observeNative, quiet } from "../../harness/clients/native-device";
-import { setupPluginScenario, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
+import { setupPluginVault, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
 
 describe("native + plugin", () => {
   const name = "independent-offline-restarts";
   it(`shared sync / ${name}`, async () => {
-    const { scenario, plugin, before, originals, freshPeer, baseUrl, bearer, remote } = await setupPluginScenario(name);
+    const scenario = sharedScenarios.find(test => test.name === name);
+    if (!scenario) throw new Error(`Missing shared scenario ${name}`);
+    const { plugin, before, originals, freshPeer, baseUrl, bearer, remote } = await setupPluginVault(scenario.initial);
     expect(scenario.devices).toEqual(["a", "b"]);
     expect(scenario.sync).toBe("together");
     const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });

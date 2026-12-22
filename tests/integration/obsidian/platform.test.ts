@@ -3,13 +3,13 @@ import { recordPass } from "../../harness/coverage";
 import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
 import { expectReplicas } from "../../harness/observations";
 import { observePlugin, pluginDevice } from "../../harness/clients/plugin-device";
-import { expectPluginFiles, setupPluginScenario, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
+import { expectPluginFiles, setupPluginVault, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
 
 describe("plugin", () => {
   const supported = new Set(["write", "writeUnnoticed", "manualSync", "rename", "delete", "reopen"]);
-  for (const { name } of sharedScenarios.filter(s => s.actions.every(action => supported.has(action.op)))) {
-    it(`shared sync / ${name}`, async () => {
-      const { scenario, plugin, before, originals, freshPeer } = await setupPluginScenario(name);
+  for (const scenario of sharedScenarios.filter(s => s.actions.every(action => supported.has(action.op)))) {
+    it(`shared sync / ${scenario.name}`, async () => {
+      const { plugin, before, originals, freshPeer } = await setupPluginVault(scenario.initial);
       const replicas = new Map<string, Awaited<ReturnType<typeof pluginDevice>>>();
       for (const id of scenario.devices) {
         const peer = id === scenario.devices[0] ? plugin : await freshPeer(id);
@@ -31,16 +31,17 @@ describe("plugin", () => {
       const ids = expectReplicas(await Promise.all(peers.map(observePlugin)), fixtureFiles(scenario.expected), cursor);
       expectIdentities(scenario, originals, ids);
       await verifyPluginRecovery(peers, freshPeer, scenario, cursor, ids);
-      recordPass("plugin", name);
+      recordPass("plugin", scenario.name);
     });
   }
 });
 
 describe("plugin lifecycle", () => {
+  const initial = [{ path: "note.md", content: "before" }];
   const bytes = (value: string) => new TextEncoder().encode(value);
 
   it("detects an unreported save without repairing it during observation", async () => {
-    const { plugin, before, originals, freshPeer } = await setupPluginScenario("automatic-save");
+    const { plugin, before, originals, freshPeer } = await setupPluginVault(initial);
     const reader = await freshPeer();
     await reader.connect();
     await reader.waitForSync(before);
@@ -51,14 +52,14 @@ describe("plugin lifecycle", () => {
     await expect(expectPluginFiles(plugin, expected, before)).rejects.toThrow("stale file contents at note.md");
     expect(plugin.network.uploads).toHaveLength(uploaded);
     expect(plugin.network.commitSizes).toHaveLength(committed);
-    expect(await expectPluginFiles(reader, [{ path: "note.md", content: "before" }], before)).toEqual(originals);
+    expect(await expectPluginFiles(reader, initial, before)).toEqual(originals);
     await plugin.sync();
     await reader.waitForSync(before + 1);
     expect(await expectPluginFiles(reader, expected, before + 1)).toEqual(originals);
   });
 
   it("restores an offline move before scanning a replacement at the original path", async () => {
-    const { plugin, before, originals, freshPeer } = await setupPluginScenario("automatic-save");
+    const { plugin, before, originals, freshPeer } = await setupPluginVault(initial);
     const reader = await freshPeer("reader");
     await reader.connect();
     await reader.waitForSync(before);
@@ -70,7 +71,7 @@ describe("plugin lifecycle", () => {
     await offline.vault.save("note.md", bytes("replacement"));
     expect(await offline.store.getCursor()).toBe(before);
     expect(offline.network.sent).toHaveLength(0);
-    expect(await expectPluginFiles(reader, [{ path: "note.md", content: "before" }], before)).toEqual(originals);
+    expect(await expectPluginFiles(reader, initial, before)).toEqual(originals);
 
     offline.resume();
     const expected = [
@@ -86,7 +87,10 @@ describe("plugin lifecycle", () => {
   });
 
   it.each(["direct", "two-step"])("preserves a %s move over a deleted file after an edit and reload", async route => {
-    const { plugin, before, originals, freshPeer } = await setupPluginScenario("independent-offline-restarts");
+    const { plugin, before, originals, freshPeer } = await setupPluginVault([
+      { path: "keep.md", content: "before" },
+      { path: "old.md", content: "remove me" },
+    ]);
     const loading = await plugin.restart();
     await loading.vault.remove("old.md");
     if (route === "two-step") await loading.vault.rename("keep.md", "temporary.md");
@@ -110,7 +114,7 @@ describe("plugin lifecycle", () => {
   });
 
   it("ignores a late layout callback from an unloaded instance", async () => {
-    const { plugin, before, originals, freshPeer } = await setupPluginScenario("automatic-save");
+    const { plugin, before, originals, freshPeer } = await setupPluginVault(initial);
     const layout = Promise.withResolvers<void>();
     const previous = await plugin.restart({ layout: layout.promise });
     await previous.stop();

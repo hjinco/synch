@@ -1,7 +1,8 @@
 import { createVault, openVault } from "@synch/sync-testkit/account";
 import { suiteAccount } from "../server";
 import { expect } from "bun:test";
-import { fileBytes, fixtureFiles, sharedScenarios } from "../scenarios";
+import type { Scenario } from "../scenario-schema";
+import { fileBytes, fixtureFiles } from "../scenarios";
 import { expectReplicas } from "../observations";
 import { pluginPeer } from "./plugin-peer";
 import { observePlugin } from "./plugin-device";
@@ -9,8 +10,6 @@ import { observePlugin } from "./plugin-device";
 const account = suiteAccount();
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;
-type Scenario = typeof sharedScenarios[number];
-
 type Session = Omit<PluginPeer, "restart">;
 
 export async function expectPluginFiles(peer: Session, files: Scenario["initial"], cursor: number) {
@@ -38,19 +37,17 @@ export async function verifyPluginRecovery(
   await check();
 }
 
-export async function setupPluginScenario(name: string) {
-  const scenario = sharedScenarios.find(test => test.name === name);
-  if (!scenario) throw new Error(`Missing shared scenario ${name}`);
+export async function setupPluginVault(initial: Scenario["initial"]) {
   const { baseUrl, cookie, bearer } = account();
   if (!bearer) throw new Error("Missing local test session");
   const remote = await createVault(baseUrl, cookie);
   const plugin = await pluginPeer(baseUrl, bearer, remote, "plugin");
   await plugin.connect();
   await plugin.waitForSync(0);
-  for (const { path, content } of scenario.initial) await plugin.vault.save(path, fileBytes(content));
-  await plugin.waitForSync(scenario.initial.length);
+  for (const { path, content } of initial) await plugin.vault.save(path, fileBytes(content));
+  await plugin.waitForSync(initial.length);
   const before = await plugin.store.getCursor();
-  const originals = await expectPluginFiles(plugin, scenario.initial, before);
+  const originals = await expectPluginFiles(plugin, initial, before);
   const freshPeer = async (name = "fresh") => pluginPeer(baseUrl, bearer, await openVault(baseUrl, cookie, remote.id), name);
-  return { scenario, plugin, before, originals, freshPeer, baseUrl, bearer, remote };
+  return { plugin, before, originals, freshPeer, baseUrl, bearer, remote };
 }
