@@ -22,7 +22,7 @@ git commit -qm fixture
 export GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)
 # Seed an independent snapshot history like the existing preview branch.
-previous=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m preview)
+previous=$(git commit-tree "$(git rev-parse 'HEAD^{tree}')" -m preview)
 git push -q origin HEAD:main "$previous:refs/heads/release/obsidian"
 version=$(bun --no-env-file "$plugin/scripts/bump-release-version.mjs" patch --print)
 prepare=.github/scripts/prepare-obsidian-release.sh
@@ -73,7 +73,7 @@ metadata=$(git rev-parse origin/main)
 [[ $(git rev-parse "$metadata^") == "$GITHUB_SHA" ]]
 [[ $(git show "$release:release-source.json" | jq -r .commit) == "$metadata" ]]
 [[ $(git show "$release:manifest.json" | jq -r .version) == "$version" ]]
-git show "$metadata:$plugin/release-notes/latest.md" | grep -q 'Test release'
+grep -q 'Test release' <<< "$(git show "$metadata:$plugin/release-notes/latest.md")"
 mkdir "$tmp/tag"
 git archive "$release" | tar -xf - -C "$tmp/tag"
 diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
@@ -83,7 +83,7 @@ diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
   cd "$tmp/tag"
   mkdir "$tmp/no-rust"
   for tool in rustc cargo rustup wasm-bindgen; do
-    printf '#!/bin/sh\necho "Unexpected build dependency: $0" >&2\nexit 1\n' > "$tmp/no-rust/$tool"
+    printf '#!/bin/sh\necho "Unexpected build dependency: %s" >&2\nexit 1\n' "$tool" > "$tmp/no-rust/$tool"
     chmod +x "$tmp/no-rust/$tool"
   done
   export PATH="$tmp/no-rust:$PATH"

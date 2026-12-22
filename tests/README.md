@@ -66,8 +66,16 @@ pnpm test:integration:adaptive -t "shared sync / automatic-save"
 
 ## CI coverage
 
-[CI selection](../scripts/ci-plan.mjs) runs the relevant suites on pull
-requests and pushes to main. Shared case changes select both the Rust
+Run `pnpm -s ci:plan origin/main HEAD` to preview the checks for a branch.
+[Turbo](../turbo.json) follows workspace dependencies and task inputs.
+Files added to an existing suite or shared harness are picked up automatically.
+When adding a suite or importing files across workspace boundaries, declare
+the dependency in Turbo and cover it in the [routing tests](../scripts/ci-plan.test.mjs).
+Run `pnpm ci:automation` to check these rules locally.
+
+[CI selection](../scripts/ci-plan.mjs) runs on pull requests and pushes to
+main. An unavailable comparison runs every suite. `CI Success` requires
+every selected job to pass. Shared case changes select both the Rust
 simulation and sync workflows. The simulation workflow explores more
 schedules nightly and saves failing traces. The plugin release and API
 deployment workflows reuse the sync integration and CLI checks.

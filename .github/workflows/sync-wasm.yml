@@ -1,4 +1,4 @@
-name: Sync runtime Wasm
+name: Rust workspace
 
 on:
   workflow_call:
@@ -19,7 +19,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
-      - run: pnpm test:turbo
       - run: pnpm test:rust
         env:
           # Unoptimized async recovery tests exceed libtest's default thread stack on Linux.

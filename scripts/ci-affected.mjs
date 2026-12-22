@@ -9,14 +9,10 @@ const filters = plan.packages.map(name => "--filter=" + name);
 if (task === "test") {
   // These suites have their own services and setup outside recursive package tests.
   const separate = [];
-  if (plan.api) {
-    for (const suite of ["web", "unit", "integration:cloudflare", "e2e:bun"]) {
-      separate.push("pnpm -C apps/api test:" + suite);
-    }
-  }
-  if (plan.sync) separate.push("pnpm test:integration:sync", "pnpm test:integration:native", "pnpm test:integration:adaptive", "pnpm test:e2e");
+  for (const suite of plan.apiTests) separate.push("pnpm -C apps/api " + suite);
+  for (const suite of plan.tests) separate.push("pnpm test:" + suite);
   if (plan.simulation) separate.push("pnpm test:integration:rust", "pnpm test:simulation");
-  if (plan.api || plan.dockerOnly) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade");
+  if (plan.docker) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade");
   if (separate.length) {
     console.log("CI runs these suites separately.");
     console.log(separate.join("\n"));

@@ -71,7 +71,8 @@ jobs:
             type=gha,scope=api-image
             type=gha,scope=api-ci-amd64
             type=gha,scope=api-ci-arm64
-          cache-to: type=gha,mode=max,scope=api-image
+          # Native CI already exports the intermediate layers for both platforms.
+          cache-to: type=gha,mode=min,scope=api-image
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest
         run: bun --no-env-file .github/scripts/promote-api-image-release.mjs publish
