@@ -23,7 +23,7 @@ pub(super) enum Payload {
 
 pub(super) enum InstallBase {
     Lookup,
-    Absent,
+    Observed(Option<Box<StateRow>>),
 }
 
 pub(super) struct Target {
@@ -34,6 +34,16 @@ pub(super) struct Target {
 }
 
 impl Target {
+    // A newer revision of the fully installed file at the same name
+    // needs no merge, move, dispatch recovery or replay.
+    pub(super) fn clean_update(&self, state: &StateRow, key: KeyVersion) -> bool {
+        state.dirty.is_none()
+            && state.base.revision < self.revision.revision
+            && state.base.path == self.row.path
+            && state.local.as_ref().is_some_and(|l| !l.deleted)
+            && state.editable_v3(key)
+    }
+
     pub(super) fn resources(&self) -> Resources {
         Resources {
             entries: vec![self.row.entry_id.clone()],
@@ -235,7 +245,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await
                 .map_err(Into::into)?
                 .map(|record| record.state()),
-            InstallBase::Absent => None,
+            InstallBase::Observed(state) => state.map(|s| *s),
         };
         // The plan can predate a save. Only a scheduled pull may consume
         // a pending mutation as an authenticated echo of a previous upload.
@@ -504,10 +514,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let snapshot = self
                 .stage(ResourceStage::ReadAndHash, async {
                     self.admit(path, false).await?;
-                    if !self.host.fits_verification(path).await? {
+                    let limit = prior_length.unwrap_or(content.bytes().len() as u64);
+                    let Some(current) = self.host.replacement_source(path, limit).await? else {
                         return Ok(None);
-                    }
-                    let current = self.host.source(path).await?;
+                    };
                     let hash = digest(&FileDigest::from_buffer(&current).sha256);
                     Ok(Some((current, hash)))
                 })

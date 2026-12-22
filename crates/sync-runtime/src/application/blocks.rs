@@ -197,6 +197,19 @@ pub trait Host: Clone + 'static {
     /// Verify a buffered destination within the admitted limit. Snapshot adapters
     /// check size before the read and reject growth after allocation.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// A direct replacement prices the installed length before downloading.
+    /// A larger live file needs a rescan, not a larger allocation under lock.
+    async fn replacement_source(
+        &self,
+        path: &str,
+        limit: u64,
+    ) -> Result<Option<Self::Bytes>, Self::Error> {
+        if !self.fits_verification(path).await? {
+            return Ok(None);
+        }
+        let bytes = self.source(path).await?;
+        Ok((bytes.len() as u64 <= limit).then_some(bytes))
+    }
     /// A stat-checked whole-file read may discover growth after allocation.
     /// Hosts with a hard read limit can use their block reader here.
     async fn snapshot(

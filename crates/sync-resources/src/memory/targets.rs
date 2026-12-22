@@ -1,6 +1,6 @@
 //! Policies read a shared snapshot and return targets. The scheduler owns
 //! validation, admission, fairness and the lifetime of existing grants.
-use super::{ByteBudget, PipelineUsage, ResourceLimits, ResourceUsage};
+use super::{ByteBudget, PipelineUsage, ResourceLimits, ResourceProfile, ResourceUsage};
 use sync_platform::Bytes;
 
 /// Desired concurrency for new work. Byte ceilings and protected capacity
@@ -40,24 +40,27 @@ impl SchedulingTargets {
         self.blocks.saturating_add(self.lookahead)
     }
 
-    /// Limit prepared files to one transfer group per HTTP slot and
+    /// A completed transfer can still hold its grants while publishing
+    /// or committing. Leave room for the next group per HTTP slot and
     /// two more to expose demand as requests finish together.
     pub fn batch_window(self, items: u64) -> u64 {
         if self.blocks == 1 || items < 2 {
             return self.file_window();
         }
-        let group = items.min(
-            self.file_window()
-                .saturating_add(self.disk_reads)
-                .saturating_add(self.cpu_jobs)
-                .min(32),
-        );
-        let extra = self.http_requests.saturating_add(2).saturating_mul(group);
-        self.file_window().saturating_add(extra.min(512))
+        let group = items.min(ResourceProfile::MAX_BATCH_ITEMS as u64);
+        let extra = self
+            .http_requests
+            .saturating_mul(2)
+            .saturating_add(2)
+            .saturating_mul(group);
+        // Eight full groups still leave headroom for the protected lane
+        // on mobile. Every payload also needs its own byte reservation.
+        self.file_window()
+            .saturating_add(extra.min(8 * ResourceProfile::MAX_BATCH_ITEMS as u64))
     }
 
     pub(super) fn max_batch_window(self) -> u64 {
-        self.batch_window(32)
+        self.batch_window(ResourceProfile::MAX_BATCH_ITEMS as u64)
     }
 
     fn fits(self, limits: ResourceLimits) -> bool {

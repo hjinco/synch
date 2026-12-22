@@ -4,7 +4,7 @@
 
 ## Changed
 
-- Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
+- Vaults with many small files sync faster, both on the first sync and when you edit many notes at once.
 
 ## Fixed
 

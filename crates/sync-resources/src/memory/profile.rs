@@ -43,6 +43,9 @@ impl Default for ResourceLimits {
 }
 
 impl ResourceProfile {
+    /// Prepare at most one socket commit's worth of direct blocks per request.
+    pub const MAX_BATCH_ITEMS: usize = 100;
+
     pub(super) fn initial_http(self) -> u64 {
         if self == Self::ObsidianMobile { 8 } else { 12 }
     }

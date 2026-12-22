@@ -948,3 +948,139 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     drop(server.late_body.take());
     idle(&reader);
 }
+
+// A scheduled unfiltered pull starts at 100, then asks for up to 500.
+fn paged_notes(server: &Rc<Server>, last: u32) {
+    note_page(server, last);
+    let mut pages = server.pages.borrow_mut();
+    let mut listing = pages.pop_front().unwrap();
+    let entries = listing["entries"].as_array_mut().unwrap();
+    let mut limit = 100;
+    while !entries.is_empty() {
+        let page: Vec<_> = entries.drain(..entries.len().min(limit)).collect();
+        let tail = page.last().unwrap();
+        let after = (!entries.is_empty()).then(|| {
+            json!({
+                "entryId":tail["entryId"], "updatedSeq":tail["updatedSeq"]
+            })
+        });
+        pages.push_back(json!({
+            "targetCursor":last, "hasMore":after.is_some(), "nextAfter":after, "entries":page
+        }));
+        limit = 500;
+    }
+    server.batch_get.set(true);
+}
+
+fn mobile_reader(server: &Rc<Server>) -> Client {
+    let budget = ByteBudget::adaptive(
+        crate::memory::ResourceProfile::ObsidianMobile,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = Client::with_budget(server, budget);
+    client.0.upload_limit.set(u32::MAX.into());
+    client
+}
+
+#[test]
+fn a_save_during_next_page_authentication_cannot_strand_current_downloads() {
+    use crate::scheduler::{Action, Work as Pending};
+    let server = Rc::default();
+    paged_notes(&server, 501);
+    let reader = mobile_reader(&server);
+    let mut schedule = Schedule::default();
+    schedule.start().unwrap();
+    schedule.queue(Pending::Pull);
+    assert_eq!(
+        schedule.begin_batch(schedule.status().generation),
+        Some(Action::Pull)
+    );
+    let schedule = RefCell::new(schedule);
+
+    let stages = reader.stages().unwrap();
+    let targets = reader.budget().scheduling_targets().unwrap();
+    let hold = |stage, count| {
+        (0..count)
+            .map(|_| {
+                block_on(stages.request(
+                    0,
+                    Work {
+                        purpose: Purpose::Control,
+                        ..work(stage)
+                    },
+                ))
+                .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let http = hold(Stage::Http, targets.http_requests);
+    let cpu = RefCell::new(None);
+    let delayed = Cell::new(false);
+    let check = || {
+        if server.requests.borrow().len() == 2 && !delayed.replace(true) {
+            cpu.replace(Some(hold(Stage::Cpu, targets.cpu_jobs)));
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    queue.schedule = Some(&schedule);
+    queue.check = &check;
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    assert!(delayed.get());
+    schedule.borrow_mut().saved(PATH);
+    drop(cpu.take());
+    drop(http);
+    run_ready(pull).unwrap();
+    assert!(schedule.borrow().pull_paused());
+    assert_eq!(reader.0.cursor.get(), 100);
+    assert_eq!(reader.writer().files.borrow().len(), 100);
+    idle(&reader);
+}
+
+#[test]
+fn a_recovery_deferred_after_listing_leaves_a_gap_until_the_next_pull() {
+    let server = Rc::default();
+    paged_notes(&server, 801);
+    let mut retry = server.pages.borrow().back().unwrap().clone();
+    retry["entries"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["updatedSeq"].as_u64().unwrap() >= 750);
+    let reader = mobile_reader(&server);
+    let deferred = Cell::new(false);
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries > 100
+            && server.requests.borrow().len() == 3
+            && !deferred.replace(true)
+        {
+            reader
+                .0
+                .coordinator
+                .deferred_recovery([id(750).to_string()].into());
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.blocks.batches = Some(Default::default());
+    queue.report = &report;
+    run_ready(queue.pull(None)).unwrap();
+    assert!(deferred.get());
+    assert_eq!(reader.0.cursor.get(), 749);
+    assert!(!reader.writer().files.borrow().contains_key("notes/750.md"));
+    assert_eq!(reader.writer().files.borrow().len(), 799);
+    idle(&reader);
+
+    reader.0.coordinator.deferred_recovery(Default::default());
+    server.pages.borrow_mut().push_back(retry);
+    run_ready(queue.pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 801);
+    assert_eq!(reader.writer().files.borrow()["notes/750.md"], b"ok");
+    assert_eq!(reader.writer().files.borrow().len(), 800);
+    idle(&reader);
+}

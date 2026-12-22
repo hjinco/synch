@@ -94,7 +94,7 @@ impl From<Limits> for Limit {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    pub(super) fn preparation_window(&self) -> Option<usize> {
+    pub(super) fn preparation_window(&self, direction: Direction) -> Option<usize> {
         let budget = self.host.budget();
         let mut window = budget.preparation_window()?;
         if let Some(batches) = &self.batches {
@@ -102,6 +102,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .scheduling_targets()?
                 .batch_window(batches.items.get());
             window = window.min(limit);
+        }
+        // Range and sequential sources keep a file handle until the
+        // pre-commit source check. Bytes alone cannot bound open handles.
+        if direction == Direction::Put
+            && !matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
+        {
+            window = window.min(128);
         }
         Some(window as usize)
     }

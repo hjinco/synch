@@ -183,6 +183,44 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     expect(peer.device.errors).toEqual([]);
   });
 
+  it("syncs a second revision of many small notes and attachments in batches", async () => {
+    const sender = await setup();
+    const paths = Array.from({ length: 240 }, (_, i) => `folder/${i}.${i % 5 ? "md" : "png"}`);
+    const revision = (i: number, updated: boolean) => {
+      if (i % 5 === 0) return new Uint8Array(512 + i).fill(updated ? 255 : 128);
+      if (i === 1 && updated || i === 2 && !updated) return new Uint8Array();
+      return encode(`# 노트 ${i}\n` + (updated ? "b" : "a").repeat(1024));
+    };
+    for (const [i, path] of paths.entries()) await sender.vault.save(path, revision(i, false));
+    expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+    const peer = await setup(undefined, { remote: sender.remote });
+    await peer.runtime.pullOnlyOnce();
+    const up = sender.device.network;
+    const down = peer.device.network;
+    const beforePut = up.uploadBatches.length;
+    const beforeGet = down.downloadBatches.length;
+    const beforeCommit = up.commitSizes.length;
+
+    for (const [i, path] of paths.entries()) await sender.vault.save(path, revision(i, true));
+    expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+    await peer.runtime.pullOnlyOnce();
+    expect(up.uploads).toHaveLength(2 * paths.length);
+    expect(down.downloads).toHaveLength(2 * paths.length);
+    expect(up.commitSizes.slice(beforeCommit).reduce((n, size) => n + size, 0)).toBe(paths.length);
+    expect(Math.max(...up.uploadBatches.slice(beforePut))).toBeGreaterThan(4);
+    expect(Math.max(...down.downloadBatches.slice(beforeGet))).toBeGreaterThan(4);
+    for (const [i, path] of paths.entries()) expect(await peer.vault.adapter.readBytes(path)).toEqual(revision(i, true));
+    for (const client of [sender, peer]) {
+      expect(await client.store.getCursor()).toBe(2 * paths.length);
+      expect(await client.store.listDirtyEntries()).toEqual([]);
+      const [rows] = await client.store.readEntries(["all"]);
+      expect(rows).toHaveLength(paths.length);
+      expect(rows.every(row => row.baseRevision === 2)).toBe(true);
+      expect(client.device.errors).toEqual([]);
+      expect(client.device.conflicts).toEqual([]);
+    }
+  });
+
   for (const [put, get] of [[true, false], [false, true], [false, false]] as const) {
     it(`negotiates batch directions independently (PUT ${put}, GET ${get})`, async () => {
       const sender = await setup();

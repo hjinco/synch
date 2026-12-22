@@ -19,7 +19,7 @@ pub(super) struct UploadCost {
 // Leave the existing allowance for crypto, indexes and worker scratch.
 const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
 
-// A fresh direct file has no base index, planning database or manifest.
+// A direct file without reusable blocks needs no index or planning database.
 // Keep room for digest scratch, framing, metadata and the worker handoff
 // in addition to all variable-size copies in the ordinary calculation.
 const DIRECT_SCRATCH: u64 = 256 * 1024;
@@ -92,16 +92,11 @@ impl<H: Host, T> Blocks<'_, H, T> {
                     && matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })),
             }));
         }
-        let new_direct = observed
-            .is_none_or(|state| state.base.revision == 0 && state.local.is_none())
-            && self.host.stages().is_some()
+        let direct = self.host.stages().is_some()
             && matches!(target.payload, Payload::Direct(_))
             && length <= sync_content::v3::MIN_BLOCK as u64;
-        let purpose = if new_direct && rules::is_markdown(path) {
-            Purpose::Note
-        } else {
-            Purpose::Other
-        };
+        let new_direct = direct
+            && observed.is_none_or(|state| state.base.revision == 0 && state.local.is_none());
         let previous = if let Some(row) = observed.and_then(|s| s.local.as_ref()) {
             // A pre-upgrade row can lack a length. Both snapshot admission and
             // native selection of direct versus staged writes need its real size.
@@ -117,7 +112,25 @@ impl<H: Host, T> Blocks<'_, H, T> {
         } else {
             None
         };
-        let compact = new_direct && self.batches.is_some() && length <= BATCH_BYTES;
+        // A clean, in-place update uses the same single block as a create.
+        // Account for the original and the conditional writer as well. A
+        // private stage can hold a file descriptor, so only widen buffered
+        // replacements and text updates that need no private stage.
+        let compact = direct
+            && self.batches.is_some()
+            && length <= BATCH_BYTES
+            && (new_direct
+                || previous.is_some_and(|old| {
+                    old <= BATCH_BYTES
+                        && (matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
+                            || manifest::Writes::direct_text(path, old, self.host.reader()))
+                        && observed.is_some_and(|s| target.clean_update(s, self.version))
+                }));
+        let purpose = if (new_direct || compact) && rules::is_markdown(path) {
+            Purpose::Note
+        } else {
+            Purpose::Other
+        };
         Ok(self.priced_download(target, previous, purpose, compact))
     }
 
@@ -139,8 +152,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
     ) -> Option<DownloadCost> {
         let budget = self.host.budget();
         let verification_limit = previous.unwrap_or_else(|| target.length());
-        let scratch = if previous.is_none()
-            && (compact || matches!(purpose, Purpose::Note))
+        let scratch = if (compact || previous.is_none() && matches!(purpose, Purpose::Note))
             && matches!(target.payload, Payload::Direct(_))
         {
             DIRECT_SCRATCH
