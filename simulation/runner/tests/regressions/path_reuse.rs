@@ -186,23 +186,51 @@ fn a_conflicting_edit_cannot_overwrite_a_new_file_at_the_original_name() -> Resu
 
 #[test]
 fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
-    for bytes in [b"initial".as_slice(), b"changed"] {
-        let mut world = World::pair()?;
-        world.seed(&[("note.md", b"initial")])?;
-        world.rename(0, "note.md", "temp.md")?;
-        if bytes != b"initial" {
-            world.write(0, "temp.md", bytes)?;
+    for edited in [false, true] {
+        for restart in [false, true] {
+            let mut world = World::pair()?;
+            let initial = world.seed(&[("note.md", b"initial")])?;
+            world.rename(0, "note.md", "temp.md")?;
+            if edited {
+                world.write(0, "temp.md", b"changed")?;
+            }
+            world.interrupt(0, Fault::AfterCommit)?;
+            let committed = world.cursor();
+            world.rename_with_pending_upload(0, "temp.md", "note.md")?;
+            world.write(0, "note.md", b"last save")?;
+            assert_eq!(world.cursor(), committed);
+            if restart {
+                world.reopen(0)?;
+            }
+            world.push(0)?;
+            world.pull_all()?;
+            assert_eq!(
+                world.expect_files(&[("note.md", b"last save")])?,
+                initial,
+                "edited={edited}, restart={restart}"
+            );
+            world.expect_stable()?;
         }
-        world.interrupt(0, Fault::AfterCommit)?;
-        let committed = world.cursor();
-        world.rename_with_pending_upload(0, "temp.md", "note.md")?;
-        world.write(0, "note.md", b"last save")?;
-        assert_eq!(world.cursor(), committed);
-        world.push(0)?;
-        world.pull_all()?;
-        world.expect_files(&[("note.md", b"last save")])?;
-        world.expect_stable()?;
     }
+    Ok(())
+}
+
+#[test]
+fn reusing_the_temporary_name_after_undo_keeps_the_new_file_separate() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("note.md", b"before")])?;
+    world.rename(0, "note.md", "temp.md")?;
+    world.interrupt(0, Fault::AfterCommit)?;
+    world.rename_with_pending_upload(0, "temp.md", "note.md")?;
+    world.write(0, "note.md", b"after")?;
+    world.write_unnoticed(0, "temp.md", b"before");
+    world.reopen(0)?;
+    world.sync_in_order(0, 1)?;
+
+    let ids = world.expect_files(&[("note.md", b"after"), ("temp.md", b"before")])?;
+    assert_eq!(ids["note.md"], original["note.md"]);
+    assert_ne!(ids["temp.md"], original["note.md"]);
+    world.expect_stable()?;
     Ok(())
 }
 
