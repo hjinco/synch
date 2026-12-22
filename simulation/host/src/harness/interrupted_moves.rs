@@ -13,7 +13,7 @@ fn interrupted(at: Boundary, copy: bool) -> Result<(World, String)> {
     let original = world.verify_store(0)?["a.md"].clone();
     world.rename(0, "a.md", "b.md")?;
     world.write(0, "b.md", b"edited")?;
-    world.stop_upload(at)?;
+    world.cancel_at(0, Request::Push, at)?;
     Ok((world, original))
 }
 

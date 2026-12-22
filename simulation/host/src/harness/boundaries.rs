@@ -1,7 +1,7 @@
 //! Test interleavings at the filesystem and server edges. An event must
 //! actually be reached before the test can interrupt or edit the file.
 use super::*;
-use std::pin::Pin;
+use std::{future::poll_fn, pin::Pin, task::Poll};
 use sync_runtime::application::blocks::TransferChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +40,16 @@ impl Faults {
     }
 }
 
+// Arm the marker only while polling the chosen future. A sibling task
+// sharing this clock cannot consume it, even when the waiter is dropped.
+struct Marker<'a>(&'a Cell<Option<Boundary>>);
+
+impl Drop for Marker<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
 impl Device {
     pub(super) async fn until<T>(
         &self,
@@ -47,27 +57,31 @@ impl Device {
         mut work: Pin<&mut impl Future<Output = Result<T>>>,
     ) -> Result<()> {
         let marker = &self.clock.1.pause_at;
-        assert!(marker.replace(Some(at)).is_none());
         poll_fn(|cx| {
+            if marker.get().is_some() {
+                return Poll::Ready(Err("another boundary is active on this device".into()));
+            }
+            marker.set(Some(at));
+            let _guard = Marker(marker);
             let progress = work.as_mut().poll(cx);
             if marker.get().is_none() && progress.is_pending() {
                 return Poll::Ready(Ok(()));
             }
-            progress.map(|result| {
-                marker.take();
-                result.and(Err(format!("operation finished before {at:?}").into()))
-            })
+            progress
+                .map(|result| result.and(Err(format!("operation finished before {at:?}").into())))
         })
         .await
     }
 }
 
 impl World {
-    pub(super) fn stop_upload(&self, at: Boundary) -> Result<()> {
-        let device = &self.devices[0];
+    /// Cancel the chosen request at an exact I/O boundary. The device
+    /// stays open so a test can model a late edit before reopening it.
+    pub(super) fn cancel_at(&self, peer: usize, request: Request, at: Boundary) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
         self.clock.run(async {
-            let mut push = std::pin::pin!(device.drain(true));
-            device.until(at, push.as_mut()).await
+            let mut work = std::pin::pin!(device.transfer(request));
+            device.until(at, work.as_mut()).await
         })
     }
 
@@ -102,4 +116,23 @@ impl World {
             other => other.map(|_| true),
         }
     }
+}
+
+#[test]
+fn a_dropped_waiter_does_not_own_a_later_upload() -> Result<()> {
+    let mut world = World::pair()?;
+    let device = &world.devices[1];
+    world.clock.run(async {
+        let mut work = std::pin::pin!(std::future::pending::<Result<()>>());
+        let mut waiting = std::pin::pin!(device.until(Boundary::Commit, work.as_mut()));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    });
+    assert!(world.cancel_at(1, Request::Push, Boundary::Commit).is_err());
+    world.write(1, "note.md", "interrupted")?;
+    world.cancel_at(1, Request::Push, Boundary::Commit)?;
+    assert_eq!(world.cursor(), 0);
+    world.reopen(1)?;
+    world.sync_in_order(1, 0)?;
+    world.expect_files(&[("note.md", b"interrupted")])?;
+    Ok(())
 }

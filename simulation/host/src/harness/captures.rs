@@ -39,14 +39,14 @@ fn a_save_during_a_checked_move_never_leaves_the_source_path() -> Result<()> {
                 }
                 d.vault.put("a.md", b"new".to_vec());
                 // An already invalidated move must leave the next write fault armed.
-                d.clock.1.armed.set(Some((Fault::WriteError, 0)));
+                d.clock.1.arm(Fault::WriteError, 0);
             };
             let (moved, ()) = world.clock.run(futures_util::future::join(
                 d.move_checked("a.md", to, &hash, revision),
                 edit,
             ));
             assert_eq!(d.vault.file("a.md")?.bytes.as_slice(), b"new");
-            assert_eq!(d.clock.1.armed.take(), Some((Fault::WriteError, 0)));
+            assert_eq!(d.clock.1.disarm(), Some((Fault::WriteError, 0)));
             let moved = moved?;
             outcomes[usize::from(moved)] = true;
             if let Some(to) = to {

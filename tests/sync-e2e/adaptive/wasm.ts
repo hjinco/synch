@@ -30,13 +30,6 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
   const content = new SyncContentRuntime({ byteBudget: budget });
   const device = new Device("snapshot", baseUrl, remote, remote.key, vault, store, content);
   device.runtime.enableAdmissionMetrics();
-  const http = device.network.httpClient;
-  const request = http.request.bind(http);
-  let outstanding = 0;
-  http.request = async input => {
-    outstanding++;
-    try { return await request(input); } finally { outstanding--; }
-  };
   let closed = false;
   async function close() {
     if (closed) return;
@@ -44,7 +37,7 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
     try {
       try { await device.close(); } finally { await content.dispose(); }
       expect(device.runtime.hasInFlightSyncWork()).toBe(false);
-      await expect.poll(() => outstanding).toBe(0);
+      await expect.poll(() => device.network.controls.outstanding).toBe(0);
       await expect.poll(() => (budget as typeof budget & { isIdle(): boolean }).isIdle()).toBe(true);
     } finally { budget.dispose(); }
   }

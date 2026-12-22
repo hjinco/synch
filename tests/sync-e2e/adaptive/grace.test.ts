@@ -159,19 +159,12 @@ it("commits unaffected files when a note is saved again during upload", async ()
   for (const path of paths) await peer.write("create", path, path);
   const [initial] = await peer.store.readEntries(["all"]);
   const original = initial.find(row => row.localPath === "b.md")!;
-  const request = peer.network.httpClient.request.bind(peer.network.httpClient);
-  // Hold the three uploads until the edit is durable, regardless of PUT order.
-  const edited = Promise.withResolvers<unknown>();
-  let puts = 0;
-  peer.network.httpClient.request = async input => {
-    if (input.method === "PUT") {
-      if (++puts === paths.length) edited.resolve(peer.write("modify", "b.md", "latest"));
-      await edited.promise;
-    }
-    return request(input);
-  };
-
-  await peer.runtime.syncOnce(undefined);
+  // Pause the three uploads together, regardless of PUT order.
+  await peer.network.controls.during("upload",
+    () => peer.runtime.syncOnce(undefined),
+    async () => { await peer.write("modify", "b.md", "latest"); },
+    { count: paths.length },
+  );
   expect(peer.device.errors).toEqual([]);
   const committedIds = (): string[] => peer.network.sent.map(frame => JSON.parse(frame))
     .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations)
@@ -194,15 +187,10 @@ it("sends no commit when the only new file is deleted during upload", async () =
   const peer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
   await peer.runtime.pullOnlyOnce();
   await peer.write("create", "draft.md", "temporary");
-  const request = peer.network.httpClient.request.bind(peer.network.httpClient);
-  peer.network.httpClient.request = async input => {
-    if (input.method === "PUT") {
-      await peer.vault.remove("draft.md");
-      await peer.device.change({ operation: "delete", path: "draft.md" });
-    }
-    return request(input);
-  };
-  await peer.runtime.syncOnce(undefined);
+  await peer.network.controls.during("upload", () => peer.runtime.syncOnce(undefined), async () => {
+    await peer.vault.remove("draft.md");
+    await peer.device.change({ operation: "delete", path: "draft.md" });
+  });
   expect(peer.device.errors).toEqual([]);
   expect(await peer.store.readEntries(["all"])).toEqual([[]]);
   await peer.sync();

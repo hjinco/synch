@@ -85,7 +85,7 @@ fn an_offline_replacement_cannot_take_the_history_of_a_dispatched_move() -> Resu
         let (mut world, id) = published()?;
         world.rename(0, NOTE, MOVED)?;
         world.write(0, MOVED, b"edited\n")?;
-        world.stop_upload(cut)?;
+        world.cancel_at(0, Request::Push, cut)?;
         world.reopen(0)?;
         world.write(0, NOTE, b"replacement\n")?;
         world.scan(0)?;
@@ -137,7 +137,7 @@ fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
     for cut in [Boundary::Reading, Boundary::Upload, Boundary::Commit] {
         let (mut world, id) = published()?;
         world.write(0, NOTE, b"first save")?;
-        world.stop_upload(cut)?;
+        world.cancel_at(0, Request::Push, cut)?;
         world.reopen(0)?;
         world.devices[0]
             .vault
@@ -209,13 +209,7 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
     world.reopen(1)?;
     world.push(0)?;
 
-    let device = &world.devices[1];
-    world.clock.run(async {
-        let mut pull = std::pin::pin!(device.drain(false));
-        device
-            .until(Boundary::Published(MOVED), pull.as_mut())
-            .await
-    })?;
+    world.cancel_at(1, Request::Pull, Boundary::Published(MOVED))?;
     assert_eq!(world.files(1)[MOVED], b"remote\nmiddle\nlast\n");
     world.reopen(1)?;
     world.devices[1]
@@ -266,7 +260,7 @@ fn an_upload_retries_the_queued_save_without_a_second_watcher_event() -> Result<
     world.write(0, NOTE, b"edited")?;
     let before = world.cursor();
     for request in [Request::Push, Request::Retry] {
-        world.interrupt_transfer(0, Fault::NetworkError, request)?;
+        world.interrupt_on(0, request, Fault::NetworkError, 0)?;
         assert_eq!(world.cursor(), before);
     }
     world.retry(0)?;

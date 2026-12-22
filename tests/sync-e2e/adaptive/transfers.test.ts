@@ -151,16 +151,12 @@ it("replays the same declaration after losing the server reply before the first 
   first.vault.seedFile("fits.png", sample());
   const declarations: unknown[] = [];
   function observe(peer: typeof first) {
-    const http = peer.device.network.httpClient;
-    const request = http.request.bind(http);
-    http.request = async input => {
-      const reply = await request(input);
+    peer.device.network.controls.afterResponse((input, reply) => {
       if (input.url.includes("/members/") && reply.status === 200) {
         declarations.push({ url: input.url, body: input.body });
         if (peer === first) peer.budget.dispose(new Error("Lost declaration reply"));
       }
-      return reply;
-    };
+    });
   }
   observe(first);
   expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(false);
@@ -183,20 +179,16 @@ it("discards late Wasm block completions and restarts from the same store in bot
     const first = await wasm(server.baseUrl, remote);
     const { device, vault, store, budget } = first;
     if (upload) vault.seedFile("fits.png", bytes);
-    const http = device.network.httpClient;
-    const request = http.request.bind(http);
     const stop = new Error("Cancelled adaptive transfer");
     let cancelled = false;
-    http.request = async input => {
-      const reply = await request(input);
+    device.network.controls.afterResponse((input, reply) => {
       if (!cancelled && input.url.includes("/objects/") && reply.status === 200 &&
           (upload ? input.body instanceof ArrayBuffer && input.body.byteLength > 1024 ** 2
             : (reply.arrayBuffer?.byteLength ?? 0) > 1024 ** 2)) {
         cancelled = true;
         budget.dispose(stop);
       }
-      return reply;
-    };
+    });
     const result = await device.runtime.syncOnce(undefined);
     expect(cancelled).toBe(true);
     expect(result.complete).toBe(false);
@@ -460,12 +452,7 @@ it("installs large original v2 envelopes over v3 on both Wasm and CLI", async ()
   await seedLegacy(server.baseUrl, remote, { "note.md": note, "large.png": large });
   const mobile = await wasm(server.baseUrl, remote);
   const urls: string[] = [];
-  const http = mobile.device.network.httpClient;
-  const send = http.request.bind(http);
-  http.request = async input => {
-    urls.push(input.url);
-    return send(input);
-  };
+  mobile.device.network.controls.beforeRequest(input => { urls.push(input.url); });
   await mobile.device.connect();
   await mobile.device.sync();
   mobile.check();
@@ -493,10 +480,7 @@ it("restarts a cancelled whole GET and rejects a damaged final tag before instal
   for (const failure of ["cancel", "tag", null]) {
     const before = urls.length;
     const peer = failure === "cancel" ? first : await wasm(server.baseUrl, remote, vault, store, limit);
-    const http = peer.device.network.httpClient;
-    const request = http.request.bind(http);
-    http.request = async input => {
-      const reply = await request(input);
+    peer.device.network.controls.afterResponse((input, reply) => {
       if (input.url.includes("/objects/") && reply.status === 200) {
         urls.push(input.url);
         if (failure === "cancel") peer.budget.dispose(new Error("Cancelled whole download"));
@@ -505,8 +489,7 @@ it("restarts a cancelled whole GET and rejects a damaged final tag before instal
           body[body.length - 1] ^= 1;
         }
       }
-      return reply;
-    };
+    });
     const result = await peer.device.runtime.syncOnce(undefined);
     // A failed pull may retry the same revision in this drain.
     expect(urls.length - before).toBeGreaterThanOrEqual(1);
@@ -689,19 +672,10 @@ it.each(["quota", "temporary"])("reports a %s rejection without losing the stage
   const { device, vault, store } = peer;
   vault.seedText("retry.md", "keep");
   const events = vi.spyOn(device.diagnostics, "record");
-  const http = device.network.httpClient;
-  const request = http.request.bind(http);
-  let failures = 0;
-  http.request = async input => {
-    if (input.method === "PUT" && input.body instanceof ArrayBuffer && !failures) {
-      failures++;
-      const json = { error: fault === "quota" ? "quota_exceeded" : "unavailable" };
-      return { status: fault === "quota" ? 413 : 503, json, text: JSON.stringify(json) };
-    }
-    return request(input);
-  };
-  const result = await device.runtime.syncOnce(undefined);
-  expect(failures).toBe(1);
+  const result = await device.network.controls.failUpload(
+    fault === "quota" ? "quota_exceeded" : "unavailable",
+    () => device.runtime.syncOnce(undefined),
+  );
   expect(result.complete).toBe(false);
   const signals = events.mock.calls.map(([event]) => event)
     .filter(e => e.type === "retry_scheduled" || e.type === "storage_quota_exceeded");
@@ -725,7 +699,8 @@ it("leaves an unsupported create unrequested until the snapshot host supports it
   expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
   const { device, store, vault } = await wasm(server.baseUrl, remote);
   const events = vi.spyOn(device.diagnostics, "record");
-  const http = vi.spyOn(device.network.httpClient, "request");
+  const http = vi.fn();
+  device.network.controls.beforeRequest(input => { http(input); });
   vault.blockWrites.create = false;
   await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
   expect(await store.getCursor()).toBe(0);

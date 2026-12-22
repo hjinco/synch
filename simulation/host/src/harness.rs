@@ -8,8 +8,11 @@ pub(crate) use boundaries::Boundary;
 mod captures;
 #[cfg(test)]
 mod delayed_rename;
+mod faults;
 #[cfg(test)]
 mod interrupted_moves;
+pub use faults::Fault;
+pub(crate) use faults::Faults;
 #[cfg(test)]
 mod occupied_move;
 #[cfg(test)]
@@ -37,23 +40,14 @@ use futures_util::future::try_join_all;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    future::{pending, poll_fn},
     rc::Rc,
-    task::Poll,
 };
 use sync_platform::{Crypto, native_crypto::MappedCrypto};
-use sync_runtime::{application::blocks::benchmark::Request, local::events::Change};
+pub use sync_runtime::application::blocks::benchmark::Request;
+use sync_runtime::local::events::Change;
 use sync_vault_io::Writer;
 pub use timeline::{Activity, Event, Step};
 use zeroize::Zeroizing;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Fault {
-    AfterWrite,
-    AfterCommit,
-    NetworkError,
-    WriteError,
-}
 
 type Selector = Box<dyn FnMut(&[u64]) -> u64>;
 
@@ -76,35 +70,6 @@ impl Controller {
                 .checked_sub(1)
                 .expect("simulation poll limit exceeded")
         });
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Faults {
-    #[cfg(test)]
-    pause_at: Cell<Option<Boundary>>,
-    armed: Cell<Option<(Fault, u8)>>,
-    triggered: Cell<Option<Fault>>,
-}
-
-impl Faults {
-    pub async fn hit(&self, point: Fault) -> Result<()> {
-        let Some((fault, skip)) = self.armed.get() else {
-            return Ok(());
-        };
-        if point != fault {
-            return Ok(());
-        }
-        if skip > 0 {
-            self.armed.set(Some((point, skip - 1)));
-            return Ok(());
-        }
-        self.armed.take();
-        self.triggered.set(Some(point));
-        match point {
-            Fault::AfterCommit | Fault::AfterWrite => pending().await,
-            Fault::NetworkError | Fault::WriteError => Err(Error::Injected(fault)),
-        }
     }
 }
 
@@ -245,54 +210,8 @@ impl World {
             .map(drop)
     }
 
-    pub fn interrupt(&mut self, peer: usize, fault: Fault) -> Result<()> {
-        let request = match fault {
-            Fault::AfterCommit => Request::Push,
-            Fault::AfterWrite | Fault::NetworkError | Fault::WriteError => Request::Pull,
-        };
-        self.interrupt_transfer(peer, fault, request)
-    }
-
     pub fn retry(&self, peer: usize) -> Result<()> {
         self.clock.run(self.devices[peer].retry_transfer())
-    }
-
-    fn interrupt_transfer(&mut self, peer: usize, fault: Fault, request: Request) -> Result<()> {
-        let control = &self.devices[peer].clock.1;
-        control.triggered.take();
-        control.armed.set(Some((fault, 0)));
-        let result = self.clock.run(async {
-            let mut work = std::pin::pin!(self.devices[peer].transfer(request));
-            poll_fn(|cx| {
-                let poll = work.as_mut().poll(cx);
-                if control.triggered.get().is_some()
-                    && poll.is_pending()
-                    && matches!(fault, Fault::AfterWrite | Fault::AfterCommit)
-                {
-                    // Drop the whole session operation at the durable boundary.
-                    Poll::Ready(Ok(()))
-                } else {
-                    poll
-                }
-            })
-            .await
-        });
-        control.armed.take();
-        if control.triggered.take().is_none() {
-            result?;
-            return Err(format!("missed fault {fault:?}").into());
-        }
-        match fault {
-            Fault::AfterWrite | Fault::AfterCommit => {
-                result?;
-                self.reopen(peer)
-            }
-            _ => match result {
-                Err(Error::Injected(actual)) if actual == fault => Ok(()),
-                Err(error) => Err(error),
-                Ok(()) => Err(format!("operation ignored {fault:?}").into()),
-            },
-        }
     }
 
     pub fn files(&self, peer: usize) -> BTreeMap<String, Vec<u8>> {

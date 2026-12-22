@@ -270,6 +270,21 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.expectStable();
   });
 
+  it("reopens a saved note after losing its commit reply without publishing a duplicate", async () => {
+    const ids = await world.seed({ "note.md": "before" });
+    const cursor = await a.store.getCursor();
+    await a.write("note.md", "after");
+    const { result, lost } = await a.network.controls.loseCommitReply(() => a.runtime.syncOnce(undefined));
+    expect(lost).toBe(1);
+    expect(result.complete).toBe(false);
+    a = await world.reopen(a);
+    await world.syncInOrder(a, b);
+    expect(await world.expectFiles({ "note.md": "after" })).toEqual(ids);
+    expect(await b.store.getCursor()).toBe(cursor + 1);
+    await world.join();
+    await world.expectStable();
+  });
+
   it("converges independent offline changes after both devices reopen", async () => {
     const original = await world.seed({ "keep.md": "before", "old.md": "remove me" });
     await a.remove("old.md");
@@ -421,21 +436,19 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await seedMergeBase();
     await a.write("note.md", "ONE\ntwo\nthree\n");
     await b.write("note.md", "one\ntwo\nTHREE\n");
-    const gate = b.network.holdNextCommit();
-    try {
+    await b.network.controls.during("commit", async () => {
       await b.connect();
-      const syncing = b.runtime.syncNow();
-      await expect.poll(() => gate.hasReached(), { timeout: 10_000 }).toBe(true);
-      await a.connect(); await settle(a);
-      gate.release();
-      await syncing;
-      await settle(b, a);
-      const results = b.network.received.flatMap(text => JSON.parse(text).results ?? []);
-      expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ status: "rejected", code: "stale_revision" })]));
-      expect(await a.vault.readText("note.md")).toBe("ONE\ntwo\nTHREE\n");
-      expect(await b.snapshot()).toEqual(await a.snapshot());
-      await world.expectStable();
-    } finally { gate.release(); }
+      await b.runtime.syncNow();
+    }, async () => {
+      await a.connect();
+      await settle(a);
+    });
+    await settle(b, a);
+    const results = b.network.received.flatMap(text => JSON.parse(text).results ?? []);
+    expect(results).toEqual(expect.arrayContaining([expect.objectContaining({ status: "rejected", code: "stale_revision" })]));
+    expect(await a.vault.readText("note.md")).toBe("ONE\ntwo\nTHREE\n");
+    expect(await b.snapshot()).toEqual(await a.snapshot());
+    await world.expectStable();
   });
 
   for (const failure of ["wrong key", "tampered blob"] as const) it(`rejects ${failure} without losing local data or skipping the update`, async () => {

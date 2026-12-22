@@ -109,10 +109,9 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     let interrupted = false;
     let installedPath = "";
     if (phase === "reading the response") {
-      const request = network.httpClient.request.bind(network.httpClient);
       let started = false;
-      network.httpClient.request = async input => {
-        if (started || !input.url.endsWith("/roots/batch")) return request(input);
+      network.controls.beforeRequest(async input => {
+        if (started || !input.url.endsWith("/roots/batch")) return;
         started = true;
         const response = await fetch(input.url, { method: input.method, headers: input.headers, body: input.body });
         const reader = response.body!.getReader();
@@ -122,7 +121,7 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
         network.close();
         // Only a prefix of the SGB1 header arrives at the runtime.
         return { status: response.status, arrayBuffer: value!.slice(0, 4).buffer };
-      };
+      });
     } else {
       adapter.writeBytesIfAbsent = async (...args) => {
         const installed = await create(...args);
@@ -219,16 +218,13 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     const notes = Array.from({ length: 32 }, (_, index) => `retry-${index}.md`);
     for (const note of notes) await sender.vault.save(note, encode(note));
     const network = sender.device.network;
-    const request = network.httpClient.request.bind(network.httpClient);
     let lost = false;
-    network.httpClient.request = async input => {
-      const result = await request(input);
+    network.controls.afterResponse((input, result) => {
       if (!lost && input.url.endsWith("/transfers/batch") && result.status === 200) {
         lost = true;
         throw new Error("Interrupted batch PUT");
       }
-      return result;
-    };
+    });
     expect((await sender.runtime.syncOnce(undefined)).complete).toBe(false);
     expect(lost).toBe(true);
     expect((await sender.store.listDirtyEntries()).length).toBeGreaterThan(0);
@@ -248,12 +244,12 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     const sender = await setup();
     const notes = Array.from({ length: 32 }, (_, index) => `commit-retry-${index}.md`);
     for (const note of notes) await sender.vault.save(note, encode(note));
-    const network = sender.device.network;
-    network.disconnectOnBatchCommit = true;
-    const first = await sender.runtime.syncOnce(undefined);
-    expect(network.lostCommitItems).toBeGreaterThan(1);
+    const { result: first, lost } = await sender.device.network.controls.loseCommitReply(
+      () => sender.runtime.syncOnce(undefined), 2,
+    );
+    expect(lost).toBeGreaterThan(1);
     expect(first.complete).toBe(false);
-    expect((await sender.store.listDirtyEntries()).length).toBeGreaterThanOrEqual(network.lostCommitItems);
+    expect((await sender.store.listDirtyEntries()).length).toBeGreaterThanOrEqual(lost);
     await sender.close();
 
     const resumed = await setup(undefined, sender);

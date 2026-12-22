@@ -46,6 +46,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/obsidian-plugin/src/main.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/test-support/deployment-store.ts", ["dockerOnly", "e2e", "lint", "plugin"]],
     ["tests/sync-e2e/harness/device.ts", ["dockerOnly", "e2e", "lint"]],
+    ["tests/sync-e2e/harness/controls.ts", ["dockerOnly", "e2e", "lint"]],
     ["tests/sync-e2e/docker/images.json", ["dockerOnly", "e2e"]],
     ["tests/sync-e2e/package.json", ["dockerOnly", "e2e", "lint"]],
     ["packages/sync-testkit/src/account.ts", ["dockerOnly", "e2e", "lint", "plugin"]],

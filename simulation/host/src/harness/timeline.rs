@@ -292,6 +292,15 @@ struct Schedule<'a> {
     race_edits: bool,
 }
 
+impl Drop for Schedule<'_> {
+    fn drop(&mut self) {
+        // An early error can skip the normal healing pass.
+        for device in &self.world.devices {
+            device.clock.1.disarm();
+        }
+    }
+}
+
 impl Schedule<'_> {
     // Poll all queues with the same waker. A cancelled operation drops its
     // outstanding tickets before a replacement session can use the store.
@@ -309,10 +318,10 @@ impl Schedule<'_> {
                 }
                 let d = &self.world.devices[i];
                 let poll = actor.poll(d, cx, owner == Some(i) && foreground.is_some());
-                let hit = d.clock.1.triggered.take();
+                let hit = d.clock.1.take_hit();
                 if let Some(fault) = hit {
                     self.activity.faults.push((self.step, i, fault));
-                    if matches!(fault, Fault::AfterCommit | Fault::AfterWrite) {
+                    if fault.crashes() {
                         actor.stop(self.activity);
                         actor.restart = true;
                         if owner == Some(i) && foreground.take().is_some() {
@@ -377,7 +386,7 @@ impl Schedule<'_> {
                 Ok(())
             }
             Event::Arm(fault, skip) => {
-                self.world.devices[i].clock.1.armed.set(Some((fault, skip)));
+                self.world.devices[i].clock.1.arm(fault, skip);
                 Ok(())
             }
             Event::Offline(offline) => {
@@ -551,7 +560,7 @@ impl World {
             }
             // Heal partitions, disarm unused faults and let live work finish.
             for (actor, d) in schedule.actors.iter_mut().zip(&schedule.world.devices) {
-                d.clock.1.armed.take();
+                d.clock.1.disarm();
                 actor.offline = false;
             }
             for i in 0..schedule.actors.len() {
@@ -566,9 +575,7 @@ impl World {
                     })
                     .await?;
             }
-            Ok(schedule
-                .history
-                .moved
+            Ok(std::mem::take(&mut schedule.history.moved)
                 .into_iter()
                 .map(|(path, moved)| (path, moved.id))
                 .collect())

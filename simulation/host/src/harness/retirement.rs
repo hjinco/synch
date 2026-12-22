@@ -3,7 +3,7 @@ use super::*;
 
 use sync_runtime::{
     application::blocks::Host,
-    transport::v3::{Request, Upload},
+    transport::v3::{Request as WireRequest, Upload},
 };
 
 fn setup(length: usize) -> Result<(World, String)> {
@@ -23,7 +23,7 @@ fn current_upload(device: &Device) -> Option<Upload> {
     })
 }
 
-fn remote(world: &World, request: &Request) -> Result<()> {
+fn remote(world: &World, request: &WireRequest) -> Result<()> {
     world
         .remote
         .borrow()
@@ -49,15 +49,15 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
         let (mut world, original) = setup(3)?;
         let device = &world.devices[0];
         // Interrupt the reply after the server received the bytes.
-        world.stop_upload(Boundary::Uploaded)?;
+        world.cancel_at(0, Request::Push, Boundary::Uploaded)?;
         let upload = current_upload(device).ok_or("missing transfer")?;
         let status = upload.status(None, None)?;
         remote(&world, &status)?;
         world.clock.run(device.vault.remove("b.md"))?;
         world.rename(0, "a.md", "b.md")?;
         world.write(0, "b.md", b"latest")?;
-        device.clock.1.armed.set(Some((Fault::NetworkError, 0)));
-        assert_eq!(world.push(0), Err(Error::Injected(Fault::NetworkError)));
+        world.interrupt_on(0, Request::Push, Fault::NetworkError, 0)?;
+        let device = &world.devices[0];
         assert!(remote(&world, &status).is_ok());
         if other_device {
             // The same vault database can be reopened by another editor.

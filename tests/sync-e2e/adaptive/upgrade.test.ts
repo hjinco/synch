@@ -49,19 +49,15 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
 
   const reconnect = await old.restart();
   expect(await reconnect.store.readEntries(["all"])).toEqual([pending]);
-  const http = reconnect.network.httpClient;
-  const request = http.request.bind(http);
   const stop = new Error("Cancelled upgrade transfer");
   let cancelled = false;
-  http.request = async input => {
-    const reply = await request(input);
+  reconnect.network.controls.afterResponse((input, reply) => {
     if (!cancelled && input.url.includes("/objects/") && reply.status === 200 &&
         input.body instanceof ArrayBuffer && input.body.byteLength > 1024 ** 2) {
       cancelled = true;
       reconnect.budget.dispose(stop);
     }
-    return reply;
-  };
+  });
   const interrupted = await reconnect.runtime.syncOnce(undefined);
   expect(hello(reconnect.network.received)).toMatchObject({ apiVersion: metadata.version });
   expect(cancelled, String(reconnect.device.errors)).toBe(true);

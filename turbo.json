@@ -150,7 +150,7 @@
         ".github/workflows/sync-docker-upgrade.yml",
         "tests/sync-e2e/docker/**",
         "tests/sync-e2e/{package.json,setup.mjs}",
-        "tests/sync-e2e/harness/{device,network}.ts",
+        "tests/sync-e2e/harness/{controls,device,network}.ts",
         "apps/obsidian-plugin/src/{adapters,test-support}/deployment-store.ts",
         "scripts/test-setup.mjs"
       ]

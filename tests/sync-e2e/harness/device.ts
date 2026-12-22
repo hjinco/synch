@@ -123,6 +123,8 @@ export class VaultDevice<V extends SyncVaultAdapter> {
       pending: await this.store.listDirtyEntries(100), errors: this.errors.map(String), diagnostics: this.diagnostics.getSnapshot() };
   }
   async close() {
+    // Disposal can wait for an HTTP request that the test has paused.
+    if (this.network.controls.waiting) this.network.close();
     try { await this.runtime.dispose(); } finally { this.network.close(); await this.store.close(); }
   }
 }

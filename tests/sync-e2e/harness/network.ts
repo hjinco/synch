@@ -1,4 +1,6 @@
 import { createTransport } from "@synch/sync-testkit/transport";
+import type { HttpClient } from "@synch/sync-transport/http";
+import { NetworkControls } from "./controls";
 
 /** E2E opts into wire capture and corruption; benchmark transport does neither. */
 export class DeviceNetwork {
@@ -12,33 +14,15 @@ export class DeviceNetwork {
   blockPutBatch = true;
   blockGetBatch = true;
   tamperBlob = false;
-  disconnectOnBatchCommit = false;
-  lostCommitItems = 0;
   get commitSizes() {
     return this.sent.map(text => JSON.parse(text) as { type: string; mutations: unknown[] })
       .filter(frame => frame.type === "commit_mutations").map(frame => frame.mutations.length);
-  }
-  private hold: { reached(): void; release: Promise<void> } | undefined;
-
-  holdNextCommit() {
-    let reached = false;
-    let release!: () => void;
-    const released = new Promise<void>(resolve => { release = resolve; });
-    this.hold = { reached: () => { reached = true; }, release: released };
-    return { hasReached: () => reached, release };
   }
 
   private readonly transport = createTransport({
     sent: text => { this.sent.push(text); },
     received: text => { this.received.push(text); },
-    beforeSend: text => {
-      if (this.hold && JSON.parse(text).type === "commit_mutations") {
-        const hold = this.hold;
-        this.hold = undefined;
-        hold.reached();
-        return hold.release;
-      }
-    },
+    beforeSend: text => this.controls.beforeSend(text),
     beforeRequest: input => {
       if (input.method !== "PUT" || !(input.body instanceof ArrayBuffer)) return;
       if (!input.url.endsWith("/transfers/batch")) {
@@ -85,11 +69,11 @@ export class DeviceNetwork {
       }
     },
   }, 10_000);
-  readonly httpClient = this.transport.httpClient;
+  readonly controls = new NetworkControls(this.transport.httpClient);
+  readonly httpClient: HttpClient = this.controls;
   readonly createWebSocket = (url: string, protocols: string[]) => {
     const socket = this.transport.createWebSocket(url, protocols);
-    if (this.blockPutBatch && this.blockGetBatch && !this.disconnectOnBatchCommit) return socket;
-    // Simulate an older hello without changing the real server or HTTP routes.
+    // A fault can be armed after connection. Check at delivery time.
     const target: EventTarget = socket;
     const add = target.addEventListener.bind(target);
     const remove = target.removeEventListener.bind(target);
@@ -97,14 +81,14 @@ export class DeviceNetwork {
     target.addEventListener = (type, listener, options) => {
       if (type !== "message" || typeof listener !== "function") return add(type, listener, options);
       const receive: EventListener = event => {
+        if (this.blockPutBatch && this.blockGetBatch && !this.controls.awaitingCommitReply) return listener(event);
         const data: unknown = (event as MessageEvent).data;
         if (typeof data === "string") {
           const frame = JSON.parse(data) as Record<string, unknown>;
-          if (this.disconnectOnBatchCommit && frame.type === "commit_mutations_committed"
-            && Array.isArray(frame.results) && frame.results.length > 1) {
-            this.disconnectOnBatchCommit = false;
-            this.lostCommitItems = frame.results.length;
-            socket.close(4001, "lost commit response");
+          if (this.controls.dropReply(frame)) {
+            // A lost connection cannot complete a graceful close handshake.
+            if ("terminate" in socket && typeof socket.terminate === "function") socket.terminate();
+            else socket.close(4001, "lost commit response");
             return;
           }
           if (frame.type === "hello_ack") {
@@ -123,5 +107,8 @@ export class DeviceNetwork {
     };
     return socket;
   };
-  close() { this.transport.close(); }
+  close() {
+    this.transport.close();
+    this.controls.close();
+  }
 }

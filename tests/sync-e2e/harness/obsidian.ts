@@ -36,16 +36,11 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       const width = mobile ? 8 : 12;
       const notes = Array.from({ length: width }, (_, i) => `note-${i}.md`);
       for (const name of notes) await sender.vault.save(name, encode(name));
-      const gate = sender.device.network.holdNextCommit();
-      const push = sender.runtime.syncOnce(undefined);
-      try {
-        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+      const push = await sender.device.network.controls.during("commit", () => sender.runtime.syncOnce(undefined), async () => {
         await expect.poll(() => sender.device.network.uploads.length, { timeout: 5000 }).toBe(width);
         expect(await sender.store.getCursor()).toBe(0);
-      } finally {
-        gate.release();
-      }
-      expect((await push).complete, String(sender.device.errors)).toBe(true);
+      });
+      expect(push.complete, String(sender.device.errors)).toBe(true);
       expect(await sender.store.getCursor()).toBe(notes.length);
       expect(await sender.store.listDirtyEntries()).toEqual([]);
 
@@ -71,36 +66,20 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       sender.device.network.blockPutBatch = false;
       const width = mobile ? 2 : 4;
       for (let i = 0; i <= width; i++) await sender.vault.save(`note-${i}.md`, encode(String(i)));
-      const http = sender.device.network.httpClient;
-      const request = http.request.bind(http);
-      const gate = Promise.withResolvers<void>();
-      let attempts = 0;
-      http.request = async input => {
-        if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
-          attempts++;
-          if (attempts === 1) await gate.promise;
-          else if (attempts === 2) {
-            const json = { error: "unavailable" };
-            return { status: 503, json, text: JSON.stringify(json) };
-          }
-        }
-        return request(input);
-      };
-      const push = sender.runtime.syncOnce(undefined);
-      try {
-        await expect.poll(() => attempts, { timeout: 5000 }).toBeGreaterThanOrEqual(width);
-      } finally {
-        gate.resolve();
-      }
-      expect((await push).complete).toBe(false);
+      const { controls } = sender.device.network;
+      const push = await controls.during("upload",
+        () => controls.failUpload("unavailable", () => sender.runtime.syncOnce(undefined), 1),
+        async () => { await expect.poll(() => controls.uploadAttempts, { timeout: 5000 }).toBeGreaterThanOrEqual(width); },
+      );
+      expect(push.complete).toBe(false);
       expect(await sender.store.getCursor()).toBe(0);
       // One PUT failed. Any notes that had not started must also remain dirty.
-      expect(attempts).toBeLessThanOrEqual(width + 1);
-      expect(await sender.store.listDirtyEntries()).toHaveLength(width + 2 - attempts);
+      expect(controls.uploadAttempts).toBeLessThanOrEqual(width + 1);
+      expect(await sender.store.listDirtyEntries()).toHaveLength(width + 2 - controls.uploadAttempts);
       expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
       expect(await sender.store.getCursor()).toBe(width + 1);
       expect(await sender.store.listDirtyEntries()).toEqual([]);
-      expect(attempts).toBe(width + 2);
+      expect(controls.uploadAttempts).toBe(width + 2);
     });
 
     it.runIf(protocol === "v3")("waits for an active vault copy when a sibling install fails", async () => {
@@ -358,20 +337,13 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       await peer.runtime.pullOnlyOnce();
       await sender.vault.save(settings, encode('{"id":2}'));
       await sender.runtime.syncOnce(undefined);
-      const http = peer.device.network.httpClient;
-      const request = http.request.bind(http);
-      let changed = false;
-      http.request = async input => {
-        const result = await request(input);
-        if (input.url.includes("/objects/") && result.status === 200) {
-          changed = true;
+      await peer.device.network.controls.during("download",
+        async () => { await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow(); },
+        async () => {
           if (action === "disable") peer.device.updateConfigRules({ mainSettings: false });
           else await peer.vault.save(settings, encode('{"id":3}'));
-        }
-        return result;
-      };
-      await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow();
-      expect(changed).toBe(true);
+        },
+      );
       expect(await peer.vault.adapter.readBytes(settings)).toEqual(encode(action === "edit" ? '{"id":3}' : '{"id":1}'));
       expect(await peer.store.getCursor()).toBe(1);
     });
@@ -1117,17 +1089,12 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     async function disconnectBeforeRestore(a: Replica, selected: Awaited<ReturnType<typeof deletedBatch>>["selected"]) {
       const peer = await setup(undefined, { remote: a.remote });
-      const gate = peer.device.network.holdNextCommit();
-      const attempt = peer.runtime.restoreDeletedEntries(selected);
-      try {
-        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
-        peer.device.network.close();
-        const result = await attempt;
-        expect(result.restored).toBe(0);
-        expect(result.failures).toHaveLength(selected.length);
-      } finally {
-        gate.release();
-      }
+      const result = await peer.device.network.controls.during("commit",
+        () => peer.runtime.restoreDeletedEntries(selected),
+        () => peer.device.network.close(),
+      );
+      expect(result.restored).toBe(0);
+      expect(result.failures).toHaveLength(selected.length);
       await peer.close();
       return peer;
     }
@@ -1192,15 +1159,10 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     it.runIf(protocol === "v3")("reconciles a deleted batch when another peer wins one restore during commit", async () => {
       const { a, selected } = await deletedBatch(["won.md", "lost.md"]);
       const peer = await setup(undefined, { remote: a.remote });
-      const gate = a.device.network.holdNextCommit();
-      const restore = a.runtime.restoreDeletedEntries(selected);
-      try {
-        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+      const restore = await a.device.network.controls.during("commit", () => a.runtime.restoreDeletedEntries(selected), async () => {
         expect(await peer.runtime.restoreDeletedEntries([selected[1]])).toEqual({ restored: 1, failures: [] });
-      } finally {
-        gate.release();
-      }
-      expect(await restore).toMatchObject({ restored: 1, failures: [{ entryId: selected[1].entryId }] });
+      });
+      expect(restore).toMatchObject({ restored: 1, failures: [{ entryId: selected[1].entryId }] });
       expect(restoreBatchSizes(a)).toEqual([2]);
       expect(await a.store.getCursor()).toBe(6);
     });
@@ -1336,15 +1298,10 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     it.runIf(protocol === "v3")("keeps an edit made while the server is receiving a restore", async () => {
       const { a, name, source } = await restorePair();
       const edited = encode("edit during restore");
-      const gate = a.device.network.holdNextCommit();
-      const restore = a.runtime.restoreEntryVersionForPath(name, source);
-      try {
-        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
-        await a.vault.save(name, edited);
-      } finally {
-        gate.release();
-      }
-      await expect(restore).rejects.toBeDefined();
+      await a.device.network.controls.during("commit",
+        async () => { await expect(a.runtime.restoreEntryVersionForPath(name, source)).rejects.toBeDefined(); },
+        () => a.vault.save(name, edited),
+      );
       expect(await a.vault.adapter.readBytes(name)).toEqual(edited);
       expect(restoreRequests(a)).toHaveLength(1);
     });
@@ -1418,20 +1375,14 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
           await client.runtime.reconcileOnce();
         }
         await b.vault.save(name, encode("first\nmiddle\nmine\n"));
-        const gate = b.device.network.holdNextCommit();
-        const sync = b.runtime.syncOnce(undefined);
-        try {
-          await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+        const result = await b.device.network.controls.during("commit", () => b.runtime.syncOnce(undefined), async () => {
           for (let revision = 1; revision <= count; revision++) {
             await a.vault.save(name, encode(`remote ${revision}\nmiddle\nlast\n`));
             expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
           }
           // Same length and mtime, no watcher event before the rejection.
           await b.vault.save(name, encode("first\nmiddle\nlate\n"), true);
-        } finally {
-          gate.release();
-        }
-        const result = await sync;
+        });
         expect(b.device.errors.map(String)).toEqual([]);
         expect(result.complete).toBe(true);
         const replies = b.device.network.received.flatMap(frame => JSON.parse(frame).results ?? []);
@@ -1482,19 +1433,14 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       const { device, vault, runtime, store } = await setup();
       const bytes = sample();
       await vault.save(path, bytes);
-      const gate = device.network.holdNextCommit();
-      const sync = runtime.syncOnce(undefined);
       const upload = { api: "adapter", size: bytes.length } as const;
       const expected: typeof vault.reads = [{ api: "vault", size: bytes.length }, upload];
-      try {
-        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+      const sync = await device.network.controls.during("commit", () => runtime.syncOnce(undefined), () => {
         // V3 plans both blocks from one buffer, then verifies the live file.
         if (protocol === "v3") expected.push(upload);
         expect(vault.reads).toEqual(expected);
-      } finally {
-        gate.release();
-      }
-      expect((await sync).complete).toBe(true);
+      });
+      expect(sync.complete).toBe(true);
       expect(device.errors).toEqual([]);
       const [rows] = await store.readEntries(["all"]);
       expect(rows).toHaveLength(1);
@@ -1770,16 +1716,11 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       it.each([3, 10 * MiB])("observes a same-length save during a %i-byte commit", async length => {
         const { device, runtime, store, vault } = await setup(4 * MiB);
         await vault.save(path, new Uint8Array(length).fill(1));
-        const gate = device.network.holdNextCommit();
-        const sync = runtime.syncOnce(undefined);
         const replacement = new Uint8Array(length).fill(2);
-        try {
-          await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
-          await vault.save(path, replacement, true);
-        } finally {
-          gate.release();
-        }
-        await sync;
+        await device.network.controls.during("commit",
+          () => runtime.syncOnce(undefined),
+          () => vault.save(path, replacement, true),
+        );
         expect(device.errors).toEqual([]);
         const [rows] = await store.readEntries(["all"]);
         expect(rows[0].pendingHash ?? rows[0].baseHash).toBe(hash(replacement));

@@ -6,7 +6,7 @@ fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
     for at in [Upload, Commit] {
         let world = World::pair()?;
         world.write(0, "b.md", b"original")?;
-        world.stop_upload(at)?;
+        world.cancel_at(0, Request::Push, at)?;
         let d = &world.devices[0];
         let (id, mutation) = d.store.unconfirmed_upload("b.md").unwrap();
         let mut moved = BTreeMap::from([(id.clone(), mutation)]);
@@ -60,7 +60,7 @@ fn a_move_never_retires_an_unresolved_upload() -> Result<()> {
         let world = World::pair()?;
         world.seed(&[("a.md", b"published")])?;
         world.write(0, "b.md", b"old")?;
-        world.stop_upload(at)?;
+        world.cancel_at(0, Request::Push, at)?;
         let d = &world.devices[0];
         if phase != Committing {
             // A journal for another vault is never evidence of an unsent edit here.
@@ -130,7 +130,7 @@ fn moving_a_published_file_over_an_abandoned_create_preserves_history() -> Resul
         // sent. Its watcher was lost, so the local draft remains.
         world.write(0, "b.md", draft)?;
         if let Some(at) = at {
-            world.stop_upload(at)?;
+            world.cancel_at(0, Request::Push, at)?;
         }
         let expected = if edited {
             world.write(0, "a.md", b"updated")?;

@@ -84,12 +84,7 @@ fn a_concurrent_change_to_a_deleted_name_preserves_the_other_move() -> Result<()
         let before = world.seed(&[("a.md", b"deleted"), ("b.md", b"moved")])?;
         world.delete(0, "a.md")?;
         if matches!(remote, Rejected | RejectedDelete) {
-            world.devices[0]
-                .clock
-                .1
-                .armed
-                .set(Some((Fault::NetworkError, 0)));
-            assert_eq!(world.push(0), Err(Error::Injected(Fault::NetworkError)));
+            world.interrupt_on(0, Request::Push, Fault::NetworkError, 0)?;
             world.write(1, "a.md", b"first edit")?;
             world.push(1)?;
         }

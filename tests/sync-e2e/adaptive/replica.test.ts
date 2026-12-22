@@ -25,13 +25,11 @@ async function seedNote(remote: TestVault) {
 async function replica(remote: TestVault) {
   const peer = await wasm(server.baseUrl, remote);
   const { network } = peer.device;
-  const request = network.httpClient.request.bind(network.httpClient);
   const transfers: string[] = [];
-  network.httpClient.request = async input => {
+  network.controls.beforeRequest(input => {
     // Manifest readers may acquire and release a read lease.
     if (input.url.includes("/v1/sync/transfers/")) transfers.push(input.url);
-    return request(input);
-  };
+  });
   function expectReadOnly() {
     expect(transfers).toEqual([]);
     expect(network.uploads).toHaveLength(0);
@@ -148,12 +146,9 @@ it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the 
   const replacement = createTestSyncStore(undefined, null);
   const oldCheckpoint = vi.spyOn(store, "setCursor");
   const newCheckpoint = vi.spyOn(replacement, "setCursor");
-  const http = device.network.httpClient;
-  const request = http.request.bind(http);
   let interrupted = false;
   let disposing: Promise<void> | undefined;
-  http.request = async input => {
-    const reply = await request(input);
+  device.network.controls.afterResponse(async (input, reply) => {
     if (!interrupted && input.url.includes("/objects/") && reply.status === 200) {
       if (action === "switch") {
         await device.runtime.closeStore();
@@ -168,8 +163,7 @@ it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the 
       }
       interrupted = true;
     }
-    return reply;
-  };
+  });
   const pull = device.runtime.pullOnlyOnce();
   if (action === "stop auto-sync") {
     await pull;
@@ -297,24 +291,14 @@ it("keeps the marker and local bytes when rules change during a replay download"
   const markers = await store.deferredFiles.list();
   expect(markers).toMatchObject([{ path, revision: 1 }]);
   device.updateFileRules({ excludedFolders: [] });
-  const http = device.network.httpClient;
-  const request = http.request.bind(http);
-  let changed = false;
-  http.request = async input => {
-    const reply = await request(input);
-    if (input.url.includes("/objects/") && reply.status === 200) {
-      changed = true;
-      device.updateFileRules({ excludedFolders: ["Archive"] });
-    }
-    return reply;
-  };
-  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow();
-  expect(changed).toBe(true);
+  await device.network.controls.during("download",
+    async () => { await expect(device.runtime.pullOnlyOnce()).rejects.toThrow(); },
+    () => device.updateFileRules({ excludedFolders: ["Archive"] }),
+  );
   expect(await vault.exists(path)).toBe(false);
   expect(await store.getCursor()).toBe(1);
   expect(await store.deferredFiles.list()).toEqual(markers);
 
-  http.request = request;
   vault.seedText(path, "local edit");
   device.updateFileRules({ excludedFolders: [] });
   await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");

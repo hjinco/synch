@@ -53,7 +53,7 @@ fn a_published_file_waits_for_the_old_owners_receipt() -> Result<()> {
         let (mut world, _, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
         world.write(0, "b.md", b"edited")?;
-        world.stop_upload(at)?;
+        world.cancel_at(0, Request::Push, at)?;
         world.clock.run(world.devices[0].vault.remove("b.md"))?;
         world.rename(0, "c.md", "b.md")?;
         converge(&mut world, "b.md", &c)?;
@@ -88,7 +88,7 @@ fn a_missing_move_of_the_occupant_survives_its_own_receipt() -> Result<()> {
         if accepted {
             world.interrupt(0, Fault::AfterCommit)?;
         } else {
-            world.stop_upload(Upload)?;
+            world.cancel_at(0, Request::Push, Upload)?;
         }
         world
             .clock
@@ -132,7 +132,7 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     let third = world.verify_store(0)?["d.md"].clone();
     world.rename(0, "a.md", "b.md")?;
     world.write(0, "b.md", b"edited")?;
-    world.stop_upload(Upload)?;
+    world.cancel_at(0, Request::Push, Upload)?;
     world.rename(0, "c.md", "x.md")?;
     world.rename(0, "d.md", "c.md")?;
     world.scan(0)?;
