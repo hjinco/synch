@@ -9,7 +9,7 @@ export function addReportArea(
   const setting = new Setting(container);
   setting.settingEl.addClass("synch-diagnostics-log-setting");
   let area!: HTMLTextAreaElement;
-  setting.addTextArea(component => {
+  setting.addTextArea((component) => {
     component.setValue(text);
     area = component.inputEl;
     area.readOnly = true;
@@ -21,7 +21,9 @@ export function addReportArea(
 }
 
 export async function copyReport(
-  text: string, area: HTMLTextAreaElement, messages: { copied: string; copyFailed: string },
+  text: string,
+  area: HTMLTextAreaElement | null,
+  messages: { copied: string; copyFailed: string },
 ): Promise<boolean> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -32,8 +34,10 @@ export async function copyReport(
   } catch {
     // The system clipboard can be unavailable in an embedded webview.
   }
-  area.focus();
-  area.select();
+  if (area) {
+    area.focus();
+    area.select();
+  }
   new Notice(messages.copyFailed);
   return false;
 }

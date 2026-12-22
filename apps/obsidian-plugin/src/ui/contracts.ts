@@ -1,3 +1,5 @@
+import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
+
 /**
  * Obsidian's undocumented settings-modal API, present on `App` at runtime.
  * Kept optional so callers degrade gracefully if Obsidian changes it.
@@ -26,6 +28,7 @@ export type SynchSyncState =
 export interface SynchSyncLogs {
   count: number;
   text: string;
+  records: readonly SyncDiagnosticRecord[];
 }
 
 export interface SynchStorageStatus {
@@ -33,10 +36,7 @@ export interface SynchStorageStatus {
   storageLimitBytes: number;
 }
 
-export type SynchStorageDisplayState =
-  | "normal"
-  | "near_limit"
-  | "needs_more_storage";
+export type SynchStorageDisplayState = "normal" | "near_limit" | "needs_more_storage";
 
 export interface SynchBlockedSyncFile {
   path: string;
@@ -67,7 +67,11 @@ export type SynchCommunityPluginUpdateStatus =
 export type SynchServerCompatibilityStatus =
   | { state: "idle" }
   | {
-      state: "update_required" | "server_update_required" | "server_update_recommended" | "sync_unavailable";
+      state:
+        | "update_required"
+        | "server_update_required"
+        | "server_update_recommended"
+        | "sync_unavailable";
       currentVersion: string;
       message: string;
     };

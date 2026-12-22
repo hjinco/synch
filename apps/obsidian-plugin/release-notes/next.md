@@ -11,10 +11,10 @@
 - Read-only active server summary row in Synch settings after sign-in showing the server URL, self-hosted server version, and an **Export device setup** action when a remote vault is connected.
 - Add show/hide password toggles to vault creation and connection dialogs.
 - Add a Create vault button to the empty remote vault picker.
-
 - Added glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
 - Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
+- Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
 
 ## Changed
 

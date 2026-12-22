@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "bun:test";
-import { InMemorySyncDiagnostics, MAX_SYNC_DIAGNOSTIC_ENTRIES } from "@synch/sync-runtime/diagnostics";
+import {
+  InMemorySyncDiagnostics,
+  MAX_SYNC_DIAGNOSTIC_ENTRIES,
+} from "@synch/sync-runtime/diagnostics";
 
 const createDiagnostics = () =>
   new InMemorySyncDiagnostics("0.3.3", { now: () => new Date("2026-08-07T00:00:00.000Z") });
@@ -27,13 +30,37 @@ describe("InMemorySyncDiagnostics", () => {
         '[2026-08-07T00:00:00.000Z] INFO sync_started source="manual"',
         '[2026-08-07T00:00:00.000Z] INFO sync_reconciled source="manual" filesScanned=3 filesQueuedForUpsert=1 filesQueuedForDelete=2',
       ].join("\n"),
+      records: [
+        {
+          timestamp: "2026-08-07T00:00:00.000Z",
+          level: "info",
+          event: "sync_started",
+          details: { source: "manual" },
+        },
+        {
+          timestamp: "2026-08-07T00:00:00.000Z",
+          level: "info",
+          event: "sync_reconciled",
+          details: {
+            source: "manual",
+            filesScanned: 3,
+            filesQueuedForUpsert: 1,
+            filesQueuedForDelete: 2,
+          },
+        },
+      ],
     });
   });
 
   it("records file paths and per-file sync flow", () => {
     const diagnostics = createDiagnostics();
 
-    diagnostics.record({ type: "local_file_queued", operation: "modify", path: "Projects/plan.md", source: "event" });
+    diagnostics.record({
+      type: "local_file_queued",
+      operation: "modify",
+      path: "Projects/plan.md",
+      source: "event",
+    });
     diagnostics.record({
       type: "file_sync_started",
       direction: "upload",
@@ -49,8 +76,12 @@ describe("InMemorySyncDiagnostics", () => {
     });
 
     const text = diagnostics.getSnapshot().text;
-    expect(text).toContain('local_file_queued operation="modify" path="Projects/plan.md" source="event"');
-    expect(text).toContain('file_sync_started direction="upload" operation="upsert" path="Projects/plan.md"');
+    expect(text).toContain(
+      'local_file_queued operation="modify" path="Projects/plan.md" source="event"',
+    );
+    expect(text).toContain(
+      'file_sync_started direction="upload" operation="upsert" path="Projects/plan.md"',
+    );
     expect(text).toContain(
       'file_sync_completed direction="upload" operation="upsert" path="Projects/plan.md" revision=12',
     );
@@ -136,10 +167,17 @@ describe("InMemorySyncDiagnostics", () => {
   it("keeps the latest 1,000 records regardless of formatted length", () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     for (let index = 0; index <= MAX_SYNC_DIAGNOSTIC_ENTRIES; index++) {
-      diagnostics.record({ type: "local_file_queued", operation: "modify", path: `note-${index}.md` });
+      diagnostics.record({
+        type: "local_file_queued",
+        operation: "modify",
+        path: `note-${index}.md`,
+      });
     }
     const snapshot = diagnostics.getSnapshot();
     expect(snapshot.count).toBe(1000);
+    expect(snapshot.records).toHaveLength(1000);
+    expect(snapshot.records[0]?.details.path).toBe("note-1.md");
+    expect(snapshot.records[999]?.details.path).toBe("note-1000.md");
     expect(snapshot.text.length).toBeGreaterThan(65_536);
     expect(snapshot.text).not.toContain('"note-0.md"');
     expect(snapshot.text).toContain('"note-1000.md"');
@@ -168,6 +206,7 @@ describe("InMemorySyncDiagnostics", () => {
     expect(diagnostics.getSnapshot()).toEqual({
       count: 0,
       text: ["Synch sync diagnostics", 'pluginVersion="0.3.3"', "entries=0"].join("\n"),
+      records: [],
     });
     expect(listener).toHaveBeenCalledTimes(2);
 

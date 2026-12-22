@@ -162,9 +162,12 @@ describe("live region announcements across plugin surfaces", () => {
       copySize: 20,
       modifiedAt: 1,
     };
-    const listConflicts = vi.fn(() => new Promise<SynchConflictFile[]>((resolve) => {
-      resolveList = resolve;
-    }));
+    const listConflicts = vi.fn(
+      () =>
+        new Promise<SynchConflictFile[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
     const controller: ConflictViewController = {
       listConflicts,
       previewConflict: vi.fn(),
@@ -196,9 +199,12 @@ describe("live region announcements across plugin surfaces", () => {
 
   it("announces loading, status, dirty warning, empty, and load error states in SynchVersionHistoryView", async () => {
     let resolvePage!: (state: VersionHistoryViewState) => void;
-    const listActiveFileVersions = vi.fn(() => new Promise<VersionHistoryViewState>((resolve) => {
-      resolvePage = resolve;
-    }));
+    const listActiveFileVersions = vi.fn(
+      () =>
+        new Promise<VersionHistoryViewState>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
     const controller: VersionHistoryViewController = {
       listActiveFileVersions,
       previewActiveFileVersion: vi.fn(),
@@ -245,10 +251,19 @@ describe("live region announcements across plugin surfaces", () => {
       revision: 3,
       deletedAt: 1_700_000_000_000,
     };
-    let resolveList!: (page: { files: typeof deletedFile[]; hasMore: boolean; nextBefore: null }) => void;
-    const listDeletedFiles = vi.fn(() => new Promise<{ files: typeof deletedFile[]; hasMore: boolean; nextBefore: null }>((resolve) => {
-      resolveList = resolve;
-    }));
+    let resolveList!: (page: {
+      files: (typeof deletedFile)[];
+      hasMore: boolean;
+      nextBefore: null;
+    }) => void;
+    const listDeletedFiles = vi.fn(
+      () =>
+        new Promise<{ files: (typeof deletedFile)[]; hasMore: boolean; nextBefore: null }>(
+          (resolve) => {
+            resolveList = resolve;
+          },
+        ),
+    );
     const restoreDeletedFiles = vi.fn(async () => ({
       restored: 0,
       failures: [{ entryId: "entry-1", message: "Path already exists" }],
@@ -276,7 +291,9 @@ describe("live region announcements across plugin surfaces", () => {
     }));
     await findLatestButton(t("deleted.restoreSelectedCount", { count: 1 }))?.click();
     await tick();
-    expect(getLatestLiveRegionText("assertive")).toContain("notes/deleted.md — Path already exists");
+    expect(getLatestLiveRegionText("assertive")).toContain(
+      "notes/deleted.md — Path already exists",
+    );
     expect(getLatestLiveRegionText("polite")).toBe(t("deleted.empty"));
 
     // Refresh with a load error.
@@ -296,7 +313,15 @@ describe("live region announcements across plugin surfaces", () => {
     stubNavigator({ clipboard: { writeText } });
 
     const item: ConnectableVault = {
-      vault: { id: "vault", name: "Team notes", personal: false, canManage: false, status: "pending_key", shared: true, members: [] },
+      vault: {
+        id: "vault",
+        name: "Team notes",
+        personal: false,
+        canManage: false,
+        status: "pending_key",
+        shared: true,
+        members: [],
+      },
       organizationName: "Team",
       sharingEnabled: true,
     };
@@ -323,7 +348,9 @@ describe("live region announcements across plugin surfaces", () => {
     expect(getLatestLiveRegionText("polite")).toBe(t("vault.codeCopied"));
 
     // Existing inline error element preserves role="alert" without duplicating copy errors.
-    const inlineErrorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"));
+    const inlineErrorEl = getCreatedElements().find((el) =>
+      el.classes.includes("synch-modal-error"),
+    );
     expect(inlineErrorEl?.attributes.role).toBe("alert");
     expect(inlineErrorEl?.text).toBe("");
 
@@ -342,10 +369,21 @@ describe("live region announcements across plugin surfaces", () => {
   it("announces empty, clear, and copy states in SyncLogsModal", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     stubNavigator({ clipboard: { writeText } });
-    let snapshot = { count: 1, text: "2026-12-22 INFO synced" };
+    let snapshot = {
+      count: 1,
+      text: "2026-12-22 INFO synced",
+      records: [
+        {
+          timestamp: "2026-12-22T00:00:00.000Z",
+          level: "info" as const,
+          event: "sync_completed",
+          details: {},
+        },
+      ],
+    };
     const listeners = new Set<() => void>();
     const clearSyncLogs = vi.fn(async () => {
-      snapshot = { count: 0, text: "" };
+      snapshot = { count: 0, text: "", records: [] };
       for (const listener of listeners) {
         listener();
       }
@@ -416,7 +454,9 @@ describe("live region announcements across plugin surfaces", () => {
     syncPercent = 100;
     completedEntries = 100;
     syncControls.refreshSyncStatus();
-    expect(getLiveRegions("polite")[0]?.text).toBe(`${t("sync.label")}: ${t("sync.state.up_to_date")}`);
+    expect(getLiveRegions("polite")[0]?.text).toBe(
+      `${t("sync.label")}: ${t("sync.state.up_to_date")}`,
+    );
 
     // Intermediate normal storage usage updates do not announce.
     storageStatus = { storageUsedBytes: 50, storageLimitBytes: 100 };

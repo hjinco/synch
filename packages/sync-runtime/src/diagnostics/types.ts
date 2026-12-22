@@ -1,11 +1,6 @@
 import type { SyncProgressCounts } from "../store/records";
 
-export type SyncDiagnosticSource =
-  | "startup"
-  | "manual"
-  | "periodic"
-  | "local_change"
-  | "reconnect";
+export type SyncDiagnosticSource = "startup" | "manual" | "periodic" | "local_change" | "reconnect";
 
 export type SyncFailurePhase =
   | "store_initialization"
@@ -18,10 +13,7 @@ export type SyncFailurePhase =
   | "local_state_reset"
   | "hidden_folder_scan";
 
-export type SyncDiagnosticConnectionState =
-  | "connecting"
-  | "live"
-  | "reconnecting";
+export type SyncDiagnosticConnectionState = "connecting" | "live" | "reconnecting";
 
 export type SyncDiagnosticErrorClassification =
   | "offline"
@@ -29,22 +21,32 @@ export type SyncDiagnosticErrorClassification =
   | "storage_quota_exceeded"
   | "unexpected";
 
-export type SyncDiagnosticFileOperation =
-  | "create"
-  | "modify"
-  | "rename"
-  | "delete"
-  | "upsert";
+export type SyncDiagnosticFileOperation = "create" | "modify" | "rename" | "delete" | "upsert";
 
 export type SyncDiagnosticFileDirection = "upload" | "download";
 
-export type TransferStage = "download" | "decrypt" | "verify" | "write" | "read" | "encrypt" | "upload" | "commit";
+export type TransferStage =
+  | "download"
+  | "decrypt"
+  | "verify"
+  | "write"
+  | "read"
+  | "encrypt"
+  | "upload"
+  | "commit";
 
 export interface SnapshotChange {
   type: "file_snapshot_changed";
   path: string;
   stage: "scan" | "event" | "upload" | "verify" | "attachment";
-  check: "listing" | "missing" | "byte_count" | "content" | "after_read" | "read_limit" | "before_read";
+  check:
+    | "listing"
+    | "missing"
+    | "byte_count"
+    | "content"
+    | "after_read"
+    | "read_limit"
+    | "before_read";
   expectedSize?: number;
   actualSize?: number | string;
   bytesRead?: number;
@@ -158,6 +160,7 @@ export interface SyncDiagnosticError {
 export interface SyncDiagnosticsSnapshot {
   count: number;
   text: string;
+  records: readonly SyncDiagnosticRecord[];
 }
 
 export interface SyncDiagnostics {

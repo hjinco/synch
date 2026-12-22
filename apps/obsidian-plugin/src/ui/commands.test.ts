@@ -67,6 +67,25 @@ describe("registerSynchCommands", () => {
     expect(commands.get("open-deleted-files")?.name).toBe(t("deleted.header"));
   });
 
+  it("registers open-sync-logs before sign-in without account commands", () => {
+    const plugin = createMockPlugin();
+    const commands = new Map<string, Command>();
+    Object.assign(plugin, {
+      addCommand: (command: Command) => {
+        commands.set(command.id, command);
+        return command;
+      },
+    });
+    const controller = createCommandController();
+
+    registerSynchCommands(plugin, controller);
+
+    const openLogs = commands.get("open-sync-logs");
+    expect(openLogs?.name).toBe(t("diagnostics.open"));
+    openLogs?.callback?.();
+    expect(controller.openSyncLogs).toHaveBeenCalledTimes(1);
+  });
+
   it("toggles sync pause and resume via checkCallback based on current state", async () => {
     let enabled = true;
     const setSyncEnabled = vi.fn(async (next: boolean) => {
