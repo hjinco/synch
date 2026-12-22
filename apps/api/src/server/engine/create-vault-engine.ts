@@ -12,6 +12,8 @@ import { SqliteSyncAccessStore } from "./adapters/sqlite/sync-access-store";
 import { SqliteCoordinatorUnitOfWork } from "./adapters/sqlite/unit-of-work";
 import { StaleSocketSessionError } from "./application/errors";
 import type { EntrySession } from "./application/ports/session";
+import { HealthService } from "./application/maintenance/health-service";
+import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./domain/vault-health/health-policy";
 
 export type VaultEngineDependencies = OperationConfig & {
 	runtime?: EngineRuntime;
@@ -25,9 +27,12 @@ export type VaultEngineDependencies = OperationConfig & {
 
 export function createVaultEngine(deps: VaultEngineDependencies) {
 	const runtime = deps.runtime ?? systemRuntime;
-	const unitOfWork = new SqliteCoordinatorUnitOfWork(deps.storageHandle);
-	const { state: cursorStore } = unitOfWork.stores;
 	const healthStore = new CoordinatorHealthStore(deps.storageHandle, deps.socketCounter);
+	const healthService = new HealthService(
+		runtime.now, healthStore, deps.statusWriter, deps.cursorActiveTtlMs ?? DEFAULT_CURSOR_ACTIVE_TTL_MS, deps.maintenanceScheduler,
+	);
+	const unitOfWork = new SqliteCoordinatorUnitOfWork(deps.storageHandle, at => healthService.noteSummaryRequest(at));
+	const { state: cursorStore } = unitOfWork.stores;
 	const syncAccess = new CoordinatorSyncAccessService(
 		runtime.now,
 		new SqliteSyncAccessStore(deps.storageHandle),
@@ -54,7 +59,7 @@ export function createVaultEngine(deps: VaultEngineDependencies) {
 		requireVaultAccess(session);
 	};
 	return {
-		...createOperations({ ...deps, runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess, requireVaultAccess }),
+		...createOperations({ ...deps, runtime, unitOfWork, healthStore, healthService, syncTokenService, requireSessionAccess, requireVaultAccess }),
 		access: {
 			authorizeSyncAccess: async (input: VerifiedVaultAccess) => syncAccess.authorizeVerified(input),
 			refreshSharing: (vaultId: string) => syncAccess.refresh(vaultId),

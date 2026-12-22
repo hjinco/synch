@@ -214,10 +214,10 @@ fn a_late_send_pins_the_payload_and_stage_across_session_shutdown() {
 
 #[test]
 fn desktop_bounds_active_bodies_and_waiters_independently_across_sessions() {
-    let memory = Memory::fixed(
-        FixedProfile::Cli,
+    let memory = Memory::adaptive(
+        ResourceProfile::Cli,
         None,
-        Default::default(),
+        desktop_caps(),
         Default::default(),
         str::to_owned,
     )
@@ -290,34 +290,44 @@ fn even_empty_notes_are_bounded_and_shutdown_wakes_the_source() {
     let queue = memory.stages().unwrap();
     let work = edit(Stage::Disk, 0);
     let offer = || queue.try_start(0, work, 0, finish).unwrap().unwrap();
-    let running = queue
-        .try_start(0, work, 0, async |job| {
-            finish(job).await?;
-            pending::<Result<(), String>>().await
-        })
-        .unwrap()
-        .unwrap();
-    let mut running = Box::pin(running);
-    assert!(running.as_mut().now_or_never().is_none());
+    // One HTTP slot can serve all three prepared notes. Even zero-byte
+    // files stop at the file window and the two descriptor lookahead.
+    let mut running = Vec::new();
+    for _ in 0..3 {
+        let mut job = Box::pin(
+            queue
+                .try_start(0, work, 0, async |job| {
+                    finish(job).await?;
+                    pending::<Result<(), String>>().await
+                })
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(job.as_mut().now_or_never().is_none());
+        running.push(job);
+    }
     let (one, two) = (offer(), offer());
     assert!(queue.try_start(0, work, 0, finish).unwrap().is_none());
     assert_eq!(
         queue.pipeline_usage(),
         PipelineUsage {
             waiting: 2,
-            protected: 1,
+            protected: 3,
             bulk: 0
         }
     );
     let (results, ()) = run_ready(join(
         join(
-            join(running, queue.wait_for_space(0, work, 0)),
+            join(
+                futures_util::future::join_all(running),
+                queue.wait_for_space(0, work, 0),
+            ),
             join(one, two),
         ),
         async { memory.cancel("shutdown".to_owned()) },
     ));
     let ((active, source), (first, second)) = results;
-    for result in [active, source, first, second] {
+    for result in active.into_iter().chain([source, first, second]) {
         assert_eq!(result.unwrap_err(), "shutdown");
     }
     idle(&memory);
@@ -342,5 +352,118 @@ fn pricing_the_copy_as_bulk_also_excludes_the_last_http_slot() {
     drop(run_immediate(queue.request(0, edit(Stage::Http, 1))).unwrap());
     drop(network);
     run_immediate(large_note).unwrap();
+    drained(&memory, &queue);
+}
+
+#[test]
+fn prepared_notes_let_another_reader_start_without_releasing_their_bytes() {
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        desktop_caps(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let queue = memory.stages().unwrap();
+    let work = Work {
+        priority: Priority::Note,
+        ..edit(Stage::Disk, 1)
+    };
+    let targets = memory.scheduling_targets().unwrap();
+    let mut jobs = Vec::new();
+    for _ in 0..targets.file_window() {
+        let mut job = run_immediate(queue.start(0, work, 0)).unwrap();
+        run_immediate(finish(&mut job)).unwrap();
+        jobs.push(job);
+    }
+    let mut waiting = Box::pin(queue.start(0, work, 0));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert_eq!(memory.preparation_window(), Some(targets.file_window()));
+    let batch = jobs[0].batch_slot().unwrap();
+    assert!(jobs[0].batch_slot().is_none());
+    let mut extra = run_immediate(waiting).unwrap();
+    run_immediate(finish(&mut extra)).unwrap();
+    let expected = targets.file_window() + 1;
+    assert_eq!(memory.preparation_window(), Some(expected));
+    assert_eq!(queue.pipeline_usage().protected, expected);
+    assert_eq!(memory.usage().reserved, (expected * MIB) as f64);
+    drop(batch);
+    assert_eq!(memory.preparation_window(), Some(targets.file_window()));
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    // Continuations and a live save must still run after a batch returns.
+    run_immediate(extra.stage(Stage::Cpu, async |_, _| Ok(()))).unwrap();
+    let edit = run_immediate(queue.start(0, edit(Stage::Disk, 1), 0)).unwrap();
+    assert!(edit.batch_slot().is_none());
+    drop((extra, edit, jobs));
+    drained(&memory, &queue);
+}
+
+#[test]
+fn attachments_large_notes_and_single_slot_sessions_keep_the_original_window() {
+    let memory = mobile(2);
+    let queue = memory.stages().unwrap();
+    let initial = memory.preparation_window();
+    let note = Work {
+        priority: Priority::Note,
+        ..edit(Stage::Disk, 1)
+    };
+    for work in [
+        bulk(Stage::Disk, 1),
+        Work {
+            bytes: 2 * MIB,
+            ..note
+        },
+        note,
+    ] {
+        let mut job = run_immediate(queue.start(0, work, 0)).unwrap();
+        run_immediate(finish(&mut job)).unwrap();
+        let permit = job.batch_slot();
+        assert_eq!(
+            permit.is_some(),
+            work.bytes == MIB && work.priority == Priority::Note
+        );
+        assert_eq!(memory.preparation_window(), initial);
+    }
+    drained(&memory, &queue);
+}
+
+#[test]
+fn batched_attachments_keep_their_bytes_and_cannot_admit_an_extra_large_file() {
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
+        None,
+        desktop_caps(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let queue = memory.stages().unwrap();
+    let work = Work {
+        priority: Priority::Attachment,
+        bytes: MIB / 2,
+        ..bulk(Stage::Disk, 0)
+    };
+    let start = || run_immediate(queue.start(0, work, 0)).unwrap();
+    let mut first = start();
+    let mut second = start();
+    run_immediate(finish(&mut first)).unwrap();
+    run_immediate(finish(&mut second)).unwrap();
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    let parked = first.transfer_slot().unwrap();
+    assert!(first.transfer_slot().is_none());
+    assert!(
+        queue
+            .start(0, bulk(Stage::Disk, 2), 0)
+            .now_or_never()
+            .is_none()
+    );
+    let third = start();
+    assert!(third.bulk());
+    assert_eq!(memory.usage().reserved, (3 * work.bytes) as f64);
+    drop(parked);
+    drop(third);
+    assert!(queue.start(0, work, 0).now_or_never().is_none());
+    drop((first, second));
     drained(&memory, &queue);
 }

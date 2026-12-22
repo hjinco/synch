@@ -184,7 +184,7 @@ impl<
         Ok(())
     }
 
-    async fn begin(&self, children: &[Child]) -> Result<(), H::Error> {
+    async fn begin(&self, children: &[Child], sending: Hold) -> Result<(), H::Error> {
         let kind = match self.manifest.members() {
             Members::Blocks(_) => MemberKind::Block,
             Members::Pages(_) => MemberKind::Page,
@@ -203,7 +203,13 @@ impl<
                 },
             )
             .map_err(H::invalid)?;
-        let status = self.control(request).await?;
+        let Reply::Json(status) = self
+            .engine
+            .begin_upload(&self.target.path, request, None, sending)
+            .await?
+        else {
+            return Err(H::invalid("Missing manifest transfer response"));
+        };
         if !self.valid(&status)
             || status["phase"] != "open"
             || status["root"]["state"] != "missing"
@@ -320,10 +326,10 @@ impl<
             .map_err(H::invalid)?;
         let cache = self.engine.host.cache()?;
         let mut retry = upload::RetryBody {
-            cache: &cache,
-            vault: &self.engine.vault.to_string(),
-            root: &sent.id.to_string(),
-            metadata: &self.journal.cache_scope(),
+            cache,
+            vault: self.engine.vault.to_string(),
+            root: sent.id.to_string(),
+            metadata: self.journal.cache_scope(),
             bytes: Some(bytes),
         };
         // Retain just this ciphertext while resolving an ambiguous PUT.
@@ -405,8 +411,8 @@ impl<
         Ok(())
     }
 
-    pub(super) async fn run(mut self, plan: Plan) -> Result<(), H::Error> {
-        self.begin(&plan.root.children).await?;
+    pub(super) async fn run(mut self, plan: Plan, sending: Hold) -> Result<(), H::Error> {
+        self.begin(&plan.root.children, sending).await?;
         self.declarations(&plan).await?;
         self.objects(&plan, None).await
     }

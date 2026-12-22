@@ -1,9 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
-  - "tests/*"
+  - "tests"
   - "benchmarks/*"
 allowBuilds:
+  lefthook: false
   esbuild: true
   sharp: true
   workerd: true

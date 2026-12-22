@@ -12,24 +12,25 @@ export class DrizzleSubscriptionPolicyDataReader
 	async readOrganizationPolicyData(
 		organizationId: string,
 	): Promise<SubscriptionPolicyData> {
-		const subscriptions = await this.db
-			.select({
-				productId: schema.polarSubscription.productId,
-				status: schema.polarSubscription.status,
-				periodEnd: schema.polarSubscription.periodEnd,
-			})
-			.from(schema.polarSubscription)
-			.where(eq(schema.polarSubscription.organizationId, organizationId))
-			.orderBy(desc(schema.polarSubscription.periodEnd))
-			.limit(10);
-
-		const organizations = await this.db
-			.select({
-				syncedVaultsOverride: schema.organization.syncedVaultsOverride,
-			})
-			.from(schema.organization)
-			.where(eq(schema.organization.id, organizationId))
-			.limit(1);
+		const [subscriptions, organizations] = await this.db.batch([
+			this.db
+				.select({
+					productId: schema.polarSubscription.productId,
+					status: schema.polarSubscription.status,
+					periodEnd: schema.polarSubscription.periodEnd,
+				})
+				.from(schema.polarSubscription)
+				.where(eq(schema.polarSubscription.organizationId, organizationId))
+				.orderBy(desc(schema.polarSubscription.periodEnd))
+				.limit(10),
+			this.db
+				.select({
+					syncedVaultsOverride: schema.organization.syncedVaultsOverride,
+				})
+				.from(schema.organization)
+				.where(eq(schema.organization.id, organizationId))
+				.limit(1),
+		]);
 
 		return {
 			subscriptions,

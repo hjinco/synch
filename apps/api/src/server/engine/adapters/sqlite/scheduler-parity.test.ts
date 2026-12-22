@@ -61,7 +61,7 @@ describe.each(["cloudflare", "bun"] as const)("%s durable maintenance", (runtime
 			blob_io: async () => null,
 			blob_gc: async () => { order.push("gc"); return null; },
 			health_summary_flush: async () => { order.push("health"); return null; },
-		}, 31_000);
+		}, () => 31_000);
 		expect(order).toEqual(["health", "gc"]);
 		expect(handle.exec("SELECT * FROM maintenance_jobs").toArray()).toEqual([]);
 		expect(await armed()).toBe(false);
@@ -82,7 +82,7 @@ describe.each(["cloudflare", "bun"] as const)("%s durable maintenance", (runtime
 		};
 		const delays = [30_000, 60_000, 120_000, 240_000, 480_000, 900_000, 900_000];
 		for (const [index, delay] of delays.entries()) {
-			await scheduler.drain(handlers, now);
+			await scheduler.drain(handlers, () => now);
 			expect(handle.exec("SELECT * FROM maintenance_jobs").one()).toMatchObject({
 				due_at: now + delay,
 				retry_count: index + 1,
@@ -92,9 +92,33 @@ describe.each(["cloudflare", "bun"] as const)("%s durable maintenance", (runtime
 			now += delay;
 		}
 		handlers.health_summary_flush.mockResolvedValue(now + 10_000);
-		await scheduler.drain(handlers, now);
+		await scheduler.drain(handlers, () => now);
 		expect(handle.exec("SELECT * FROM maintenance_jobs").one()).toMatchObject({
 			due_at: now + 10_000, retry_count: 0, last_error: null, last_error_at: null,
+		});
+	});
+
+	it("drains newly due jobs and starts backoff when slow work fails", async () => {
+		const { handle } = await createSqliteCoordinator();
+		const { scheduler } = createScheduler(runtime, handle);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		await scheduler.defer("health_summary_flush", 1_000);
+		await scheduler.defer("socket_expiry", 2_000);
+		const expire = vi.fn(async () => null);
+		const slow = vi.fn(async () => {
+			vi.setSystemTime(41_000);
+			throw new Error("timed out");
+		});
+		await scheduler.drain({
+			socket_expiry: expire,
+			blob_io: async () => null,
+			blob_gc: async () => null,
+			health_summary_flush: slow,
+		});
+		expect(slow).toHaveBeenCalledTimes(1);
+		expect(expire).toHaveBeenCalledExactlyOnceWith(41_000);
+		expect(handle.exec("SELECT key, due_at FROM maintenance_jobs").one()).toEqual({
+			key: "health_summary_flush", due_at: 71_000,
 		});
 	});
 
@@ -108,7 +132,7 @@ describe.each(["cloudflare", "bun"] as const)("%s durable maintenance", (runtime
 			blob_io: async () => null,
 			blob_gc: async () => null,
 			health_summary_flush: handler,
-		}, 1_000);
+		}, () => 1_000);
 		expect(handler).toHaveBeenCalledTimes(16);
 		expect(await armed()).toBe(true);
 		expect(handle.exec("SELECT due_at FROM maintenance_jobs").one()).toEqual({ due_at: 1_000 });

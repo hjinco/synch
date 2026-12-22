@@ -1,4 +1,4 @@
-import { relations, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
 	index,
 	integer,
@@ -44,14 +44,4 @@ export const polarSubscription = sqliteTable(
 			table.polarSubscriptionId,
 		),
 	],
-);
-
-export const polarSubscriptionRelations = relations(
-	polarSubscription,
-	({ one }) => ({
-		organization: one(organization, {
-			fields: [polarSubscription.organizationId],
-			references: [organization.id],
-		}),
-	}),
 );

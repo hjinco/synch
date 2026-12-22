@@ -1,5 +1,8 @@
 //! One coordinator per store. Queue all keys together so overlapping renames
 //! cannot deadlock. Never hold a RefCell borrow across a wake or host call.
+mod moves;
+pub(crate) use moves::MoveTarget;
+
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
@@ -7,6 +10,7 @@ use std::{
     rc::{Rc, Weak},
     task::{Poll, Waker},
 };
+use sync_content::v3::Id;
 
 /// A borrowed validity check tied to the operation that admitted the work.
 pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
@@ -20,6 +24,7 @@ pub(crate) struct Resources {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     Connection,
+    Transfer(Id, Id),
     Entry(String),
     Path(String),
 }
@@ -41,16 +46,48 @@ impl Resources {
     }
 }
 
-type Waiter = Rc<RefCell<Option<Waker>>>;
+struct Waiter {
+    order: u64,
+    waker: RefCell<Option<Waker>>,
+}
+
 #[derive(Default)]
 struct State {
-    queues: HashMap<Key, VecDeque<Waiter>>,
+    next_order: u64,
+    queues: HashMap<Key, VecDeque<Rc<Waiter>>>,
     active: HashSet<Key>,
     // The last completed journal pass can leave an excluded install or
     // merge in place even when the entry's other path is included.
     deferred_recovery: HashSet<String>,
+    // A scan may have skipped the old and new names of an unconfirmed edit.
+    // Keep the obligation across socket changes and cancelled scans.
+    rescan: Option<Rc<()>>,
+    // Keep the destination attached to its owner through the receipt
+    // rescan, even when the published name has been reused.
+    deferred_moves: HashMap<String, moves::DeferredMove>,
+    journal: moves::journal::Journal,
+    // An explicit watcher can arrive after a scan recorded a create
+    // and a deletion. Keep each candidate only while the draft is pending.
+    scanned_moves: HashMap<String, ScannedMove>,
+    // Multiple moves can target the same name before the next scan.
+    // Older receipts must not replace a newer edit's digest.
+    unclaimed: HashMap<String, HashSet<String>>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
+}
+
+pub(crate) struct ScannedMove {
+    pub(crate) draft: String,
+    pub(crate) path: String,
+    pub(crate) hash: String,
+    pub(crate) deletion: Id,
+}
+
+impl State {
+    fn rescan_path(&mut self, path: String, hash: String) {
+        self.unclaimed.entry(path).or_default().insert(hash);
+        self.rescan = Some(Rc::new(()));
+    }
 }
 
 /// Keys must identify a store without retaining it. Only attached runtimes and
@@ -84,12 +121,61 @@ impl<K: PartialEq> Coordinators<K> {
 pub struct Coordinator(Rc<RefCell<State>>);
 
 impl Coordinator {
+    pub(crate) fn scanned_deletion(&self, draft: &str, path: &str, hash: &str) -> Option<Id> {
+        let state = self.0.borrow();
+        let candidate = state.scanned_moves.get(draft)?;
+        (candidate.path == path && candidate.hash == hash).then_some(candidate.deletion)
+    }
+
     pub(crate) fn deferred_recovery(&self, ids: HashSet<String>) {
         self.0.borrow_mut().deferred_recovery = ids;
     }
 
     pub(crate) fn recovery_pending(&self, id: &str) -> bool {
         self.0.borrow().deferred_recovery.contains(id)
+    }
+
+    pub(crate) fn request_rescan(&self) {
+        self.0.borrow_mut().rescan = Some(Rc::new(()));
+    }
+
+    // A scan overlapping a store write can still see the old claims.
+    // Publish the request once the write finishes or gets cancelled.
+    pub(crate) fn rescan_after_write(&self) -> impl Drop + '_ {
+        struct Rescan<'a>(&'a Coordinator);
+        impl Drop for Rescan<'_> {
+            fn drop(&mut self) {
+                self.0.request_rescan();
+            }
+        }
+        Rescan(self)
+    }
+
+    pub(crate) fn rescan_path(&self, path: &str, hash: &str) {
+        self.0
+            .borrow_mut()
+            .rescan_path(path.to_owned(), hash.to_owned());
+    }
+
+    pub(crate) async fn rescan_if_needed<E>(
+        &self,
+        scan: impl AsyncFnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some(request) = self.0.borrow().rescan.clone() else {
+            return Ok(false);
+        };
+        scan().await?;
+        let mut state = self.0.borrow_mut();
+        if state
+            .rescan
+            .as_ref()
+            .is_some_and(|r| Rc::ptr_eq(r, &request))
+        {
+            state.rescan = None;
+            state.unclaimed.clear();
+            state.deferred_moves.retain(|_, m| m.waiting);
+        }
+        Ok(true)
     }
 
     pub(crate) fn same_store(&self, other: &Self) -> bool {
@@ -104,6 +190,27 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn remember_move(&self, edit: ScannedMove) {
+        self.coordinator
+            .0
+            .borrow_mut()
+            .scanned_moves
+            .insert(edit.draft.clone(), edit);
+    }
+
+    pub(crate) fn retain_moves<'a>(&self, drafts: impl Iterator<Item = &'a str>) {
+        let mut state = self.coordinator.0.borrow_mut();
+        let moves = &mut state.scanned_moves;
+        if moves.is_empty() {
+            return;
+        }
+        let live: HashSet<_> = drafts.filter(|id| moves.contains_key(*id)).collect();
+        let changed = self.changed.borrow();
+        moves.retain(|id, _| {
+            live.contains(id.as_str()) || changed.contains(&Key::Entry(id.clone()))
+        });
+    }
+
     pub(crate) fn recovery_pending(&self, id: &str) -> bool {
         self.coordinator.recovery_pending(id)
     }
@@ -141,7 +248,7 @@ impl Watch {
 pub(crate) struct Guard {
     coordinator: Coordinator,
     keys: HashSet<Key>,
-    ticket: Waiter,
+    ticket: Rc<Waiter>,
     active: bool,
 }
 
@@ -153,13 +260,16 @@ impl Drop for Guard {
             for key in &self.keys {
                 if self.active {
                     state.active.remove(key);
+                    if let Key::Entry(entry) = key {
+                        state.released_move(entry);
+                    }
                 }
                 let queue = state.queues.get_mut(key).unwrap();
                 if Rc::ptr_eq(&queue[0], &self.ticket) {
                     queue.pop_front();
                     if let Some(next) = queue.front() {
-                        if let Some(waker) = next.borrow_mut().take() {
-                            wake.push(waker);
+                        if let Some(waker) = next.waker.borrow_mut().take() {
+                            wake.push((next.order, waker));
                         }
                     } else {
                         state.queues.remove(key);
@@ -169,7 +279,10 @@ impl Drop for Guard {
                 }
             }
         }
-        for waker in wake {
+        // A rename can release several independent queues together. Keep
+        // the order of their wakeups independent of the randomized key set.
+        wake.sort_unstable_by_key(|(order, _)| *order);
+        for (_, waker) in wake {
             waker.wake();
         }
     }
@@ -193,6 +306,17 @@ impl Coordinator {
         self.enqueue(HashSet::from([Key::Connection]))
     }
 
+    // A detached host request may outlive its store wrapper. Order a PUT
+    // and its cancellation by vault and transfer, independent of file locks.
+    // Acquire this before file locks so a stale retry verifies its entry
+    // only after an earlier cancellation has made the edit replaceable.
+    pub(crate) fn transfer(vault: Id, id: Id) -> impl Future<Output = Guard> + use<> {
+        thread_local! {
+            static TRANSFERS: Coordinator = Coordinator::default();
+        }
+        TRANSFERS.with(|queue| queue.enqueue(HashSet::from([Key::Transfer(vault, id)])))
+    }
+
     // Called while holding the binding at the front of this queue.
     pub(crate) fn has_waiting_binding(&self) -> bool {
         self.0
@@ -203,14 +327,18 @@ impl Coordinator {
     }
 
     fn enqueue(&self, keys: HashSet<Key>) -> impl Future<Output = Guard> + use<> {
-        let guard = Guard {
-            coordinator: self.clone(),
-            keys,
-            ticket: Default::default(),
-            active: false,
-        };
-        {
+        let guard = {
             let mut state = self.0.borrow_mut();
+            let guard = Guard {
+                coordinator: self.clone(),
+                keys,
+                ticket: Rc::new(Waiter {
+                    order: state.next_order,
+                    waker: RefCell::default(),
+                }),
+                active: false,
+            };
+            state.next_order = state.next_order.wrapping_add(1);
             for key in &guard.keys {
                 state
                     .queues
@@ -218,7 +346,8 @@ impl Coordinator {
                     .or_default()
                     .push_back(guard.ticket.clone());
             }
-        }
+            guard
+        };
         async move {
             poll_fn(|cx| {
                 let state = guard.coordinator.0.borrow();
@@ -229,7 +358,7 @@ impl Coordinator {
                 {
                     Poll::Ready(())
                 } else {
-                    *guard.ticket.borrow_mut() = Some(cx.waker().clone());
+                    *guard.ticket.waker.borrow_mut() = Some(cx.waker().clone());
                     Poll::Pending
                 }
             })

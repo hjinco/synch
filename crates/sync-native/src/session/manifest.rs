@@ -122,7 +122,10 @@ impl plan::Host for Planner<'_> {
     }
 }
 
+mod read_ahead;
+
 struct Snapshot {
+    reads: read_ahead::PlanningReads,
     worker: Option<(LocalTasks<Error>, Hold)>,
     state: Arc<Mutex<(crate::vault::Source, Scratch)>>,
     expected: FileDigest,
@@ -133,6 +136,7 @@ pub(super) async fn open_held(
     expected: FileDigest,
     tasks: LocalTasks<Error>,
     hold: Hold,
+    reads: read_ahead::PlanningReads,
 ) -> Result<impl Source<Error = Error, Bytes = Vec<u8>>> {
     let file = blocking_read_held(&tasks, hold.clone(), move |check| {
         check()?;
@@ -140,6 +144,7 @@ pub(super) async fn open_held(
     })
     .await?;
     let mut snapshot = snapshot(file, expected);
+    snapshot.reads = reads;
     snapshot.worker = Some((tasks, hold));
     Ok(snapshot)
 }
@@ -157,6 +162,7 @@ fn snapshot(file: crate::vault::Source, expected: FileDigest) -> Snapshot {
     Snapshot {
         state: Arc::new(Mutex::new((file, Scratch::default()))),
         expected,
+        reads: Default::default(),
         worker: None,
     }
 }
@@ -222,31 +228,41 @@ impl Source for Snapshot {
             Some(Previous::Manifest(id, m)) => (None, Some((id, m.clone()))),
             None => (None, None),
         };
-        self.with(move |file, db, check| {
-            let previous = block
-                .map(Previous::Block)
-                .or_else(|| manifest.as_ref().map(|(id, m)| Previous::Manifest(*id, m)));
-            if file.length() <= sync_content::v3::MAX_BLOCK as u64 && db.0.get().is_none() {
-                scan(
-                    file,
-                    db,
-                    check,
-                    scope,
-                    previous,
-                    plan::MemoryIndex::default(),
-                )
-            } else {
-                scan(
-                    file,
-                    db,
-                    check,
-                    scope,
-                    previous,
-                    crate::store::PlanIndex::open()?,
-                )
-            }
-        })
-        .await
+        let reads = self.reads.clone();
+        let (root, mut pass) = self
+            .with(move |file, db, check| {
+                let mut reader = read_ahead::Reader::new(file, reads);
+                let previous = block
+                    .map(Previous::Block)
+                    .or_else(|| manifest.as_ref().map(|(id, m)| Previous::Manifest(*id, m)));
+                let root = if reader.length() <= sync_content::v3::MAX_BLOCK as u64
+                    && db.0.get().is_none()
+                {
+                    scan(
+                        &mut reader,
+                        db,
+                        check,
+                        scope,
+                        previous,
+                        plan::MemoryIndex::default(),
+                    )
+                } else {
+                    scan(
+                        &mut reader,
+                        db,
+                        check,
+                        scope,
+                        previous,
+                        crate::store::PlanIndex::open()?,
+                    )
+                }?;
+                Ok((root, reader.pass))
+            })
+            .await?;
+        // The upload and resume paths both discard a same-length edit,
+        // but must still handle the mismatched root in their own way.
+        pass.accepted = root.file() == self.expected;
+        Ok(root)
     }
     async fn page(&self, id: Id) -> Result<PagePlan> {
         self.with(move |_, db, _| db.page(id)).await

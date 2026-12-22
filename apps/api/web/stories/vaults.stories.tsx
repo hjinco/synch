@@ -26,6 +26,7 @@ export const Empty: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByRole("heading", { name: "Start syncing your Obsidian vault" });
+    await expect(canvas.getByRole("button", { name: "Create vault" })).toBeVisible();
     await expect(canvas.getByRole("link", { name: "Get Synch for Obsidian" })).toBeVisible();
     await expect(canvas.getByText(/sign in with alex@example.com/)).toBeVisible();
     await expect(canvas.queryByRole("region", { name: "Design studio" })).not.toBeInTheDocument();

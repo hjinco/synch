@@ -12,12 +12,14 @@ mod coordinator;
 mod crypto;
 mod crypto_host;
 mod diagnostics;
+#[cfg(feature = "test-support")]
+mod fixtures;
 mod history;
 mod lifecycle;
 mod local;
 mod memory;
 mod operations;
-pub mod plan_index;
+mod plan_index;
 mod platform;
 mod pull;
 mod push;

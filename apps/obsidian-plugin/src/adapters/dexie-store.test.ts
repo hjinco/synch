@@ -46,8 +46,12 @@ describe("DexieSyncStore", () => {
     const rows = await store.readEntries(ids.map(id => ({ id })));
     expect(rows.map(group => group.map(row => row.entryId))).toEqual([["b"], [], ["a"], ["b"]]);
     expect(transactions).toHaveBeenCalledOnce();
-    const mixed = await store.readEntries([{ id: "b" }, { remotePath: "A.md" }, { id: "missing" }]);
-    expect(mixed.map(group => group.map(row => row.entryId))).toEqual([["b"], ["a"], []]);
+    transactions.mockClear();
+    const mixed = await store.readEntries([
+      { id: "b" }, { localPath: "B.md" }, { remotePath: "A.md" }, { id: "missing" },
+    ]);
+    expect(mixed.map(group => group.map(row => row.entryId))).toEqual([["b"], ["b"], ["a"], []]);
+    expect(transactions).toHaveBeenCalledOnce();
   });
 
   it("preserves path lookup order, misses and duplicates across both unique indexes", async () => {

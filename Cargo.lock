@@ -1796,6 +1796,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2070,6 +2080,46 @@ dependencies = [
  "sync-vault-store",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "sync-simulation"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sync-platform",
+ "sync-runtime",
+ "sync-simulation-host",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-simulation-host"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sync-content",
+ "sync-platform",
+ "sync-runtime",
+ "sync-vault-io",
+ "sync-vault-store",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-simulation-runner"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sync-simulation-host",
 ]
 
 [[package]]

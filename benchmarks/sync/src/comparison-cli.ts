@@ -1,17 +1,18 @@
-import { checkoutReportPath } from "./comparison-sample";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { options, root, runReport } from "./cli";
+import { root, runReport } from "./cli";
+import { checkoutReportPath } from "./comparison-sample";
 import { validateReport } from "./report";
 
-// The parent captures metadata after staging the frozen driver into this checkout.
-const [template, ...args] = process.argv.slice(2);
-const config = options(args);
+// Read the pinned scenario verbatim. A generated workload ID is not a CLI preset.
+const [template, index, output] = process.argv.slice(2);
 const report: unknown = JSON.parse(await readFile(join(root, checkoutReportPath), "utf8"));
 validateReport(report);
-if (report.kind !== "run" || report.runtime !== config.runtime) throw new Error("Invalid comparison checkout metadata");
+if (report.kind !== "run" || !report.scenarios[Number(index)] || !output) {
+  throw new Error("Invalid comparison checkout metadata");
+}
 await runReport({
   ...report,
-  options: { ...report.options, iterations: config.iterations, warmup: config.warmup },
-  scenarios: config.groups.map(group => ({ ...group, samples: [] })),
-}, config.output, template);
+  options: { ...report.options, iterations: 1, warmup: 0 },
+  scenarios: [{ ...report.scenarios[Number(index)], samples: [] }],
+}, output, template);

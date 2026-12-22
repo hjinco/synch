@@ -622,6 +622,55 @@ describe("createBillingOperations", () => {
 		);
 	});
 
+	it.each([
+		["/billing", "https://synch.example/billing"],
+		["/ko/billing?tab=invoices", "https://synch.example/ko/billing?tab=invoices"],
+		["/billing?tab=invoices#history", "https://synch.example/billing?tab=invoices#history"],
+	])("resolves valid relative portal return path %s", async (returnPath, expectedReturnUrl) => {
+		polarMocks.createPolarCustomerPortalSession.mockResolvedValueOnce({
+			url: "https://polar.example/portal",
+		});
+		const service = createBillingService(fakeBillingRepository({
+			defaultOrganizationId: "org-1",
+			polarCustomerId: "customer-1",
+			subscriptions: [],
+		}));
+
+		await expect(
+			service.createCustomerPortalSession("user-1", returnPath),
+		).resolves.toEqual({
+			url: "https://polar.example/portal",
+		});
+		expect(polarMocks.createPolarCustomerPortalSession).toHaveBeenCalledWith({
+			polarCustomerId: "customer-1",
+			returnUrl: expectedReturnUrl,
+		});
+	});
+
+	it.each([
+		"/\\example.invalid/path",
+		"/\t/example.invalid/path",
+		"/\n/example.invalid/path",
+		"/\r/example.invalid/path",
+		"//example.invalid/path",
+		"https://example.invalid/path",
+		"/billing\\nested",
+		"",
+	])("rejects invalid or cross-origin portal return path (%j)", async (returnPath) => {
+		const service = createBillingService(fakeBillingRepository({
+			defaultOrganizationId: "org-1",
+			polarCustomerId: "customer-1",
+			subscriptions: [],
+		}));
+
+		await expect(
+			service.createCustomerPortalSession("user-1", returnPath),
+		).rejects.toMatchObject({
+			code: "invalid_billing_portal_return_path",
+		});
+		expect(polarMocks.createPolarCustomerPortalSession).not.toHaveBeenCalled();
+	});
+
 	it("rejects customer portal sessions when the user has no organization", async () => {
 		const service = createBillingService(fakeBillingRepository({
 			defaultOrganizationId: null,

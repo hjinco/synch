@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { createEnvLockfile, readEnvLockfile, readWantedLockfile, writeEnvLockfile, writeWantedLockfile } from "@pnpm/lockfile.fs";
 import { syncApiLockfile } from "./sync.mjs";
 
-async function fixture(t) {
+async function fixture() {
 	const root = mkdtempSync(join(tmpdir(), "api-lockfile-test-"));
-	t.after(() => rmSync(root, { recursive: true, force: true }));
+	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const api = join(root, "apps/api");
 	mkdirSync(api, { recursive: true });
 	const environment = createEnvLockfile();
@@ -42,8 +42,8 @@ async function fixture(t) {
 	return { root, api, lock, output: join(api, "pnpm-lock.yaml") };
 }
 
-void test("keeps the API peer variant, dev tools and optional binaries across root changes", async (t) => {
-	const { root, api, lock, output } = await fixture(t);
+test("keeps the API peer variant, dev tools and optional binaries across root changes", async () => {
+	const { root, api, lock, output } = await fixture();
 	await writeWantedLockfile(root, lock);
 	await syncApiLockfile(root);
 	const result = await readWantedLockfile(api, { ignoreIncompatible: false });
@@ -65,8 +65,8 @@ void test("keeps the API peer variant, dev tools and optional binaries across ro
 	assert.deepEqual(readFileSync(output), before);
 });
 
-void test("auto-installed peers use dependencies unless explicitly declared elsewhere", async (t) => {
-	const { root, api, lock } = await fixture(t);
+test("auto-installed peers use dependencies unless explicitly declared elsewhere", async () => {
+	const { root, api, lock } = await fixture();
 	const path = join(api, "package.json");
 	const manifest = JSON.parse(readFileSync(path, "utf8"));
 	await writeWantedLockfile(root, lock);
@@ -88,8 +88,8 @@ void test("auto-installed peers use dependencies unless explicitly declared else
 	await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
 });
 
-void test("check detects a changed transitive resolution without rewriting the file", async (t) => {
-	const { root, lock, output } = await fixture(t);
+test("check detects a changed transitive resolution without rewriting the file", async () => {
+	const { root, lock, output } = await fixture();
 	await writeWantedLockfile(root, lock);
 	await syncApiLockfile(root);
 	const before = readFileSync(output);
@@ -99,8 +99,8 @@ void test("check detects a changed transitive resolution without rewriting the f
 	assert.deepEqual(readFileSync(output), before);
 });
 
-void test("rejects a missing transitive snapshot and a stale API manifest", async (t) => {
-	const { root, api, lock } = await fixture(t);
+test("rejects a missing transitive snapshot and a stale API manifest", async () => {
+	const { root, api, lock } = await fixture();
 	delete lock.packages["binary@1.0.0"];
 	await writeWantedLockfile(root, lock);
 	await assert.rejects(syncApiLockfile(root), /binary@1.0.0/);
@@ -108,8 +108,8 @@ void test("rejects a missing transitive snapshot and a stale API manifest", asyn
 	await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
 });
 
-void test("copies the package manager lock and rejects mismatched standalone pins", async (t) => {
-	const { root, api, lock } = await fixture(t);
+test("copies the package manager lock and rejects mismatched standalone pins", async () => {
+	const { root, api, lock } = await fixture();
 	await writeWantedLockfile(root, lock);
 	await syncApiLockfile(root);
 	assert.deepEqual(await readEnvLockfile(api), await readEnvLockfile(root));

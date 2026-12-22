@@ -8,6 +8,7 @@ import type { AuthProviders } from "../../../src/server/modules/auth/pages/data"
 import { useEffect, useState, type SubmitEvent } from "react";
 import {
   BusyButton,
+  COLLAPSED_LIVE_REGION_CLASS,
   PageHeader,
   Status,
   type StatusValue,
@@ -337,9 +338,14 @@ export function AuthPage({
             )}
           </BusyButton>
         )}
-        {verificationEmail && (
-          <>
-            <Banner id="success-container" icon={Mail01}>
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className={verificationEmail ? "w-full" : COLLAPSED_LIVE_REGION_CLASS}
+        >
+          {verificationEmail && (
+            <Banner id="success-container" icon={Mail01} role="none">
               <BannerTitle>{t(signup ? "checkEmail" : "verificationRequired")}</BannerTitle>
               <BannerDescription>
                 {signup ? (
@@ -365,9 +371,9 @@ export function AuthPage({
                 </BusyButton>
               </BannerActions>
             </Banner>
-            <Status {...resendStatus} id="resend-message" />
-          </>
-        )}
+          )}
+        </div>
+        <Status {...resendStatus} id="resend-message" />
       </form>
       <p className={cn(typeClass("caption"), "mt-4 text-center text-muted-foreground")}>
         <a

@@ -1,6 +1,7 @@
 //! A newer head can make the journaled payload unavailable. Establish
 //! what actually reached the vault before planning against the new head.
 use super::*;
+use crate::pull::PathFilter;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(super) async fn recover_install(
@@ -25,8 +26,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let local = state.local.as_ref().filter(|r| !r.deleted);
         let source = local.and_then(|r| r.path.as_deref());
         let base = state.base.path.as_deref();
-        let keep_name = matches!(plan, Plan::ReplaceMoved) && base == Some(path) && source != base;
-        let destination = if keep_name {
+        let keep_name = matches!(plan, Plan::ReplaceMoved) && base == Some(path) && source != base
+            || blocks.conflict_keeps_move(state, old, &plan).await?;
+        let destination = if keep_name || old.deleted {
             source.unwrap_or(path)
         } else {
             path
@@ -35,8 +37,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Plan::Conflict(name) => Some(name.as_str()),
             _ => None,
         };
+        // A newer head cannot bypass a copy made by an older policy.
+        // Keep just this entry pending if we cannot inspect the copy.
+        if let Some(copy) = candidate
+            && self.excluded(copy).await?
+        {
+            return Ok(false);
+        }
         let mut paths: Vec<_> = [
-            base,
             source,
             (!old.deleted).then_some(path),
             candidate,
@@ -45,6 +53,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         .into_iter()
         .flatten()
         .collect();
+        // A durable vacancy released the source. Keep its exact lookup
+        // if either destination could still refer to it on this device.
+        if let Some(base) = base
+            && (state.local.is_some() || state.dirty.is_some() || {
+                let key = rules::path_alias_key(base);
+                paths.iter().any(|p| rules::path_alias_key(p) == key)
+            })
+        {
+            paths.push(base);
+        }
         paths.sort_unstable();
         paths.dedup();
         let entry = state.entry_id.parse().map_err(H::invalid)?;
@@ -71,7 +89,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             },
             _ => return Ok(false),
         };
-        let Some(bytes) = blocks.move_cost(length.max(previous)) else {
+        // The journaled block may no longer be available on the server.
+        // Price a possible append before acquiring any grant or path lock.
+        let append = if self.read_only {
+            None
+        } else {
+            blocks.pending_append(state, old).await?
+        };
+        let required = append
+            .as_ref()
+            .map_or(length.max(previous), |note| note.size);
+        let Some(bytes) = blocks.move_cost(required) else {
             return Ok(false);
         };
         {
@@ -83,58 +111,89 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     stages::OperationKind::Metadata { upload: false },
                 )
                 .await?;
-            attempt.host.limit_verification(length.max(previous));
+            attempt.host.limit_verification(required);
             let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
             self.check()?;
             for name in &paths {
                 attempt.admit(name, false).await?;
             }
-            if !attempt.still_owned(state, &paths).await? {
+            // Lock the base and the next head too, but only the source,
+            // destination and possible copy participate in this replay.
+            // Two independent moves can leave a new draft at the old name.
+            let owner = attempt.ownership(entry, &paths).await?;
+            attempt.check_generation()?;
+            let touched = [
+                source.unwrap_or(destination),
+                destination,
+                candidate.unwrap_or(destination),
+            ];
+            if !owner.permits(&touched) || owner.state.as_ref() != Some(state) {
                 return Ok(false);
             }
             let writer = attempt.host.writer();
             let exists = !old.deleted && writer.exists(destination).await?;
+            if let Some(note) = append {
+                return if exists {
+                    attempt.apply_append(note, entry, bytes).await
+                } else {
+                    Ok(false)
+                };
+            }
             let mut present = match source {
                 Some(name) => writer.exists(name).await?,
                 None => false,
             };
-            // A local rename must survive even if the old payload is gone.
-            // Reconstitute its verified source, then let the ordinary planner
-            // carry the name forward against the authenticated head.
-            if keep_name && !present {
-                let Some(hash) = local.and_then(|r| r.hash.as_deref()) else {
-                    return Ok(false);
-                };
-                if writer.exists(path).await? || !attempt.host.writes(destination).rename {
-                    return Ok(false);
-                }
-                let revision = Revision {
-                    entry_id: entry,
-                    revision: old.revision,
-                    op: Operation::Upsert,
-                    content_ref: old.v3.as_ref().and_then(|v| v.content_ref),
-                };
-                let _hold = self.events.hold([destination]);
-                attempt.admit(destination, false).await?;
-                if !attempt.still_owned(state, &paths).await?
-                    || !attempt
-                        .stage(
-                            ResourceStage::ReadAndHash,
-                            attempt.host.restore_capture(destination, hash, revision),
-                        )
-                        .await?
+            let moved_conflict =
+                candidate.is_some() && !old.deleted && base == Some(path) && source != base;
+            // The separate draft may have disappeared during a rollback.
+            // If all three names are vacant, check the retained capture
+            // without moving any visible file at the old name.
+            if !present
+                && let Some(name) = source
+                && (keep_name || moved_conflict && !exists)
+            {
+                let copy = if let Some(copy) = candidate
+                    && writer.exists(copy).await?
                 {
+                    Some(copy)
+                } else {
+                    None
+                };
+                if keep_name && !owner.recreated_source() && writer.exists(path).await? {
                     return Ok(false);
                 }
-                present = true;
+                if keep_name || copy.is_none() {
+                    let revision = Revision {
+                        entry_id: entry,
+                        revision: old.revision,
+                        op: Operation::Upsert,
+                        content_ref: old.v3.as_ref().and_then(|v| v.content_ref),
+                    };
+                    present = attempt
+                        .restore_moved_edit(self.events, state, revision, name, copy, &paths)
+                        .await?;
+                    if !present && keep_name {
+                        return Ok(false);
+                    }
+                }
             }
             if present && source != Some(destination) && exists {
                 return Ok(false);
             }
             if present {
                 let Some(name) = source else { return Ok(false) };
+                // The draft can disappear after publication. The journal,
+                // authenticated hash and copy must still agree at this name.
+                let check_publication = exists || moved_conflict;
                 return attempt
-                    .recover_source(state, old, name, exists, candidate.zip(copy_id), previous)
+                    .recover_source(
+                        owner,
+                        (old, head),
+                        name,
+                        check_publication,
+                        candidate.zip(copy_id),
+                        previous,
+                    )
                     .await;
             }
             if source.is_none() {
@@ -155,6 +214,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             if exists && matches!(plan, Plan::ReplaceMoved | Plan::Conflict(_)) {
                 if !attempt.matches_incoming(old, destination).await? {
+                    // A clean merge moves the verified local edit first.
+                    // Until the conditional write, the destination may hold
+                    // precisely those bytes instead of the remote revision.
+                    if let (Some(from), Some(copy)) = (source, candidate)
+                        && from != destination
+                        && !writer.exists(copy).await?
+                    {
+                        return Ok(attempt
+                            .recover_merge_move(
+                                state,
+                                entry,
+                                destination,
+                                previous,
+                                &paths,
+                                owner.published_source().then_some(head),
+                            )
+                            .await?
+                            .is_some());
+                    }
                     return Ok(false);
                 }
                 // Finish under the grant that covered the larger of the two
@@ -212,23 +290,68 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // A superseding head can arrive after the local edit moved to a
+    // conflict copy or trash, while the destination is still vacant.
+    async fn restore_moved_edit(
+        &self,
+        events: &crate::local::events::EventGate,
+        state: &StateRow,
+        revision: Revision,
+        destination: &str,
+        candidate: Option<&str>,
+        paths: &[&str],
+    ) -> Result<bool, H::Error> {
+        let Some(hash) = state.local.as_ref().and_then(|l| l.hash.as_deref()) else {
+            return Ok(false);
+        };
+        if !self.host.writes(destination).rename {
+            return Ok(false);
+        }
+        if let Some(name) = candidate {
+            self.admit(name, false).await?;
+            if !self.host.writes(name).rename || !self.host.fits_verification(name).await? {
+                return Ok(false);
+            }
+        }
+        let _hold = events.hold([destination].into_iter().chain(candidate));
+        self.admit(destination, false).await?;
+        let touched = [destination, candidate.unwrap_or(destination)];
+        if !self.still_owns_files(state, paths, &touched).await? {
+            return Ok(false);
+        }
+        self.stage(ResourceStage::ReadAndHash, async {
+            if let Some(copy) = candidate {
+                self.host
+                    .undo_conflict_move(copy, destination, hash, revision)
+                    .await
+            } else {
+                self.host.restore_capture(destination, hash, revision).await
+            }
+        })
+        .await
+    }
+
     // Called with the source, destination and prospective copy locked.
     async fn recover_source(
         &self,
-        state: &StateRow,
-        old: &RemoteRow,
+        mut owner: ownership::Ownership,
+        revisions: (&RemoteRow, &RemoteRow),
         name: &str,
-        published: bool,
+        check_publication: bool,
         candidate: Option<(&str, Id)>,
         previous: u64,
     ) -> Result<bool, H::Error> {
+        let (old, head) = revisions;
+        let Some(state) = owner.state.take() else {
+            return Ok(false);
+        };
         let local = state.local.as_ref();
         if let Some((copy, id)) = candidate
             && self.host.writer().exists(copy).await?
         {
-            // Both replicas chose the same new name. The replacement
-            // and its copy can both precede the entry transaction.
-            if !published
+            // The replacement and its copy can both precede the
+            // transaction recording their identities and any local rename.
+            if !check_publication
                 || state.base.path.as_deref() == Some(name)
                 || !self.matches_incoming(old, name).await?
             {
@@ -240,9 +363,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let Some(draft) = self.copy_draft(id, copy, hash, previous, true).await? else {
                 return Ok(false);
             };
-            self.commit_move(state.clone(), installed(old.clone()), Some(draft))
-                .await?;
-            return Ok(true);
+            return Ok(matches!(
+                self.finish_moved(state, old.clone(), name, Some(draft))
+                    .await?,
+                Action::Done
+            ));
         }
         if !self.host.fits_verification(name).await? {
             return Ok(false);
@@ -250,9 +375,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let hash = self
             .stage(ResourceStage::ReadAndHash, self.host.local_hash(name))
             .await?;
-        if published && old.hash.as_ref() == Some(&hash) {
+        if check_publication && old.hash.as_ref() == Some(&hash) {
             return Ok(matches!(
-                self.finish_moved(state.clone(), old.clone(), name).await?,
+                self.finish_moved(state, old.clone(), name, None).await?,
                 Action::Done
             ));
         }
@@ -263,22 +388,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(false);
         }
-        let previous = RemoteRow {
-            entry_id: base.entry_id.clone(),
-            path: base.path.clone(),
-            revision: base.revision,
-            v3: base.v3.clone(),
-            blob_id: base.blob_id.clone(),
-            hash: base.hash.clone(),
-            deleted: false,
-            updated_at: 0.,
-        };
+        if owner.published_source() {
+            // Restoring the old remote index would collide with the new
+            // file. The unchanged local edit can instead stay journaled
+            // against the authenticated head, without changing its base.
+            if !self
+                .can_retarget_published(base.path.as_deref(), name, head)
+                .await?
+            {
+                return Ok(false);
+            }
+            self.check_generation()?;
+            let mut next: StateInput = state.clone().into();
+            next.remote = Some(head.clone());
+            self.persist(Some(state), next).await?;
+            return Ok(true);
+        }
+        let previous = revision::from_base(base);
         self.check_generation()?;
         store::run(
             self.tables,
             Op::RestoreSource {
-                observed: Box::new(state.clone()),
+                observed: Box::new(state),
                 previous: Box::new(previous),
+                source_draft: owner.into_source_draft(),
             },
         )
         .await

@@ -227,7 +227,7 @@ fn replacement_obeys_both_limits_and_never_waits_or_resurrects_a_closed_cache() 
 #[test]
 fn host_memory_share_rounds_down_and_stays_within_device_limits() {
     let mib = 1024. * 1024.;
-    for (mobile, share, ceiling) in [(false, 201., 512. * mib), (true, 100., 128. * mib)] {
+    for (mobile, share, ceiling) in [(false, 201., 1024. * mib), (true, 100., 256. * mib)] {
         assert_eq!(budget(Some(1009.), mobile), share);
         assert_eq!(budget(Some(1.), mobile), 1.);
         assert_eq!(budget(Some(32. * 1024. * mib), mobile), ceiling);
@@ -245,6 +245,6 @@ fn unknown_or_invalid_host_memory_uses_the_device_ceiling() {
         Some(f64::NEG_INFINITY),
     ] {
         assert_eq!(budget(total, false), 512. * 1024. * 1024.);
-        assert_eq!(budget(total, true), 128. * 1024. * 1024.);
+        assert_eq!(budget(total, true), 256. * 1024. * 1024.);
     }
 }

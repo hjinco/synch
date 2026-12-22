@@ -160,6 +160,22 @@ it("keeps a GC deadline added while the alarm is finishing its previous batch", 
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
 });
 
+it("publishes health in the same alarm even when storage I/O advances the clock", async () => {
+	const { clock, engine, upload, alarm, statusWriter, holdNextDeletion } = await createGcFixture();
+	await upload(testId("expired"), 8);
+	clock.advanceTo(alarm.getAlarm()!);
+	const held = holdNextDeletion();
+	const drain = engine.maintenance.run();
+	await held.started;
+	clock.advanceTo(clock.now() + 125);
+	held.release();
+	await drain;
+	expect(statusWriter.upsert).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ storageUsedBytes: 0 }), clock.now(),
+	);
+	expect(alarm.getAlarm()).toBeNull();
+});
+
 it("rechecks disabled cleanup after an hour and clears the job when finished", async () => {
 	const canApplyPolicy = vi.fn(async () => true).mockResolvedValueOnce(false);
 	const { clock, engine, upload, usage, sqlite } = await createGcFixture({ canApplyPolicy });

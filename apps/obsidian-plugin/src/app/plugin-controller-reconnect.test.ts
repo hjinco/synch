@@ -24,14 +24,16 @@ it.each([
   const plugin = await createConnectedPlugin();
   const note = { path: "reconnected.md", stat: { mtime: 1, size: 1 } };
   let noteExists = false;
+  const readBinary = async () => Uint8Array.of(7).buffer;
   Object.assign(plugin.app, {
     vault: {
       configDir: ".obsidian",
       adapter: {
+        readBinary,
         stat: async (path: string) => noteExists && path === note.path ? { type: "file", ctime: 1, ...note.stat } : null,
       },
       getFiles: () => noteExists ? [note] : [],
-      readBinary: async () => Uint8Array.of(7).buffer,
+      readBinary,
     },
     workspace: { getLeavesOfType: () => [] },
   });
@@ -59,11 +61,23 @@ it.each([
     if (path === "/v1/vaults") return { status: 200, json: { vaults: [vault] } };
     if (path === "/v1/sync/token") {
       if (!("body" in input) || typeof input.body !== "string") throw new Error("Missing token request body");
-      tokenRequests.push(JSON.parse(input.body));
+      const parsedBody = JSON.parse(input.body) as { vaultId?: string; localVaultId?: string; resumeSync?: boolean };
+      tokenRequests.push(parsedBody);
       // Force a runtime refresh after startup verified the original session.
       if (tokenRequests.length === 1) return { status: 200, json: {
         token: "expiring", vaultId: "vault-a", localVaultId, expiresAt: Math.floor(Date.now() / 1000) + 10,
       } };
+      if (parsedBody.resumeSync) {
+        return {
+          status: 200,
+          json: {
+            token: "resume-token",
+            vaultId: parsedBody.vaultId,
+            localVaultId: parsedBody.localVaultId,
+            expiresAt: Math.floor(Date.now() / 1000) + 120,
+          },
+        };
+      }
       if (tokenRequests.length > 2) throw new Error("offline");
       tokenRequested.resolve();
       return lateToken.promise;
@@ -88,29 +102,31 @@ it.each([
     await tokenRequested.promise;
     expect(tokenRequests).toEqual(Array(2).fill({ vaultId: "vault-a", localVaultId }));
     await controller.disconnectRemoteVault();
-    // The runtime may serialize the new transport behind the old token request.
-    // Release that request only once the replacement store has opened.
-    const storeReady = Promise.withResolvers<void>();
-    const start = SyncController.prototype.ensureAutoSyncState;
-    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockImplementationOnce(function (this: SyncController) {
-      storeReady.resolve();
-      return start.call(this);
-    });
-    const reconnect = controller.connectRemoteVaultFromPrompt();
-    await storeReady.promise;
+    // Connecting opens the replacement store while leaving sync paused until Start sync.
+    // Release the old token request only once the replacement store has opened and sync starts.
+    await controller.connectRemoteVaultFromPrompt();
     const nextConnection = await readDexieSyncStoreConnection(plugin);
     expect(nextConnection?.remoteVaultId).toBe(nextId);
+
+    const startSyncEntered = Promise.withResolvers<void>();
+    const start = SyncController.prototype.ensureAutoSyncState;
+    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockImplementationOnce(function (this: SyncController) {
+      startSyncEntered.resolve();
+      return start.call(this);
+    });
+    const startSync = controller.setSyncEnabled(true);
+    await startSyncEntered.promise;
 
     lateToken.resolve(lateStatus === 200
       ? { status: 200, json: { token: "old-token", vaultId: "vault-a", localVaultId, expiresAt: Math.floor(Date.now() / 1000) + 120 } }
       : { status: 403, json: { error: "forbidden", message: "Old grant revoked" } });
-    await Promise.all([oldStartup, reconnect]);
+    await Promise.all([oldStartup, startSync]);
     await controller.syncNow();
 
     expect(bootstraps).toBe(1);
     expect(tokenRequests.length).toBeGreaterThan(2);
     for (const request of tokenRequests.slice(2)) {
-      expect(request).toEqual({ vaultId: nextId, localVaultId: nextConnection?.localVaultId });
+      expect(request).toMatchObject({ vaultId: nextId, localVaultId: nextConnection?.localVaultId });
     }
     expect(controller.hasConnectedRemoteVault()).toBe(true);
     expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.loaded", { label: vault.name }));

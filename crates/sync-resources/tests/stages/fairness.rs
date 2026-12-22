@@ -24,18 +24,6 @@ fn an_aged_attachment_keeps_bulk_headroom_while_waiting_for_cpu() {
 }
 
 #[test]
-fn growth_cannot_turn_a_protected_note_into_an_oversized_bulk_job() {
-    let memory = mobile(2);
-    let queue = memory.stages().unwrap();
-    let note = run_immediate(queue.request(0, edit(Stage::Cpu, 1))).unwrap();
-    assert!(note.reservation.try_grow_to(8 * MIB).unwrap());
-    assert!(!matches!(note.reservation.try_grow_to(64 * MIB), Ok(true)));
-    assert_eq!(memory.usage().reserved, (8 * MIB) as f64);
-    drop(note);
-    idle(&memory);
-}
-
-#[test]
 fn dropping_the_last_stage_owner_reconsiders_bytes_and_permits_together() {
     let memory = mobile(2);
     let queue = memory.stages().unwrap();

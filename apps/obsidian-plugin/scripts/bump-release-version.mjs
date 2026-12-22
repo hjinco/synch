@@ -6,7 +6,7 @@ const bump = process.argv[2];
 const validBumps = new Set(["major", "minor", "patch"]);
 
 if (!validBumps.has(bump) || process.argv.slice(3).some((arg) => arg !== "--print")) {
-  throw new Error("Usage: node scripts/bump-release-version.mjs <major|minor|patch> [--print]");
+  throw new Error("Usage: bun --no-env-file scripts/bump-release-version.mjs <major|minor|patch> [--print]");
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));

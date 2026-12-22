@@ -21,8 +21,8 @@ struct Token {
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Access {
-    #[cfg(synch_fixed_e2e)]
-    pub(crate) probe: Option<crate::session::fixed_e2e::Probe>,
+    #[cfg(synch_adaptive_e2e)]
+    pub(crate) probe: Option<crate::session::adaptive_e2e::Probe>,
     pub vault: String,
     pub(crate) upgrade_warned: std::cell::Cell<bool>,
     pub(crate) cli_version: Option<&'static str>,
@@ -65,7 +65,7 @@ impl Access {
         session: Zeroizing<String>,
     ) -> Result<Self> {
         Ok(Self {
-            #[cfg(synch_fixed_e2e)]
+            #[cfg(synch_adaptive_e2e)]
             probe: None,
             tasks: None,
             client: Client::builder()
@@ -270,7 +270,7 @@ impl Access {
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<(), sync_runtime::transfer::UploadFailure<Error>> {
         use sync_runtime::transfer::UploadFailure;
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.probe {
             probe.upload();
         }
@@ -335,11 +335,14 @@ impl v3::Host for Access {
         hold: Hold,
         check: Box<dyn Fn() -> Result<()>>,
     ) -> Result<(u16, v3::Reply<Vec<u8>>)> {
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.probe
             && request.path().starts_with("/v1/sync/transfers/")
         {
             probe.upload();
+            if body.is_some() {
+                probe.hold("upload");
+            }
         }
         let method = Method::from_bytes(request.method().as_bytes())
             .map_err(|_| Self::invalid("Invalid transfer method"))?;
@@ -378,7 +381,7 @@ impl v3::Host for Access {
                     .map_err(|_| Self::invalid("Invalid transfer JSON"))?,
             )
         };
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.probe {
             probe.completed(request, &reply).await?;
         }

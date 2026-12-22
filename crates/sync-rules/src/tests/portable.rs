@@ -52,3 +52,35 @@ fn invalid_paths_report_the_specific_platform_constraint() {
         assert!(violations(path).iter().any(|v| v.code == code), "{path:?}");
     }
 }
+
+#[test]
+fn reserved_names_ignore_ascii_case_and_spaces_before_the_extension() {
+    for device in [
+        "con", "pRn", "AuX", "NuL", "ConIn$", "conout$", "Com0", "Lpt9", "lPt¹", "cOM²", "Com³",
+    ] {
+        for suffix in ["", ".md", "   .a.b"] {
+            let path = format!("자료/{device}{suffix}");
+            assert!(
+                violations(&path)
+                    .iter()
+                    .any(|v| v.code == Code::WindowsReservedName),
+                "{path}"
+            );
+        }
+    }
+    for name in [
+        "Conic",
+        "AUX1",
+        "com10",
+        "com⁴",
+        "LPT٠",
+        "a한",
+        "한a",
+        "😀",
+        "CöM1",
+        "한글.md",
+    ] {
+        assert!(portable(name), "{name}");
+    }
+    assert!(portable("com1.a\u{2028}b"));
+}

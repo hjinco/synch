@@ -2,8 +2,7 @@
 use crate::operations::SyncRuntime;
 use crate::{crypto::JsBytes, local::encode};
 use sync_resources::memory;
-#[cfg(feature = "test-support")]
-use sync_resources::memory::{FixedProfile, ResourceLimits};
+use sync_resources::memory::{ResourceLimits, ResourceProfile};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = memoryBudget)]
@@ -85,8 +84,8 @@ fn limits(value: JsValue) -> Result<ResourceLimits, JsValue> {
 
 /// Only the test host opts into these ceilings. Both plugin hosts use snapshots.
 #[cfg(feature = "test-support")]
-#[wasm_bindgen(js_name = createFixedBudget)]
-pub fn create_fixed_budget(
+#[wasm_bindgen(js_name = createAdaptiveBudget)]
+pub fn create_adaptive_budget(
     mobile: bool,
     total: Option<f64>,
     #[wasm_bindgen(unchecked_param_type = "Partial<import('../content/runtime').ResourceLimits>")]
@@ -95,11 +94,11 @@ pub fn create_fixed_budget(
     overrides: JsValue,
 ) -> Result<SharedBudget, JsValue> {
     let profile = if mobile {
-        FixedProfile::ObsidianMobile
+        ResourceProfile::ObsidianMobile
     } else {
-        FixedProfile::ObsidianDesktop
+        ResourceProfile::ObsidianDesktop
     };
-    let budget = ByteBudget::fixed(profile, total, limits(host)?, limits(overrides)?, invalid)?;
+    let budget = ByteBudget::adaptive(profile, total, limits(host)?, limits(overrides)?, invalid)?;
     Ok(SharedBudget {
         limit: None,
         budget,
@@ -109,8 +108,24 @@ pub fn create_fixed_budget(
 #[wasm_bindgen]
 impl SharedBudget {
     #[wasm_bindgen(constructor)]
-    pub fn new(limit: Option<f64>) -> Result<Self, JsValue> {
-        let budget = ByteBudget::new(limit, invalid)?;
+    pub fn new(limit: Option<f64>, adaptive_mobile: Option<bool>) -> Result<Self, JsValue> {
+        let budget = if let Some(mobile) = adaptive_mobile {
+            let profile = if mobile {
+                ResourceProfile::ObsidianMobile
+            } else {
+                ResourceProfile::ObsidianDesktop
+            };
+            let mut host = ResourceLimits::default();
+            if let Some(bytes) = limit {
+                if !bytes.is_finite() || bytes.fract() != 0. || bytes <= 0. {
+                    return Err(invalid("Invalid sync memory budget."));
+                }
+                host.bytes = bytes as u64;
+            }
+            ByteBudget::for_sync(profile, host, invalid)?
+        } else {
+            ByteBudget::new(limit, invalid)?
+        };
         Ok(Self {
             #[cfg(feature = "test-support")]
             limit,
@@ -119,20 +134,30 @@ impl SharedBudget {
     }
 
     #[cfg(feature = "test-support")]
+    #[wasm_bindgen(js_name = tuneLocal)]
+    pub fn tune_local(&self, cpu: bool, disk: bool) -> Result<(), JsValue> {
+        self.budget.set_local_tuning(memory::LocalTuning {
+            cpu,
+            disk,
+            read_ahead: false,
+        })
+    }
+
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(getter)]
     pub fn limit(&self) -> Option<f64> {
         self.budget
-            .fixed_limits()
+            .resource_limits()
             .map(|limits| limits.bytes as f64)
             .or(self.limit)
     }
 
     #[wasm_bindgen(
-        getter, js_name = fixedLimits,
+        getter, js_name = resourceLimits,
         unchecked_return_type = "import('../content/runtime').ResourceLimits | undefined"
     )]
-    pub fn fixed_limits(&self) -> Result<JsValue, JsValue> {
-        match self.budget.fixed_limits() {
+    pub fn resource_limits(&self) -> Result<JsValue, JsValue> {
+        match self.budget.resource_limits() {
             Some(limits) => encode(&limits),
             None => Ok(JsValue::UNDEFINED),
         }
@@ -153,12 +178,12 @@ impl SharedBudget {
     }
 }
 
-#[cfg(synch_fixed_e2e)]
+#[cfg(synch_adaptive_e2e)]
 #[wasm_bindgen]
 impl SharedBudget {
-    #[wasm_bindgen(js_name = fixedGrace)]
-    pub fn fixed_grace(&self, enabled: bool) {
-        sync_runtime::realtime::fixed_grace(enabled);
+    #[wasm_bindgen(js_name = testGrace)]
+    pub fn test_grace(&self, enabled: bool) {
+        sync_runtime::realtime::test_grace(enabled);
     }
 
     #[wasm_bindgen(js_name = isIdle)]

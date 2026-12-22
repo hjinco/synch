@@ -101,7 +101,7 @@ export function createKeyRequestsStore(db: AppDb) {
 			const currentRequestExists = exists(
 				db.select({ id: s.vaultKeyRequest.id }).from(s.vaultKeyRequest).where(current),
 			);
-			const [, , , completed] = await db.batch([
+			const [, , tasks, completed] = await db.batch([
 				db
 					.insert(s.vaultKeyWrapper)
 					.select(
@@ -134,14 +134,14 @@ export function createKeyRequestsStore(db: AppDb) {
 							currentRequestExists,
 						),
 					),
-				queueVaultRefreshes(db, eq(s.vault.id, request.vaultId), currentRequestExists),
+				queueVaultRefreshes(db, eq(s.vault.id, request.vaultId), currentRequestExists).returning(),
 				db
 					.update(s.vaultKeyRequest)
 					.set({ status: "completed", envelopeJson: null })
 					.where(current)
 					.returning({ id: s.vaultKeyRequest.id }),
 			]);
-			return completed.length > 0;
+			return completed.length > 0 ? tasks : null;
 		},
 	};
 }

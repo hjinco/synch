@@ -10,6 +10,8 @@ use crate::{
 };
 use js_sys::{Error, JSON, Promise};
 use serde::{Serialize, de::DeserializeOwned};
+use std::cell::Cell;
+use sync_content::v3::Id;
 use sync_runtime::{
     application::blocks::{snapshot_fits, upload_purpose},
     local::{
@@ -58,6 +60,8 @@ extern "C" {
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
     fn can_snapshot(this: &Listing) -> bool;
+    #[wasm_bindgen(method, js_name=deferHash)]
+    fn defer_hash(this: &Listing, error: &JsValue, retrying: bool) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
     async fn yield_if_needed(this: &Listing) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -95,6 +99,7 @@ pub(crate) struct Io<P = ()> {
     host: Host,
     tables: Store,
     cipher: crate::crypto::OperationCipher,
+    draft_vault: Cell<Option<Id>>,
 }
 
 impl Io {
@@ -109,6 +114,7 @@ impl Io {
             host,
             tables,
             cipher: Default::default(),
+            draft_vault: Cell::new(None),
         }
     }
     pub(crate) fn with_cipher(
@@ -138,6 +144,7 @@ impl Io {
             host: self.host,
             tables: self.tables,
             cipher: self.cipher,
+            draft_vault: self.draft_vault,
             source,
         };
         io.set_protocol(protocol);
@@ -150,7 +157,7 @@ impl<P> Io<P> {
         let protocol = edits.protocol;
         // Before first contact, the host must still account for both copies
         // of an Obsidian snapshot. The draft remains v2 compatible.
-        self.snapshot = if self.budget.fixed_limits().is_some()
+        self.snapshot = if self.budget.resource_limits().is_some()
             || self
                 .host
                 .unchecked_ref::<crate::platform::VaultFiles>()
@@ -195,6 +202,22 @@ impl<P> Io<P> {
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
+
+    // A store is bound to one remote vault. Resolve it lazily for the
+    // first v3 draft and keep only its ID for this operation's lifetime.
+    async fn draft_vault(&self) -> Result<Id, JsValue> {
+        if let Some(id) = self.draft_vault.get() {
+            return Ok(id);
+        }
+        let id = sync_vault_store::connection::Store::read(&self.tables)
+            .await?
+            .ok_or_else(|| Self::invalid("Missing vault attachment"))?
+            .remote_vault_id
+            .parse()
+            .map_err(Self::invalid)?;
+        self.draft_vault.set(Some(id));
+        Ok(id)
+    }
 }
 
 impl<P> Writer for Io<P> {
@@ -216,13 +239,7 @@ impl<P> Writer for Io<P> {
         revision: sync_content::v3::Revision,
         metadata: &sync_content::v3::Metadata,
     ) -> Result<String, JsValue> {
-        // Drafts are local work. The attached store already binds the vault.
-        let vault = sync_vault_store::connection::Store::read(&self.tables)
-            .await?
-            .ok_or_else(|| Self::invalid("Missing vault attachment"))?
-            .remote_vault_id
-            .parse()
-            .map_err(Self::invalid)?;
+        let vault = self.draft_vault().await?;
         self.stages
             .metadata(async {
                 self.cipher()?
@@ -271,11 +288,26 @@ impl<P> Paths for Io<P> {
 }
 
 impl<P> Events for Io<P> {
+    fn unresolved(pending: events::Unresolved) -> JsValue {
+        // Watchers can distinguish a deferred edit from a failed file read
+        // without interpreting the diagnostic or a server's error code.
+        let error = Self::invalid(pending.message());
+        let kind = match pending {
+            events::Unresolved::Revision => "revision",
+            events::Unresolved::Deletion => "deletion",
+        };
+        let _ = js_sys::Reflect::set(&error, &"unresolvedEdit".into(), &kind.into());
+        error
+    }
+
     fn protect_legacy(&self) -> bool {
         match &self.engine {
             Some(engine) => self.edits.protect_legacy(engine.active_protocol()),
             None => self.edits.protocol != Some(SyncProtocol::V2),
         }
+    }
+    async fn upload_vault(&self) -> Result<Option<Id>, JsValue> {
+        self.draft_vault().await.map(Some)
     }
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, JsValue> {
         self.tables.local_at(path).await
@@ -285,11 +317,21 @@ impl<P> Events for Io<P> {
     }
     async fn commit(&self, op: Op) -> Result<(), JsValue> {
         self.stages.check()?;
-        self.tables.run(op).await.map(drop)
+        self.tables
+            .run(op)
+            .await?
+            .then_some(())
+            .ok_or_else(|| self.host.stale())
     }
 }
 
-type Scanner = Io<Listing>;
+pub(crate) struct ScanSource {
+    pub(crate) listing: Listing,
+    pub(crate) retrying: bool,
+    pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
+}
+
+type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
@@ -312,19 +354,16 @@ impl Scan for Scanner {
         Ok(())
     }
     async fn yield_if_needed(&self) -> Result<(), JsValue> {
-        self.source.yield_if_needed().await
+        self.source.listing.yield_if_needed().await
     }
-    async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>, JsValue> {
-        use sync_vault_store::{ScanFields, Tables};
-        Ok(self
-            .tables
-            .scan(ScanFields::Reconcile, |row| {
-                Some(row.reconcile_state().into())
-            })
-            .await?)
+    async fn entries(&self) -> Result<sync_runtime::reconcile::Entries, JsValue> {
+        self.source.index.load(&self.tables, &self.budget).await
     }
     fn file_count(&self, source: FileSource) -> Result<usize, JsValue> {
-        let count = self.source.file_count(source == FileSource::Config)?;
+        let count = self
+            .source
+            .listing
+            .file_count(source == FileSource::Config)?;
         usize::try_from(byte_count(count)?).map_err(|_| Self::invalid("Invalid listing length"))
     }
     fn local(&self) -> &Self {
@@ -338,6 +377,7 @@ impl Scan for Scanner {
     ) -> Result<Vec<Listed>, JsValue> {
         decode(
             self.source
+                .listing
                 .files(source == FileSource::Config, offset as f64, count as f64)
                 .await?,
         )
@@ -349,28 +389,53 @@ impl Scan for Scanner {
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, JsValue> {
         self.stages
-            .disk(async |hold| decode(wait_held(self.source.lookup(path), hold).await?))
+            .disk(async |hold| decode(wait_held(self.source.listing.lookup(path), hold).await?))
             .await
     }
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget {
         self.budget.clone()
     }
+    fn defer_hash(&self, error: &JsValue) -> bool {
+        self.source.listing.defer_hash(error, self.source.retrying)
+    }
     fn can_hash(&self, file: &Listed) -> bool {
-        (self.snapshot.is_none() || self.source.can_snapshot())
+        (self.snapshot.is_none() || self.source.listing.can_snapshot())
             && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
-        if budget.fixed_limits().is_some() {
+        if budget.resource_limits().is_some() {
             return self
                 .stages
                 .hash(
                     upload_purpose(&file.path),
                     2 * byte_count(size)?,
                     async |hold| {
-                        let task = self.source.hash_listed(file.handle, Some(size));
-                        local_hash(wait_held(task, hold).await?)
+                        let timing = budget.measure_scan().then(|| {
+                            let times = js_sys::Float64Array::new_with_length(2);
+                            // A host without timing support leaves the sample invalid.
+                            times.set_index(0, f64::NAN);
+                            times.set_index(1, f64::NAN);
+                            (js_sys::Date::now(), times)
+                        });
+                        let task = self.source.listing.hash_listed(
+                            file.handle,
+                            Some(size),
+                            timing.as_ref().map(|(_, times)| times),
+                        );
+                        let hash = local_hash(wait_held(task, hold).await?)?;
+                        self.stages.check()?;
+                        if let Some((started, times)) = timing {
+                            budget.scan_completed(
+                                started,
+                                js_sys::Date::now(),
+                                size as u64,
+                                times.get_index(0),
+                                times.get_index(1),
+                            );
+                        }
+                        Ok(hash)
                     },
                 )
                 .await;
@@ -383,9 +448,10 @@ impl Scan for Scanner {
             },
             async |grant| {
                 let hold = grant.hold(byte_count(size)?)?;
-                let task = self
-                    .source
-                    .hash_listed(file.handle, self.snapshot.map(|_| size));
+                let task =
+                    self.source
+                        .listing
+                        .hash_listed(file.handle, self.snapshot.map(|_| size), None);
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -401,7 +467,12 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    fn hash_listed(this: &Listing, handle: usize, limit: Option<f64>) -> Result<Promise, JsValue>;
+    fn hash_listed(
+        this: &Listing,
+        handle: usize,
+        limit: Option<f64>,
+        times: Option<&js_sys::Float64Array>,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
     fn hash_current(this: &EventFile, reserved: f64, snapshot: bool) -> Result<Promise, JsValue>;
 }
@@ -431,7 +502,7 @@ pub async fn hash_local_file(
     let bytes = byte_count(size)?;
     let grant = budget.request_hash(bytes).await?;
     let hold = grant.hold(bytes)?;
-    local_hash(wait_held(io.hash_listed(0, Some(size)), hold).await?)
+    local_hash(wait_held(io.hash_listed(0, Some(size), None), hold).await?)
 }
 
 pub(super) struct EventSource {
@@ -442,6 +513,9 @@ pub(super) struct EventSource {
 
 impl Observer for Io<EventSource> {
     type Reservation = (f64, ContentReservation);
+    fn scan_pending(&self) -> bool {
+        self.source.run.engine.scan_pending()
+    }
     async fn prepare_local(&mut self) -> Result<(), JsValue> {
         self.set_protocol(self.source.run.edit_protocol().await?);
         Ok(())

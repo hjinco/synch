@@ -81,6 +81,19 @@ pub trait Writer {
     ) -> Result<Option<bool>, Self::Error> {
         self.create(path, bytes, operation).await
     }
+    /// Conditional create with a live, size-bounded readback. Only return
+    /// true after hashing the destination against the authenticated SHA-256.
+    /// None permits the usual create + separate verification path and must
+    /// never be returned once a write has been attempted.
+    async fn create_verified_held(
+        &self,
+        _path: &str,
+        _bytes: &Self::Bytes,
+        _sha256: &str,
+        _hold: Hold,
+    ) -> Result<Option<bool>, Self::Error> {
+        Ok(None)
+    }
     /// Binary replacements require a recoverable capture of the original.
     async fn replace_binary_held(
         &self,

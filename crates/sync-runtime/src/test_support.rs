@@ -51,6 +51,7 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
             include_other_files: false,
             excluded_folders: vec![],
             included_hidden_folders: vec![],
+            excluded_patterns: vec![],
         },
         vault_config_rules: ConfigRules {
             enabled,

@@ -48,6 +48,24 @@ export function createAccessStore(db: AppDb) {
 				.limit(1);
 			return row ?? null;
 		},
+		async organizationGrants(organizationId: string, userId?: string) {
+			return db
+				.select({
+					vaultId: s.vaultMembership.vaultId,
+					userId: s.vaultMembership.userId,
+					isCreator: s.vaultMembership.isCreator,
+					status: s.vaultMembership.status,
+				})
+				.from(s.vaultMembership)
+				.innerJoin(s.vault, eq(s.vault.id, s.vaultMembership.vaultId))
+				.where(
+					and(
+						eq(s.vault.organizationId, organizationId),
+						isNull(s.vault.deletedAt),
+						userId === undefined ? undefined : eq(s.vaultMembership.userId, userId),
+					),
+				);
+		},
 		async ensureVaultEnrollment(vaultId: string, userId: string) {
 			// Access is inherited from the organization for every current and future vault.
 			// Persist only key setup and revocation versions; never reactivate an old key.

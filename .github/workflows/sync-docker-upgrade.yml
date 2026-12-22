@@ -5,9 +5,13 @@ on:
     inputs:
       ref:
         type: string
+      shared:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -61,25 +65,44 @@ jobs:
           docker logs synch-api-smoke
           exit 1
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
-      - uses: ./.github/actions/setup-sync-wasm
+      # Start both native Docker builds immediately. Only the x64 runner
+      # shares a host toolchain with the bindings producer.
+      - name: Wait for this revision's bindings
+        id: bindings
+        if: inputs.shared && matrix.arch == 'amd64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT"
+          while (( SECONDS < 180 )); do
+            count=$(gh api "$url" --jq '.total_count') || break
+            if (( count > 0 )); then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Bindings unavailable. Falling back to the local Turbo build."
+      - uses: actions/download-artifact@v8
+        if: steps.bindings.outputs.ready == 'true'
         with:
-          build: "true"
+          name: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
+          path: packages
+      - uses: ./.github/actions/setup-sync-wasm
+        if: steps.bindings.outputs.ready != 'true'
+        with:
+          build: build:wasm
       - name: Verify encrypted sync across Docker upgrades and crash recovery
         env:
           SYNC_UPGRADE_MATRIX: "1"
+          SYNC_UPGRADE_TO_IMAGE: synch-api:ci
         run: |
           docker pull ghcr.io/hjinco/synch-api:latest
-          jq -r '.node[], .seaweedfs' tests/sync-e2e/docker/images.json | while read -r image; do
+          jq -r '.node[], .seaweedfs' tests/integration/upgrade/images.json | while read -r image; do
             docker pull "$image"
           done
-          pnpm -C tests/sync-e2e typecheck
-          pnpm -C tests/sync-e2e test:docker-upgrade
+          pnpm -C tests typecheck
+          pnpm -C tests integration:upgrade

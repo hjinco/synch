@@ -29,7 +29,7 @@ export class InvitationService {
 	constructor(
 		private readonly store: Store,
 		private readonly authorization: Pick<SharingAuthorization, "requireOrganization" | "requireSharing">,
-		private readonly refreshes: Pick<SharingRefreshService, "flush">,
+		private readonly refreshes: Pick<SharingRefreshService, "deliver">,
 		private readonly config: InvitationConfig,
 	) {}
 
@@ -157,9 +157,10 @@ export class InvitationService {
 			true,
 		);
 		if (invite.role === "admin" && inviter.role !== "owner") forbidden();
-		if (!(await this.store.acceptInvitation(invite, actor.id)))
+		const tasks = await this.store.acceptInvitation(invite, actor.id);
+		if (!tasks)
 			throw new SharingError(409, "invitation_changed", "Invitation changed; refresh and try again");
-		await this.refreshes.flush();
+		await this.refreshes.deliver(tasks);
 		await this.store.audit(invite.organizationId, actor.id, "invitation_accepted", id);
 		return { organizationId: invite.organizationId };
 	}

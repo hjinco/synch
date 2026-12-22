@@ -1,5 +1,3 @@
-import { Notice } from "obsidian";
-
 import type { AuthReadiness } from "@synch/sync-client/auth";
 import { t, type SynchErrorContextKey } from "../i18n";
 import { isOfflineLikeError } from "@synch/sync-client/http";
@@ -24,6 +22,7 @@ export interface SynchReadinessCoordinatorDeps {
   isSyncEnabled: () => boolean;
   clearSyncTokenState: () => void;
   notifyError: (error: unknown, contextKey: SynchErrorContextKey) => void;
+  notify: (message: string) => void;
   emitUiEvent: (event: SynchUiEvent) => void;
   onStoreReady: () => void;
 }
@@ -133,7 +132,7 @@ export class SynchReadinessCoordinator {
       error.reason === "not_found"
         ? t("vault.remoteRemoved")
         : t("vault.remoteAccessUnavailable");
-    new Notice(message);
+    this.deps.notify(message);
   }
 
   async runWhenReady(
