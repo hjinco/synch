@@ -1,7 +1,8 @@
-import { setIcon, setTooltip, type Plugin } from "obsidian";
+import type { Plugin } from "obsidian";
 
 import { t } from "../../i18n";
 import type { SynchBlockedSyncFile } from "../contracts";
+import { createBlockedFileWarningButton } from "./blocked-file-warning";
 
 const FILE_EXPLORER_VIEW_TYPE = "file-explorer";
 const FILE_TITLE_SELECTOR = ".nav-file-title[data-path]";
@@ -97,15 +98,13 @@ export function decorateFileExplorerElement(
     }
 
     titleEl.classList.add(BLOCKED_CLASS);
-    const icon = titleEl.createSpan({
+    createBlockedFileWarningButton(titleEl, {
       cls: ICON_CLASS,
-      attr: {
-        "aria-hidden": "true",
+      message: t("sync.incompatiblePathBlocked"),
+      stopPropagation: true,
+      tooltipOptions: {
+        placement: "right",
       },
-    });
-    setIcon(icon, "triangle-alert");
-    setTooltip(icon, t("sync.incompatiblePathBlocked"), {
-      placement: "right",
     });
   }
 }
