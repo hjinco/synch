@@ -19,25 +19,30 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import type { IconComponent } from "@/lib/icons";
 import { cn } from "@/lib/utils";
-import { spring, exitFallbackMs } from "@/lib/springs";
+import { spring } from "@/lib/springs";
 import {
   useFluidHover,
   useFluidHoverSelect,
   useRegisterFluidHoverItem,
   type FluidHoverActiveStore,
 } from "@/hooks/use-fluid-hover";
+import { useExitFallback } from "@/hooks/use-popup-exit";
 import { useShape, usePopupShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
 import {
   PopupShield,
-  popupMotionClass,
   popupScrollAreaClass,
   popupViewportClass,
   isDisabledRow,
 } from "@/lib/popup";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
+import {
+  AnimatedCheckmark,
+  PopupMotionWrapper,
+  SelectionOverlay,
+} from "@/components/ui/popup-overlays";
 
 
 // ---------------------------------------------------------------------------
@@ -376,14 +381,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
     // timeout is a fallback for throttled/background tabs where rAF-driven
     // animation callbacks can stall. The popup exits with spring.fast, so the
     // fallback tracks that tier's exit duration plus a safety buffer.
-    useEffect(() => {
-      if (open) return;
-      const id = setTimeout(
-        () => actionsRef.current?.unmount(),
-        exitFallbackMs(spring.fast)
-      );
-      return () => clearTimeout(id);
-    }, [open, actionsRef]);
+    useExitFallback(open, actionsRef, spring.fast);
 
     // Fresh rects once per open. Measuring is the hook's job — it owns the
     // one coalesced pass that item registration and container resizes both
@@ -461,21 +459,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
           alignItemWithTrigger={false}
           className="z-[var(--z-popover,60)] outline-none"
         >
-          <motion.div
-            className={popupMotionClass}
-            initial={{ opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }}
-            animate={
-              open
-                ? { opacity: 1, y: 0, scaleY: 1 }
-                : { opacity: 0, y: "var(--popup-enter-y)", scaleY: 0.96 }
-            }
-            transition={open ? spring.fast : spring.fast.exit}
-            // The close held Base UI's unmount (preventUnmountOnClose); release it once
-            // the exit spring has finished so the close animation fully plays.
-            onAnimationComplete={() => {
-              if (!open) actionsRef.current?.unmount();
-            }}
-          >
+          <PopupMotionWrapper open={open} actionsRef={actionsRef}>
             <SelectContentContext.Provider value={contentCtx}>
               <SelectPrimitive.Popup
                 render={
@@ -525,34 +509,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                     row it had before and animates from there to the new one. The
                     popup's own fade covers their disappearance. */}
                 {/* Selected background */}
-                {open && (
-                  <AnimatePresence>
-                    {checkedRect && (
-                      <motion.div
-                        className={`absolute ${shape.bg} bg-active pointer-events-none`}
-                        // Position lives in `animate` so an in-session value
-                        // change springs the marker to the picked row (the
-                        // selection acknowledgment). Safe against the reopen
-                        // slide: the `open &&` teardown means no marker
-                        // survives a close, and a fresh mount with
-                        // initial={false} renders snapped at these values.
-                        initial={false}
-                        animate={{
-                          top: checkedRect.top,
-                          left: checkedRect.left,
-                          width: checkedRect.width,
-                          height: checkedRect.height,
-                          opacity: 1,
-                        }}
-                        exit={{ opacity: 0, transition: spring.moderate.exit }}
-                        transition={{
-                          ...spring.moderate,
-                          opacity: { duration: 0.08 },
-                        }}
-                      />
-                    )}
-                  </AnimatePresence>
-                )}
+                {open && <SelectionOverlay rect={checkedRect} className={shape.bg} />}
 
                 {/* Hover background */}
                 <FluidHoverHighlight
@@ -566,7 +523,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                 </ScrollArea>
               </SelectPrimitive.Popup>
             </SelectContentContext.Provider>
-          </motion.div>
+          </PopupMotionWrapper>
         </SelectPrimitive.Positioner>
       </SelectPrimitive.Portal>
     );
@@ -675,41 +632,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
           aria-hidden
           className={cn("shrink-0", compact ? "w-3.5 h-3.5" : "w-4 h-4")}
         >
-          {/* initial={false}: a row checked at mount shows the finished
-              check instead of drawing it, so default selections don't
-              animate on page load. */}
-          <AnimatePresence initial={false}>
-            {isChecked && (
-              <motion.svg
-                key="check"
-                width={sizeClasses.icon}
-                height={sizeClasses.icon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="text-foreground"
-                initial={{ opacity: 1 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 1 }}
-              >
-                <motion.path
-                  d="M4 12L9 17L20 6"
-                  initial={{ pathLength: 0 }}
-                  animate={{
-                    pathLength: 1,
-                    transition: { duration: 0.08, ease: "easeOut" },
-                  }}
-                  exit={{
-                    pathLength: 0,
-                    transition: { duration: 0.04, ease: "easeIn" },
-                  }}
-                />
-              </motion.svg>
-            )}
-          </AnimatePresence>
+          <AnimatedCheckmark checked={isChecked} size={sizeClasses.icon} />
         </span>
       </SelectPrimitive.Item>
     );

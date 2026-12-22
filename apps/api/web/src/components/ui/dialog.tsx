@@ -1,17 +1,18 @@
 "use client";
 
-import { createContext, forwardRef, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type HTMLAttributes } from "react";
+import { createContext, forwardRef, useContext, useMemo, useState, type ReactNode, type HTMLAttributes } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { fontWeights } from "@/lib/font-weight";
 import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { icons } from "@/lib/icons";
-import { spring, exitFallbackMs } from "@/lib/springs";
+import { spring } from "@/lib/springs";
 import { omit } from "@/lib/omit";
 import { useShape } from "@/lib/shape-context";
 import { useSize, useSizeVariant, typeClass } from "@/lib/size-context";
 import { SurfaceProvider, useSurface } from "@/lib/surface-context";
 import { surfaceClasses } from "@/lib/surface-classes";
+import { usePopupExit, useExitFallback } from "@/hooks/use-popup-exit";
 import { Button } from "@/components/ui/button";
 
 const DIALOG_OFFSET = 4;
@@ -25,37 +26,6 @@ interface DialogProps {
 }
 
 type DialogActions = DialogPrimitive.Root.Actions;
-
-// Base UI unmounts a closing popup once the animations it can detect on the
-// popup element end. It misses the Motion exit spring, which it cuts.
-// A close that calls preventUnmountOnClose() in onOpenChange stays mounted
-// until the content calls actionsRef.unmount(). A close made by setting
-// `open` never reaches onOpenChange, so the root stays open until that close
-// is replayed through actionsRef.close(), which does.
-function usePopupExit(open: boolean, setOpen: (open: boolean) => void) {
-  const actionsRef = useRef<DialogActions | null>(null);
-  const [rootOpen, setRootOpen] = useState(open);
-  if (open && !rootOpen) setRootOpen(true);
-  useLayoutEffect(() => {
-    if (open || !rootOpen) return;
-    // The root fills actionsRef before this effect runs; without it, close
-    // straight away rather than stay open.
-    if (actionsRef.current) actionsRef.current.close();
-    else setRootOpen(false);
-  }, [open, rootOpen]);
-  const onOpenChange = (
-    next: boolean,
-    details: { preventUnmountOnClose: () => void }
-  ) => {
-    if (!next) {
-      details.preventUnmountOnClose();
-      setRootOpen(false);
-    }
-    // A replayed close finds `open` already false: nothing to report.
-    if (next !== open) setOpen(next);
-  };
-  return { actionsRef, rootOpen: open || rootOpen, onOpenChange };
-}
 
 // Lets DialogContent release the held unmount once its exit spring ends.
 const DialogExitContext = createContext<{
@@ -76,7 +46,7 @@ function Dialog({
     if (openProp === undefined) setUncontrolledOpen(next);
     onOpenChange?.(next);
   };
-  const { actionsRef, rootOpen, onOpenChange: handleOpenChange } = usePopupExit(
+  const { actionsRef, rootOpen, onOpenChange: handleOpenChange } = usePopupExit<DialogActions>(
     open,
     setOpen
   );
@@ -137,14 +107,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
     const exit = useContext(DialogExitContext);
     const exitOpen = exit?.open ?? true;
     const exitActionsRef = exit?.actionsRef;
-    useEffect(() => {
-      if (exitOpen) return;
-      const id = setTimeout(
-        () => exitActionsRef?.current?.unmount(),
-        exitFallbackMs(spring.slow)
-      );
-      return () => clearTimeout(id);
-    }, [exitOpen, exitActionsRef]);
+    useExitFallback(exitOpen, exitActionsRef, spring.slow);
 
     return (
       <DialogPrimitive.Portal container={container ?? undefined}>
