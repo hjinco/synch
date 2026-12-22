@@ -3,12 +3,13 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import type { V3Mutation } from "../../../src/server/engine";
+import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";
 import { envelope } from "../../helpers/metadata-envelope";
 import { restoredSessions, uploadPlan } from "../../helpers/upload-sessions";
 import { testId } from "../../helpers/uuid";
 import { sealUpload } from "../../helpers/v3-commit";
 
-it("bounds Durable SQLite rows for 100 uploads, metadata edits and receipt retries", async () => {
+it.each(["before", "after"])("bounds Durable SQLite rows for 100 uploads %s the first health snapshot, edits and retries", async when => {
 	const vaultId = crypto.randomUUID();
 	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
 	await runInDurableObject(stub, async (_instance, state) => {
@@ -21,6 +22,10 @@ it("bounds Durable SQLite rows for 100 uploads, metadata edits and receipt retri
 		stores.state.ensureVaultState(vaultId, {
 			storageLimitBytes: 1_000_000_000, versionHistoryRetentionDays: 1,
 		});
+		const health = new CoordinatorHealthStore(handle, { count: () => 0 });
+		if (when === "after") {
+			expect(health.readHealthSnapshot(now, 0)).toMatchObject({ entryCount: 0, liveBlobCount: 0 });
+		}
 
 		const exec = vi.spyOn(state.storage.sql, "exec");
 		// Read native cursor counters after Drizzle has consumed the results.
@@ -44,7 +49,14 @@ it("bounds Durable SQLite rows for 100 uploads, metadata edits and receipt retri
 				files.push(await sealUpload(uploads, author, { ...uploadPlan("file-" + i), entryId: testId("entry-" + i) }));
 			}
 			expect((await commitV3(author, { mutations: files })).broadcastCursor).toBe(100);
-			checkRows(3103, 2612);
+			// Once initialized, each new entry and each promotion touches one state row.
+			const transitions = when === "after" ? 2 * files.length : 0;
+			checkRows(3103 + transitions, 2612 + transitions);
+
+			expect(health.readHealthSnapshot(now, 0)).toMatchObject({ entryCount: 100, liveBlobCount: 100 });
+			// Only the first snapshot can scan the live rows and install the triggers.
+			if (when === "before") checkRows(2 * files.length + 10, 7);
+			else checkRows(10, 0);
 
 			const edits = files.map((file, i) => ({
 				...file, transferId: undefined, baseRevision: 1, mutationId: testId("edit-" + i), encryptedMetadata: envelope("edit-" + i),
@@ -78,6 +90,9 @@ it("bounds Durable SQLite rows for 100 uploads, metadata edits and receipt retri
 			expect(stores.entries.readEntry(edits[0].entryId)).toMatchObject({
 				revision: 202, encryptedMetadata: envelope("repeat-201"),
 			});
+			exec.mockClear();
+			expect(health.readHealthSnapshot(now, 0)).toMatchObject({ entryCount: 100, liveBlobCount: 100 });
+			checkRows(10, 0);
 		} finally {
 			exec.mockRestore();
 		}
