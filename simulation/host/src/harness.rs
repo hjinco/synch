@@ -1,13 +1,13 @@
 //! V3 test driver. A single timeline owns the order of all peer I/O.
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
-#[cfg(test)]
 mod boundaries;
-#[cfg(test)]
 pub(crate) use boundaries::Boundary;
+pub use boundaries::{Transfer, TransferEdit};
 #[cfg(test)]
 mod captures;
 #[cfg(test)]
 mod delayed_rename;
+mod events;
 mod faults;
 #[cfg(test)]
 mod interrupted_moves;
@@ -31,6 +31,7 @@ mod scans;
 #[cfg(test)]
 mod server_state;
 mod timeline;
+pub use crate::session::Request;
 use crate::{
     Config, Device, Error, Result,
     clock::{Clock, Environment, Link},
@@ -43,7 +44,6 @@ use std::{
     rc::Rc,
 };
 use sync_platform::{Crypto, native_crypto::MappedCrypto};
-pub use sync_runtime::application::blocks::benchmark::Request;
 use sync_runtime::local::events::Change;
 use sync_vault_io::Writer;
 pub use timeline::{Activity, Event, Step};
@@ -106,6 +106,7 @@ impl World {
             readers: 2,
             batch_size: 4,
             memory_mib: 128,
+            file_rules: Default::default(),
         };
         let clock = Clock::new(&config.environment);
         let control = Controller(Rc::new(Control {
@@ -142,14 +143,19 @@ impl World {
     }
 
     pub fn write(&self, peer: usize, path: &str, bytes: impl Into<Vec<u8>>) -> Result<()> {
-        let d = &self.devices[peer];
-        let bytes = bytes.into();
+        self.clock
+            .run(self.observe_write(peer, path, bytes.into()))
+            .map(drop)
+    }
+
+    pub async fn observe_write(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
+        let d = self.devices.get(peer).ok_or("unknown writer")?;
         let (change, unchanged) = match d.vault.files.borrow().get(path) {
             Some(file) => (Change::Modify, file.bytes.as_ref() == &bytes),
             None => (Change::Create, false),
         };
         d.vault.put(path, bytes);
-        let result = self.clock.run(d.observe(path, change));
+        let result = d.observe_change(path, change).await;
         // A repeated save can refresh the file stat without queuing a revision.
         // A suppressed watcher also reports IgnoredEdit, but misses that refresh.
         if unchanged && result == Err(Error::IgnoredEdit) {
@@ -157,7 +163,7 @@ impl World {
             if let Some(row) = d.store.local_state(path).and_then(|s| s.local)
                 && row.cached_hash(path, file.stat()) == Some(&crate::digest(&file.bytes))
             {
-                return Ok(());
+                return Ok(false);
             }
         }
         result
@@ -190,7 +196,7 @@ impl World {
     pub fn reopen(&mut self, peer: usize) -> Result<()> {
         crate::admission::checked(&self.devices[peer])?;
         self.devices[peer] = self.devices[peer].restart(&self.key)?;
-        self.devices[peer].session.invalidate();
+        self.devices[peer].session.engine.invalidate_file_rules();
         self.devices[peer].budget.enable_metrics();
         Ok(())
     }

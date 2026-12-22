@@ -241,7 +241,7 @@ async fn measure(
             device.stats().borrow_mut().files_scanned = Some(scan.files_scanned);
             if scan.files_scanned != entries.len()
                 || scan.files_queued_for_upsert != changed
-                || !scan.queued_deletes.is_empty()
+                || scan.files_queued_for_delete != 0
             {
                 return Err("Unexpected scan result".into());
             }
@@ -358,7 +358,9 @@ fn report(
     Ok(metrics)
 }
 
-pub fn run(input: Input) -> Result<Value> {
+pub fn run(mut input: Input) -> Result<Value> {
+    // The manifest workload includes synthetic .bin attachments.
+    input.config.host.file_rules.include_other_files = true;
     let start = Instant::now();
     let Input { config, entries } = &input;
     let workload = config.workload;
@@ -368,9 +370,9 @@ pub fn run(input: Input) -> Result<Value> {
         || (workload == Workload::Priority && entries.len() < 100)
         || (workload == Workload::Resume && entries.len() < 100)
         || !(1..=32).contains(&config.host.concurrency)
-        || !(1..=32).contains(&config.host.batch_size)
+        || !(1..=256).contains(&config.host.batch_size)
         || !(1..=64).contains(&config.host.readers)
-        || !(32..=512).contains(&config.host.memory_mib)
+        || !(32..=1024).contains(&config.host.memory_mib)
     {
         return Err("Invalid simulation parameters".into());
     }
@@ -467,6 +469,7 @@ mod tests {
                     readers: 4,
                     batch_size: 32,
                     memory_mib: 128,
+                    file_rules: Default::default(),
                     environment: Environment {
                         rtt_ms: 100.,
                         read_ms: 0.1,

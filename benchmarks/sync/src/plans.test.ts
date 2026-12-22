@@ -5,6 +5,25 @@ import { environment, plannedScenario } from "./plans";
 import { movedPath, scenarioRecipes } from "./fixtures";
 
 describe("workload selection", () => {
+  it("routes watched creates through the Wasm event handler for every note", () => {
+    const args = ["--workload", "watch-create", "--network", "satellite", "--dataset", "notes-1k"];
+    const [{ client, scenario }] = options(["--backend", "wasm", ...args]).groups;
+    expect(client).toBe("node-wasm");
+    expect(scenario.operation).toBe("push");
+    expect(scenario.commitDelayMs).toBe(600);
+    expect(scenarioRecipes(scenario)).toHaveLength(1000);
+    expect(() => options(["--backend", "native", ...args])).toThrow();
+    expect(() => options(["--backend", "simulation", ...args])).toThrow();
+    expect(() => options(["--backend", "wasm", "--workload", "watch-create", "--dataset", "mixed"])).toThrow();
+  });
+
+  it("models high latency at broadband bandwidth with the server batch ceiling", () => {
+    const { groups } = options(["--workload", "initial-pull", "--network", "satellite", "--batch-size", "256"]);
+    const plan = groups[0].scenario.plan!;
+    expect(plan.batchSize).toBe(256);
+    expect(environment(plan)).toEqual({ ...environment({ ...plan, network: "broadband" }), rttMs: 600 });
+  });
+
   it("expands one knob at a time with a stable ID per policy", () => {
     const input = options(["--", "--workload", "initial-pull", "--dataset", "notes-10k",
       "--network", "mobile", "--backend", "simulation", "--disk", "slow", "--sweep", "concurrency=2,4,8,16"]);
@@ -35,6 +54,10 @@ describe("workload selection", () => {
   });
 
   it("maps native and Wasm integration plans to real clients", () => {
+    const desktop = options(["--backend", "wasm", "--workload", "initial-push", "--memory-mib", "1024"]);
+    expect(desktop.groups[0].scenario.id).toEndWith("-m1024");
+    expect(desktop.groups[0].scenario.plan?.memoryMiB).toBe(1024);
+    expect(() => options(["--backend", "native", "--workload", "initial-push", "--memory-mib", "1024"])).toThrow();
     const native = options(["--backend", "native", "--workload", "initial-push"]);
     expect(native.runtime).toBe("self-host");
     expect(native.groups[0].client).toBe("rust-native");
@@ -71,7 +94,7 @@ describe("workload selection", () => {
       ["--backend", "simulation", "--server", "self-host"], ["--backend", "wasm", "--disk", "memory"],
       ["--backend", "wasm", "--client", "rust-native"], ["--backend", "native", "--workload", "reopen"],
       ["--backend", "wasm", "--concurrency", "1"], ["--backend", "simulation", "--readers", "0"],
-      ["--workload", "initial-pull", "--memory-mib", "513"], ["--workload", "initial-pull", "--batch-size", "33"],
+      ["--workload", "initial-pull", "--memory-mib", "1025"], ["--workload", "initial-pull", "--batch-size", "257"],
       ["--workload", "initial-pull", "--concurrency", "2", "--sweep", "concurrency=2,4"],
       ["--suite", "core", "--sweep", "concurrency=2,4"], ["--workload", "reopen", "--sweep", "concurrency=2,4"],
       ...["concurrency=0,1", "concurrency=2,2", "concurrency=3.5,4", "readers=2,4", "constructor=1,2", "batch-size=4"]

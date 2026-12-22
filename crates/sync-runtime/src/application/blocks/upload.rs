@@ -74,21 +74,36 @@ enum BlockUpload<B> {
     Resume(BlockStatus),
 }
 
-// At or below the minimum partition size a new file has exactly one
-// block, including an empty file. There is no prior content to reuse.
-pub(super) fn direct_create(draft: &StateRow, length: u64) -> bool {
-    length <= MIN_BLOCK as u64
-        && draft.base.revision == 0
-        && draft.base.v3.is_none()
-        && draft.remote.is_none()
-        && draft.dirty.as_ref().is_some_and(|p| {
-            p.queued_block()
-                && p.upload_attempt().is_none()
-                && matches!(
-                    p.v3.as_ref().and_then(|v| v.content_ref),
-                    Some(ContentRef::Block(_))
-                )
-        })
+// A file up to the minimum partition size has exactly one block, including
+// an empty file. A changed single-block base has nothing to reuse either.
+// Leave manifests, moves, unchanged content and retries to the planner.
+pub(super) fn fresh_direct(draft: &StateRow, length: u64) -> bool {
+    let Some(pending) = &draft.dirty else {
+        return false;
+    };
+    if length > MIN_BLOCK as u64
+        || !pending.queued_block()
+        || pending.upload_attempt().is_some()
+        || !matches!(
+            pending.v3.as_ref().and_then(|v| v.content_ref),
+            Some(ContentRef::Block(_))
+        )
+    {
+        return false;
+    }
+    if draft.base.revision == 0 {
+        return draft.base.v3.is_none() && draft.remote.is_none();
+    }
+    draft.remote_matches_live_v3_base()
+        && draft
+            .local
+            .as_ref()
+            .is_some_and(|l| l.path == draft.base.path)
+        && draft.base.hash != pending.hash
+        && matches!(
+            draft.base.v3.as_ref().and_then(|v| v.content_ref),
+            Some(ContentRef::Block(_))
+        )
 }
 
 impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
@@ -125,7 +140,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let direct = verified.is_some_and(|draft| direct_create(draft, expected.length));
+        let direct = verified.is_some_and(|draft| fresh_direct(draft, expected.length));
         let Some(cost) = self.attempt_cost(path, expected.length, direct) else {
             return Ok(None);
         };
@@ -148,7 +163,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             .grant()?
             .hold(0)?
             .scope(Box::pin(
-                attempt.push_reserved(entry, path, base, expected, verified),
+                attempt.push_reserved(entry, path, base, expected, verified, direct),
             ))
             .await
     }
@@ -160,14 +175,15 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         base: u64,
         expected: FileDigest,
         verified: Option<&StateRow>,
+        direct: bool,
     ) -> Result<Option<u64>, H::Error> {
         if self.coordinator.recovery_pending(&entry.to_string()) {
             return Err(H::invalid("Finish local recovery before uploading"));
         }
         // The queue authenticated this draft. start_plan checks the exact
         // entry and path ownership under lock before the first local write.
-        let create = verified.filter(|draft| direct_create(draft, expected.length));
-        let mut old = match verified.filter(|s| s.base.revision == 0 && s.editable_v3(self.version))
+        let mut old = match verified
+            .filter(|s| (direct || s.base.revision == 0) && s.editable_v3(self.version))
         {
             Some(draft) => Some(draft.clone()),
             None => {
@@ -265,10 +281,19 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 self.host.upload_source(self.grant()?, path, expected),
             )
             .await?;
-        let (target, origin) = if create.is_some() {
+        let (target, origin) = if direct {
             // seal_block checks the actual bytes against the authenticated
             // digest before encryption. Always give the ciphertext a fresh ID.
-            (target(ContentRef::Block(self.host.uuid()?)), Origin::Fresh)
+            let root = ContentRef::Block(self.host.uuid()?);
+            if snapshot
+                .base
+                .v3
+                .as_ref()
+                .is_some_and(|v| v.content_ref == Some(root))
+            {
+                return Err(H::invalid("Duplicate block ID"));
+            }
+            (target(root), Origin::Fresh)
         } else {
             let plan = self
                 .plan_upload(path, scope, Some(&snapshot), &mut source)

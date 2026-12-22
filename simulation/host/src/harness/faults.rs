@@ -22,7 +22,6 @@ impl Fault {
 
 #[derive(Default)]
 pub(crate) struct Faults {
-    #[cfg(test)]
     pub(super) pause_at: Cell<Option<Boundary>>,
     armed: Cell<Option<(Fault, u8)>>,
     triggered: Cell<Option<Fault>>,
@@ -106,6 +105,37 @@ impl Drop for Disarm<'_> {
 }
 
 impl World {
+    /// With one download pending, save to disk before its bytes arrive.
+    /// Simulate a missed notification and restart at the first publication.
+    pub fn interrupt_download_with_edit(
+        &mut self,
+        peer: usize,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(async {
+            let mut pull = std::pin::pin!(device.transfer(Request::Pull));
+            device.until(Boundary::Download, pull.as_mut()).await?;
+            device.vault.file(path)?;
+            self.write_unnoticed(peer, path, bytes);
+            let install = async {
+                pull.await?;
+                // A changed file can defer the install to a later pull. In
+                // that case the edit must still be intact on disk.
+                if device.vault.file(path)?.bytes.as_slice() != bytes {
+                    return Err(format!(
+                        "peer {peer} lost local edit at {path} before publication"
+                    )
+                    .into());
+                }
+                device.transfer(Request::Pull).await
+            };
+            device.clock.1.inject(Fault::AfterWrite, 0, install).await
+        })?;
+        self.reopen(peer)
+    }
+
     /// Interrupt the next commit on push, or the next download on pull.
     pub fn interrupt(&mut self, peer: usize, fault: Fault) -> Result<()> {
         let request = match fault {
@@ -137,6 +167,51 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_experiment_after_restart_cannot_trigger_a_download() -> Result<()> {
+        let mut world = World::pair()?;
+        world.seed(&[("note.md", b"base")])?;
+        world.write(0, "note.md", "other")?;
+        world.push(0)?;
+        world.reopen(1)?;
+        let result = world.interrupt_on(1, Request::Push, Fault::AfterWrite, 0);
+        assert!(result.unwrap_err().to_string().contains("missed fault"));
+        assert_eq!(world.files(1)["note.md"], b"base");
+        world.sync_once(1)?;
+        world.expect_files(&[("note.md", b"other")])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_save_while_waiting_for_retry_keeps_both_edits() -> Result<()> {
+        let mut world = World::pair()?;
+        world.seed(&[])?;
+        world.start_watching()?;
+        world.write(0, "a.md", "first")?;
+        assert!(world.retry(0).is_err());
+        assert_eq!(world.cursor(), 0);
+        world.interrupt_on(0, Request::LocalChange, Fault::NetworkError, 0)?;
+        world.write(0, "b.md", "second")?;
+        world.retry(0)?;
+        world.pull_all()?;
+        world.expect_files(&[("a.md", b"first"), ("b.md", b"second")])?;
+        assert_eq!(world.cursor(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_missed_download_cannot_change_the_file_or_interrupt_a_later_pull() -> Result<()> {
+        let mut world = World::pair()?;
+        world.seed(&[("note.md", b"base")])?;
+        let result = world.interrupt_download_with_edit(1, "note.md", b"unscheduled");
+        assert!(result.unwrap_err().to_string().contains("before Download"));
+        world.expect_files(&[("note.md", b"base")])?;
+        world.write(0, "note.md", b"updated")?;
+        world.sync_in_order(0, 1)?;
+        world.expect_files(&[("note.md", b"updated")])?;
+        Ok(())
+    }
 
     #[test]
     fn a_failed_second_write_retries_without_losing_the_first_download() -> Result<()> {

@@ -185,7 +185,6 @@ export class SharingModal extends Modal {
       access.createEl("p", { text: t("sharing.connectToSetUp"), cls: "synch-sharing-hint" });
       return;
     }
-
     const canManageOrganization =
       Boolean(organization.id) &&
       (organization.role === "owner" || organization.role === "admin");
@@ -204,9 +203,10 @@ export class SharingModal extends Modal {
     if (this.closed) return;
     const pendingRequests = requests.filter(
       (request) =>
+        vault.canManage &&
         request.userId !== this.manager.userId &&
         request.status === "pending" &&
-        vault.canManage,
+        request.purpose === "enrollment",
     );
     if (pendingRequests.length > 0) {
       const requestsSection = access.createDiv({ cls: "synch-sharing-section" });
@@ -553,7 +553,7 @@ export class SharingModal extends Modal {
     );
     const setting = new Setting(parent)
       .setName(
-        `${member?.email ?? request.userId} · ${t(request.purpose === "recovery" ? "sharing.recovery" : "sharing.setup")}`,
+        `${member?.email ?? request.userId} · ${t("sharing.setup")}`,
       )
       .setDesc(t(key ? "sharing.approveHelp" : "sharing.connectFirst"));
     if (!key) return;

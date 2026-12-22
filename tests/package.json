@@ -1,0 +1,32 @@
+{
+  "name": "@synch/sync-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:actions": "bun --no-env-file ./generate-actions.ts",
+    "integration:wasm": "bun test --max-concurrency 3 --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./integration/wasm",
+    "integration:cli": "bun test --max-concurrency 3 --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs --preload ./harness/clients/setup.mjs ./integration/cli",
+    "integration:obsidian": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./harness/clients/setup.mjs ./integration/obsidian",
+    "integration:interop": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./harness/clients/setup.mjs ./integration/interop",
+    "integration:transfer": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./harness/clients/setup.mjs ./integration/transfer",
+    "integration:upgrade": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./integration/upgrade",
+    "e2e:cli": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./e2e/cli",
+    "e2e:desktop": "E2E_TELEMETRY_DISABLED=1 e2e run --config e2e/obsidian/desktop.config.ts",
+    "e2e:android": "E2E_TELEMETRY_DISABLED=1 bash e2e/obsidian/android.sh",
+    "e2e:sync": "E2E_TELEMETRY_DISABLED=1 bash e2e/obsidian/android.sh sync",
+    "typecheck": "bun check --noEmit"
+  },
+  "devDependencies": {
+    "@e2e-dev/core": "0.26.1",
+    "@e2e-dev/electron": "0.1.1",
+    "@e2e-dev/mobile": "0.13.1",
+    "@synch/sync-runtime": "workspace:*",
+    "@synch/sync-testkit": "workspace:*",
+    "@synch/sync-transport": "workspace:*",
+    "@types/node": "^25.6.0",
+    "bun-types": "1.5.0",
+    "e2e": "0.26.1",
+    "obsidian": "^1.13.1",
+    "zod": "4.3.6"
+  }
+}

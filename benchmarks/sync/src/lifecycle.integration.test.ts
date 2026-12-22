@@ -133,6 +133,7 @@ for (const [workload, dataset, expected] of [
   ["initial-scan", "notes-10", { filesApplied: 0, readCalls: 10 }],
   ["reopen", "notes-10", { filesApplied: 0, readCalls: 0 }],
   ["single-push", "notes-10", { filesApplied: 1, uploadRequests: 1 }],
+  ["watch-create", "notes-10", { filesApplied: 10 }],
   ["single-pull", "notes-10", { filesApplied: 1, downloadRequests: 1 }],
   ["offline", "notes-1k", { filesApplied: 100 }],
   ["move", "notes-1k", { filesApplied: 1000, uploadedBytes: 0 }],
@@ -147,6 +148,16 @@ for (const [workload, dataset, expected] of [
     expect(sample.error).toBeNull();
     expect(sample.status).toBe("passed");
     expect(sample.metrics).toMatchObject(expected);
+    if (workload === "watch-create") {
+      expect(sample.metrics!.watchMs).toBeGreaterThan(0);
+      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThanOrEqual(sample.metrics!.watchMs!);
+      expect(sample.metrics!.firstNoteCommitAckMs).toBeGreaterThanOrEqual(sample.metrics!.firstUploadDispatchMs!);
+    }
+    if (workload === "single-push") {
+      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThan(0);
+      expect(sample.metrics!.lastUploadDispatchMs).toBe(sample.metrics!.firstUploadDispatchMs);
+      expect(sample.metrics!.uploadDispatchGapMaxMs).toBeNull();
+    }
     if (workload === "resume") expect(sample.metrics!.resumeToFirstFileMs).toBeGreaterThan(0);
     if (group.scenario.operation !== "reconcile") {
       expect(sample.metrics!.storeTransactions).toBeGreaterThan(0);

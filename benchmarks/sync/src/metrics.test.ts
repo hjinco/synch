@@ -67,6 +67,28 @@ describe("local admission measurements", () => {
 });
 
 describe("push benchmark observations", () => {
+  it("separates HTTP dispatch from network delays and keeps simultaneous starts", () => {
+    let clock = 1000;
+    const metrics = new SyncMetrics(() => clock);
+    metrics.start();
+    clock += 40;
+    metrics.uploadDispatched();
+    expect(metrics.snapshot()).toMatchObject({
+      firstUploadDispatchMs: 40, lastUploadDispatchMs: 40, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
+    });
+    for (let gap = 0; gap < 20; gap++) {
+      clock += gap;
+      metrics.uploadDispatched();
+    }
+    clock += 600;
+    for (let i = 0; i <= 20; i++) metrics.uploadStarted(4096);
+    metrics.stop();
+    expect(metrics.snapshot()).toMatchObject({
+      firstUploadDispatchMs: 40, lastUploadDispatchMs: 230, uploadDispatchGapP95Ms: 18, uploadDispatchGapMaxMs: 19,
+      uploadRequests: 21, totalMs: 830,
+    });
+  });
+
   it("measures from run start, separates notes, and ignores replayed completions", () => {
     vi.useFakeTimers();
     let clock = 10_000;
@@ -130,6 +152,7 @@ describe("push benchmark observations", () => {
       peakSampledRssBytes: 300,
       sampledRssIncreaseBytes: 200,
       firstCommitAckMs: null,
+      firstUploadDispatchMs: null, lastUploadDispatchMs: null, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
       firstNoteAppliedMs: null,
       fileAppliedP95Ms: null,
       notesAppliedBeforeAttachmentUploadCompleted: null,

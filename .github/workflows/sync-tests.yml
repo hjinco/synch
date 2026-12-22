@@ -1,0 +1,110 @@
+name: Sync integration and CLI E2E
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+      fresh:
+        type: boolean
+        default: false
+      shared:
+        type: boolean
+        default: false
+      runners:
+        description: JSON list of build variants.
+        type: string
+        default: '["wasm","adaptive"]'
+      tests:
+        description: JSON list of affected test scripts. Omit to run every test.
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-tests:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners || '["wasm","adaptive"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SHARED: ${{ inputs.shared && !inputs.fresh && matrix.runner == 'wasm' }}
+      CLI: ${{ matrix.runner == 'wasm' && (!inputs.tests || contains(fromJSON(inputs.tests), 'e2e:cli')) }}
+      SUITE: ${{ matrix.runner == 'wasm' && 'wasm' || 'obsidian' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup-js
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        if: env.SHARED == 'true'
+        with:
+          name: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
+          path: packages
+      # Only this runner needs the debug CLI. Its build must not block plugin checks.
+      - uses: ./.github/actions/setup-sync-wasm
+        id: build
+        if: env.SHARED != 'true' || env.CLI == 'true'
+        with:
+          build: >-
+            ${{ matrix.runner == 'adaptive' && 'build:adaptive' ||
+            env.SHARED == 'true' && 'build:cli:debug' ||
+            env.CLI == 'true' && 'build:e2e' || 'build:wasm' }}
+          fresh: ${{ inputs.fresh }}
+      - run: pnpm -C tests typecheck
+        if: >-
+          matrix.runner == 'wasm' || (inputs.tests &&
+          !contains(fromJSON(inputs.tests), 'integration:wasm') && !contains(fromJSON(inputs.tests), 'e2e:cli'))
+      - name: Run ${{ env.SUITE }} integration tests
+        id: integration
+        if: "!inputs.tests || contains(fromJSON(inputs.tests), format('integration:{0}', env.SUITE))"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm -C tests "integration:$SUITE"
+      - name: Require shared scenarios on every supported host
+        if: "!cancelled() && (steps.integration.outcome == 'success' || steps.integration.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm ci:sync-coverage "$SUITE"
+      - name: Run cross-client integration tests
+        id: interop
+        if: >-
+          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:interop'))
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/interop.jsonl
+        run: pnpm -C tests integration:interop
+      - name: Require the CLI and plugin scenario
+        if: "!cancelled() && (steps.interop.outcome == 'success' || steps.interop.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/interop.jsonl
+        run: pnpm ci:sync-coverage interop
+      - name: Run transfer integration tests
+        if: >-
+          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:transfer'))
+        run: pnpm -C tests integration:transfer
+      - name: Run CLI integration against both API servers
+        id: cli
+        if: >-
+          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
+          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:cli'))
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/cli.jsonl
+        run: pnpm -C tests integration:cli
+      - name: Require every CLI scenario on both API servers
+        if: "!cancelled() && (steps.cli.outcome == 'success' || steps.cli.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/cli.jsonl
+        run: pnpm ci:sync-coverage cli
+      - name: Verify CLI end to end
+        if: "!cancelled() && env.CLI == 'true' && steps.build.outcome == 'success'"
+        env:
+          SYNC_E2E_CLI_BIN: ${{ github.workspace }}/target/debug/synch
+        run: pnpm -C tests e2e:cli

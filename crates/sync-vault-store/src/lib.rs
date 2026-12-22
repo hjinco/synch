@@ -63,6 +63,14 @@ pub trait RemoteWrites {
     ) -> Result<bool, Self::Error>;
 }
 
+/// A watcher only needs deletions, pending displacements, and (for a
+/// possible missed move) uploads with the observed digest. Older stores
+/// can ignore this hint and return the entire pending queue.
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+pub struct PendingEvent {
+    pub hash: Option<String>,
+}
+
 /// How a host finds records. Each lookup returns zero or more records.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +86,8 @@ pub enum Lookup {
     Pending {
         limit: Option<u32>,
         exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<PendingEvent>,
     },
     /// Blocked mutations with this reason.
     Blocked(String),
@@ -87,6 +97,16 @@ pub enum Lookup {
         limit: u32,
     },
     All,
+}
+
+impl Lookup {
+    pub fn pending(limit: Option<u32>, exclude: Vec<String>) -> Self {
+        Self::Pending {
+            limit,
+            exclude,
+            event: None,
+        }
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq, Default)]
@@ -252,10 +272,7 @@ pub async fn path_for_entry<S: Tables>(store: &S, id: String) -> Result<Option<S
 }
 
 fn first_pending() -> Lookup {
-    Lookup::Pending {
-        limit: Some(1),
-        exclude: vec![],
-    }
+    Lookup::pending(Some(1), vec![])
 }
 
 pub async fn has_pending<S: Tables>(store: &S) -> Result<bool, S::Error> {

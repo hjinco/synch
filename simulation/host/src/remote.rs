@@ -23,11 +23,25 @@ pub struct Remote {
     pub(crate) engine: Option<crate::server::Server>,
     #[cfg(feature = "correctness")]
     pub stale_rejections: usize,
+    #[cfg(feature = "correctness")]
+    pub(crate) subscribers: crate::session::network::Subscribers,
     by_entry: HashMap<String, u64>,
     heads: BTreeMap<u64, Value>,
     objects: HashMap<String, Vec<u8>>,
     transfers: HashMap<String, Value>,
     members: HashMap<String, Vec<Value>>,
+}
+
+#[cfg(feature = "correctness")]
+fn broadcast_cursor(reply: &Value) -> Result<Option<u64>> {
+    match reply.get("broadcastCursor") {
+        Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "invalid broadcast cursor".into()),
+        None => Err("missing broadcast cursor".into()),
+    }
 }
 
 fn json_size(value: &impl serde::Serialize) -> usize {
@@ -378,6 +392,11 @@ impl Device {
             // different device has committed a newer head in the meantime.
             let acknowledged = reply["cursor"].as_u64().ok_or("missing server cursor")?;
             remote.cursor = remote.cursor.max(acknowledged);
+            // Follow the server's broadcast decision independently of the
+            // sender's receipt, even if the reply is lost in transit.
+            if let Some(cursor) = broadcast_cursor(&reply)? {
+                remote.subscribers.publish(self.peer, cursor);
+            }
             remote.stale_rejections += stale(&reply);
             return Ok(reply);
         }
@@ -431,7 +450,7 @@ impl Device {
     }
 
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        #[cfg(all(test, feature = "correctness"))]
+        #[cfg(feature = "correctness")]
         self.clock.1.pause(crate::harness::Boundary::Commit).await;
         let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
         self.clock.request(json_size(&messages), 0).await;
@@ -490,7 +509,7 @@ impl http::Host for Device {
                 stats.download_requests += 1;
             }
         }
-        #[cfg(all(test, feature = "correctness"))]
+        #[cfg(feature = "correctness")]
         if body.is_some() {
             self.clock.1.pause(crate::harness::Boundary::Upload).await;
         }
@@ -501,6 +520,10 @@ impl http::Host for Device {
             .boundary(crate::harness::Fault::NetworkError)
             .await?;
         let (status, reply) = self.transfer_reply(request, body)?;
+        #[cfg(feature = "correctness")]
+        if matches!(reply, Reply::Ciphertext(_)) {
+            self.clock.1.pause(crate::harness::Boundary::Download).await;
+        }
         #[cfg(all(test, feature = "correctness"))]
         if body.is_some() {
             self.clock.1.pause(crate::harness::Boundary::Uploaded).await;
@@ -544,4 +567,20 @@ fn stale(reply: &Value) -> usize {
         .flatten()
         .filter(|r| r["code"] == "stale_revision")
         .count()
+}
+
+#[cfg(all(test, feature = "correctness"))]
+#[test]
+fn acknowledgements_and_broadcasts_have_independent_cursors() -> Result<()> {
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": null}))?,
+        None
+    );
+    assert_eq!(
+        broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": 3}))?,
+        Some(3)
+    );
+    assert!(broadcast_cursor(&json!({"cursor": 3})).is_err());
+    assert!(broadcast_cursor(&json!({"cursor": 3, "broadcastCursor": false})).is_err());
+    Ok(())
 }

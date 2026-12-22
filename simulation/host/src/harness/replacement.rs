@@ -3,6 +3,30 @@
 use super::*;
 
 #[test]
+fn an_edit_before_the_rename_is_observed_keeps_history_at_a_deleted_name() -> Result<()> {
+    for lost_receipt in [false, true] {
+        for text in ["edited", "removed"] {
+            let mut world = World::pair()?;
+            let ids = world.seed(&[("old.md", b"removed"), ("keep.md", b"original")])?;
+            world.delete(0, "old.md")?;
+            if lost_receipt {
+                world.interrupt(0, Fault::AfterCommit)?;
+            }
+            // On startup only path changes are replayed. The watcher
+            // reads the final bytes, including edits made during startup.
+            world.write_unnoticed(0, "keep.md", text.as_bytes());
+            world.rename(0, "keep.md", "old.md")?;
+            world.reopen(0)?;
+            world.sync_in_order(0, 1)?;
+            let current = world.expect_files(&[("old.md", text.as_bytes())])?;
+            assert_eq!(current["old.md"], ids["keep.md"]);
+            assert_eq!(world.expect_stable()?, current);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_move_onto_a_pending_deletion_preserves_the_moved_history() -> Result<()> {
     for (lost_receipt, edited, pull_first) in [
         (false, false, false),

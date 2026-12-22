@@ -18,6 +18,16 @@ const wasm = plan("build:wasm");
 const e2e = plan("build:e2e");
 const adaptive = plan("build:adaptive");
 
+test("shared Wasm and the separate debug CLI cover E2E once with the same cache keys", () => {
+  const cli = plan("build:cli:debug");
+  assert.deepEqual([...cli.keys()], ["synch-cli#build"]);
+  assert(!wasm.has("synch-cli#build"));
+  assert.equal(wasm.size + cli.size, e2e.size);
+  for (const [id, task] of [...wasm, ...cli]) {
+    assert.equal(task.hash, e2e.get(id).hash, id);
+  }
+});
+
 test("CI can cache each build task independently by hash", () => {
   const hashes = new Set();
   for (const task of [...e2e.values(), ...adaptive.values()]) {

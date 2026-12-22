@@ -42,6 +42,8 @@ pub enum Lane {
 
 struct Job {
     lane: Lane,
+    #[cfg(feature = "correctness")]
+    not_before: f64,
     remaining: f64,
     waiter: Waker,
 }
@@ -67,12 +69,24 @@ impl Timeline {
         // benchmark keeps its bandwidth model and completes ties together.
         #[cfg(feature = "correctness")]
         if let Some(controller) = &self.controller {
-            let id = if self.jobs.len() == 1 {
-                *self.jobs.first_key_value().unwrap().0
+            // Disk and network tickets can race in any order. A registered
+            // application timer can compete only once its deadline arrives.
+            let earliest = self
+                .jobs
+                .values()
+                .map(|job| job.not_before)
+                .fold(f64::INFINITY, f64::min);
+            self.time = (self.time + 1.).max(earliest);
+            let ready: Vec<_> = self
+                .jobs
+                .iter()
+                .filter_map(|(&id, job)| (job.not_before <= self.time).then_some(id))
+                .collect();
+            let id = if ready.len() == 1 {
+                ready[0]
             } else {
-                controller.choose(&self.jobs.keys().copied().collect::<Vec<_>>())
+                controller.choose(&ready)
             };
-            self.time += 1.;
             return vec![self.jobs.remove(&id).unwrap().waiter];
         }
         let index = self
@@ -260,7 +274,23 @@ impl Clock {
         }
     }
 
+    #[cfg(feature = "correctness")]
+    pub(crate) fn advance_to(&self, deadline: f64) {
+        let mut timeline = self.0.borrow_mut();
+        assert!(timeline.jobs.is_empty());
+        timeline.time = timeline.time.max(deadline);
+    }
+
+    pub(crate) async fn wait_until(&self, deadline: f64) {
+        self.wait_for(Lane::Timer, (deadline - self.now()).max(0.), deadline)
+            .await;
+    }
+
     pub async fn wait(&self, lane: Lane, amount: f64) {
+        self.wait_for(lane, amount, 0.).await;
+    }
+
+    async fn wait_for(&self, lane: Lane, amount: f64, _not_before: f64) {
         if amount == 0. {
             return;
         }
@@ -282,6 +312,8 @@ impl Clock {
                         id,
                         Job {
                             lane,
+                            #[cfg(feature = "correctness")]
+                            not_before: _not_before,
                             remaining: amount,
                             waiter: cx.waker().clone(),
                         },

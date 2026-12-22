@@ -42,8 +42,17 @@ pub trait Reservation {
     fn release(&self);
 }
 
+pub(crate) const DESKTOP_MAX_BYTES: u64 = 1 << 30;
+
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
-    let ceiling = if mobile { 256.0 } else { 512.0 } * 1024.0 * 1024.0;
+    // Keep the conservative fallback when Electron cannot report RAM.
+    let ceiling = if mobile {
+        256 << 20
+    } else if total.is_some_and(|n| n.is_finite() && n >= (8_u64 << 30) as f64) {
+        DESKTOP_MAX_BYTES
+    } else {
+        512 << 20
+    } as f64;
     match total.filter(|n| n.is_finite() && *n > 0.0) {
         Some(total) => (total * if mobile { 0.1 } else { 0.2 })
             .floor()

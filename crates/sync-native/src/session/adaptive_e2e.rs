@@ -1,4 +1,4 @@
-//! Only built by tests/sync-e2e/adaptive. Observe the real CLI command through
+//! Only built by tests/harness/clients/build-cli.mjs. Observe the real CLI command through
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;
@@ -26,6 +26,8 @@ pub(super) async fn open(
     access.probe = Some(Probe {
         store: store.clone(),
         budget: budget.clone(),
+        hold: std::env::var("SYNCH_TEST_HOLD").ok(),
+        held: Cell::default(),
         cancel: std::env::var_os("SYNCH_TEST_CANCEL").is_some(),
         overlap: Cell::default(),
         interrupted: Cell::default(),
@@ -37,9 +39,25 @@ pub(super) async fn open(
     Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
 }
 
+// Drop the accepted reply before the runtime can apply it or retry. The
+// next CLI invocation must recover from the persisted request alone.
+pub(crate) fn interrupt_commit(frame: &serde_json::Value) {
+    if frame["type"] == "commit_mutations_committed"
+        && std::env::var("SYNCH_TEST_LOSE_COMMIT").as_deref() == Ok("1")
+        && frame["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["status"] == "accepted"))
+    {
+        eprintln!("Interrupted after accepted commit");
+        std::process::exit(86);
+    }
+}
+
 pub(crate) struct Probe {
     store: Store,
     budget: ByteBudget<Vec<u8>, Error>,
+    hold: Option<String>,
+    held: Cell<bool>,
     cancel: bool,
     overlap: Cell<bool>,
     interrupted: Cell<bool>,
@@ -54,7 +72,24 @@ impl Probe {
         self.uploads.set(self.uploads.get() + 1);
     }
 
+    // Only the test CLI participates in this parent/child rendezvous.
+    pub(crate) fn hold(&self, point: &str) {
+        if self.hold.as_deref() != Some(point) || self.held.replace(true) {
+            return;
+        }
+        let cursor = self.store.identity().expect("read paused cursor").2;
+        eprintln!("Waiting before {point} at cursor {cursor}");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).expect("test barrier");
+        match line.trim() {
+            "resume" => {}
+            "restart" => std::process::exit(87),
+            _ => panic!("test barrier closed"),
+        }
+    }
+
     pub(crate) fn commit(&self) {
+        self.hold("commit");
         self.commits.set(self.commits.get() + 1);
     }
 
@@ -63,6 +98,9 @@ impl Probe {
             "/v1/sync/transfers/batch" => self.put_batches.set(self.put_batches.get() + 1),
             "/v1/sync/roots/batch" => self.get_batches.set(self.get_batches.get() + 1),
             _ => {}
+        }
+        if matches!(reply, Reply::Ciphertext(_)) {
+            self.hold("download");
         }
         if !self.cancel || self.interrupted.get() {
             return Ok(());
@@ -133,7 +171,20 @@ impl Run {
         } else {
             None
         };
+        // Only the shared synthetic fixtures opt into path-level assertions.
+        let mut ids = std::collections::BTreeMap::new();
+        if std::env::var("SYNCH_TEST_SHARED").as_deref() == Ok("1") {
+            let rows = self.store.read(&[Lookup::All]).await?;
+            for row in &rows[0] {
+                if let Some(path) = &row.local_path_key
+                    && ids.insert(path.clone(), row.entry_id.clone()).is_some()
+                {
+                    return Err(invalid("Duplicate live local path"));
+                }
+            }
+        }
         let stats = serde_json::json!({
+            "ids":ids,
             "upgrade":upgrade,
             "metrics":budget.metrics(), "overlap":probe.overlap.get(), "cancelled":probe.interrupted.get(),
             "uploads":probe.uploads.get(), "commits":probe.commits.get(),

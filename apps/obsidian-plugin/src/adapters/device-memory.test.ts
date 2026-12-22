@@ -20,6 +20,11 @@ describe("device RAM detection", () => {
     expect(getSyncMemoryBudget()).toBe(Math.min(Math.floor(memoryGiB * 1024 ** 3 * 0.1), 256 * 1024 ** 2));
     expect(getSystemMemoryInfo).not.toHaveBeenCalled();
   });
+  it.each([[4, 512], [8, 1024], [32, 1024]])("sizes desktop transfers for %i GiB of RAM", (ram, expected) => {
+    Object.assign(Platform, { isDesktop: true, isMobile: false });
+    vi.stubGlobal("window", { process: { getSystemMemoryInfo: () => ({ total: ram * 1024 ** 2 }) } });
+    expect(getSyncMemoryBudget()).toBe(expected * 1024 ** 2);
+  });
   it("falls back when host RAM APIs are missing or throw", () => {
     Object.assign(Platform, { isDesktop: true, isMobile: false });
     vi.stubGlobal("window", { process: { getSystemMemoryInfo: () => { throw new Error("unavailable"); } } });

@@ -31,6 +31,11 @@ pub(super) enum Action {
     Rescan(Box<Rescan>),
 }
 
+pub(super) struct Observation {
+    pub watch: crate::coordinator::Watch,
+    pub state: Option<Box<StateRow>>,
+}
+
 impl Action {
     pub(super) fn recheck(scan: Option<Box<Rescan>>) -> Self {
         scan.map_or(Self::Defer, Self::Rescan)
@@ -188,27 +193,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         remote: Remote,
         target: Target,
-        absent: Option<crate::coordinator::Watch>,
+        observed: Option<Observation>,
     ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         let revision = target.revision;
         let path = target.path.clone();
-        // For a new entry there is nothing to merge or move. Recheck the
-        // observation at admission and still require an absent row under
-        // the entry and path locks before touching the filesystem.
-        let (action, base) = if absent.is_some_and(|watch| watch.current(&target.resources())) {
-            (Action::Install, InstallBase::Absent)
-        } else {
-            let action = self
-                .resolve(
-                    target.revision,
-                    target.row.clone(),
-                    &remote.encrypted_metadata,
-                    Incoming::File(&remote, &target),
-                )
-                .await?;
-            (action, InstallBase::Lookup)
-        };
+        // Reuse the page lookup to plan an independent install. A changed
+        // key goes through resolution, and install_reserved still compares
+        // the exact state under the entry and path locks before the GET.
+        let (action, base) =
+            if let Some(observed) = observed.filter(|o| o.watch.current(&target.resources())) {
+                (Action::Install, InstallBase::Observed(observed.state))
+            } else {
+                let action = self
+                    .resolve(
+                        target.revision,
+                        target.row.clone(),
+                        &remote.encrypted_metadata,
+                        Incoming::File(&remote, &target),
+                    )
+                    .await?;
+                (action, InstallBase::Lookup)
+            };
         let applied = match action {
             Action::Done => true,
             Action::Defer | Action::Rescan(_) => false,

@@ -147,3 +147,52 @@ fn invalid_caps_are_rejected_even_if_the_other_cap_would_hide_them() {
         }
     }
 }
+
+#[test]
+fn desktop_sync_honors_resolved_ram_without_raising_mobile_or_unknown_limits() {
+    for (ram, expected) in [(4, 512), (8, 1024), (32, 1024)] {
+        let bytes = super::budget(Some((ram * 1024 * MIB) as f64), false) as u64;
+        assert_eq!(bytes, expected * MIB);
+        let cap = ResourceLimits {
+            bytes,
+            ..Default::default()
+        };
+        for (profile, limit) in [
+            (ObsidianDesktop, expected),
+            (ObsidianMobile, 256),
+            (Cli, 512),
+        ] {
+            let budget = Memory::for_sync(profile, cap, str::to_owned).unwrap();
+            assert_eq!(budget.resource_limits().unwrap().bytes, limit * MIB);
+        }
+    }
+    let cap = ResourceLimits {
+        bytes: 2048 * MIB,
+        ..Default::default()
+    };
+    let restricted = ResourceLimits {
+        bytes: 128 * MIB,
+        ..Default::default()
+    };
+    assert_eq!(
+        ObsidianDesktop
+            .resolve(None, cap, Default::default())
+            .unwrap()
+            .bytes,
+        1024 * MIB
+    );
+    assert_eq!(
+        ObsidianDesktop
+            .resolve(None, cap, restricted)
+            .unwrap()
+            .bytes,
+        128 * MIB
+    );
+    assert_eq!(
+        ObsidianDesktop
+            .resolve(Some((2 * 1024 * MIB) as f64), cap, Default::default())
+            .unwrap()
+            .bytes,
+        2048 * MIB / 5
+    );
+}

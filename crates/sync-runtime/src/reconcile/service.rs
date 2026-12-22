@@ -62,6 +62,8 @@ impl Options {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub files_scanned: usize,
+    #[serde(skip)]
+    pub deferred_reads: bool,
     pub files_queued_for_upsert: usize,
     pub queued_deletes: Vec<String>,
     #[serde(skip)]
@@ -133,6 +135,11 @@ pub trait Scan {
     fn can_hash(&self, _file: &Listed) -> bool {
         true
     }
+    // Only an unstable read of this file may be skipped. Listing, ownership
+    // and storage failures still invalidate the entire scan.
+    fn defer_hash(&self, _error: &Self::Error) -> bool {
+        false
+    }
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
 }
 
@@ -141,9 +148,9 @@ async fn hashes<S: Scan>(
     files: &[Listed],
     limit: usize,
     check: &impl Fn() -> Result<(), S::Error>,
-) -> Result<Vec<String>, S::Error> {
+) -> Result<Vec<Option<String>>, S::Error> {
     let budget = &io.budget();
-    let mut results = vec![String::new(); files.len()];
+    let mut results = vec![None; files.len()];
     let mut next = files.iter().enumerate();
     let mut active = FuturesUnordered::new();
     let mut failure = None;
@@ -168,7 +175,8 @@ async fn hashes<S: Scan>(
         };
         // A failed read must not release the snapshot while sibling reads still run.
         match result {
-            Ok(hash) => results[index] = hash,
+            Ok(hash) => results[index] = Some(hash),
+            Err(e) if io.defer_hash(&e) => (),
             Err(e) => {
                 failure.get_or_insert(e);
             }
@@ -613,6 +621,19 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
+    // Keep unstable names in the listing, but out of every hash-based
+    // match. Like an unreadable new file, one may hide an offline rename.
+    let mut results = hashes.iter();
+    requested.retain(|file| {
+        if results.next().unwrap().is_some() {
+            return true;
+        }
+        summary.deferred_reads = true;
+        possible_rename |=
+            owners.rows(&entries, &file.path) == (None, None) || owners.move_path(&file.path);
+        false
+    });
+    let hashes: Vec<_> = hashes.into_iter().flatten().collect();
     let reserved = owners.recover_moves(&entries, &requested, &hashes, possible_rename, &watch);
     #[cfg(feature = "test-support")]
     io.phase("prepareChangesMs")?;

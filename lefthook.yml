@@ -1,0 +1,15 @@
+pre-commit:
+  parallel: true
+  commands:
+    lint:
+      glob: "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      run: bun lint --no-script --config .oxlintrc.json --max-warnings=0 {staged_files}
+      fail_text: 'Lint check failed. Fix the reported issues or run "pnpm lint" for full workspace diagnostics.'
+    format:
+      glob: "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      run: pnpm exec oxfmt --check --no-error-on-unmatched-pattern {staged_files}
+      fail_text: 'Formatting check failed. Run "pnpm format" to fix formatting.'
+    api-lockfile:
+      glob: "{apps/api/package.json,apps/api/pnpm-lock.yaml,pnpm-lock.yaml}"
+      run: pnpm check:api-lockfile
+      fail_text: 'API lockfile is out of sync. Run "pnpm sync:api-lockfile" and stage apps/api/pnpm-lock.yaml.'

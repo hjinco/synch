@@ -25,7 +25,7 @@ use sync_runtime::{
     FileStatus, memory::AdmissionMetrics, operations::queue_scan, realtime::Policy,
     rules::FileRules,
 };
-use sync_vault_store::{self as store, Lookup, Op, Tables};
+use sync_vault_store::{self as store, Op, Tables};
 use zeroize::Zeroizing;
 
 #[derive(Serialize)]
@@ -143,10 +143,13 @@ impl Device {
         self.scan_ms = millis(start);
         let rows = self
             .store
-            .read(&[Lookup::Pending {
-                limit: None,
-                exclude: vec![],
-            }])
+            .read(
+                &store::Query::Pending {
+                    limit: None,
+                    exclude: vec![],
+                }
+                .lookups(),
+            )
             .await?;
         let mut by_path: HashMap<_, _> = rows
             .into_iter()

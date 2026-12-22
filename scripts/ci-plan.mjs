@@ -12,7 +12,8 @@ function affectedTasks(base, head) {
   }
 
   const config = JSON.parse(readFileSync("turbo.json", "utf8"));
-  const targets = Object.keys(config.tasks).filter(name => name.startsWith("//#ci:"));
+  const targets = Object.keys(config.tasks).filter(name =>
+    name.startsWith("//#ci:") || name.startsWith("@synch/sync-tests#") || name.startsWith("@synch/api#test:"));
   const turbo = fileURLToPath(import.meta.resolve("turbo"));
   const result = JSON.parse(execFileSync(process.execPath, [
     "--no-env-file", turbo, "query", "affected", "--base", base, "--head", head,
@@ -28,10 +29,20 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
   const all = !tasks || names.has("//#ci:plan");
   const selected = suite => all || names.has("//#ci:" + suite);
   const vault = selected("vault");
-  const api = vault || selected("api");
+  const build = vault || selected("api");
+  const apiTests = ["test:web", "test:unit", "test:e2e:bun", "test:integration:cloudflare"]
+    .filter(test => build || names.has("@synch/api#" + test));
+  const api = apiTests.length > 0 || names.has("@synch/api#typecheck");
 
-  // The Wasm and shared tooling gates cover all clients. Otherwise Turbo
-  // follows workspace dependencies to the individual TypeScript consumers.
+  const adaptiveTests = ["integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
+  const tests = ["integration:wasm", "e2e:cli", ...adaptiveTests]
+    .filter(test => all || names.has("@synch/sync-tests#" + test));
+  const wasm = tests.includes("integration:wasm") || tests.includes("e2e:cli");
+  const adaptive = adaptiveTests.some(test => tests.includes(test));
+  const docker = build || names.has("@synch/sync-tests#integration:upgrade");
+
+  // Wasm and shared tooling changes cover every client. Otherwise let Turbo
+  // select TypeScript consumers, including harness imports outside pnpm.
   const packages = new Set();
   if (!selected("clients")) {
     for (const task of tasks) {
@@ -40,23 +51,21 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
         packages.add(name);
       }
     }
-    // The harness also imports API and plugin files outside the pnpm graph.
-    if (selected("e2e")) packages.add("@synch/sync-e2e");
+    if (tests.length || docker) packages.add("@synch/sync-tests");
   }
-  const clients = [...packages].sort((a, b) => a.localeCompare(b));
+  const plugin = selected("clients") || [...packages].some(name => name !== "@synch/sync-tests");
+  const rust = selected("rust");
 
   return {
     lint: all || names.has("//#lint"),
-    api,
-    vault,
-    // API CI already upgrades the image built from the refreshed vendor commit.
-    dockerOnly: !api && selected("docker"),
+    automation: rust || selected("automation"),
+    vault, api, build, apiTests, docker,
     cli: selected("cli"),
-    rust: selected("rust"),
-    // The E2E workflow typechecks its own harness.
-    plugin: selected("clients") || clients.some(name => name !== "@synch/sync-e2e"),
-    packages: clients,
-    e2e: selected("e2e"),
+    rust,
+    plugin,
+    packages: [...packages].sort((a, b) => a.localeCompare(b)),
+    wasm, adaptive, tests,
+    bindings: [plugin, wasm, docker].filter(Boolean).length > 1,
     simulation: selected("simulation"),
   };
 }

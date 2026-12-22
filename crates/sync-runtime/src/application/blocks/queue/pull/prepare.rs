@@ -11,7 +11,7 @@ pub(super) struct Prepared<E> {
 pub(super) struct Live {
     pub target: Target,
     pub record: Option<store::Record>,
-    pub absent: Option<Watch>,
+    pub watch: Option<Watch>,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -97,7 +97,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if plan.watch.current(&target.resources()) {
                 return Ok(Some(Live {
                     target,
-                    absent: plan.record.is_none().then_some(plan.watch),
+                    watch: Some(plan.watch),
                     record: plan.record,
                 }));
             }
@@ -114,7 +114,43 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         Ok(Some(Live {
             target,
             record,
-            absent: None,
+            watch: None,
         }))
+    }
+}
+
+impl<E> Prepared<E> {
+    pub(super) fn clean_path(&self, version: KeyVersion) -> Option<&str> {
+        let target = self.target.as_ref().ok()?.as_ref()?;
+        if let Some(row) = &self.record
+            && (row.dirty
+                || row.has_pending_install()
+                || !target.clean_update(&row.state(), version))
+        {
+            return None;
+        }
+        Some(&target.path)
+    }
+
+    pub(super) fn independent(&self, paths: &mut Paths) -> bool {
+        matches!(&self.target, Ok(Some(target))
+            if self.watch.current(&target.resources()) && paths.add(&target.path))
+    }
+
+    pub(super) fn install(self, index: usize, entry: Listed) -> Result<Install, &'static str> {
+        Ok(Install {
+            index,
+            seq: entry.updated_seq,
+            remote: entry.live().ok_or("Missing live root")?,
+            target: self
+                .target
+                .ok()
+                .flatten()
+                .ok_or("Missing authenticated revision")?,
+            observed: Some(changes::Observation {
+                watch: self.watch,
+                state: self.record.map(|row| Box::new(row.state())),
+            }),
+        })
     }
 }

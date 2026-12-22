@@ -23,15 +23,14 @@ export class SynchPluginUpdateService {
   private readonly pluginUpdateChecker = new SynchPluginUpdateChecker();
   private communityPluginUpdateCheckPromise: Promise<void> | null = null;
   private communityPluginUpdateCheckedAt = 0;
-  private communityPluginUpdateStatus: SynchCommunityPluginUpdateStatus = {
-    state: "idle",
-    currentVersion: this.deps.getPluginVersion(),
-  };
+  private communityPluginUpdateStatus: SynchCommunityPluginUpdateStatus;
   private serverCompatibilityStatus: SynchServerCompatibilityStatus = {
     state: "idle",
   };
 
-  constructor(private readonly deps: SynchPluginUpdateServiceDeps) {}
+  constructor(private readonly deps: SynchPluginUpdateServiceDeps) {
+    this.communityPluginUpdateStatus = { state: "idle", currentVersion: deps.getPluginVersion() };
+  }
 
   getCommunityPluginUpdateStatus(): SynchCommunityPluginUpdateStatus {
     return this.communityPluginUpdateStatus;

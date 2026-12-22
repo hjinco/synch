@@ -89,6 +89,20 @@ describe("managed settings replacement", () => {
 });
 
 describe("attachment replacement", () => {
+  it("checks attachment contents twice when only ctime changes", async () => {
+    const { storage, expected } = await setup();
+    let clock = 0;
+    vi.spyOn(storage, "stat").mockImplementation(async () => ({
+      type: "file", size: original.length, mtime: 1, ctime: ++clock,
+    }));
+    const read = vi.spyOn(storage, "readBinary");
+    expect(await digest(storage, path, original.length)).toBe(expected);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockResolvedValueOnce(original.slice().buffer).mockResolvedValueOnce(edit.slice().buffer);
+    await expect(digest(storage, path, original.length)).rejects.toThrow("File changed during verification");
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["stage", "capture"])("respects folder exclusions changed during %s", async phase => {
     const t = await setup();
     const rules = { ...DEFAULT_SYNC_FILE_RULES, includeVideos: true, excludedFolders: [] as string[] };

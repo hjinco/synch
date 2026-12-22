@@ -3,6 +3,9 @@ name: Obsidian Plugin CI
 on:
   workflow_call:
     inputs:
+      shared:
+        type: boolean
+        default: false
       packages:
         description: JSON list of affected packages. An empty list runs all client checks.
         type: string
@@ -24,18 +27,21 @@ jobs:
       - name: Lint plugin sources before generating Wasm bindings
         run: pnpm lint:obsidian
 
+      - uses: actions/download-artifact@v8
+        if: inputs.shared
+        with:
+          name: sync-bindings-${{ github.sha }}-${{ github.run_attempt }}
+          path: packages
       - uses: ./.github/actions/setup-sync-wasm
+        if: ${{ !inputs.shared }}
         with:
           build: build:wasm
 
       - name: Verify checked-in Wasm declarations and rule defaults
+        shell: bash
         run: |
-          files=(
-            packages/sync-runtime/src/rules/defaults.ts
-            packages/sync-runtime/src/wasm/bindings.d.ts
-            packages/sync-runtime/tests/wasm/{bindings,crypto-fixtures}.d.ts
-            packages/vault-crypto/src/wasm/vault-bindings.d.ts
-          )
+          declarations=$(bash .github/scripts/wasm-outputs.sh | grep '\.ts$')
+          mapfile -t files <<< "$declarations"
           git ls-files --error-unmatch -- "${files[@]}"
           git diff --exit-code -- "${files[@]}"
 

@@ -20,7 +20,6 @@
 
 - Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
 - Kept the `Sync now` button available in Settings when Real-time sync is selected.
-- Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
 - Moved vault disconnect out of the connected Sync row into a dedicated Account group alongside Authentication and Sign out, and added confirmation modals with destructive button styling for disconnecting a vault or signing out.
 - Always show the Vault sharing button in Vault management settings across Free, Starter, Plus, and self-hosted plans, with inline Sync Plus upgrade and paused-sharing restore actions.
 - Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
@@ -36,19 +35,7 @@
 
 ## Fixed
 
-- Fixed a sync stall when adding text to a note during an interrupted download, including when the new text was much larger than the original note. Sync can now verify shorter edits even when the interrupted version has left version history, provided a newer copy still contains it in full.
-- Fixed missed edits when a file was recreated during a rename or deletion, including large files. Reusing the original name now works even if you delete the moved file or edit it on two devices before sync finishes.
-- Fixed duplicate file errors when moving a file back and saving it before an upload or rename was confirmed. After a restart, sync protects the destination of a remote move and can resume if the file moves again and its original name is reused.
-- Fixed sync stalls when two devices moved the same file and one restored its original name or used that name for a new file. The interrupted move can finish even if the new file synced first.
-- Fixed a sync stall when a moved note was edited during a merge. Adding text just before or after the merged content was saved now survives a restart.
-- Fixed an issue where moving, deleting, or expanding a file during upload could leave other devices with an outdated copy.
-- Fixed a sync stall after an edit, deletion, or reversed rename interrupted an upload. Sync now picks up a save made while a rename was being cancelled and keeps the original file history.
-- Fixed a loss of history when moving a file several times during upload, even after more than a day offline. History follows the last saved destination across restarts and large scans. Sync uses delayed rename notifications to distinguish identical copies and keeps a replacement’s history separate if you delete the moved file or reuse its old name. Abandoned uploads release their storage reservations on reconnect.
-- Fixed a loss of file history when moving a file to a name whose previous owner was still syncing a move or deletion. If another device edited the deleted file, sync keeps both files.
-- Fixed a misleading integrity error when you saved a file again during upload without changing its size.
-- Fixed a stall when adding text just before or after sync created a conflict copy. Both the new text and the conflict copy are preserved even if the note was renamed or its previous name was reused.
-- Fixed a stall when “Prefer remote” could resolve an interrupted conflict without creating an excluded copy.
-- Fixed an issue where an interrupted conflict recovery could restore an older copy of a note after you edited it.
+- Fixed a loss of note history when you deleted a note, moved another note to its path, and edited it before sync finished starting. The moved note now keeps its own history after a reload.
 - Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.
 - Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds when remote presence has not changed.
 - Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.

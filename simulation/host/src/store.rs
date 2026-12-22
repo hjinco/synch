@@ -7,6 +7,7 @@ use std::{
     rc::Rc,
 };
 use sync_runtime::{SessionStore, application::pull::PullStore, coordinator, pull::Marker};
+use sync_vault_store::connection::{self, Connection};
 use sync_vault_store::{Lookup, Plan, Record, ScanFields, Status, Tables, Writes};
 
 #[derive(Clone, Default)]
@@ -43,7 +44,7 @@ impl Index {
             Lookup::LocalPath(path) => single(self.local.get(path)),
             Lookup::RemotePath(path) => single(self.remote.get(path)),
             Lookup::MutationId(id) => single(self.mutations.get(id)),
-            Lookup::Pending { limit, exclude } => {
+            Lookup::Pending { limit, exclude, .. } => {
                 let excluded: HashSet<_> = exclude.iter().collect();
                 self.pending
                     .iter()
@@ -155,6 +156,8 @@ impl Index {
 struct State {
     db: RefCell<Index>,
     cursor: Cell<u64>,
+    local: String,
+    remote: RefCell<Option<String>>,
     metrics: Metrics,
 }
 
@@ -162,6 +165,12 @@ struct State {
 pub struct Store(Rc<State>);
 
 impl Store {
+    pub(crate) fn new(local: String) -> Self {
+        Self(Rc::new(State {
+            local,
+            ..State::default()
+        }))
+    }
     pub fn copy_from(&self, other: &Self) {
         *self.0.db.borrow_mut() = other.0.db.borrow().clone();
         self.0.cursor.set(other.cursor_value());
@@ -511,6 +520,33 @@ impl Tables for Store {
         }
         db.parts.insert(key, value.into());
         Ok(true)
+    }
+}
+
+impl connection::Store for Store {
+    type Error = Error;
+    fn invalid(message: &str) -> Error {
+        message.into()
+    }
+    async fn read(&self) -> Result<Option<Connection>> {
+        Ok(self.0.remote.borrow().as_ref().map(|remote| Connection {
+            local_vault_id: self.0.local.clone(),
+            remote_vault_id: remote.clone(),
+            last_pulled_cursor: self.cursor_value(),
+        }))
+    }
+    async fn local_id(&self) -> Result<String> {
+        Ok(self.0.local.clone())
+    }
+    async fn close(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn write(&self, value: &Connection) -> Result<()> {
+        if value.local_vault_id != self.0.local || value.last_pulled_cursor != self.cursor_value() {
+            return Err("Invalid simulated vault binding".into());
+        }
+        self.0.remote.replace(Some(value.remote_vault_id.clone()));
+        Ok(())
     }
 }
 

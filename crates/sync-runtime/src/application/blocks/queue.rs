@@ -8,6 +8,7 @@ use crate::{
     scheduler::{PushResult, Stale, StopReason},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use http::batch::Direction;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
 
@@ -24,6 +25,12 @@ mod selection;
 mod stale;
 mod upgrade;
 const PAGE: usize = 100;
+const LEGACY_LIST: usize = 500;
+const LARGE_LIST: usize = 1_000;
+const DESKTOP_LIST: usize = 2_000;
+// Stop extending either direction periodically so aliases, ownership
+// claims and completed group indexes stay bounded even on very long runs.
+const MAX_REFILLS: usize = 7;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,13 +119,19 @@ impl Page {
 
     fn validate(&self, request: &Request, floor: u64) -> Result<(), &'static str> {
         let invalid = "Invalid v3 entry snapshot";
+        // Older servers and pages with large encrypted metadata stop at 500.
+        // Only accept that boundary on an unfiltered large continuation.
+        let legacy_page = request.after.is_some()
+            && request.entry_ids.is_none()
+            && matches!(request.limit, LARGE_LIST | DESKTOP_LIST)
+            && self.entries.len() == LEGACY_LIST;
         if self.target_cursor < floor
             || request
                 .target_cursor
                 .is_some_and(|t| t != self.target_cursor)
             || self.entries.len() > request.limit
             || self.has_more != self.next_after.is_some()
-            || self.has_more && self.entries.len() != request.limit
+            || self.has_more && self.entries.len() != request.limit && !legacy_page
         {
             return Err(invalid);
         }
@@ -190,7 +203,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
     }
 
-    // A V3 unfiltered listing allows 500 rows. Leave smaller budgets on
+    // Group pending edits in pages of 100. Leave smaller budgets on
     // short pages, and keep targeted lookups at the 100-ID protocol limit.
     fn listing_window(&self) -> usize {
         self.blocks
@@ -200,6 +213,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .map_or(PAGE, |limits| {
                 PAGE * (limits.bytes / (48 << 20)).clamp(1, 5) as usize
             })
+    }
+
+    // Allow room for both the current listing and one prefetched page.
+    fn pull_window(&self) -> usize {
+        match self.blocks.host.budget().resource_limits() {
+            Some(limits) if limits.large_desktop_budget() => DESKTOP_LIST,
+            Some(limits) if limits.wide_batches() => LARGE_LIST,
+            _ => self.listing_window(),
+        }
     }
 
     fn snapshot_width(&self) -> usize {
@@ -246,6 +268,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // starting queued peers or reporting progress past the failure.
     async fn run_window<J, F: Future>(
         &self,
+        direction: Direction,
         stop: &std::cell::Cell<bool>,
         saves: Option<&crate::scheduler::SaveSignal>,
         mut pending: VecDeque<J>,
@@ -262,7 +285,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 // one admission check before releasing this window's claims.
                 while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
                 {
-                    let window = self.blocks.preparation_window();
+                    let window = self.blocks.preparation_window(direction);
                     let width = window.unwrap_or(limit) + self.blocks.waiting_metadata();
                     // Attachments waiting for bulk grants can fill the window
                     // while protected capacity is idle. Allow one foreground
@@ -300,7 +323,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     }
                     let waiting = || {
                         self.blocks.waiting_metadata()
-                            + self.blocks.preparation_window().unwrap_or(0)
+                            + self.blocks.preparation_window(direction).unwrap_or(0)
                     };
                     let before = waiting();
                     let next = active.poll_next_unpin(cx);

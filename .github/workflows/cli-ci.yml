@@ -2,6 +2,11 @@ name: CLI CI
 
 on:
   workflow_call:
+    inputs:
+      workspace-tests:
+        description: The Rust job runs the full workspace suite including CLI doctests.
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -16,15 +21,21 @@ jobs:
         with:
           cache-bin: false
       - uses: taiki-e/install-action@v2
+        if: ${{ !inputs.workspace-tests }}
         with:
           tool: nextest@0.9.152
-      - run: cargo nextest run --locked -p synch-cli -p sync-native
-      - run: cargo test --doc --locked -p synch-cli -p sync-native
+      - name: Test CLI and native crates independently
+        if: ${{ !inputs.workspace-tests }}
+        run: |
+          cargo nextest run --locked -p synch-cli -p sync-native
+          cargo test --doc --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
         env:
           SYNCH_API_BASE_URL: https://api.synch.run
-      - uses: actions/upload-artifact@v4
+      - run: target/release/synch --help
+      - uses: actions/upload-artifact@v7
         with:
           name: synch-${{ runner.os }}-${{ runner.arch }}
           path: target/release/synch
+          retention-days: 3
           if-no-files-found: error

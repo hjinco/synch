@@ -66,12 +66,23 @@ export function renderWork(reports: Report[]) {
   traffic += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   let io = "\n| Scenario | Run | Scanned | Stats | Reads | Read bytes | Writes | Written bytes | Transactions | ID-only reads | Rows read | Rows written |\n";
   io += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  let watch = "";
+  let uploads = "";
   for (const [i, report] of reports.entries()) {
     const label = reports.length === 1 ? "Run" : i ? "Candidate" : "Base";
     for (const { scenario, samples } of report.scenarios) {
       const runs = measured(samples);
       const f = (read: Read, divisor = 1) => format(runs, read, divisor);
       const row = (...cells: string[]) => "| " + [scenario.id, label, ...cells].join(" | ") + " |\n";
+      if (scenario.plan?.workload === "watch-create") {
+        watch ||= "\n| Scenario | Run | Create events (ms) | Events and sync (ms) |\n| --- | --- | ---: | ---: |\n";
+        watch += row(f(s => s.metrics!.watchMs), f(s => s.metrics!.totalMs));
+      }
+      if (runs.some(s => s.metrics!.firstUploadDispatchMs != null)) {
+        uploads ||= "\n| Scenario | Run | First PUT (ms) | Last PUT (ms) | PUT interval p95 (ms) | Longest interval (ms) |\n| --- | --- | ---: | ---: | ---: | ---: |\n";
+        uploads += row(f(s => s.metrics!.firstUploadDispatchMs), f(s => s.metrics!.lastUploadDispatchMs),
+          f(s => s.metrics!.uploadDispatchGapP95Ms), f(s => s.metrics!.uploadDispatchGapMaxMs));
+      }
       const first = scenario.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs";
       text += row(f(s => s.metrics![first]), f(s => s.metrics!.noteAppliedP95Ms), f(s => s.metrics!.priorityEditP95Ms),
         f(s => s.metrics!.resumeToFirstFileMs), f(s => s.metrics!.firstAttachmentAppliedMs), f(s => s.metrics!.notesBeforeFirstAttachment),
@@ -84,5 +95,5 @@ export function renderWork(reports: Report[]) {
         f(s => s.metrics!.storeTransactions), f(s => s.metrics!.idReadCalls), f(s => s.metrics!.storeRowsRead), f(s => s.metrics!.storeRowsWritten));
     }
   }
-  return text + traffic + io + "\nFirst note measures push acknowledgement or local application. Percentiles describe files or saves within a sample. Transfer bytes count encrypted bodies. Dashes indicate missing or inapplicable measurements.\n";
+  return text + traffic + io + watch + uploads + "\nFirst note measures push acknowledgement or local application. PUT times measure handoff to the HTTP client before bandwidth shaping. Transfer bytes count encrypted bodies. Dashes indicate missing or inapplicable measurements.\n";
 }

@@ -5,53 +5,99 @@ the pinned Bun version and running `pnpm install --frozen-lockfile`.
 
 ## Reproduce a user report
 
-Add one case to [scenarios.json](runner/scenarios.json). The Rust runner drives
-the sync scheduler with a virtual clock and the Bun/SQLite server worker. The
+Add one case to [scenarios.json](runner/scenarios.json). The Rust runner uses
+the same [SyncRuntime](../crates/sync-runtime/src/application/runtime.rs) as
+native and Wasm. Its [host](host/src/session.rs) supplies an in-memory vault
+and store, a virtual clock and a Bun/SQLite server worker. The
 Wasm tests start independent sessions with in-memory vaults and stores against
-local self-host and Cloudflare servers. Both suites read the same file.
+local self-host and Cloudflare servers. Native CLI tests use temporary
+on-disk vaults. The [headless plugin](../tests/integration/obsidian/platform.test.ts)
+also reads the same file for cases without transport interruptions. In
+`edit-after-offline-restart`, all four hosts check that moving a note,
+reopening the vault, editing the moved note and reusing the original
+path preserves the correct history.
 
 ```sh
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case reuse-moved-name
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case all
 
-pnpm build:e2e
-SYNC_E2E_CLI_BIN="$PWD/target/debug/synch" pnpm -C tests/sync-e2e test:e2e -t "shared sync"
+pnpm test:integration:cli -t "shared sync"
+pnpm test:integration:wasm -t "shared sync"
+pnpm test:integration:obsidian -t "shared sync"
+pnpm test:integration:interop -t "shared sync / independent-offline-restarts"
 ```
 
-Append ` / reuse-moved-name` to the Wasm test filter to run that case alone.
+Append ` / reuse-moved-name` to the CLI, Wasm or Obsidian filter to run that case alone.
 
 1. Give the case a unique `name`. Reserve `all` for the runner. Use `legacy: true`
    to also check a behavior supported by the legacy server.
-2. Set `initial` to the files both devices start with. Each file has a `path`
-   and `content` as UTF-8 text or an array of bytes. Both devices go offline.
-3. List `actions` in order. Each names a `device` (`a` or `b`) and an `op`.
+2. Set `initial` to the files all devices start with. Each file has a `path`
+   and `content` as UTF-8 text or an array of bytes. By default the editors
+   are `a` and `b`. Use a list of at least two distinct names for any number
+   of devices, such as `"devices": ["laptop", "tablet", "desktop", "phone"]`.
+   A number from 2 to 26 is shorthand for consecutive letters starting at `a`.
+3. List `actions` in order. Each names a declared `device` and an `op`.
    Use `write` with `path` and `content` to create or update, `rename` with
    `from` and `to` to move, and `delete` with `path` to remove. `reopen` reloads
    the same vault and store. `loseCommitReply` syncs that device, interrupts
    it after the server accepts a change and reopens it offline.
-4. Choose `sync` as `a-first`, `b-first` or `together`. Use `together` when
-   either order should produce the same result. The two harnesses can
-   interleave transfers differently.
+   Use `renameDuringTransfer`, `deleteDuringTransfer` or `reopenDuringTransfer`
+   with the same fields as the ordinary action and a `transfer` direction.
+   For `upload`, queue a save on that device. For `download`, save on another
+   device and use `publish` there to sync it while the others stay offline.
+   The test holds the first binary upload before dispatch or the first
+   successful ciphertext download before delivery. It fails if there is
+   no such request. A move or removal changes disk during that pause and
+   a scan picks up the change. A restart interrupts the transfer and checks
+   the files before resuming. See `rename-during-download` for an example.
+
+   In `together` mode, `writeDuringCommit` starts a sync on `sender` and
+   saves `path` and `content` on a different `device` immediately before
+   sending the first commit. Queue a change on the sender first. The test
+   fails if the sender never reaches a commit.
+4. Set `sync` to a list containing each device once, for example
+   `["phone", "desktop", "laptop", "tablet"]`. Each editor publishes in
+   that order before the others catch up. The `a-first` and `b-first` shortcuts
+   put the named editor first and keep the remaining devices in declaration
+   order. Use `together` when any order should give the same result. Hosts
+   can interleave transfers differently. In `automatic` mode all devices
+   stay connected. Use one `write`, or a `writeUnnoticed` optionally followed
+   by `manualSync` on that device. The [shared contract](runner/scenario-contract.json)
+   defines device shorthand, action sequences and sync order.
 5. Specify the exact final files in `expected`. Set `from` to an initial path
    to require that file's identity, even for an unchanged file. Omit `from`
    for a new identity. Use `[]` for an empty vault. Set `changes` to the
    expected server cursor increase since seeding, including accepted changes
    with lost replies. A batch can contain multiple changes.
 
-Both suites check the devices before joining a fresh replica. They also check
-that another sync leaves file identities and contents intact and causes no
-additional uploads or commits.
+Each shared test [checks the original replicas](../tests/README.md#observe-a-replica)
+before joining a fresh device. It then verifies that another sync keeps file
+identities and contents intact and causes no additional uploads or commits.
 
 ## Control a transfer
 
 For a precise schedule, use [World](host/src/harness/replicas.rs) in Rust
-or [SyncWorld](../tests/sync-e2e/harness/world.ts) in Wasm tests. Assertions
+or [SyncWorld](../tests/harness/world.ts) in Wasm tests. Assertions
 like `expect_files` and `expectFiles` read the current replicas. Call `converge`
 explicitly when a test should let devices catch up.
 
+- Use `start_watching` before online edits. The runtime registers the watcher,
+  scans offline changes and starts the session. A manual command runs a scan
+  and a transfer. Use directional `push` and `pull` only for setup, explicit
+  catch-up or experiments that require a particular transfer.
+- The [event loop](host/src/harness/events.rs) delivers registered timers and
+  socket events. Use `write`, `rename` or `delete` for a burst of edits, then
+  `advance_by(ms)` to run callbacks due by a deadline or `run_until_idle` to
+  drain them. I/O triggered by a callback runs to completion and can advance
+  the clock past the deadline. `write_online` combines one save and a drain.
+  Waiting never initiates a scan or injects a missing notification.
+- `drop_connection` loses the socket and lets the application schedule a
+  reconnect. `stop_watching` stops a device until `watch` is called again.
+  The server queues a cursor hint for each connected listener on acceptance,
+  even when the writer loses the reply.
 - Rust [interruptions](host/src/harness/faults.rs) target one device and
   operation. After an I/O error, `retry` drives the failed batch.
-- Wasm [network controls](../tests/sync-e2e/harness/controls.ts) can hold an
+- Wasm [network controls](../tests/harness/controls.ts) can hold an
   upload, commit or download while a user action runs. Use `during` to
   release the request even when the action fails.
 

@@ -146,9 +146,15 @@ impl Read for OwnersAt<'_> {
 
 pub struct Pending(Vec<Lookup>);
 pub fn pending() -> Pending {
+    Pending(vec![Lookup::pending(None, vec![])])
+}
+pub fn pending_owners(hash: Option<&str>) -> Pending {
     Pending(vec![Lookup::Pending {
         limit: None,
         exclude: vec![],
+        event: Some(super::PendingEvent {
+            hash: hash.map(str::to_owned),
+        }),
     }])
 }
 pub fn all_blocked() -> Pending {

@@ -97,8 +97,6 @@ export function matchExcludedPatterns(paths: readonly string[], patterns: readon
 
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
-export function minimumApiVersion(): string | undefined;
-
 export function normalizeSyncConflictPolicy(value: unknown): import('../rules/types').SyncConflictPolicy;
 
 export function normalizeSyncFileRules(value: unknown, dir?: string | null): import('../rules/types').SyncFileRules;
@@ -154,7 +152,6 @@ export interface InitOutput {
     readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly matchExcludedPatterns: (a: unknown, b: unknown) => [number, number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
-    readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
     readonly normalizeVaultConfigSyncRules: (a: unknown) => [number, number, number];

@@ -32,6 +32,7 @@ export function snapshotVault(mobile: boolean, configDir: string) {
     return current && file ? { ...current, mtime: file.stat.mtime, ctime: file.stat.ctime } : current;
   };
   vault.getFiles = () => [...index.values()];
+  vault.getFileByPath = path => index.get(path) ?? null;
   const reads: Array<{ api: "vault" | "adapter"; size: number }> = [];
   const binary = storage.readBinary.bind(storage);
   const rename = storage.rename.bind(storage);

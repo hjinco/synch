@@ -101,6 +101,12 @@ export const initialLatency: Scenario[] = [
 // A 50k transfer can exceed the default five-minute worker deadline on
 // slower disks. Apply the same ceiling to the seed and verification devices.
 export function workerTimeoutMs(scenario: Scenario) {
+  // Pre-index clients can read the growing pending queue on every create.
+  if (scenario.plan?.workload === "watch-create") {
+    if (scenario.fixture === "initial-notes-100k") return 24 * 60 * 60_000;
+    if (scenario.fixture === "initial-notes-50k") return 10 * 60 * 60_000;
+    if (scenario.fixture === "initial-notes-10k") return 60 * 60_000;
+  }
   return ((scenario.fixture === "initial-notes-50k" || scenario.fixture === "initial-notes-100k") && scenario.operation !== "reconcile" ? 20 : 5) * 60_000;
 }
 

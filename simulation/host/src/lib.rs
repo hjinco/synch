@@ -16,6 +16,7 @@ pub use error::Error;
 pub use sync_runtime::local::events::Unresolved;
 mod local;
 mod remote;
+mod session;
 mod store;
 mod vault;
 
@@ -39,6 +40,8 @@ pub struct Config {
     pub batch_size: usize,
     #[serde(rename = "memoryMiB")]
     pub memory_mib: u64,
+    #[serde(skip)]
+    pub file_rules: sync_runtime::rules::FileRules,
 }
 
 #[derive(Default, Serialize)]

@@ -11,7 +11,6 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 function setup(url = base, grace = true) {
   vi.spyOn(runtime, "serverUpgradeDeadline").mockReturnValue(grace ? deadline : undefined);
-  vi.spyOn(runtime, "minimumApiVersion").mockReturnValue(undefined);
   const deps = {
     getApiBaseUrl: () => url,
     getPluginVersion: () => "1.0.0",
@@ -55,7 +54,6 @@ it.each(["https://api.synch.run", "https://preview.api.synch.run"])(
   "pauses safely on %s without asking the user to update the server",
   (url) => {
     const { service, notify, onSyncBlocked } = setup(url);
-    vi.spyOn(runtime, "minimumApiVersion").mockReturnValue("2026.12.15");
     const failure = new runtime.SyncRealtimeError("server_update_required", "Update the Synch server to 2026.12.15");
     expect(service.handleCompatibilityError(failure)).toBe(true);
     expect(service.isSyncBlocked()).toBe(true);
@@ -72,7 +70,7 @@ it.each(["https://api.synch.run", "https://preview.api.synch.run"])(
   },
 );
 
-it("blocks a rejected server independently of the global API minimum", () => {
+it("blocks a rejected self-hosted server even without an upgrade notice", () => {
   const { service, notify, onSyncBlocked } = setup(base, false);
   service.confirmServer(base, "v2");
   expect(service.getServerCompatibilityStatus()).toEqual({ state: "idle" });

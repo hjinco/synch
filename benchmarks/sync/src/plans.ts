@@ -6,6 +6,7 @@ const link = (afterMs: number, up: number, down: number) =>
 const networks = {
   local: { rttMs: 0, links: [link(0, 1024, 1024)] },
   broadband: { rttMs: 20, links: [link(0, 20, 100)] },
+  satellite: { rttMs: 600, links: [link(0, 20, 100)] },
   mobile: { rttMs: 120, links: [link(0, 2, 10)] },
   unstable: { rttMs: 40, links: [link(0, 2, 2), link(1000, 0.5, 0.5), link(2500, 4, 4)] },
 };
@@ -37,7 +38,7 @@ export function datasetSize(plan: Plan) {
 const operations = {
   "initial-pull": "pull", "initial-push": "push", "initial-scan": "reconcile",
   reopen: "reconcile", "single-pull": "incremental", "single-push": "push",
-  priority: "push", offline: "push", move: "push", resume: "pull",
+  priority: "push", offline: "push", move: "push", resume: "pull", "watch-create": "push",
 } as const;
 type Workload = keyof typeof operations;
 type Dataset = keyof typeof datasets;
@@ -45,7 +46,7 @@ type Network = keyof typeof networks;
 type Disk = keyof typeof disks;
 
 const limits = {
-  concurrency: [1, 32], readers: [1, 64], batchSize: [1, 32], memoryMiB: [32, 512],
+  concurrency: [1, 32], readers: [1, 64], batchSize: [1, 256], memoryMiB: [32, 1024],
 } as const;
 type Knob = keyof typeof limits;
 const defaults = { concurrency: 32, readers: 8, batchSize: 32, memoryMiB: 512 };
@@ -76,6 +77,10 @@ function choice<T extends object>(map: T, value: string, name: string): keyof T 
   return value as keyof T & string;
 }
 
+function supportsOverride(client: Client, key: Knob) {
+  return client === "simulation" || (client === "node-wasm" && key === "memoryMiB");
+}
+
 export function plannedScenario(plan: Plan, client: Client): Scenario {
   const { workload, dataset, network, disk, concurrency, batchSize, readers, memoryMiB } = plan;
   const operation = operations[choice(operations, workload, "workload")];
@@ -88,8 +93,12 @@ export function plannedScenario(plan: Plan, client: Client): Scenario {
     }
   }
   const virtual = client === "simulation";
+  if (workload === "watch-create" && (client !== "node-wasm" || !dataset.startsWith("notes-"))) {
+    throw new Error("watch-create requires --backend wasm and a notes dataset");
+  }
   if (virtual) choice(disks, disk, "disk");
-  else if (disk !== "filesystem" || (Object.keys(defaults) as Knob[]).some(k => plan[k] !== defaults[k])) {
+  else if (disk !== "filesystem" || (Object.keys(defaults) as Knob[]).some(k =>
+    plan[k] !== defaults[k] && !supportsOverride(client, k))) {
     throw new Error("Disk models and policy overrides require --backend simulation");
   }
   if (client === "rust-native" && (network !== "local" || !["initial-push", "initial-pull"].includes(workload))) {
@@ -98,13 +107,15 @@ export function plannedScenario(plan: Plan, client: Client): Scenario {
   if (workload !== "initial-scan" && workload !== "offline" && readers > 8) {
     throw new Error("Transfer readers are capped at 8. Use --workload initial-scan or offline to vary scan readers up to 64");
   }
+  if (!virtual && operation === "reconcile" && memoryMiB !== defaults.memoryMiB) throw new Error("Wasm memory overrides require a transfer");
   if (operation === "reconcile" && network !== "local") throw new Error("Offline scans require --network local");
   if (["single-push", "single-pull", "offline", "move"].includes(workload) && !dataset.startsWith("notes-")) {
     throw new Error("Editing and moving require a notes dataset");
   }
   if (["priority", "offline", "move", "resume"].includes(workload)
     && (dataset === "notes-10" || dataset === "attachments")) throw new Error("Dataset too small for workload");
-  const policy = virtual ? `-c${concurrency}-b${batchSize}-r${readers}-m${memoryMiB}` : "";
+  const policy = virtual ? `-c${concurrency}-b${batchSize}-r${readers}-m${memoryMiB}`
+    : memoryMiB !== defaults.memoryMiB ? `-m${memoryMiB}` : "";
   const id = `${workload}-${dataset}-${network}-${disk}${policy}`;
   const scenario: Scenario = { ...direct, id, operation, fixture, plan };
   if (workload === "priority") scenario.priorityEdits = 20;
@@ -134,7 +145,7 @@ export function plans(args: PlanArgs, client: Client): Scenario[] {
   const policy = { ...defaults };
   for (const name of Object.keys(knobs) as (keyof typeof knobs)[]) {
     if (args[name] === undefined) continue;
-    if (!virtual) throw new Error("--" + name + " requires --backend simulation");
+    if (!supportsOverride(client, knobs[name])) throw new Error("--" + name + " requires --backend simulation");
     policy[knobs[name]] = Number(args[name]);
   }
   let policies = [policy];

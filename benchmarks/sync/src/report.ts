@@ -19,7 +19,7 @@ const hashTimings = ["preStatSumMs", "readSumMs", "digestSumMs", "postStatSumMs"
 type ReconcileFields = typeof hashTimings[number] | typeof reconcileFields[number] | typeof phaseFields[number];
 const workFields = ["writeCalls", "writtenBytes", "storeReads", "storeRowsRead", "httpRequests", "listPages", "budgetBytes"] as const;
 export type Metrics = Partial<Record<typeof workFields[number] | "virtualMs" | "interruptedAt" | "completionEvents"
-  | "resumeToFirstFileMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
+  | "resumeToFirstFileMs" | "watchMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
   & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>>
   & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanAndTransferMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup", "snapshot", "restore"] as const;
@@ -212,6 +212,18 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed") {
+        const { firstUploadDispatchMs: first, lastUploadDispatchMs: last,
+          uploadDispatchGapP95Ms: p95, uploadDispatchGapMaxMs: max } = metrics;
+        // Older and non-Wasm reports may omit the entire group.
+        if ([first, last, p95, max].some(t => t != null)) {
+          if (!nonnegative(first) || !nonnegative(last) || last < first || last > Number(metrics.totalMs)
+            || !count(metrics.uploadRequests) || !metrics.uploadRequests) fail();
+          if (metrics.uploadRequests === 1) {
+            if (first !== last || p95 !== null || max !== null) fail();
+          } else if (!nonnegative(p95) || !nonnegative(max) || p95 > max || max > Number(last) - Number(first)) fail();
+        }
+      }
       if (sample.status === "passed" && planned) {
         const fixture = record(sample.fixture);
         const plan = planned.plan!;
@@ -226,6 +238,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         }
         if (plan.workload === "single-push" && metrics.uploadRequests !== 1) fail();
         if (plan.workload === "single-pull" && metrics.downloadRequests !== 1) fail();
+        if (plan.workload === "watch-create" && (!nonnegative(metrics.watchMs) || metrics.watchMs > Number(metrics.totalMs))) fail();
         if (plan.workload === "resume" && (!count(metrics.interruptedAt) || Number(metrics.interruptedAt) < Math.floor(files / 3)
           || Number(metrics.interruptedAt) >= files)) fail();
         if (metrics.idReadCalls !== undefined && (!count(metrics.idReadCalls) || Number(metrics.idReadCalls) > Number(metrics.storeReads))) fail();

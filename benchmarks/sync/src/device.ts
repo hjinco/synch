@@ -138,7 +138,10 @@ export class Device {
       if (message.type === "hello_ack") this.policy = { storageLimitBytes: message.policy.storageLimitBytes };
       if (typeof message.cursor === "number") this.cursor = Math.max(this.cursor, message.cursor);
       if (typeof message.targetCursor === "number") this.cursor = Math.max(this.cursor, message.targetCursor);
-      if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
+      if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some(r => r.status === "accepted")) {
+        this.metrics.commitAcknowledged(this.profile.plan?.workload === "watch-create"
+          || message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
+      }
     },
     beforeRequest: input => {
       if (!this.measuring) return;
@@ -165,7 +168,11 @@ export class Device {
   private readonly pressure?: ScanPressure;
   private maxEventLoopDelayMs = 0;
 
-  constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array, localWork?: Scenario["localWork"], measureHttp = false, readonly store = createTestSyncStore(undefined, null)) {
+  constructor(
+    directory: string, baseUrl: string, remote: TestVault, key: Uint8Array,
+    { localWork, measureHttp, memoryMiB }: { localWork?: Scenario["localWork"]; measureHttp?: boolean; memoryMiB?: number },
+    readonly store = createTestSyncStore(undefined, null),
+  ) {
     const pressure = localWork ? new ScanPressure(localWork) : undefined;
     this.pressure = pressure;
     // Explicit injection also selects adaptive HTTP on revisions predating adaptiveProfile.
@@ -190,7 +197,10 @@ export class Device {
       ...deviceTokens(remote, () => this.localId),
       httpClient: { request: async input => {
         const shaped = this.measuring && isContentTransfer(input) ? this.bandwidth : undefined;
-        if (input.method === "PUT" && input.body instanceof ArrayBuffer) await shaped?.transfer(input.body.byteLength);
+        if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
+          if (this.measuring) this.metrics.uploadDispatched();
+          await shaped?.transfer(input.body.byteLength);
+        }
         const response = await this.transport.httpClient.request(input);
         if (input.method !== "PUT" && response.arrayBuffer) await shaped?.transfer(response.arrayBuffer.byteLength);
         return response;
@@ -198,7 +208,10 @@ export class Device {
     };
     let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
-      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : { adaptiveProfile: "desktop" as const }),
+      ...(this.scheduled ? { contentRuntime: this.scheduled.content } : {
+        adaptiveProfile: "desktop" as const,
+        maxBytesInFlight: memoryMiB === undefined ? undefined : memoryMiB * 1024 ** 2,
+      }),
       readDeployment: async () => protocol,
       async confirmDeployment(_base, observed) {
         if (protocol !== "v3") protocol = observed;
@@ -321,10 +334,20 @@ export class Device {
     this.bandwidth = profile.bandwidth ? new SharedBandwidth(profile.bandwidth) : undefined;
     const storeIO = (this.store as Partial<InitialStore>).io;
     const io = { ...this.vault.io, ...storeIO };
+    let watchMs: number | undefined;
     this.metrics.startTransfer(this.runtime);
     this.measuring = true;
     try {
       switch (profile.plan?.workload) {
+        case "watch-create": {
+          // A folder copy while the vault is open. Keep transfers deferred
+          // until every create event has passed through the real watcher.
+          this.runtime.registerVaultEvents();
+          const start = performance.now();
+          for (const path of paths!) await this.observe(path, "create");
+          watchMs = performance.now() - start;
+          break;
+        }
         case "single-push": await this.observe(paths![0], "modify"); break;
         case "move":
           for (const path of paths!) await this.observe(movedPath(path), "rename", path);
@@ -345,7 +368,7 @@ export class Device {
     const after = { ...this.vault.io, ...storeIO };
     for (const key of Object.keys(io) as (keyof typeof io)[]) after[key] = after[key]! - io[key]!;
     const scan = this.scan.snapshot();
-    return { ...this.metrics.snapshot(), ...after, httpRequests: this.httpRequests, interruptedAt: this.interruptedAt,
+    return { ...this.metrics.snapshot(), ...after, watchMs, httpRequests: this.httpRequests, interruptedAt: this.interruptedAt,
       ...(this.interruptedAt ? { completionEvents: this.completed, resumeToFirstFileMs: this.resumeToFirstFileMs } : {}),
       ...(this.pressure ? { maxEventLoopDelayMs: this.maxEventLoopDelayMs } : {}),
       scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,

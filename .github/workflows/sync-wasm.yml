@@ -1,4 +1,4 @@
-name: Sync runtime Wasm
+name: Rust workspace
 
 on:
   workflow_call:
@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root-api
       - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -19,7 +21,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
-      - run: pnpm test:turbo
       - run: pnpm test:rust
         env:
           # Unoptimized async recovery tests exceed libtest's default thread stack on Linux.

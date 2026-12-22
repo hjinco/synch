@@ -105,6 +105,10 @@ impl Uploads {
         if fault == Some("lost") {
             return Err("lost commit batch".into());
         }
+        if fault == Some("stall_two") {
+            self.commit_fault.set(Some("stall"));
+            return std::future::pending().await;
+        }
         if fault == Some("stall") {
             return std::future::pending().await;
         }
@@ -209,16 +213,39 @@ fn uploader_with_budget(
     for n in 2..2 + count {
         let path = format!("batch/{n}.md");
         let bytes = vec![n as u8; (n as usize - 2) * 1024];
-        client.write_at(&path, &bytes);
-        let draft = block_on(
-            client
-                .blocks()
-                .new_draft(id(n), &path, FileDigest::of(&bytes)),
-        )
-        .unwrap();
-        block_on(client.blocks().write_block(draft)).unwrap();
+        add_draft(&client, n, &path, &bytes);
     }
     client
+}
+
+fn add_draft(client: &Client, n: u32, path: &str, bytes: &[u8]) {
+    client.write_at(path, bytes);
+    let draft = block_on(
+        client
+            .blocks()
+            .new_draft(id(n), path, FileDigest::of(bytes)),
+    )
+    .unwrap();
+    block_on(client.blocks().write_block(draft)).unwrap();
+}
+
+fn hold_http(client: &Client) -> Vec<crate::memory::StageGrant<Vec<u8>, String>> {
+    let stages = client.stages().unwrap();
+    let targets = client.budget().scheduling_targets().unwrap();
+    (0..targets.http_requests)
+        .map(|_| {
+            block_on(stages.request(
+                0,
+                crate::memory::Work {
+                    priority: Priority::Note,
+                    purpose: Purpose::Control,
+                    stage: ResourceStage::Http,
+                    bytes: 0,
+                },
+            ))
+            .unwrap()
+        })
+        .collect()
 }
 
 fn queue(client: &Client) -> queue::Queue<'_, Client, Memory, Client> {
@@ -624,6 +651,84 @@ fn a_stalled_metadata_batch_holds_no_payload_and_cancellation_keeps_the_journals
     }
 }
 
+fn moved_folder(server: &Rc<Server>, count: u32) -> Client {
+    server.batch_put.limit.set(Some(100));
+    let budget = ByteBudget::for_sync(
+        crate::memory::ResourceProfile::ObsidianDesktop,
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = uploader_with_budget(server, 0, budget);
+    let notes = 10001..10001 + count;
+    for n in notes.clone() {
+        add_draft(&client, n, &format!("notes/{n}.md"), b"draft");
+        run_ready(queue(&client).push(vec![], || false)).unwrap();
+    }
+    server.puts.set(0);
+    server.batch_put.requests.borrow_mut().clear();
+    server.batch_put.commits.borrow_mut().clear();
+    server.commits.borrow_mut().clear();
+    client.0.cursor.set(32);
+    for n in notes {
+        client.change_entry(id(n), Some((&format!("archive/{n}.md"), b"draft")));
+    }
+    client
+}
+
+#[test]
+fn a_stalled_rename_does_not_hold_back_the_end_of_a_large_folder_move() {
+    let server = Rc::default();
+    let client = moved_folder(&server, 517);
+    server.batch_put.commit_fault.set(Some("stall"));
+    let queue = queue(&client);
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..512 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == 517 {
+            break;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), 517);
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.batch_put.requests.borrow().is_empty());
+    assert!(server.batch_put.commits.borrow().iter().all(|&n| n <= 100));
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(push).is_err());
+    assert_eq!(queue.blocks.waiting_metadata(), 0);
+    assert!(client.budget().is_idle());
+}
+
+#[test]
+fn a_mixed_folder_does_not_wait_for_unrelated_uploads_to_send_the_last_rename() {
+    let server = Rc::default();
+    let client = moved_folder(&server, 211);
+    // Block more range uploads than can open at once. Some are still
+    // queued when the last independent rename is ready to send.
+    client.0.upload_limit.set(u64::MAX);
+    for n in 20001..=20200 {
+        add_draft(&client, n, &format!("new/{n}.md"), b"new");
+    }
+    let busy = hold_http(&client);
+    server.batch_put.commit_fault.set(Some("stall_two"));
+    let queue = queue(&client);
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..512 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == 211 {
+            break;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), 211);
+    assert!(server.batch_put.commits.borrow().len() >= 3);
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.batch_put.requests.borrow().is_empty());
+    client.stages().unwrap().invalidate();
+    drop(busy);
+    assert!(run_ready(push).is_err());
+    assert!(client.budget().is_idle());
+}
+
 #[test]
 fn stale_note_journals_are_isolated_and_ambiguous_store_writes_never_retry() {
     use crate::test_support::faults::Point;
@@ -683,4 +788,117 @@ fn stale_note_journals_are_isolated_and_ambiguous_store_writes_never_retry() {
         drop((a, b));
         assert!(client.budget().is_idle());
     }
+}
+
+#[test]
+fn stalled_range_uploads_leave_file_handles_for_the_vault() {
+    let server = Rc::new(Server::default());
+    server.batch_put.limit.set(Some(100));
+    let budget = ByteBudget::for_sync(
+        crate::memory::ResourceProfile::Cli,
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = uploader_with_budget(&server, 0, budget);
+    client.0.upload_limit.set(u64::MAX);
+    for n in 10001..=10200 {
+        add_draft(&client, n, &format!("notes/{n}.md"), b"draft");
+    }
+    let busy = hold_http(&client);
+    let queue = queue(&client);
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..256 {
+        assert!(push.as_mut().now_or_never().is_none());
+    }
+    // The test host reads once per source open. With no HTTP replies,
+    // every range reader would still be holding its original file handle.
+    let opened = client.0.snapshot_reads.get();
+    assert!((2..=128).contains(&opened), "{opened} open sources");
+    assert!(server.commits.borrow().is_empty());
+    drop(busy);
+    assert_eq!(run_ready(push).unwrap().mutations_pushed, 200);
+    assert!(client.budget().is_idle());
+}
+
+#[test]
+fn a_save_in_the_direct_prefix_of_a_mixed_page_can_pass_a_stalled_upload() {
+    use crate::{
+        memory::{ResourceLimits, ResourceProfile},
+        scheduler::{Schedule, Work},
+    };
+    let server = Rc::new(Server::default());
+    let budget = ByteBudget::for_sync(
+        ResourceProfile::ObsidianMobile,
+        ResourceLimits {
+            bytes: 96 << 20,
+            ..Default::default()
+        },
+        str::to_owned,
+    )
+    .unwrap();
+    let client = uploader_with_budget(&server, 0, budget.clone());
+    server.batch_put.limit.set(Some(100));
+    // Two full local pages, then a small note before a larger attachment.
+    let saved = id(10201);
+    let path = "notes/10201.md";
+    for n in 10001..=10202 {
+        let (path, bytes) = if n == 10202 {
+            ("large.png".into(), vec![2; 140 << 10])
+        } else {
+            (format!("notes/{n}.md"), b"draft".to_vec())
+        };
+        add_draft(&client, n, &path, &bytes);
+    }
+    let mut schedule = Schedule::default();
+    schedule.start().unwrap();
+    schedule.queue(Work::Push);
+    schedule.begin_batch(schedule.status().generation).unwrap();
+    let schedule = RefCell::new(schedule);
+    let stages = client.stages().unwrap();
+    // Hold transfers until the queue is filling from the next page.
+    let busy = hold_http(&client);
+    let observed = Cell::new(false);
+    let report = |progress: crate::Progress| {
+        if progress.total_entries == 110 && !observed.replace(true) {
+            schedule.borrow_mut().saved(path);
+        }
+        Ok(())
+    };
+    let mut queue = queue(&client);
+    queue.schedule = Some(&schedule);
+    queue.report = &report;
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..256 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if observed.get() && !schedule.borrow().has_saves() {
+            break;
+        }
+    }
+    assert!(observed.get());
+    server.batch_put.fault.set(Some("stall"));
+    drop(busy);
+    for _ in 0..256 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if server.commits.borrow().contains(&json!(saved)) && server.late_body.borrow().is_some() {
+            break;
+        }
+    }
+    assert!(server.late_body.borrow().is_some());
+    assert!(server.commits.borrow().contains(&json!(saved)));
+    assert!(
+        !client
+            .0
+            .tables
+            .get(&saved.to_string())
+            .unwrap()
+            .has_pending()
+    );
+    stages.invalidate();
+    assert!(run_ready(push).is_err());
+    drop(server.late_body.take());
+    // A cancelled transfer may retain retry ciphertext, never a live grant.
+    let usage = budget.usage();
+    assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
+    assert_eq!(stages.pipeline_usage(), Default::default());
 }

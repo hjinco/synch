@@ -3,68 +3,30 @@ name: API CI
 on:
   workflow_call:
     inputs:
-      refresh-vault:
-        type: boolean
-        required: true
+      ref:
+        type: string
+      targets:
+        description: CI plan. Manual checks and deployments run every suite.
+        type: string
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      # A bot push to main does not start another push workflow.
-      sha: ${{ github.event_name == 'push' && steps.update.outputs.sha || github.sha }}
-    steps:
-      - id: writable
-        if: >-
-          inputs.refresh-vault &&
-          (github.event_name == 'push' ||
-           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-            github.event.pull_request.user.login != 'dependabot[bot]'))
-        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v6
-        if: steps.writable.outputs.enabled == 'true'
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-
-      - uses: ./.github/actions/setup-js
-        if: steps.writable.outputs.enabled == 'true'
-
-      - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
-        if: steps.writable.outputs.enabled == 'true'
-
-      - uses: ./.github/actions/setup-sync-wasm
-        if: steps.writable.outputs.enabled == 'true'
-        with:
-          build: build:wasm:vault
-
-      - name: Refresh the committed vault crypto bundle
-        id: update
-        if: steps.writable.outputs.enabled == 'true'
-        env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: bash .github/scripts/update-vault-crypto.sh
-
   checks:
-    needs: prepare
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
 
-      - run: bun --no-env-file test ./.github/scripts/promote-api-image*.test.mjs ./scripts/api-lockfile/sync.test.mjs
+      - run: bun --no-env-file test ./.github/scripts ./scripts/api-lockfile
+        if: "!inputs.targets || !fromJSON(inputs.targets).automation"
 
       - run: pnpm check:api-lockfile
 
@@ -73,17 +35,19 @@ jobs:
       - run: pnpm -C apps/api typecheck:storybook
 
       - run: pnpm -C apps/api test:web
+        if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:web')"
 
       - run: pnpm -C apps/api test:unit
+        if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:unit')"
 
   bun-e2e:
-    needs: prepare
+    if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:e2e:bun')"
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
@@ -95,15 +59,17 @@ jobs:
       - run: pnpm -C apps/api test:e2e:bun
 
   cloudflare-integration:
-    needs: prepare
+    if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:integration:cloudflare')"
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
 
       - run: pnpm install --frozen-lockfile --filter @synch/api...
 
@@ -117,15 +83,17 @@ jobs:
           SYNC_TOKEN_SECRET: ci-sync-token-secret-that-is-long-enough
 
   build:
-    needs: prepare
+    if: "!inputs.targets || fromJSON(inputs.targets).build"
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: api
 
       - run: pnpm install --frozen-lockfile --filter @synch/api...
 
@@ -154,8 +122,12 @@ jobs:
       - name: Build Storybook bundle
         run: pnpm -C apps/api build:storybook
 
+  # CI and deployments start Docker checks alongside these jobs.
   docker-upgrade:
-    needs: prepare
+    if: "!inputs.ref"
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/sync-docker-upgrade.yml
     with:
-      ref: ${{ needs.prepare.outputs.sha }}
+      ref: ${{ inputs.ref || github.sha }}

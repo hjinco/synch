@@ -107,6 +107,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
         type: "init", indexed: !!scenario.plan || scenario.fixture.startsWith("initial-"), directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
+        ...(name === "client" && !native && scenario.plan ? { memoryMiB: scenario.plan.memoryMiB } : {}),
         ...(name === "client" && isSchedulingScenario(scenario.id) ? { measureHttp: true } : {}),
         ...(name === "client" && scenario.localWork ? { localWork: scenario.localWork } : {}),
         ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),
@@ -137,7 +138,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     }
     const client = await makeWorker("client");
     finishPhase("clientConnect");
-    if (scenario.operation === "push") {
+    if (scenario.operation === "push" && workload !== "watch-create") {
       await client.call({ type: "queue", paths: fixture.entries.map(e => e.path), priorityEdits: scenario.priorityEdits });
       finishPhase("clientQueue");
       if (edits) {
@@ -156,6 +157,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     measured = true;
     const result = await client.call<{ metrics: NonNullable<Sample["metrics"]>; cursor: number; error?: string }>({
       type: "measure", scenario, ...(edits ? { paths: changed.map(e => e.path) } : {}),
+      ...(workload === "watch-create" ? { paths: fixture.entries.map(e => e.path) } : {}),
       ...(workload === "resume" ? { files: fixture.entries.length } : {}),
     });
     const seconds = result.metrics.totalMs / 1000;
