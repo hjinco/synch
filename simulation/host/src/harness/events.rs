@@ -97,9 +97,13 @@ impl World {
     }
 
     /// Deliver a delayed rename notification without moving the file again.
-    pub fn notify_rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {
+    /// Returns false when the watcher ignores a stale notification.
+    pub fn notify_rename(&self, peer: usize, from: &str, to: &str) -> Result<bool> {
         let device = self.devices.get(peer).ok_or("unknown peer")?;
-        self.clock.run(device.observe_rename(from, to))
+        match self.clock.run(device.observe_rename(from, to)) {
+            Err(Error::IgnoredEdit) => Ok(false),
+            result => result.map(|()| true),
+        }
     }
 
     pub fn manual_sync(&self, peer: usize) -> Result<()> {
@@ -183,7 +187,7 @@ mod tests {
         assert_eq!(world.files(1)["moved.md"], b"before");
         assert_eq!(world.files(0)["a.md"], b"before");
         assert_eq!(world.files(0)["b.md"], b"remove");
-        world.notify_rename(1, "a.md", "moved.md")?;
+        assert!(world.notify_rename(1, "a.md", "moved.md")?);
         world.run_until_idle()?;
         assert_eq!(world.files(0)["moved.md"], b"before");
         world.manual_sync(1)?;

@@ -11,7 +11,7 @@ fn a_late_rename_over_an_abandoned_create_also_publishes_the_new_source() -> Res
     world.delete_unnoticed(0, "b.md")?;
     world.rename_unnoticed(0, "a.md", "b.md")?;
     world.write_unnoticed(0, "a.md", b"replacement");
-    world.notify_rename(0, "a.md", "b.md")?;
+    assert!(world.notify_rename(0, "a.md", "b.md")?);
     world.push(0)?;
     world.pull_all()?;
     let ids = world.expect_files(&[("a.md", b"replacement"), ("b.md", b"published")])?;
