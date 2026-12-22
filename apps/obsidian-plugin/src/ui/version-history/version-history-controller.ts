@@ -298,6 +298,13 @@ function toSynchEntryVersionsPage(page: {
 }
 
 function toSynchEntryVersion(version: EntryVersion): SynchEntryVersion {
+  const sizeBytes =
+    version.op === "upsert" &&
+    version.contentRef?.rootKind !== "manifest" &&
+    typeof version.rootCipherBytes === "number"
+      ? version.rootCipherBytes
+      : undefined;
+
   return {
     versionId: version.versionId,
     sourceRevision: version.sourceRevision,
@@ -305,6 +312,7 @@ function toSynchEntryVersion(version: EntryVersion): SynchEntryVersion {
     hasBlob: version.contentRef != null || version.blobId != null,
     reason: version.reason,
     capturedAt: version.capturedAt,
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
   };
 }
 

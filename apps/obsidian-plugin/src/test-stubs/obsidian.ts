@@ -28,6 +28,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
+  element: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -37,16 +38,30 @@ interface MarkdownRenderCall {
   component: unknown;
 }
 
-class MockElement {
+export class MockElement {
   text = "";
+  disabled = false;
+  private readonly children: MockElement[] = [];
   private readonly eventListeners = new Map<string, Array<() => void>>();
 
   constructor(private readonly record: StoredElementRecord | null = null) {}
 
-  empty(): void {}
+  empty(): void {
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
+  }
 
   addClass(value: string): void {
-    this.record?.classes.push(value);
+    if (!this.record) {
+      return;
+    }
+    for (const name of value.split(/\s+/).filter(Boolean)) {
+      if (!this.record.classes.includes(name)) {
+        this.record.classes.push(name);
+      }
+    }
   }
 
   removeClass(value: string): void {
@@ -68,15 +83,17 @@ class MockElement {
   }
 
   private createChild(tag: string, options?: { text?: string; cls?: string }): MockElement {
-    const record: StoredElementRecord = {
+    const record = {
       tag,
       text: options?.text ?? "",
-      classes: [],
-      attributes: {},
+      classes: [] as string[],
+      attributes: {} as Record<string, string>,
       removed: false,
-    };
-    createdElements.push(record);
+    } as StoredElementRecord;
     const element = new MockElement(record);
+    record.element = element;
+    createdElements.push(record);
+    this.children.push(element);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -104,12 +121,25 @@ class MockElement {
     if (this.record) {
       this.record.removed = true;
     }
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
   }
 
   addEventListener(name: string, callback: () => void): void {
     const callbacks = this.eventListeners.get(name) ?? [];
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
+  }
+
+  click(): void {
+    if (this.disabled) {
+      return;
+    }
+    for (const callback of this.eventListeners.get("click") ?? []) {
+      callback();
+    }
   }
 }
 
@@ -693,6 +723,14 @@ export function getCreatedElements(): CreatedElementRecord[] {
       classes: [...element.classes],
       attributes: { ...element.attributes },
     }));
+}
+
+export function findCreatedElement(
+  predicate: (element: CreatedElementRecord) => boolean,
+): MockElement | undefined {
+  return [...createdElements]
+    .reverse()
+    .find((record) => !record.removed && predicate(record))?.element;
 }
 
 export function getMarkdownRenderCalls(): MarkdownRenderCall[] {
