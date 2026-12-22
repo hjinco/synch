@@ -120,16 +120,14 @@ export function populateSyncStatusSetting(
       button.setCta();
     }
   });
-  if (controller.getSyncIntervalMs() > 0) {
-    syncSetting.addButton((button) =>
-      button
-        .setButtonText(t("sync.now"))
-        .setDisabled(!enabled)
-        .onClick(async () => {
-          await controller.syncNow();
-        }),
-    );
-  }
+  syncSetting.addButton((button) =>
+    button
+      .setButtonText(t("sync.now"))
+      .setDisabled(!enabled || !controller.hasConnectedRemoteVault())
+      .onClick(async () => {
+        await controller.syncNow();
+      }),
+  );
 
   return {
     refreshSyncStatus(): void {
