@@ -12,6 +12,7 @@
 - Always show the Vault sharing button in Vault management settings across Free, Starter, Plus, and self-hosted plans, with inline Sync Plus upgrade and paused-sharing restore actions.
 - Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
+- Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
 
 ## Fixed
 

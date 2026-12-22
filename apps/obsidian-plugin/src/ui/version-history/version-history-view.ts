@@ -40,6 +40,8 @@ export interface VersionHistoryViewController {
 export class SynchVersionHistoryView extends ItemView {
   private requestId = 0;
   private loading = false;
+  private pendingRefresh = false;
+  private closed = false;
   private state: VersionHistoryViewState | null = null;
   private versions: SynchEntryVersion[] = [];
   private nextBefore: SynchEntryVersionCursor | null = null;
@@ -64,13 +66,69 @@ export class SynchVersionHistoryView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.closed = false;
     await this.refresh();
   }
 
+  onClose(): Promise<void> {
+    this.closed = true;
+    this.requestId++;
+    this.loading = false;
+    this.pendingRefresh = false;
+    return Promise.resolve();
+  }
+
+  markRefreshPending(): void {
+    if (!this.closed) {
+      this.pendingRefresh = true;
+    }
+  }
+
+  async refreshIfNeeded(activeFilePath?: string | null): Promise<void> {
+    if (this.closed || !this.containerEl.isShown()) {
+      return;
+    }
+    const needsRefresh =
+      this.pendingRefresh ||
+      (!this.loading && (
+        this.state === null ||
+        (activeFilePath !== undefined && this.hasStaleFilePath(activeFilePath))
+      ));
+    if (!needsRefresh) {
+      return;
+    }
+    await this.refresh("automatic");
+  }
+
   async refresh(source: HistoryRequestSource = "automatic"): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    if (source === "automatic" && !this.containerEl.isShown()) {
+      this.pendingRefresh = true;
+      return;
+    }
+    this.pendingRefresh = false;
     this.versions = [];
     this.nextBefore = null;
     await this.loadPage(null, source);
+  }
+
+  private hasStaleFilePath(activeFilePath: string | null): boolean {
+    if (!this.state) {
+      return false;
+    }
+    if (
+      this.state.status === "ready" ||
+      this.state.status === "not_syncable" ||
+      this.state.status === "not_synced"
+    ) {
+      return this.state.path !== activeFilePath;
+    }
+    if (this.state.status === "no_active_file") {
+      return activeFilePath !== null;
+    }
+    return false;
   }
 
   private async loadPage(before: SynchEntryVersionCursor | null, source: HistoryRequestSource): Promise<void> {

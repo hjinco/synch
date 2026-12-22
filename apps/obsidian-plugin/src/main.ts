@@ -240,6 +240,15 @@ export default class SynchPlugin extends Plugin {
         controller.refreshVersionHistoryViews();
       }),
     );
+    const refreshVisibleVersionHistory = () => {
+      controller.refreshVisibleVersionHistoryViews();
+    };
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", refreshVisibleVersionHistory),
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", refreshVisibleVersionHistory),
+    );
   }
 
   /**
