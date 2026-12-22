@@ -86,6 +86,9 @@ impl blocks::Host for Direct {
                 .await?,
         )?))
     }
+    fn http_congested(error: &Error) -> bool {
+        error.congested()
+    }
     fn server_code(error: &Error) -> Option<String> {
         match error {
             Error::Remote { code, .. } => Some(code.clone()),
@@ -95,11 +98,26 @@ impl blocks::Host for Direct {
     fn transfer_missing(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
     }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(403),code,realtime:false,..} if code=="upload_forbidden")
+    }
     fn transfer_closed(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
     }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
+    }
+    async fn batch_turn(&self) -> Result<()> {
+        tokio::task::yield_now().await;
+        self.budget().check()
+    }
+    fn batch_error(code: String) -> Error {
+        Error::Remote {
+            message: format!("Block transfer failed ({code})"),
+            code,
+            realtime: false,
+            status: None,
+        }
     }
     fn rejected(&self, error: ServerRejection) -> Error {
         Error::Remote {
@@ -141,6 +159,10 @@ impl blocks::Host for Direct {
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.policy.host.cipher
     }
+    fn cancellation_session(&self) -> Result<NegotiatedSession> {
+        self.policy.check("push")?;
+        self.socket.negotiated()
+    }
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
@@ -156,12 +178,17 @@ impl blocks::Host for Direct {
         Ok(decision)
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        self.replacement_source(path, MAX_BLOCK as u64)
+            .await?
+            .ok_or_else(|| invalid("Manifest required"))
+    }
+    async fn replacement_source(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let vault = self.writer().clone();
         let path = path.to_owned();
         blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
             let mut source = vault.source(&path, None)?;
-            if source.length() > MAX_BLOCK as u64 {
-                return Err(invalid("Manifest required"));
+            if source.length() > limit.min(MAX_BLOCK as u64) {
+                return Ok(None);
             }
             let mut bytes = Vec::with_capacity(source.length() as usize);
             read_chunks(&mut source, &mut [0; 16 * 1024], |chunk| {
@@ -169,7 +196,7 @@ impl blocks::Host for Direct {
                 bytes.extend_from_slice(chunk);
                 Ok(())
             })?;
-            Ok(bytes)
+            Ok(Some(bytes))
         })
         .await
     }
@@ -284,6 +311,7 @@ impl blocks::Host for Direct {
             expected,
             self.policy.host.tasks.clone(),
             grant.hold(0)?,
+            self.budget().planning_reads(),
         )
         .await
     }

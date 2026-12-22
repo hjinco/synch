@@ -2,7 +2,7 @@
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
-use download::RevisionMetadata;
+use download::{InstallBase, RevisionMetadata};
 mod apply;
 mod movement;
 mod paths;
@@ -14,11 +14,26 @@ use paths::Paths;
 use plan::{Plan, plan_change};
 use prepare::Admission;
 
+// An interrupted rename can instead be carrying an edit or replacing
+// unmodified content. Only a conflict has a draft to refresh in place.
+pub(super) fn recorded_conflict(state: &StateRow, old: &RemoteRow) -> Option<String> {
+    let plan = plan_change(state, old, old.path.as_deref()?, &Incoming::Recorded, false).ok()?;
+    match plan {
+        Plan::Conflict(name) => Some(name),
+        _ => None,
+    }
+}
+
 pub(super) enum Action {
     Install,
     Done,
     Defer,
     Rescan(Box<Rescan>),
+}
+
+pub(super) struct Observation {
+    pub watch: crate::coordinator::Watch,
+    pub state: Option<Box<StateRow>>,
 }
 
 impl Action {
@@ -35,6 +50,32 @@ enum Incoming<'a> {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // A local rename can be followed by a separate create at the old
+    // name. If the edits conflict, publish the remote bytes at the moved
+    // name instead. Apply rechecks both claims under the path locks.
+    async fn conflict_keeps_move(
+        &self,
+        state: &StateRow,
+        row: &RemoteRow,
+        plan: &Plan,
+    ) -> Result<bool, H::Error> {
+        if !matches!(plan, Plan::Conflict(_)) || row.deleted || row.path != state.base.path {
+            return Ok(false);
+        }
+        let (Some(base), Some(source)) = (
+            state.base.path.as_deref(),
+            state.local.as_ref().and_then(|l| l.live_path()),
+        ) else {
+            return Ok(false);
+        };
+        if source == base {
+            return Ok(false);
+        }
+        let entry = state.entry_id.parse().map_err(H::invalid)?;
+        let owner = self.ownership(entry, &[base, source]).await?;
+        Ok(owner.state.as_ref() == Some(state) && owner.recreated_source())
+    }
+
     pub(super) async fn authenticate_tombstone(
         &self,
         revision: Revision,
@@ -127,9 +168,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if !self.read_only
             && !settings_only
-            && let Some(record) = record.as_ref().filter(|r| r.dirty)
-            && !Box::pin(self.reconcile_dispatch(record, &row, &item.encrypted_metadata, replay))
-                .await?
+            && let Some(record) = record
+                .as_ref()
+                .filter(|r| r.dirty || r.has_pending_install())
+            && !Box::pin(self.reconcile_pending(
+                record,
+                &row,
+                &item.encrypted_metadata,
+                None,
+                replay,
+            ))
+            .await?
         {
             return Ok(false);
         }
@@ -144,24 +193,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         remote: Remote,
         target: Target,
+        observed: Option<Observation>,
     ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         let revision = target.revision;
         let path = target.path.clone();
-        let applied = match self
-            .resolve(
-                target.revision,
-                target.row.clone(),
-                &remote.encrypted_metadata,
-                Incoming::File(&remote, &target),
-            )
-            .await?
-        {
+        // Reuse the page lookup to plan an independent install. A changed
+        // key goes through resolution, and install_reserved still compares
+        // the exact state under the entry and path locks before the GET.
+        let (action, base) =
+            if let Some(observed) = observed.filter(|o| o.watch.current(&target.resources())) {
+                (Action::Install, InstallBase::Observed(observed.state))
+            } else {
+                let action = self
+                    .resolve(
+                        target.revision,
+                        target.row.clone(),
+                        &remote.encrypted_metadata,
+                        Incoming::File(&remote, &target),
+                    )
+                    .await?;
+                (action, InstallBase::Lookup)
+            };
+        let applied = match action {
             Action::Done => true,
             Action::Defer | Action::Rescan(_) => false,
             Action::Install => {
                 let result = blocks
-                    .install_authenticated(&remote, target, self.read_only)
+                    .install_authenticated(&remote, target, self.read_only, base)
                     .await?;
                 self.finish_install(result, revision, self.read_only)
                     .await?
@@ -281,8 +340,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
-        if !state.keys_available(blocks.version) {
+        if !state.keys_available(blocks.version)
+            || state.dirty.as_ref().is_some_and(|p| p.displacing())
+        {
             return Ok(Action::Defer);
+        }
+        if let Some(output) = state.merge_output() {
+            let Some(current) = Box::pin(self.recover_merge_output(&state, &row, output)).await?
+            else {
+                return Ok(Action::Defer);
+            };
+            state = current;
         }
         // A move may leave a durable vacancy. Resolve that vacancy under
         // a fresh snapshot before handing the head to the ordinary planner.
@@ -310,6 +378,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 return Ok(Action::Defer);
             }
+        }
+        if row.revision > state.base.revision
+            && state
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.op == Operation::Delete)
+            && state.editable_v3(blocks.version)
+            && let Some(edit) = self.replacement_before_pull(&state).await?
+        {
+            state = edit;
         }
         let pending =
             (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
@@ -341,7 +419,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     async fn plan_and_apply(
         &self,
-        state: StateRow,
+        mut state: StateRow,
         revision: Revision,
         mut row: RemoteRow,
         envelope: &str,
@@ -356,8 +434,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
-        let plan = plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
-        let paths = Paths::new(&state, path, row.deleted, &plan);
+        let mut plan =
+            plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
+        let mut paths = Paths::new(&state, path, row.deleted, &plan);
         if paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
                 || host.config_path(&paths.base)? != rules::ConfigPath::Ordinary
@@ -365,11 +444,36 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(Action::Defer);
         }
-        if matches!(plan, Plan::Conflict(_))
+        if let Plan::Conflict(ref copy) = plan
             && let Incoming::File(remote, target) = incoming
-            && let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await?
         {
-            return Ok(result);
+            if let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await? {
+                return Ok(result);
+            }
+            if state.remote.as_ref() == Some(&row)
+                && paths.base != path
+                && (paths.source != path || state.merge_output().is_some())
+            {
+                if let Some(moved) =
+                    Box::pin(self.align_before_conflict(&state, &row, paths.owned(), copy)).await?
+                {
+                    state = moved;
+                    plan = plan_change(&state, &row, path, &incoming, config_delete)
+                        .map_err(H::invalid)?;
+                    paths = Paths::new(&state, path, row.deleted, &plan);
+                } else if state.merge_output().is_some() {
+                    return Ok(Action::Defer);
+                }
+            }
+        }
+        paths.keep_name |= blocks.conflict_keeps_move(&state, &row, &plan).await?;
+        // An older client could stop after moving the edit back to the
+        // remote name. Select that replay only for a journaled vacancy.
+        // The locked apply step rechecks the vacancy and verifies the move.
+        if paths.keep_name && matches!(plan, Plan::CarryEdit) && state.remote.as_ref() == Some(&row)
+        {
+            blocks.admit(&paths.source, false).await?;
+            paths.keep_name = host.writer().exists(&paths.source).await?;
         }
         let conflict = match plan {
             Plan::Finish(action) => return Ok(action),

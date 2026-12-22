@@ -1,34 +1,19 @@
 name: Bun lint
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
-
-concurrency:
-  group: lint-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
-      - uses: ./.github/actions/setup-sync-wasm
-        with:
-          build: "true"
       - run: pnpm -C apps/api cf-typegen
       - run: pnpm lint
+      - run: pnpm format:check

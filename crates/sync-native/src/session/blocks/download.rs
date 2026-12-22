@@ -127,7 +127,7 @@ fn index(previous: Option<PlanIndex>, records: &[Block]) -> Result<PlanIndex> {
 
 impl Download {
     fn append(mut self, bytes: &[u8]) -> Result<Self> {
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if std::env::var("SYNCH_TEST_DISK_FULL").as_deref() == Ok("append")
             && self.data.stream_position()? > 0
         {

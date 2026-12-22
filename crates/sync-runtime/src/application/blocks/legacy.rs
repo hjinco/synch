@@ -1,20 +1,6 @@
 //! Whole v2 envelopes retained as current or historical v3 roots.
 use super::*;
 use download::RevisionMetadata;
-use serde::Deserialize;
-
-/// Projection of a list_entry_versions item. Only the source revision
-/// authorizes this read. Never substitute the entry's current revision.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RetainedVersion {
-    pub source_revision: u64,
-    pub op: Operation,
-    pub content_ref: ContentRef<Id>,
-    pub root_cipher_bytes: u64,
-    pub encrypted_metadata: String,
-    pub captured_at: f64,
-}
 
 #[derive(Clone, Copy)]
 pub enum WholeUse {
@@ -251,74 +237,5 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Invalid legacy download"));
         }
         Ok((stage, file))
-    }
-
-    /// A retained read has no installation, journal or cursor side effects.
-    /// The caller accounts for any copies retained beyond each callback.
-    pub async fn read_retained_whole(
-        &self,
-        entry: Id,
-        version: RetainedVersion,
-        mut consume: impl FnMut(&[u8]) -> Result<(), H::Error>,
-    ) -> Result<FileDigest, H::Error> {
-        self.guarded(async {
-            let ContentRef::WholeV2(_) = version.content_ref else {
-                return Err(H::invalid("Expected a retained whole root"));
-            };
-            let target = self
-                .authenticate(&Remote {
-                    entry_id: entry,
-                    revision: version.source_revision,
-                    deleted: version.op != Operation::Upsert,
-                    updated_at: version.captured_at,
-                    encrypted_metadata: version.encrypted_metadata,
-                    content_ref: version.content_ref,
-                    root_cipher_bytes: version.root_cipher_bytes,
-                })
-                .await?;
-            let Payload::Whole(object) = target.payload else {
-                return Err(H::invalid("Missing legacy object"));
-            };
-            let path = &target.path;
-            self.admit(path, false).await?;
-            if !self.host.can_read_whole(object) {
-                return Err(H::invalid("Legacy download unavailable"));
-            }
-            let cost = self
-                .download_cost(&target, None, Purpose::Other)
-                .ok_or_else(|| H::invalid("Legacy read exceeds budget"))?;
-            let attempt = self
-                .reserved(
-                    path,
-                    cost.bytes,
-                    cost.purpose,
-                    stages::OperationKind::Download {
-                        manifest: false,
-                        snapshot: cost.snapshot,
-                    },
-                )
-                .await?;
-            if cost.snapshot
-                != matches!(
-                    attempt.host.reader(),
-                    Some(manifest::Reader::Snapshot { .. })
-                )
-            {
-                return Err(H::invalid("Legacy reader changed"));
-            }
-            let (stage, file) = attempt.fetch_whole(object, path, WholeUse::History).await?;
-            attempt.admit(path, false).await?;
-            attempt
-                .stage(
-                    ResourceStage::Disk,
-                    stage.visit(|part| {
-                        attempt.check(path, false)?;
-                        consume(part)
-                    }),
-                )
-                .await?;
-            Ok(file)
-        })
-        .await
     }
 }

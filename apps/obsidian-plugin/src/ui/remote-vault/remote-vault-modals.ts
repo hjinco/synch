@@ -1,11 +1,26 @@
 import { App, Modal, Setting } from "obsidian";
 
+import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
+import {
+  createFormErrorRegion,
+  labelSettingControl,
+  type FormErrorRegion,
+} from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
+import { addPasswordRevealToggle } from "./password-field";
 import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
+
+export async function openVaultLimitModal(
+  app: App,
+  options: { message: string; billingUrl?: string | null },
+): Promise<void> {
+  const modal = new VaultLimitModal(app, options);
+  await modal.openAndWait();
+}
 
 export async function openCreateRemoteVaultModal(
   app: App,
@@ -46,9 +61,9 @@ class CreateRemoteVaultModal extends Modal {
       const validationError = this.getValidationError();
       createButton?.setDisabled(this.submitting || validationError !== null);
     };
-    let passwordErrorEl: { setText(value: string): unknown } | null = null;
+    let passwordError: FormErrorRegion | null = null;
     const updatePasswordError = (): void => {
-      passwordErrorEl?.setText(this.getPasswordValidationError() ?? "");
+      passwordError?.setError(this.getPasswordValidationError());
     };
     const submitCreate = async (): Promise<void> => {
       if (this.submitting) {
@@ -85,57 +100,76 @@ class CreateRemoteVaultModal extends Modal {
       text: t("vault.createHint"),
     });
 
-    if (this.organizations.length > 0) new Setting(contentEl).setName(t("sharing.organization")).addDropdown(dropdown => {
-      for (const org of this.organizations) dropdown.addOption(org.id, org.name);
-      dropdown.setValue(this.organizationId ?? "").onChange(value => { this.organizationId = value; });
+    if (this.organizations.length > 0) {
+      const organizationSetting = new Setting(contentEl).setName(t("sharing.organization"));
+      organizationSetting.addDropdown((dropdown) => {
+        for (const org of this.organizations) dropdown.addOption(org.id, org.name);
+        dropdown.setValue(this.organizationId ?? "").onChange((value) => {
+          this.organizationId = value;
+        });
+        labelSettingControl(organizationSetting, dropdown.selectEl);
+      });
+    }
+
+    const vaultNameSetting = new Setting(contentEl)
+      .setName(t("vault.name"))
+      .setDesc(t("vault.nameDesc"));
+    vaultNameSetting.addText((text) => {
+      labelSettingControl(vaultNameSetting, text.inputEl);
+      text
+        .setPlaceholder(t("vault.namePlaceholder"))
+        .setValue(this.vaultName)
+        .onChange((value) => {
+          this.vaultName = value.trim();
+          updateCreateButtonState();
+        });
+      submitOnEnter(text.inputEl, submitCreate);
     });
 
-    new Setting(contentEl)
-      .setName(t("vault.name"))
-      .setDesc(t("vault.nameDesc"))
-      .addText((text) => {
-        text
-          .setPlaceholder(t("vault.namePlaceholder"))
-          .setValue(this.vaultName)
-          .onChange((value) => {
-            this.vaultName = value.trim();
-            updateCreateButtonState();
-          });
-        submitOnEnter(text.inputEl, submitCreate);
-      });
-
-    new Setting(contentEl)
+    const passwordControls: HTMLInputElement[] = [];
+    let passwordInputEl!: HTMLInputElement;
+    const passwordSetting = new Setting(contentEl)
       .setName(t("vault.password"))
-      .setDesc(t("vault.passwordDescCreate"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = "new-password";
-        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
-          this.password = value;
+      .setDesc(t("vault.passwordDescCreate"));
+    passwordSetting.addText((text) => {
+      passwordInputEl = text.inputEl;
+      passwordControls.push(text.inputEl);
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = "new-password";
+      labelSettingControl(passwordSetting, text.inputEl);
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
+        this.password = value;
+        updatePasswordError();
+        updateCreateButtonState();
+      });
+      submitOnEnter(text.inputEl, submitCreate);
+    });
+    addPasswordRevealToggle(passwordSetting, passwordInputEl);
+
+    let confirmPasswordInputEl!: HTMLInputElement;
+    const confirmPasswordSetting = new Setting(contentEl)
+      .setName(t("vault.confirmPassword"))
+      .setDesc(t("vault.confirmPasswordDesc"));
+    confirmPasswordSetting.addText((text) => {
+      confirmPasswordInputEl = text.inputEl;
+      passwordControls.push(text.inputEl);
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = "new-password";
+      labelSettingControl(confirmPasswordSetting, text.inputEl);
+      text
+        .setPlaceholder(t("vault.passwordConfirmPlaceholder"))
+        .onChange((value) => {
+          this.confirmPassword = value;
           updatePasswordError();
           updateCreateButtonState();
         });
-        submitOnEnter(text.inputEl, submitCreate);
-      });
+      submitOnEnter(text.inputEl, submitCreate);
+    });
+    addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
 
-    new Setting(contentEl)
-      .setName(t("vault.confirmPassword"))
-      .setDesc(t("vault.confirmPasswordDesc"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = "new-password";
-        text
-          .setPlaceholder(t("vault.passwordConfirmPlaceholder"))
-          .onChange((value) => {
-            this.confirmPassword = value;
-            updatePasswordError();
-            updateCreateButtonState();
-          });
-        submitOnEnter(text.inputEl, submitCreate);
-      });
-
-    passwordErrorEl = contentEl.createEl("p", {
+    passwordError = createFormErrorRegion(contentEl, {
       cls: "synch-modal-error",
+      controls: passwordControls,
     });
     updatePasswordError();
 
@@ -235,6 +269,60 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
   onClose(): void {
     this.contentEl.empty();
     this.resolver?.(this.confirmed);
+    this.resolver = null;
+  }
+}
+
+class VaultLimitModal extends Modal {
+  private resolver: (() => void) | null = null;
+
+  constructor(
+    app: App,
+    private readonly options: { message: string; billingUrl?: string | null },
+  ) {
+    super(app);
+  }
+
+  async openAndWait(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.resolver = resolve;
+      this.open();
+    });
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+
+    new Setting(contentEl).setName(t("vault.limitReachedHeader")).setHeading();
+    contentEl.createEl("p", {
+      cls: "synch-modal-hint",
+      text: this.options.message,
+    });
+
+    const actions = new Setting(contentEl).addButton((button) => {
+      button.setButtonText(t("close")).onClick(() => {
+        this.close();
+      });
+    });
+
+    const billingUrl = this.options.billingUrl;
+    if (billingUrl) {
+      actions.addButton((button) => {
+        button
+          .setButtonText(t("subscription.upgrade"))
+          .setCta()
+          .onClick(() => {
+            openExternalUrl(billingUrl);
+            this.close();
+          });
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+    this.resolver?.();
     this.resolver = null;
   }
 }

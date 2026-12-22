@@ -103,19 +103,19 @@ impl DeploymentState {
 }
 
 // Only isolated E2E tests simulate a future release without legacy support.
-#[cfg(synch_fixed_e2e)]
+#[cfg(synch_adaptive_e2e)]
 thread_local! {
     static GRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(synch_fixed_e2e)]
-pub fn fixed_grace(enabled: bool) {
+#[cfg(synch_adaptive_e2e)]
+pub fn test_grace(enabled: bool) {
     GRACE.set(enabled);
 }
 
 /// The deadline is informational. Installed builds never switch behavior based on the device clock.
 pub fn server_upgrade_deadline() -> Option<&'static str> {
-    #[cfg(synch_fixed_e2e)]
+    #[cfg(synch_adaptive_e2e)]
     if !GRACE.get() {
         return None;
     }

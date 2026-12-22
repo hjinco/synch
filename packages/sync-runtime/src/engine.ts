@@ -15,6 +15,21 @@ export interface AdmissionMetrics {
   admissionWaits: number;
   admissionCancellations: number;
   cacheEvictions: number;
+  local?: {
+    scanFiles: number;
+    scanBytes: number;
+    scanReadMs: number;
+    scanDigestMs: number;
+    cpuChanges: number;
+    diskChanges: number;
+  };
+  planning?: {
+    calls: number;
+    bytes: number;
+    discardedBytes: number;
+    peakReadBytes: number;
+    windowChanges: number;
+  };
   scheduling?: {
     peakCpuJobs: number;
     peakDiskReads: number;
@@ -43,7 +58,7 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
 export function createEngineHost(deps: SyncEngineDeps, Content: typeof SyncContentRuntime) {
   const { contentRuntime, maxBytesInFlight } = deps;
   if (contentRuntime) checkBorrowedBudget(contentRuntime[runtimeBudget], maxBytesInFlight);
-  const content = contentRuntime ?? new Content({ maxBytesInFlight });
+  const content = contentRuntime ?? new Content({ maxBytesInFlight, adaptiveProfile: deps.adaptiveProfile });
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)

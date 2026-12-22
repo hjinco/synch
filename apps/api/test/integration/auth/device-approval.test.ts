@@ -48,7 +48,7 @@ describe("auth device approval integration", () => {
 		});
 		const browserSessionCookie = account.sessionCookie;
 
-		const verifiedDevice = await jsonRequest<{ user_code: string; status: string }>(
+		const verifiedDevice = await jsonRequest<{ user_code: string; status: string; client_id?: string }>(
 			`${authPath}/device?user_code=${deviceCode.json?.user_code}`,
 			{
 				headers: {
@@ -59,6 +59,7 @@ describe("auth device approval integration", () => {
 		);
 		expect(verifiedDevice.response.status).toBe(200);
 		expect(verifiedDevice.json?.status).toBe("pending");
+		expect(verifiedDevice.json?.client_id).toBe("synch-obsidian-plugin");
 
 		const vaultName = `device-vault-${crypto.randomUUID()}`;
 		const createVaultResponse = await jsonRequest<{ vault: { id: string; name: string } }>(
@@ -132,7 +133,6 @@ describe("auth device approval integration", () => {
 			expiresAt: number;
 			vaultId: string;
 			localVaultId: string;
-			syncFormatVersion: number;
 		}>("/v1/sync/token", {
 			method: "POST",
 			headers: {
@@ -147,6 +147,5 @@ describe("auth device approval integration", () => {
 		expect(syncTokenResponse.response.status).toBe(200);
 		expect(syncTokenResponse.json?.token).toBeTruthy();
 		expect(syncTokenResponse.json?.vaultId).toBe(vaultId);
-		expect(syncTokenResponse.json?.syncFormatVersion).toBe(2);
 	});
 });

@@ -92,6 +92,8 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
     let admit = || {
         Ok(NegotiatedSession {
             capabilities: Capabilities {
+                block_put_batch: None,
+                block_get_batch: None,
                 deployment: Deployment::SelfHosted,
                 api_version: None,
                 presence: false,

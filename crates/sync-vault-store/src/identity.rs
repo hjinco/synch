@@ -228,6 +228,23 @@ impl PendingRow {
 }
 
 impl StateRow {
+    /// A deletion may still be queued or already awaiting its receipt.
+    /// Its remote name is occupied until the server releases it.
+    pub fn deleting_v3_path(&self, path: &str, key: KeyVersion) -> bool {
+        self.base.path.as_deref() == Some(path)
+            && self.remote_matches_live_v3_base()
+            && self.keys_available(key)
+            && self.dirty.as_ref().is_some_and(|p| {
+                p.op == Operation::Delete
+                    && p.blocked.is_none()
+                    && p.upload_attempt().is_none()
+                    && self
+                        .local
+                        .as_ref()
+                        .is_some_and(|l| p.matches_v3_edit(l, &self.base))
+            })
+    }
+
     /// The installed v3 base still names the live remote head, including its
     /// exact path. Local edits may already have changed the working copy.
     pub fn remote_matches_live_v3_base(&self) -> bool {

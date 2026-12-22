@@ -1,3 +1,5 @@
+mod append;
+mod displaced;
 use super::dispatch::{BeforeRefresh, Decision};
 use super::receipt::Receipt;
 use super::*;
@@ -8,10 +10,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         replay: &mut selection::Replay,
         entry: Id,
-        path: &str,
-        revision: u64,
+        local_path: &str,
+        head: &RemoteRow,
     ) -> Result<(), H::Error> {
         self.check()?;
+        // A live rename claims its destination even if recovery stops
+        // before the local file moves. A deletion has no new name to claim.
+        let path = if head.deleted {
+            local_path
+        } else {
+            head.path
+                .as_deref()
+                .ok_or_else(|| H::invalid("Missing pending path"))?
+        };
+        let revision = head.revision;
         if !replay.protected(entry, path, revision) {
             let marker = Marker {
                 entry_id: entry.to_string(),
@@ -28,21 +40,39 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     }
 
     // The incoming revision has already been authenticated. Resolve an
-    // outstanding dispatch before choosing which bytes to merge or preserve.
-    pub(super) async fn reconcile_dispatch(
+    // outstanding dispatch or interrupted install before choosing which
+    // bytes to merge or preserve.
+    pub(super) async fn reconcile_pending(
         &self,
         record: &store::Record,
         row: &RemoteRow,
         envelope: &str,
+        download: Option<(&Remote, &Target)>,
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let mut state = record.state();
+        if state.dirty.as_ref().is_some_and(|p| p.displacing()) {
+            return Ok(false);
+        }
+        if row.v3.is_some()
+            && row.revision > state.base.revision
+            && let Some(path) = state.base.path.as_deref()
+            && state.deleting_v3_path(path, self.blocks.version)
+            && !Box::pin(self.restore_displaced_move(&state, path, row, replay)).await?
+        {
+            return Ok(false);
+        }
         let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
             replay.marked(id)
         })
         .map_err(H::invalid)?;
         let (entry, path, before) = match decision {
-            Decision::Continue => return Ok(true),
+            Decision::Continue => {
+                if record.has_pending_install() && record.dirty == state.dirty.is_some() {
+                    return self.refresh_source(&state, row, download, replay).await;
+                }
+                return Ok(true);
+            }
             Decision::Defer => return Ok(false),
             Decision::Upgrade { entry } => {
                 // Either a retained reply or the converted draft can be persisted
@@ -51,8 +81,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .path
                     .as_deref()
                     .ok_or_else(|| H::invalid("Missing pending path"))?;
-                self.protect_dispatch(replay, entry, path, row.revision)
-                    .await?;
+                self.protect_dispatch(replay, entry, path, row).await?;
                 return Ok(matches!(
                     self.legacy_outcome(&state, Some((row, envelope))).await?,
                     upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
@@ -71,11 +100,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if let Some(base) = state.base.path.as_ref().filter(|base| **base != path) {
             resources.paths.push(base.clone());
         }
+        // A rejection can mark the old name before the winning revision
+        // is known. Update that claim before any receipt or draft write.
+        self.protect_dispatch(replay, entry, &path, row).await?;
         if before != BeforeRefresh::Queued {
-            // Remember the authenticated head before retrying the receipt or
-            // releasing the old journal. Successful application clears it.
-            self.protect_dispatch(replay, entry, &path, row.revision)
-                .await?;
             if before == BeforeRefresh::RecoverReceipt {
                 match self
                     .blocks

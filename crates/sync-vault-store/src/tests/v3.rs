@@ -704,3 +704,218 @@ fn persisted_upload_phase_guards_the_entry_and_its_parts_after_restart() {
     assert_eq!(reopened.get(ENTRY).unwrap().state(), projected);
     assert!(part().is_none());
 }
+
+#[test]
+fn a_merge_output_is_bound_to_the_queued_move_and_exact_remote_head() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let prior = store.get(ENTRY).unwrap().state();
+    let mut next = json!(prior);
+    next["remote"]["revision"] = json!(42);
+    next["remote"]["path"] = json!("their.md");
+    next["dirty"] = pending_edit(&block());
+    next["local"]["path"] = json!("mine.md");
+    next["local"]["hash"] = next["dirty"]["hash"].clone();
+    next["local"]["v3"] = next["dirty"]["v3"].clone();
+    let (start, queued) = PushWrite::queued_edit(prior, serde_json::from_value(next).unwrap());
+    let commit = |w| block_on(run(&store, Op::CommitPush(vec![w]))).unwrap();
+    assert!(commit(start));
+    let hash = "ef".repeat(32);
+    let (_, legacy) = PushWrite::prepare_merge(queued.clone(), &hash, 11, false).unwrap();
+    assert_eq!(legacy.merge_output(), Some((hash.as_str(), 11, false)));
+    let (prepare, expected) = PushWrite::prepare_merge(queued.clone(), &hash, 11, true).unwrap();
+    assert!(commit(prepare));
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let state = reopened.get(ENTRY).unwrap().state();
+    assert_eq!(state, expected);
+    assert_eq!(state.merge_output(), Some((hash.as_str(), 11, true)));
+    assert_eq!(json!(state), json!(queued));
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.dirty.as_mut().unwrap().mutation_id = ID.into(),
+        |s| s.local.as_mut().unwrap().path = Some("another.md".into()),
+        |s| s.remote.as_mut().unwrap().revision += 1,
+        |s| s.remote.as_mut().unwrap().path = Some("another.md".into()),
+        |s| s.remote.as_mut().unwrap().hash = Some("00".repeat(32)),
+        |s| s.base.path = Some("another.md".into()),
+        |s| s.dirty.as_mut().unwrap().merge_output.as_mut().unwrap()["length"] = json!(12),
+        |s| {
+            s.dirty
+                .as_mut()
+                .unwrap()
+                .merge_output
+                .as_mut()
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("differentPrefix");
+        },
+    ];
+    for change in changes {
+        let mut changed = state.clone();
+        change(&mut changed);
+        assert!(changed.merge_output().is_none());
+    }
+    let mut changed: StateInput = state.clone().into();
+    changed.remote.as_mut().unwrap().revision += 1;
+    assert!(!commit(PushWrite::observed(
+        Some(queued),
+        changed.clone(),
+        false
+    )));
+    assert!(commit(PushWrite::observed(Some(state), changed, false)));
+    assert!(
+        !store
+            .get(ENTRY)
+            .unwrap()
+            .extra
+            .contains_key("v3MergeOutput")
+    );
+}
+
+#[test]
+fn a_displacement_reopens_only_for_its_vault_owner_and_queued_move() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let prior = store.get(ENTRY).unwrap().state();
+    let mut next = json!(prior);
+    next["dirty"] = pending_edit(&block());
+    next["local"]["path"] = json!("mine.md");
+    next["local"]["hash"] = next["dirty"]["hash"].clone();
+    next["local"]["v3"] = next["dirty"]["v3"].clone();
+    let (start, queued) = PushWrite::queued_edit(prior, serde_json::from_value(next).unwrap());
+    let commit = |w| block_on(run(&store, Op::CommitPush(vec![w]))).unwrap();
+    assert!(commit(start));
+    let vault = MUTATION.parse().unwrap();
+    let owner = ID.parse().unwrap();
+    let (prepare, journal) =
+        PushWrite::prepare_displacement(queued.clone(), vault, owner, 1).unwrap();
+    assert!(commit(prepare));
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let state = reopened.get(ENTRY).unwrap().state();
+    assert_eq!(state, journal);
+    assert_eq!(state.displacement(vault, owner), Some(1));
+    assert_eq!(state.displacement(owner, vault), None);
+    assert_eq!(state.displacement(vault, ENTRY.parse().unwrap()), None);
+    assert_eq!(json!(state), json!(queued));
+    assert!(PushWrite::prepare_displacement(state.clone(), vault, owner, 0).is_none());
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.dirty.as_mut().unwrap().mutation_id = ID.into(),
+        |s| s.local.as_mut().unwrap().path = Some("changed.md".into()),
+        |s| s.local.as_mut().unwrap().hash = Some("ff".repeat(32)),
+        |s| s.remote.as_mut().unwrap().revision += 1,
+        |s| s.dirty.as_mut().unwrap().displacement.as_mut().unwrap()["slot"] = json!(0),
+    ];
+    for change in changes {
+        let mut wrong = state.clone();
+        change(&mut wrong);
+        assert_eq!(wrong.displacement(vault, owner), None);
+    }
+    let clear =
+        |expected| PushWrite::observed(Some(expected), queued.clone().into(), false).queue_block();
+    assert!(!commit(clear(queued.clone())));
+    assert!(commit(clear(journal)));
+    assert_eq!(store.get(ENTRY).unwrap().state(), queued);
+}
+
+#[test]
+fn observed_move_survives_its_receipt_but_not_a_later_revision_with_the_same_bytes() {
+    let memory = Memory::default();
+    let vault = ID.parse().unwrap();
+    let create = local_create(MUTATION);
+    let local = create.local.unwrap();
+    let observation = ObservedMove {
+        entry: ENTRY.into(),
+        source: local.path.clone().unwrap(),
+        hash: local.hash.clone().unwrap(),
+        target: Some(MoveDestination {
+            path: "moved.md".into(),
+            hash: "ef".repeat(32),
+            occupant: None,
+        }),
+    };
+    let next = StateInput {
+        entry_id: ENTRY.into(),
+        remote: None,
+        base: Record::empty(ENTRY.into()).base(),
+        local: Some(local.clone()),
+        dirty: create.dirty.map(Into::into),
+    };
+    let (start, _) = PushWrite::upload(None, next, UploadPhase::Committing, vault);
+    assert!(block_on(run(&memory, Op::CommitPush(vec![start]))).unwrap());
+    let save = |vault| Op::ObservedMoves {
+        vault,
+        edit: MoveEdit::observe(None, Some(observation.clone())),
+    };
+    let other = MUTATION.parse().unwrap();
+    assert!(!block_on(run(&memory, save(other))).unwrap());
+    assert!(block_on(run(&memory, save(vault))).unwrap());
+    let reopened = Memory::default();
+    memory.reopen_into(&reopened);
+    let load = |vault| block_on(query(&reopened, read::ObservedMoves(vault))).unwrap();
+    assert!(load(other).active.is_empty());
+    let prune = || Op::ObservedMoves {
+        vault,
+        edit: MoveEdit::Prune(vec![ENTRY.into()]),
+    };
+    let mut accepted = block();
+    accepted["path"] = json!(local.path);
+    accepted["hash"] = json!(local.hash);
+    accepted["v3"] = json!(local.v3);
+    accepted["revision"] = json!(1);
+    apply(&reopened, json!({"upsert": {"entry": accepted}})).unwrap();
+    assert!(block_on(run(&reopened, prune())).unwrap());
+    assert_eq!(load(vault).active, [observation]);
+    accepted["revision"] = json!(2);
+    apply(&reopened, json!({"upsert": {"entry": accepted}})).unwrap();
+    let history = load(vault);
+    assert!(history.active.is_empty());
+    assert_eq!(history.stale, [ENTRY]);
+    assert!(block_on(run(&reopened, prune())).unwrap());
+    assert_eq!(reopened.entries.borrow().len(), 1);
+}
+
+#[test]
+fn a_delayed_watcher_cannot_replace_a_newer_move_or_infer_a_delete_from_a_missing_field() {
+    let memory = Memory::default();
+    apply(&memory, json!({"upsert":{"entry":block()}})).unwrap();
+    let vault = ID.parse().unwrap();
+    let observed = ObservedMove {
+        entry: ENTRY.into(),
+        source: "a.md".into(),
+        hash: "ab".repeat(32),
+        target: Some(MoveDestination {
+            path: "b.md".into(),
+            hash: "ab".repeat(32),
+            occupant: None,
+        }),
+    };
+    let save = |before, after| {
+        block_on(run(
+            &memory,
+            Op::ObservedMoves {
+                vault,
+                edit: MoveEdit::observe(before, after),
+            },
+        ))
+        .unwrap()
+    };
+    assert!(save(None, Some(observed.clone())));
+    let mut gone = observed.clone();
+    gone.target = None;
+    assert!(save(Some(observed.clone()), Some(gone.clone())));
+    assert!(!save(Some(observed.clone()), None));
+    assert!(!save(None, Some(observed)));
+    let load = || block_on(query(&memory, read::ObservedMoves(vault)));
+    assert_eq!(load().unwrap().active, [gone]);
+    let mut entries = memory.entries.borrow_mut();
+    let row = entries.values_mut().find(|r| r.entry_id != ENTRY).unwrap();
+    assert!(!row.has_pending() && row.entry().is_none());
+    row.extra["v3ObservedMoves"][ENTRY]["observed"]
+        .as_object_mut()
+        .unwrap()
+        .remove("target");
+    drop(entries);
+    assert!(load().is_err());
+}

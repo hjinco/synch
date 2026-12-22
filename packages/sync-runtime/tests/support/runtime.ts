@@ -5,8 +5,8 @@ import { SharedBudget, SyncRuntime, hashLocalFile } from "../wasm/bindings.js";
 
 export type SyncEngine = Omit<SyncRuntime, "free" | typeof Symbol.dispose>;
 
-export function createBytesInFlightBudget(limit?: number) {
-  return new SharedBudget(limit);
+export function createBytesInFlightBudget(limit?: number, adaptiveMobile?: boolean) {
+  return new SharedBudget(limit, adaptiveMobile);
 }
 
 // A wasm-bindgen handle belongs to the module that allocated it.

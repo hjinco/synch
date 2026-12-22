@@ -130,7 +130,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 			health_summary_flush: vi.fn(async () => null),
 		};
 
-		await scheduler.drain(handlers, now);
+		await scheduler.drain(handlers, () => now);
 
 		expect(job).toMatchObject({
 			dueAt: 61_000,
@@ -183,7 +183,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 			}),
 		};
 
-		await scheduler.drain(handlers, now);
+		await scheduler.drain(handlers, () => now);
 
 		expect(deferSpy).toHaveBeenCalledWith("health_summary_flush", nextDueAt, now);
 		expect(job).toMatchObject({

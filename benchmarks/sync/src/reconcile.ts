@@ -156,14 +156,13 @@ async function verifyEntries(store: ScanStore, fixture: Fixture, reopen: boolean
   if (remaining.size) throw new Error("Missing local entries after reconcile");
 }
 
-export async function measureReconcile(directory: string, fixture: Fixture, widths?: ScanWidths) {
+export async function measureReconcile(directory: string, fixture: Fixture, widths?: ScanWidths, reopen = fixture.kind === "reopen-unchanged-10k") {
   const started = performance.now();
-  const reopen = fixture.kind === "reopen-unchanged-10k";
   const vault = new ScanVault(directory);
   const store = new ScanStore(widths);
   if (reopen) await seedClean(store, directory, fixture);
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const contentRuntime = new TimedContent();
+  const contentRuntime = new TimedContent({ adaptiveProfile: "desktop" });
   const runtime = createSyncEngine({
     readDeployment: async () => "unknown", confirmDeployment: unexpected,
     contentRuntime,
@@ -205,6 +204,7 @@ export async function measureReconcile(directory: string, fixture: Fixture, widt
         result.filesQueuedForUpsert !== (reopen ? 0 : fixture.entries.length)) {
       throw new Error("Unexpected reconcile scan counts");
     }
+    if (reopen && vault.counters.readCalls) throw new Error("Clean reopen read file bodies");
     store.verifyConfiguration();
     await verifyEntries(store, fixture, reopen);
     const { totalMs, sampledRssIncreaseBytes, peakSampledRssBytes, peakArrayBuffersBytes, peakHeapUsedBytes } = metrics.snapshot();

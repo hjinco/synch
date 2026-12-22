@@ -10,6 +10,8 @@ import type {
   SynchVersionPreview,
 } from "../../contracts";
 import { openConfirmModal } from "../../modals/confirm-modal";
+import { FOCUS_KEY_ATTR, withPreservedFocus } from "../../focus";
+import { LiveRegionAnnouncer } from "../../live-region";
 import { VersionPreviewModal } from "../../version-history/version-preview-modal";
 import { formatDeletedFileTimestamp } from "../format";
 
@@ -25,6 +27,8 @@ export class DeletedFilesModal extends Modal {
   private previewingEntryId: string | null = null;
   private error: string | null = null;
   private restoreErrors: string[] = [];
+  private pendingFocusKey: string | null = null;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     app: App,
@@ -49,7 +53,15 @@ export class DeletedFilesModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     void this.loadDeletedFiles();
+  }
+
+  onClose(): void {
+    this.announcer?.destroy();
+    this.announcer = null;
+    this.contentEl.empty();
   }
 
   private async loadDeletedFiles(restoreErrors: string[] = []): Promise<void> {
@@ -83,6 +95,15 @@ export class DeletedFilesModal extends Modal {
         before === null ? page.files : [...this.deletedFiles, ...page.files];
       this.hasMore = page.hasMore;
       this.nextBefore = page.nextBefore;
+      if (before !== null) {
+        const firstNew = page.files[0];
+        this.pendingFocusKey =
+          firstNew !== undefined
+            ? `deleted:preview:${firstNew.entryId}`
+            : this.hasMore
+              ? "deleted:load-more"
+              : "deleted:refresh";
+      }
       for (const entryId of this.selectedEntryIds) {
         if (!this.deletedFiles.some((file) => file.entryId === entryId)) {
           this.selectedEntryIds.delete(entryId);
@@ -104,178 +125,225 @@ export class DeletedFilesModal extends Modal {
 
   private render(): void {
     const { contentEl } = this;
-    contentEl.empty();
-    contentEl.addClass("synch-deleted-files-modal");
-    const headerEl = contentEl.createDiv({
-      cls: "synch-deleted-files-header",
-    });
-    const listEl = contentEl.createDiv({
-      cls: "synch-deleted-files-list",
-    });
-    const footerEl = contentEl.createDiv({
-      cls: "synch-deleted-files-footer",
-    });
-    new Setting(headerEl).setName(t("deleted.header")).setHeading();
-
-    if (this.error) {
-      headerEl.createEl("p", {
-        cls: "synch-modal-error",
-        text: this.error,
-      });
-    } else {
-      const hintRowEl = headerEl.createDiv({
-        cls: "synch-deleted-files-hint-row",
-      });
-      hintRowEl.createEl("p", {
-        cls: "synch-modal-hint",
-        text: t("deleted.hint"),
-      });
-      if (this.deletedFiles.length > 0) {
-        const allLoadedSelected = this.deletedFiles.every((file) =>
-          this.selectedEntryIds.has(file.entryId),
-        );
-        const selectAll = new Setting(hintRowEl).setName("Select all");
-        selectAll.settingEl.addClass("synch-deleted-files-select-all");
-        selectAll.addToggle((toggle) => {
-          toggle
-            .setValue(allLoadedSelected)
-            .setDisabled(this.loading)
-            .onChange((value) => {
-              for (const file of this.deletedFiles) {
-                if (value) {
-                  if (this.selectedEntryIds.has(file.entryId)) {
-                    continue;
-                  }
-                  if (
-                    this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
-                  ) {
-                    this.showRestoreSelectionLimitNotice();
-                    break;
-                  }
-                  this.selectedEntryIds.add(file.entryId);
-                } else {
-                  this.selectedEntryIds.delete(file.entryId);
-                }
-              }
-              this.render();
-            });
-        });
-      }
-    }
-
+    const targetKey = this.loading ? null : this.pendingFocusKey;
     if (!this.loading) {
-      for (const text of this.restoreErrors) {
-        listEl.createEl("p", { cls: "synch-modal-error", text });
-      }
-    }
-    if (this.loading) {
-      listEl.createEl("p", {
-        cls: "synch-modal-empty",
-        text: t("deleted.loading"),
-      });
-    } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
-      listEl.createEl("p", {
-        cls: "synch-modal-empty",
-        text: t("deleted.empty"),
-      });
-    } else {
-      for (const file of this.deletedFiles) {
-        const previewing = this.previewingEntryId === file.entryId;
-        const setting = new Setting(listEl)
-          .setName(file.path)
-          .setDesc(
-            t("deleted.deletedAt", {
-              deletedAt: formatDeletedFileTimestamp(file.deletedAt),
-            }),
-          );
-        setting.addButton((button) => {
-          button
-            .setButtonText(previewing ? t("preview.loading") : t("preview"))
-            .setDisabled(this.loading || previewing)
-            .onClick(() => {
-              void this.previewDeletedFile(file);
-            });
-        });
-        setting.addToggle((toggle) => {
-          const selected = this.selectedEntryIds.has(file.entryId);
-          toggle
-            .setValue(selected)
-            .setDisabled(
-              this.loading ||
-                (!selected &&
-                  this.selectedEntryIds.size >=
-                    MAX_DELETED_FILES_RESTORE_SELECTION),
-            )
-            .onChange((value) => {
-              if (value) {
-                if (
-                  this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
-                ) {
-                  this.showRestoreSelectionLimitNotice();
-                  this.render();
-                  return;
-                }
-                this.selectedEntryIds.add(file.entryId);
-              } else {
-                this.selectedEntryIds.delete(file.entryId);
-              }
-              this.render();
-            });
-        });
-      }
-      if (this.hasMore) {
-        const loadMore = new Setting(listEl);
-        loadMore.settingEl.addClass("synch-deleted-files-load-more");
-        loadMore.addButton((button) =>
-          button
-            .setButtonText(t("loadMore"))
-            .setDisabled(this.loading)
-            .onClick(() => {
-              void this.loadMoreDeletedFiles();
-            }),
-        );
-      }
+      this.pendingFocusKey = null;
     }
 
-    const selectedCount = this.selectedEntryIds.size;
-    const actions = new Setting(footerEl).addButton((button) =>
-      button.setButtonText(t("refresh")).setDisabled(this.loading).onClick(() => {
-        void this.loadDeletedFiles();
-      }),
+    withPreservedFocus(
+      contentEl,
+      () => {
+        contentEl.empty();
+        contentEl.addClass("synch-deleted-files-modal");
+        const headerEl = contentEl.createDiv({
+          cls: "synch-deleted-files-header",
+        });
+        const listEl = contentEl.createDiv({
+          cls: "synch-deleted-files-list",
+        });
+        const footerEl = contentEl.createDiv({
+          cls: "synch-deleted-files-footer",
+        });
+        const heading = new Setting(headerEl).setName(t("deleted.header")).setHeading();
+        heading.settingEl.setAttribute("tabindex", "-1");
+        heading.settingEl.setAttribute(FOCUS_KEY_ATTR, "deleted:heading");
+
+        if (this.error) {
+          headerEl.createEl("p", {
+            cls: "synch-modal-error",
+            text: this.error,
+          });
+        } else {
+          const hintRowEl = headerEl.createDiv({
+            cls: "synch-deleted-files-hint-row",
+          });
+          hintRowEl.createEl("p", {
+            cls: "synch-modal-hint",
+            text: t("deleted.hint"),
+          });
+          if (this.deletedFiles.length > 0) {
+            const allLoadedSelected = this.deletedFiles.every((file) =>
+              this.selectedEntryIds.has(file.entryId),
+            );
+            const selectAll = new Setting(hintRowEl).setName("Select all");
+            selectAll.settingEl.addClass("synch-deleted-files-select-all");
+            selectAll.addToggle((toggle) => {
+              toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, "deleted:select-all");
+              toggle
+                .setValue(allLoadedSelected)
+                .setDisabled(this.loading)
+                .onChange((value) => {
+                  for (const file of this.deletedFiles) {
+                    if (value) {
+                      if (this.selectedEntryIds.has(file.entryId)) {
+                        continue;
+                      }
+                      if (
+                        this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
+                      ) {
+                        this.showRestoreSelectionLimitNotice();
+                        break;
+                      }
+                      this.selectedEntryIds.add(file.entryId);
+                    } else {
+                      this.selectedEntryIds.delete(file.entryId);
+                    }
+                  }
+                  this.render();
+                });
+            });
+          }
+        }
+
+        if (!this.loading) {
+          for (const text of this.restoreErrors) {
+            listEl.createEl("p", { cls: "synch-modal-error", text });
+          }
+        }
+        const assertiveErrors = [
+          ...(this.error ? [this.error] : []),
+          ...(!this.loading ? this.restoreErrors : []),
+        ];
+        if (assertiveErrors.length > 0) {
+          this.announcer?.assertive(assertiveErrors.join(" "));
+        }
+        if (this.loading) {
+          this.announcer?.polite(t("deleted.loading"));
+          listEl.createEl("p", {
+            cls: "synch-modal-empty",
+            text: t("deleted.loading"),
+          });
+        } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
+          this.announcer?.polite(t("deleted.empty"));
+          listEl.createEl("p", {
+            cls: "synch-modal-empty",
+            text: t("deleted.empty"),
+          });
+        } else {
+          for (const file of this.deletedFiles) {
+            const previewing = this.previewingEntryId === file.entryId;
+            const setting = new Setting(listEl)
+              .setName(file.path)
+              .setDesc(
+                t("deleted.deletedAt", {
+                  deletedAt: formatDeletedFileTimestamp(file.deletedAt),
+                }),
+              );
+            setting.settingEl.addClass("synch-deleted-files-row");
+            setting.addButton((button) => {
+              button.buttonEl.setAttribute(
+                FOCUS_KEY_ATTR,
+                `deleted:preview:${file.entryId}`,
+              );
+              button
+                .setButtonText(previewing ? t("preview.loading") : t("preview"))
+                .setDisabled(this.loading || previewing)
+                .onClick(() => {
+                  void this.previewDeletedFile(file);
+                });
+            });
+            setting.addToggle((toggle) => {
+              const selected = this.selectedEntryIds.has(file.entryId);
+              toggle.toggleEl.setAttribute(
+                FOCUS_KEY_ATTR,
+                `deleted:toggle:${file.entryId}`,
+              );
+              toggle
+                .setValue(selected)
+                .setDisabled(
+                  this.loading ||
+                    (!selected &&
+                      this.selectedEntryIds.size >=
+                        MAX_DELETED_FILES_RESTORE_SELECTION),
+                )
+                .onChange((value) => {
+                  if (value) {
+                    if (
+                      this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
+                    ) {
+                      this.showRestoreSelectionLimitNotice();
+                      this.render();
+                      return;
+                    }
+                    this.selectedEntryIds.add(file.entryId);
+                  } else {
+                    this.selectedEntryIds.delete(file.entryId);
+                  }
+                  this.render();
+                });
+            });
+          }
+          if (this.hasMore) {
+            const loadMore = new Setting(listEl);
+            loadMore.settingEl.addClass("synch-deleted-files-load-more");
+            loadMore.addButton((button) => {
+              button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:load-more");
+              button
+                .setButtonText(t("loadMore"))
+                .setDisabled(this.loading)
+                .onClick(() => {
+                  void this.loadMoreDeletedFiles();
+                });
+            });
+          }
+        }
+
+        const selectedCount = this.selectedEntryIds.size;
+        const actions = new Setting(footerEl).addButton((button) => {
+          button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:refresh");
+          button.setButtonText(t("refresh")).setDisabled(this.loading).onClick(() => {
+            this.pendingFocusKey = "deleted:refresh";
+            void this.loadDeletedFiles();
+          });
+        });
+        actions.settingEl.addClass("synch-deleted-files-actions");
+        actions
+          .addButton((button) => {
+            button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:restore");
+            button
+              .setButtonText(
+                selectedCount > 0
+                  ? t("deleted.restoreSelectedCount", { count: selectedCount })
+                  : t("deleted.restoreSelected"),
+              )
+              .setCta()
+              .setDisabled(this.loading || selectedCount === 0)
+              .onClick(() => {
+                void this.restoreSelected();
+              });
+          })
+          .addButton((button) => {
+            button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:purge");
+            button
+              .setButtonText(
+                selectedCount > 0
+                  ? t("deleted.purgeSelectedCount", { count: selectedCount })
+                  : t("deleted.purgeSelected"),
+              )
+              .setDestructive()
+              .setDisabled(this.loading || selectedCount === 0)
+              .onClick(() => {
+                void this.purgeSelected();
+              });
+          })
+          .addButton((button) => {
+            button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:close");
+            button.setButtonText(t("close")).onClick(() => {
+              this.close();
+            });
+          });
+      },
+      {
+        rowSelector: ".synch-deleted-files-row",
+        scrollSelector: ".synch-deleted-files-list",
+        fallbackSelector: [
+          `[${FOCUS_KEY_ATTR}="deleted:refresh"]`,
+          `[${FOCUS_KEY_ATTR}="deleted:heading"]`,
+          `[${FOCUS_KEY_ATTR}="deleted:close"]`,
+        ],
+        targetKey,
+      },
     );
-    actions.settingEl.addClass("synch-deleted-files-actions");
-    actions
-      .addButton((button) =>
-        button
-          .setButtonText(
-            selectedCount > 0
-              ? t("deleted.restoreSelectedCount", { count: selectedCount })
-              : t("deleted.restoreSelected"),
-          )
-          .setCta()
-          .setDisabled(this.loading || selectedCount === 0)
-          .onClick(() => {
-            void this.restoreSelected();
-          }),
-      )
-      .addButton((button) =>
-        button
-          .setButtonText(
-            selectedCount > 0
-              ? t("deleted.purgeSelectedCount", { count: selectedCount })
-              : t("deleted.purgeSelected"),
-          )
-          .setDestructive()
-          .setDisabled(this.loading || selectedCount === 0)
-          .onClick(() => {
-            void this.purgeSelected();
-          }),
-      )
-      .addButton((button) =>
-        button.setButtonText(t("close")).onClick(() => {
-          this.close();
-        }),
-      );
   }
 
   private async restoreSelected(): Promise<void> {

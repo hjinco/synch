@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
-import { describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { Plugin } from "obsidian";
 import { t } from "../../i18n";
+import { getNotices, resetObsidianMocks } from "../../test-stubs/obsidian";
 
 import {
   decorateFileExplorerElement,
@@ -12,7 +13,9 @@ const incompatibleFile = { path: "bad:name.md", reason: "incompatible_path" as c
 const blocked = new Set([incompatibleFile.path]);
 
 describe("Synch incompatible path decorator", () => {
-  it("adds an icon and tooltip to matching file explorer rows", () => {
+  beforeEach(resetObsidianMocks);
+
+  it("adds an accessible warning button and tooltip to matching file explorer rows", () => {
     const root = createFileExplorerRoot(["bad:name.md", "normal.md"]);
 
     decorateFileExplorerElement(root, blocked);
@@ -21,10 +24,43 @@ describe("Synch incompatible path decorator", () => {
     const normal = root.querySelector('[data-path="normal.md"]');
     expect(incompatible?.classList.contains("synch-blocked-file")).toBe(true);
     expect(normal?.classList.contains("synch-blocked-file")).toBe(false);
-    const icon = incompatible?.children[0];
-    expect(icon?.classList.contains("synch-blocked-file-icon")).toBe(true);
-    expect(icon?.getAttribute("data-icon")).toBe("triangle-alert");
-    expect(icon?.getAttribute("data-tooltip")).toBe(t("sync.incompatiblePathBlocked"));
+
+    const button = incompatible?.children[0];
+    expect(button?.tagName).toBe("BUTTON");
+    expect(button?.getAttribute("type")).toBe("button");
+    expect(button?.classList.contains("synch-blocked-file-icon")).toBe(true);
+    expect(button?.getAttribute("aria-hidden")).toBeNull();
+    expect(button?.getAttribute("aria-label")).toBe(t("sync.incompatiblePathBlocked"));
+    expect(button?.getAttribute("data-tooltip")).toBe(t("sync.incompatiblePathBlocked"));
+    expect(button?.getAttribute("data-tooltip-placement")).toBe("right");
+
+    const glyph = button?.firstElementChild;
+    expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+    expect(glyph?.getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
+  it("announces the warning notice on click, Enter, and Space without triggering row navigation", () => {
+    const root = createFileExplorerRoot(["bad:name.md"]);
+    decorateFileExplorerElement(root, blocked);
+
+    const row = root.querySelector('[data-path="bad:name.md"]');
+    const button = row?.querySelector("button.synch-blocked-file-icon");
+    const onRowClick = vi.fn();
+    const onRowKeydown = vi.fn();
+    row?.addEventListener("click", onRowClick);
+    row?.addEventListener("keydown", onRowKeydown);
+
+    button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    button?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    button?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+
+    expect(onRowClick).not.toHaveBeenCalled();
+    expect(onRowKeydown).not.toHaveBeenCalled();
+    expect(getNotices()).toEqual([
+      { message: t("sync.incompatiblePathBlocked"), timeout: undefined },
+      { message: t("sync.incompatiblePathBlocked"), timeout: undefined },
+      { message: t("sync.incompatiblePathBlocked"), timeout: undefined },
+    ]);
   });
 
   it("does not duplicate icons on repeated refresh", () => {

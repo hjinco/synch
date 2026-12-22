@@ -50,10 +50,11 @@ export class CoordinatorClient {
 		});
 	}
 
-	async resumeSync(vaultId: string): Promise<void> {
+	async resumeSync(vaultId: string): Promise<{ syncPause: SyncPauseState | null }> {
 		const response = await this.request(vaultId, "sync-resume-client", { method: "POST" });
 		if (response.status === 409 || response.status === 503) throw new SyncAccessApplicationError("sync_paused");
 		if (!response.ok) throw new Error(`failed to resume sync: ${response.status}`);
+		return response.json<{ syncPause: SyncPauseState | null }>();
 	}
 
 	async refreshSharingAccess(vaultId: string): Promise<void> {

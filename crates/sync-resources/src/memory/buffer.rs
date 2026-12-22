@@ -68,7 +68,28 @@ impl Drop for Restore {
     }
 }
 
+struct Retained<T>(T);
+
+impl<T> Capacity for Retained<T> {
+    fn bytes(&self) -> u64 {
+        // Extending a lifetime never authorizes a new allocation.
+        0
+    }
+}
+
 impl Hold {
+    /// Retain all contributing payloads across one detached operation.
+    pub fn group(holds: Vec<Hold>) -> Self {
+        Self::retain(holds)
+    }
+
+    /// Keep an operation guard alive until even a detached host call settles.
+    pub fn retain<T: 'static>(guard: T) -> Self {
+        Self {
+            owner: Some(Rc::new(Retained(guard))),
+        }
+    }
+
     /// A host promise may outlive the Rust future that started it.
     pub fn current() -> Self {
         HOST_HOLD.with_borrow(Clone::clone)

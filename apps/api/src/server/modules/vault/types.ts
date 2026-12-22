@@ -36,6 +36,13 @@ export type VaultRecord = {
 	deletedAt: Date | null;
 	purgeStatus: "queued" | "running" | "failed" | null;
 	purgeError: string | null;
+	storageUsedBytes?: number;
+	storageLimitBytes?: number;
+};
+
+export type AccessibleVaultRecord = VaultRecord & {
+	sharedAt: Date | null;
+	accessVersion: number;
 };
 
 export type VaultKeyWrapperRecord = {

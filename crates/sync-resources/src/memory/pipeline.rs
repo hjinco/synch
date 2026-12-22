@@ -47,6 +47,8 @@ impl Listeners {
 #[derive(Default)]
 pub(super) struct Flow {
     pub usage: PipelineUsage,
+    batched_notes: u64,
+    batched_bulk: u64,
     space: Listeners,
     cancellation: Listeners,
 }
@@ -56,13 +58,44 @@ impl Flow {
         self.usage.waiting < targets.lookahead
     }
 
-    pub fn remaining(&self, policy: Policy, targets: SchedulingTargets) -> u64 {
-        if policy.bulk() {
-            targets.blocks.saturating_sub(self.usage.bulk)
+    pub(super) fn window(&self, targets: SchedulingTargets) -> u64 {
+        (targets.file_window() + self.batched_notes + self.batched_bulk)
+            .min(targets.max_batch_window())
+    }
+
+    pub fn remaining(&self, request: &Descriptor, targets: SchedulingTargets) -> u64 {
+        if request.policy.bulk() {
+            // Only another small attachment may use a parked transfer's place.
+            // Large files and manifests still need a full block slot.
+            let parked = if request.work.is_some_and(compact_attachment) {
+                self.batched_bulk
+                    .min(targets.max_batch_window() - targets.file_window())
+            } else {
+                0
+            };
+            (targets.blocks + parked).saturating_sub(self.usage.bulk)
         } else {
-            // Bound small payloads too, even for empty files. Keep them
-            // independent of a stalled attachment.
-            targets.http_requests.saturating_sub(self.usage.protected)
+            // Prepared notes retain their byte grants. As a batch returns,
+            // let continuations and foreground edits drain the excess.
+            let mut window =
+                (targets.file_window() + self.batched_notes).min(targets.max_batch_window());
+            if targets.max_batch_window() > targets.file_window()
+                && (self.batched_notes != 0 || self.usage.protected > targets.file_window())
+                && request
+                    .work
+                    .is_some_and(|w| w.priority == super::Priority::Interactive)
+            {
+                window = targets.max_batch_window() + 1;
+            }
+            window.saturating_sub(self.usage.protected)
+        }
+    }
+
+    fn batched(&mut self, bulk: bool) -> &mut u64 {
+        if bulk {
+            &mut self.batched_bulk
+        } else {
+            &mut self.batched_notes
         }
     }
 
@@ -101,6 +134,7 @@ pub struct Pipeline<'a, B, E> {
     work: Work,
     first: Cell<Option<Hold>>,
     running: Cell<bool>,
+    batched: Cell<bool>,
     reservation: ContentReservation<B, E>,
     send: Hold,
 }
@@ -110,7 +144,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         self.budget
             .inner
             .borrow()
-            .fixed
+            .schedule
             .as_ref()
             .unwrap()
             .flow
@@ -119,7 +153,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
 
     fn flow(&self) -> RefMut<'_, Flow> {
         RefMut::map(self.budget.inner.borrow_mut(), |ledger| {
-            &mut ledger.fixed.as_mut().unwrap().flow
+            &mut ledger.schedule.as_mut().unwrap().flow
         })
     }
 
@@ -164,7 +198,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         poll_fn(|cx| {
             self.check(generation)?;
             let ledger = self.budget.inner.borrow();
-            candidate.arrival = ledger.fixed.as_ref().unwrap().grants;
+            candidate.arrival = ledger.schedule.as_ref().unwrap().grants;
             if ledger.can_enqueue(&candidate) {
                 Poll::Ready(Ok(()))
             } else {
@@ -215,6 +249,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             work,
             first: Cell::new(Some(reservation.stage_permit(send.clone())?)),
             running: Cell::new(false),
+            batched: Cell::new(false),
             reservation,
             send,
         })
@@ -293,7 +328,71 @@ impl Drop for Running<'_> {
     }
 }
 
+struct Batched<'a, B: Bytes + Clone + 'static, E: Clone> {
+    queue: &'a StageQueue<B, E>,
+    active: &'a Cell<bool>,
+    bulk: bool,
+}
+
+impl<B: Bytes + Clone + 'static, E: Clone> Drop for Batched<'_, B, E> {
+    fn drop(&mut self) {
+        self.active.set(false);
+        *self.queue.flow().batched(self.bulk) -= 1;
+    }
+}
+
+fn compact_attachment(work: Work) -> bool {
+    work.priority == super::Priority::Attachment
+        && matches!(work.purpose, Purpose::Other)
+        && work.bytes < (1 << 20)
+}
+
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+    /// A protected note priced for a small transfer and its metadata.
+    pub fn compact_note(&self) -> bool {
+        !self.bulk()
+            && self.priority() == super::Priority::Note
+            && matches!(self.work.purpose, Purpose::Note)
+            && self.work.bytes <= (1 << 20)
+    }
+
+    /// Temporarily let a producer prepare another file while this small
+    /// note shares a request. Keep its payload, bytes and stage limits.
+    pub fn batch_slot(&self) -> Option<impl Drop + '_> {
+        self.park(self.compact_note())
+    }
+
+    /// A direct block joining a negotiated transfer can share a request
+    /// while retaining its own byte charge and original HTTP priority.
+    pub fn transfer_slot(&self) -> Option<impl Drop + '_> {
+        self.park(self.compact_note() || compact_attachment(self.work))
+    }
+
+    fn park(&self, eligible: bool) -> Option<impl Drop + '_> {
+        if !eligible || self.running.get() || self.batched.replace(true) {
+            return None;
+        }
+        let guard = Batched {
+            queue: self.queue,
+            active: &self.batched,
+            bulk: self.bulk(),
+        };
+        *self.queue.flow().batched(guard.bulk) += 1;
+        let wake = self.queue.budget.inner.borrow_mut().drain();
+        for waker in wake {
+            waker.wake();
+        }
+        Some(guard)
+    }
+
+    pub fn priority(&self) -> super::Priority {
+        self.work.priority
+    }
+
+    pub fn bulk(&self) -> bool {
+        self.reservation.lease.policy.bulk()
+    }
+
     pub fn reservation(&self) -> &ContentReservation<B, E> {
         &self.reservation
     }

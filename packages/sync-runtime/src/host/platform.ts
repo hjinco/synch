@@ -1,7 +1,7 @@
 import type { ConflictNotice, PullRollbackEvent } from "./events";
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "../rules/types";
 import type { RemoteVaultUnavailableError, SyncAccess } from "@synch/sync-transport/access";
-import type { SyncContentRuntime } from "../content/runtime";
+import type { SyncContentRuntime, SyncContentRuntimeOptions } from "../content/runtime";
 import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
 import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
 import type { WebSocketFactory } from "../transport/realtime/protocol";
@@ -39,6 +39,8 @@ export interface SyncEngineDeps extends SyncAccess {
   /** Caller-owned when supplied; otherwise SyncRuntime creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;
+  /** Select the scheduler for an engine-owned budget. Borrowed runtimes keep their own policy. */
+  adaptiveProfile?: SyncContentRuntimeOptions["adaptiveProfile"];
   vaultAdapter: SyncVaultAdapter;
   vaultConfigSource: SyncVaultConfigSource;
   changeSource: SyncChangeSource;

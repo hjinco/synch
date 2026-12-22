@@ -1,18 +1,13 @@
 name: CLI CI
 
 on:
+  workflow_call:
+    inputs:
+      workspace-tests:
+        description: The Rust job runs the full workspace suite including CLI doctests.
+        type: boolean
+        default: false
   workflow_dispatch:
-  pull_request:
-    paths: &cli-inputs
-      - "apps/cli/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - ".github/workflows/cli-ci.yml"
-  push:
-    branches: [main]
-    paths: *cli-inputs
 
 permissions:
   contents: read
@@ -22,14 +17,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - uses: taiki-e/install-action@v2
+        if: ${{ !inputs.workspace-tests }}
         with:
           tool: nextest@0.9.152
-      - run: cargo nextest run --locked -p synch-cli -p sync-native
-      - run: cargo test --doc --locked -p synch-cli -p sync-native
+      - name: Test CLI and native crates independently
+        if: ${{ !inputs.workspace-tests }}
+        run: |
+          cargo nextest run --locked -p synch-cli -p sync-native
+          cargo test --doc --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
-      - uses: actions/upload-artifact@v4
+        env:
+          SYNCH_API_BASE_URL: https://api.synch.run
+      - run: target/release/synch --help
+      - uses: actions/upload-artifact@v7
         with:
           name: synch-${{ runner.os }}-${{ runner.arch }}
           path: target/release/synch
+          retention-days: 3
           if-no-files-found: error

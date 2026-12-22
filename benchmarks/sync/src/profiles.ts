@@ -1,16 +1,20 @@
-export type Client = "node-wasm" | "rust-native";
+import type { Plan } from "./plans.ts";
+export type Client = "node-wasm" | "rust-native" | "simulation";
 export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
-export type Runtime = "self-host" | "cloudflare";
+export type Runtime = "self-host" | "cloudflare" | "simulation";
 export const reconcileIds = [
   "initial-notes-1k", "initial-notes-10k", "initial-notes-50k",
   "initial-attachments", "initial-mixed", "reopen-unchanged-10k",
 ] as const;
 export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
+  plan?: Plan;
   widths?: ScanWidths;
+  priorityEdits?: number;
+  localWork?: "cpu" | "disk" | "combined" | "read-ahead";
   id: string;
   version: 1;
-  fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
+  fixture: typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k" | "attachment" | "bulk" | "notes" | "mixed" | "large" | "large-batch";
   operation: "reconcile" | "pull" | "incremental" | "push";
   bandwidth?: import("./bandwidth").BandwidthStep[];
   pageDelayMs: number;
@@ -19,7 +23,7 @@ export type Scenario = {
   commitDelayMs: number;
   attachmentDelayMs: number;
 };
-const direct = { version: 1 as const, pageDelayMs: 0, downloadDelayMs: 0, uploadDelayMs: 0, commitDelayMs: 0, attachmentDelayMs: 0 };
+export const direct = { version: 1 as const, pageDelayMs: 0, downloadDelayMs: 0, uploadDelayMs: 0, commitDelayMs: 0, attachmentDelayMs: 0 };
 export const scenarios: Scenario[] = [
   { ...direct, id: "initial-pull-1GiB", fixture: "bulk", operation: "pull" },
   { ...direct, id: "incremental-pull-64MiB", fixture: "bulk", operation: "incremental" },
@@ -62,13 +66,64 @@ export const tuningScenarios: Scenario[] = [
   operation: "reconcile", widths,
 }));
 
+export const schedulingScenarios: Scenario[] = (["push", "pull"] as const).map(operation => ({
+  ...direct, id: `${operation}-mixed-adaptive`, fixture: "mixed", operation,
+  uploadDelayMs: 40, downloadDelayMs: 40,
+  ...(operation === "pull" ? { bandwidth: [
+    { afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 },
+    { afterMs: 1000, bytesPerSecond: 512 * 1024 },
+    { afterMs: 2500, bytesPerSecond: 4 * 1024 ** 2 },
+  ] } : {}),
+}));
+
+export function isSchedulingScenario(id: string) {
+  return schedulingScenarios.some(s => s.id === id);
+}
+
+export const localScenarios: Scenario[] = (["cpu", "disk", "combined", "read-ahead"] as const).map(localWork => ({
+  ...direct, id: `local-${localWork}-adaptive`, fixture: "mixed", operation: "push",
+  localWork, uploadDelayMs: localWork === "combined" ? 40 : 0,
+}));
+
+// Reuse the scan fixtures with an empty remote (push) or an empty client (pull).
+// Keep expensive and shaped runs opt-in, separate from the default smoke suite.
+export const initialSync: Scenario[] = (["push", "pull"] as const).flatMap(operation =>
+  (["initial-notes-1k", "initial-notes-10k", "initial-notes-50k", "initial-mixed"] as const)
+    .map(fixture => ({ ...direct, operation, fixture, id: `${operation}-${fixture}` })));
+
+export const initialLatency: Scenario[] = [
+  { ...direct, id: "push-initial-priority", operation: "push", fixture: "initial-notes-1k",
+    uploadDelayMs: 40, commitDelayMs: 40, priorityEdits: 20 },
+  { ...direct, id: "pull-initial-latency", operation: "pull", fixture: "initial-notes-1k",
+    downloadDelayMs: 40, pageDelayMs: 40 },
+];
+
+// A 50k transfer can exceed the default five-minute worker deadline on
+// slower disks. Apply the same ceiling to the seed and verification devices.
+export function workerTimeoutMs(scenario: Scenario) {
+  // Pre-index clients can read the growing pending queue on every create.
+  if (scenario.plan?.workload === "watch-create") {
+    if (scenario.fixture === "initial-notes-100k") return 24 * 60 * 60_000;
+    if (scenario.fixture === "initial-notes-50k") return 10 * 60 * 60_000;
+    if (scenario.fixture === "initial-notes-10k") return 60 * 60_000;
+  }
+  return ((scenario.fixture === "initial-notes-50k" || scenario.fixture === "initial-notes-100k") && scenario.operation !== "reconcile" ? 20 : 5) * 60_000;
+}
+
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "reconcile-tuning" && suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (!["initial-all", "initial-sync", "initial-latency", "local", "scheduling", "reconcile-tuning", "reconcile", "smoke", "quick", "full", "bandwidth", "memory"].includes(suite)) {
+    throw new Error(`Unknown suite: ${suite}`);
+  }
   if (id) {
-    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id) ?? tuningScenarios.find(s => s.id === id);
+    const selected = [...scenarios, ...initialSync, ...initialLatency, ...reconcileScenarios, ...tuningScenarios, ...schedulingScenarios, ...localScenarios].find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
+  if (suite === "initial-all") return [...initialSync, ...initialLatency];
+  if (suite === "initial-sync") return initialSync.filter(s => s.fixture === "initial-notes-10k");
+  if (suite === "initial-latency") return initialLatency;
+  if (suite === "local") return localScenarios;
+  if (suite === "scheduling") return schedulingScenarios;
   if (suite === "reconcile-tuning") return tuningScenarios;
   if (suite === "reconcile") return reconcileScenarios;
   if (suite === "smoke") return scenarios.filter(s => smokeIds.includes(s.id));

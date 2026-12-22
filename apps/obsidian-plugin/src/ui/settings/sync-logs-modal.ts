@@ -2,6 +2,7 @@ import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { App, Modal, Notice, Setting, setIcon } from "obsidian";
 
 import { t } from "../../i18n";
+import { LiveRegionAnnouncer } from "../live-region";
 import { copyReport } from "./diagnostic-report";
 import {
   buildExportFilename,
@@ -27,7 +28,7 @@ const FILTER_OPTIONS: readonly { id: SyncLogFilter; label: () => string }[] = [
 export class SyncLogsModal extends Modal {
   private unsubscribe: (() => void) | null = null;
   private refreshTimer?: number;
-
+  private announcer: LiveRegionAnnouncer | null = null;
   private displayedSnapshot: SynchSyncLogs = { count: 0, text: "", records: [] };
   private filter: SyncLogFilter = "all";
   private query = "";
@@ -60,6 +61,8 @@ export class SyncLogsModal extends Modal {
 
   onOpen(): void {
     this.modalEl.addClass("synch-logs-modal");
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.displayedSnapshot = this.options.getSyncLogs();
     this.bufferedCount = 0;
     this.render();
@@ -79,6 +82,8 @@ export class SyncLogsModal extends Modal {
     window.clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     this.resetElementRefs();
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
   }
 
@@ -116,6 +121,7 @@ export class SyncLogsModal extends Modal {
         cls: "synch-diagnostics-empty",
         text: t("diagnostics.empty"),
       });
+      this.announcer?.polite(t("diagnostics.empty"));
       this.renderActions(false);
       return;
     }
@@ -321,8 +327,10 @@ export class SyncLogsModal extends Modal {
           try {
             await this.options.clearSyncLogs();
             new Notice(t("diagnostics.cleared"));
+            this.announcer?.polite(t("diagnostics.cleared"), { repeat: true });
           } catch {
             new Notice(t("diagnostics.clearFailed"));
+            this.announcer?.assertive(t("diagnostics.clearFailed"), { repeat: true });
           }
         });
       });
@@ -349,11 +357,16 @@ export class SyncLogsModal extends Modal {
           .setButtonText(t("diagnostics.copy"))
           .setCta()
           .onClick(async () => {
-            await copyReport(
+            const copied = await copyReport(
               this.options.getSyncLogs().text,
               null,
               { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
             );
+            if (copied) {
+              this.announcer?.polite(t("diagnostics.copied"), { repeat: true });
+            } else {
+              this.announcer?.assertive(t("diagnostics.copyFailed"), { repeat: true });
+            }
           }),
       );
     }
