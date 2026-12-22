@@ -147,6 +147,8 @@
     "createNameLabel": "Vault 名称",
     "createPasswordLabel": "Vault 密码",
     "createConfirmPasswordLabel": "确认 vault 密码",
+    "showPassword": "显示密码",
+    "hidePassword": "隐藏密码",
     "createPasswordHint": "请妥善保管密码。丢失后，需要仍持有 vault 密钥的其他 vault 管理员批准才能恢复。",
     "createConfirm": "创建 vault",
     "creating": "创建中...",

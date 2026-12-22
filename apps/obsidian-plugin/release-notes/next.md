@@ -6,6 +6,8 @@
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
 - Encrypted Setup URI (`obsidian://synch-setup`) and locally generated QR code onboarding to export and import server URL and vault encryption key using a short transfer passphrase.
 - Read-only active server summary row in Synch settings after sign-in showing the server URL, self-hosted server version, and an **Export device setup** action when a remote vault is connected.
+- Add show/hide password toggles to vault creation and connection dialogs.
+- Add a Create vault button to the empty remote vault picker.
 
 ## Changed
 
@@ -16,6 +18,7 @@
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
 - Saving a custom server URL or importing a Setup URI now verifies `/health` (`synch-api`) before saving, blocking unreachable or invalid servers with a clear error message.
+- Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
 
 ## Fixed
 

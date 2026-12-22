@@ -111,6 +111,69 @@ describe("vault safety", () => {
     ).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("toggles password visibility with ARIA state without submitting and disables toggles while busy", async () => {
+    let finish!: (value: {
+      envelope: { version: number };
+      remoteVaultKey: Uint8Array;
+    }) => void;
+    cryptoMock.createPasswordWrappedRemoteVaultKey.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fetchMock.mockResolvedValue(json({ id: "vault-1" }));
+    const onSuccess = vi.fn();
+
+    render(
+      <CreateVaultDialog
+        organizationId="org-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={onSuccess}
+      />,
+    );
+
+    const user = userEvent.setup();
+    const passwordInput = screen.getByLabelText("Vault password") as HTMLInputElement;
+    const confirmInput = screen.getByLabelText("Confirm vault password") as HTMLInputElement;
+    const [passwordToggle, confirmToggle] = screen.getAllByRole("button", {
+      name: "Show password",
+    }) as HTMLButtonElement[];
+
+    expect(passwordInput.type).toBe("password");
+    expect(confirmInput.type).toBe("password");
+    expect(passwordToggle.getAttribute("aria-pressed")).toBe("false");
+    expect(confirmToggle.getAttribute("aria-pressed")).toBe("false");
+
+    await user.type(screen.getByLabelText("Vault name"), "Personal");
+    await user.type(passwordInput, "correct horse battery staple");
+    await user.type(confirmInput, "correct horse battery staple");
+
+    await user.click(passwordToggle);
+    expect(passwordInput.type).toBe("text");
+    expect(confirmInput.type).toBe("password");
+    expect(passwordToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(passwordToggle.getAttribute("aria-label")).toBe("Hide password");
+    expect(cryptoMock.createPasswordWrappedRemoteVaultKey).not.toHaveBeenCalled();
+
+    await user.click(confirmToggle);
+    expect(confirmInput.type).toBe("text");
+    expect(confirmToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(confirmToggle.getAttribute("aria-label")).toBe("Hide password");
+
+    await user.click(passwordToggle);
+    expect(passwordInput.type).toBe("password");
+    expect(passwordToggle.getAttribute("aria-pressed")).toBe("false");
+    expect(passwordToggle.getAttribute("aria-label")).toBe("Show password");
+
+    await user.click(screen.getByRole("button", { name: "Create vault" }));
+    expect(passwordToggle.disabled).toBe(true);
+    expect(confirmToggle.disabled).toBe(true);
+
+    await act(async () => finish({ envelope: { version: 1 }, remoteVaultKey: new Uint8Array([1, 2, 3]) }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith("Personal"));
+  });
   it.each(["deleted", "failed", "running", "queued"])("requires the exact vault name and reports the deletion result (%s)", async (result) => {
     fetchMock
       .mockResolvedValueOnce(json({ message: "Try again" }, 503))

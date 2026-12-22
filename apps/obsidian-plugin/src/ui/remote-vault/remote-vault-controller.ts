@@ -28,6 +28,11 @@ export interface SynchRemoteVaultControllerDeps {
   notifyError: (error: unknown, contextKey: SynchErrorContextKey) => void;
 }
 
+function getLocalVaultName(app: Plugin["app"]): string {
+  const vault = app.vault as { getName?: () => string } | undefined;
+  return vault?.getName?.().trim() ?? "";
+}
+
 export class SynchRemoteVaultController {
   private vaultSetupInProgress = false;
 
@@ -42,7 +47,11 @@ export class SynchRemoteVaultController {
       }
 
       const organizations = await this.deps.remoteVaultManager.listCreatableOrganizations();
-      const input = await openCreateRemoteVaultModal(this.deps.plugin.app, "", organizations);
+      const input = await openCreateRemoteVaultModal(
+        this.deps.plugin.app,
+        getLocalVaultName(this.deps.plugin.app),
+        organizations,
+      );
       if (!input) {
         return;
       }
@@ -60,6 +69,7 @@ export class SynchRemoteVaultController {
   async connectRemoteVaultFromPrompt(): Promise<void> {
     if (this.vaultSetupInProgress) return;
     this.vaultSetupInProgress = true;
+    let shouldCreateVault = false;
     try {
       if (this.deps.hasConnectedRemoteVault()) {
         throw new Error("Disconnect the current vault before connecting another one.");
@@ -80,15 +90,22 @@ export class SynchRemoteVaultController {
           }),
         }),
         this.deps.getStoredRemoteVaultId(),
+        () => {
+          shouldCreateVault = true;
+        },
       );
-      if (!connected) return;
-
-      await this.deps.pauseSyncForInitialSetup();
-      await this.deps.initializeSyncStoreForActiveRemoteVault();
+      if (connected) {
+        await this.deps.pauseSyncForInitialSetup();
+        await this.deps.initializeSyncStoreForActiveRemoteVault();
+      }
     } catch (error) {
       this.deps.notifyError(error, "error.vaultConnection");
     } finally {
       this.vaultSetupInProgress = false;
+    }
+
+    if (shouldCreateVault) {
+      await this.createRemoteVaultFromPrompt();
     }
   }
 

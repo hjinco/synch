@@ -357,11 +357,17 @@ export class MockExtraButtonComponent {
   disabled = false;
   icon = "";
   tooltip = "";
+  private clickCallback: (() => void | Promise<void>) | null = null;
   extraSettingsEl = {
     classes: [] as string[],
+    attributes: {} as Record<string, string>,
     addClass: (value: string): void => {
       this.extraSettingsEl.classes.push(value);
     },
+    setAttribute: (name: string, value: string): void => {
+      this.extraSettingsEl.attributes[name] = value;
+    },
+    getAttribute: (name: string): string | null => this.extraSettingsEl.attributes[name] ?? null,
   };
 
   setDisabled(value: boolean): this {
@@ -377,6 +383,19 @@ export class MockExtraButtonComponent {
   setTooltip(value: string): this {
     this.tooltip = value;
     return this;
+  }
+
+  onClick(callback: () => void | Promise<void>): this {
+    this.clickCallback = callback;
+    return this;
+  }
+
+  async click(): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+
+    await this.clickCallback?.();
   }
 }
 

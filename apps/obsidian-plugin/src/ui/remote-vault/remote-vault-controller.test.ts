@@ -165,4 +165,58 @@ describe("connection flow wiring", () => {
     getOpenModals().at(-1)?.close();
     await second;
   });
+
+  it("prefills the local vault name when creating a remote vault and falls back to empty when missing", async () => {
+    const { controller, deps } = connectionFixture("owner", []);
+    const listCreatableOrganizations = vi.fn(async () => []);
+    deps.remoteVaultManager = {
+      ...deps.remoteVaultManager,
+      listCreatableOrganizations,
+    } as unknown as RemoteVaultPort;
+
+    Object.assign(deps.plugin.app.vault, { getName: () => "Personal" });
+    const first = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    expect(getTextComponents()[0]?.value).toBe("Personal");
+    getOpenModals().at(-1)?.close();
+    await first;
+
+    resetObsidianMocks();
+    Object.assign(deps.plugin.app.vault, { getName: () => "   " });
+    const second = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    expect(getTextComponents()[0]?.value).toBe("");
+    getOpenModals().at(-1)?.close();
+    await second;
+  });
+
+  it("releases vaultSetupInProgress and opens Create Vault when triggered from the empty picker", async () => {
+    const { controller, deps } = connectionFixture("owner", []);
+    Object.assign(deps.plugin.app.vault, { getName: () => "Notes Vault" });
+    deps.createVaultAccessContext = vi.fn(async () => ({
+      manager: { client: { organizations: async () => [] } } as unknown as SharingManager,
+      isCurrentAccount: () => true,
+    }));
+    const listCreatableOrganizations = vi.fn(async () => []);
+    const createRemoteVault = vi.fn(async () => ({ id: "v1", name: "Notes Vault" }));
+    deps.remoteVaultManager = {
+      ...deps.remoteVaultManager,
+      listCreatableOrganizations,
+      createRemoteVault,
+    } as unknown as RemoteVaultPort;
+
+    const flowPromise = controller.connectRemoteVaultFromPrompt();
+    await nextTask();
+
+    await latestButton(t("vault.create")).click();
+    await nextTask();
+
+    expect(listCreatableOrganizations).toHaveBeenCalledOnce();
+    expect(getTextComponents()[0]?.value).toBe("Notes Vault");
+    expect(getCreatedElementTexts()).toContain(t("vault.createHint"));
+
+    getOpenModals().at(-1)?.close();
+    await flowPromise;
+    expect(createRemoteVault).not.toHaveBeenCalled();
+  });
 });
