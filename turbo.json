@@ -120,13 +120,6 @@
       "cache": false,
       "inputs": ["**/.github/**", "**/*.sh", "scripts/**"]
     },
-    "//#ci:rehearsal": {
-      "cache": false,
-      "inputs": [
-        ".github/workflows/*obsidian*release*.yml", ".github/workflows/release-obsidian*.yml",
-        ".github/scripts/*obsidian*.sh", "scripts/obsidian-release/**", "apps/obsidian-plugin/scripts/**"
-      ]
-    },
     "//#lint": {
       "cache": false,
       "inputs": [

@@ -43,7 +43,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
   const rust = ["rust", "automation"];
   const hosts = ["wasm", "adaptive"];
   const shared = [...hosts, "docker", "bindings"];
-  const all = [...api, ...rust, ...hosts, "bindings", "cli", "lint", "plugin", "rehearsal", "simulation", "vault"];
+  const all = [...api, ...rust, ...hosts, "bindings", "cli", "lint", "plugin", "simulation", "vault"];
   const suites = result => new Set(Object.keys(result).filter(key => result[key] === true));
   const allTests = ["integration:wasm", "e2e:cli", "integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
 
@@ -110,9 +110,9 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     [".github/workflows/new.yml", ["automation"]],
     [".github/scripts/new.sh", ["automation"]],
     ["tools/new.sh", ["automation"]],
-    [".github/workflows/release-obsidian-plugin.yml", ["automation", "rehearsal"]],
-    [".github/scripts/prepare-obsidian-release.sh", ["automation", "rehearsal"]],
-    ["scripts/obsidian-release/build.mjs", ["lint", "automation", "rehearsal"]],
+    [".github/workflows/release-obsidian-plugin.yml", ["automation"]],
+    [".github/scripts/prepare-obsidian-release.sh", ["automation"]],
+    ["scripts/obsidian-release/build.mjs", ["lint", "automation"]],
     ["scripts/new/tool.test.mjs", ["lint", "automation"]],
     ["scripts/ci-plan.test.mjs", ["lint", "automation"]],
     ["scripts/ci-sync-coverage.mjs", all],

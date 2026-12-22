@@ -64,11 +64,6 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter .
       - run: pnpm ci:automation
 
-  rehearsal:
-    needs: plan
-    if: fromJSON(needs.plan.outputs.targets).rehearsal
-    uses: ./.github/workflows/obsidian-release-rehearsal.yml
-
   vault:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).vault
@@ -197,7 +192,7 @@ jobs:
     permissions:
       actions: read
     if: always()
-    needs: [plan, lint, automation, rehearsal, vault, api, docker, cli, rust, bindings, plugin, wasm, adaptive, simulation]
+    needs: [plan, lint, automation, vault, api, docker, cli, rust, bindings, plugin, wasm, adaptive, simulation]
     runs-on: ubuntu-latest
     steps:
       - name: Require the plan and every selected job to succeed

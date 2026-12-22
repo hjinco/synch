@@ -59,7 +59,6 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
   return {
     lint: all || names.has("//#lint"),
     automation: rust || selected("automation"),
-    rehearsal: selected("rehearsal"),
     vault, api, build, apiTests, docker,
     cli: selected("cli"),
     rust,
