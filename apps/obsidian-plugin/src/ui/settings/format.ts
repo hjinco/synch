@@ -14,7 +14,7 @@ export function formatSyncDescription(
   syncProgress: UserVisibleSyncProgress,
 ): string {
   const label = formatSyncStatusLabel(state, percent, syncProgress);
-  if (state === "reconciling") return label;
+  if (state === "reconciling" || state === "server_paused") return label;
   if (syncProgress.direction) return label;
   return `${label} - ${syncProgress.completedEntries} / ${syncProgress.totalEntries}`;
 }
@@ -31,7 +31,6 @@ export function formatStorageDescription(
     if (!storageStatus) {
       return t("storage.needsMore");
     }
-
     return t("storage.needsMoreWithUsage", {
       usage: formatStorageUsage(storageStatus),
     });

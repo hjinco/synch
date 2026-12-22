@@ -14,6 +14,7 @@ export interface AppWithSettings {
 export type SynchSyncState =
   | "not_ready"
   | "paused"
+  | "server_paused"
   | "pending"
   | "reconciling"
   | "syncing"

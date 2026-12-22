@@ -120,6 +120,13 @@ export function populateSyncStatusSetting(
       spinnerEl = null;
     }
   };
+  const refreshSyncDisplayState = (): void => {
+    syncSetting.settingEl.toggleClass(
+      "synch-sync-server-paused",
+      controller.getSyncState() === "server_paused",
+    );
+  };
+  refreshSyncDisplayState();
   refreshSyncSpinner();
   const setSyncEnabled = async (enabled: boolean): Promise<void> => {
     try {
@@ -128,6 +135,17 @@ export function populateSyncStatusSetting(
       new Notice(t(enabled ? "error.autoSyncResume" : "sync.pauseSaveFailed"));
     }
   };
+  if (controller.getSyncState() === "server_paused") {
+    syncSetting.addButton((button) =>
+      button.setButtonText(t("plugin.retryServer")).onClick(async () => {
+        if (controller.isSyncEnabled()) {
+          await controller.syncNow();
+        } else {
+          await setSyncEnabled(true);
+        }
+      }),
+    );
+  }
   if (controller.hasUnsavedPause()) {
     syncSetting.addButton((button) =>
       button.setButtonText(t("sync.retryPauseSave")).onClick(() => setSyncEnabled(false)),
@@ -155,6 +173,7 @@ export function populateSyncStatusSetting(
   return {
     refreshSyncStatus(): void {
       refreshSyncDescription();
+      refreshSyncDisplayState();
       refreshSyncSpinner();
     },
     refreshBlockedFileWarning: () => {
@@ -170,7 +189,7 @@ export function populateStorageStatusSetting(
   storageSetting: Setting,
   app: App,
   controller: SynchSettingsController,
-  refresh: RefreshSettings,
+  refresh: RefreshSettings = () => {},
 ): StorageRowSettingControls {
   let storageProgressBar: ProgressBarControl | null = null;
   let actionButtons: ButtonComponent[] = [];
@@ -196,14 +215,20 @@ export function populateStorageStatusSetting(
   ): void => {
     const showActions = storageDisplayState !== "normal";
     const isOfficialCloud = getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
-    const canUpgrade =
+    const canManageBilling =
       showActions && isOfficialCloud && isBillingManagerRole(controller.getOrganizationRole());
+    const subscription = controller.getSubscriptionStatus();
+    const billingAction = !canManageBilling
+      ? "none"
+      : subscription.state === "loaded" && subscription.active
+        ? "manage"
+        : "upgrade";
     const showDeletedFiles = showActions;
     const showResumeSync =
       storageDisplayState === "needs_more_storage" || (showActions && !controller.isSyncEnabled());
     const isOverLimit = storageStatus !== null && isStorageFullStatus(storageStatus);
 
-    const nextSignature = `${canUpgrade}:${showDeletedFiles}:${showResumeSync}`;
+    const nextSignature = `${billingAction}:${showDeletedFiles}:${showResumeSync}`;
     if (nextSignature !== actionSignature) {
       for (const button of actionButtons) {
         button.buttonEl.remove();
@@ -212,7 +237,18 @@ export function populateStorageStatusSetting(
       resumeButton = null;
       actionSignature = nextSignature;
 
-      if (canUpgrade) {
+      if (canManageBilling && subscription.state === "idle") {
+        void controller.ensureSubscriptionStatusCheck();
+      }
+
+      if (billingAction === "manage") {
+        storageSetting.addButton((button) => {
+          button.setButtonText(t("subscription.manage")).onClick(() => {
+            controller.openBillingManagementPage();
+          });
+          actionButtons.push(button);
+        });
+      } else if (billingAction === "upgrade") {
         storageSetting.addButton((button) => {
           button
             .setButtonText(t("subscription.upgrade"))

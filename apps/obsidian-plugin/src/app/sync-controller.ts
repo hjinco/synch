@@ -49,10 +49,19 @@ import type { SynchPluginUpdateService } from "./update-service";
 
 export interface SyncControllerDeps {
   plugin: Plugin;
-  runtime: Pick<ObsidianSyncRuntimeDeps,
-    "getApiBaseUrl" | "getSyncToken" | "invalidateSyncToken" | "getRemoteVaultKey" |
-    "immutableRuleSnapshots" | "getSyncFileRules" | "getConflictPolicy" | "getVaultConfigSyncRules" |
-    "getSyncIntervalMs" | "hasActiveRemoteVaultSession" | "transport"
+  runtime: Pick<
+    ObsidianSyncRuntimeDeps,
+    | "getApiBaseUrl"
+    | "getSyncToken"
+    | "invalidateSyncToken"
+    | "getRemoteVaultKey"
+    | "immutableRuleSnapshots"
+    | "getSyncFileRules"
+    | "getConflictPolicy"
+    | "getVaultConfigSyncRules"
+    | "getSyncIntervalMs"
+    | "hasActiveRemoteVaultSession"
+    | "transport"
   >;
   hasConnectedRemoteVault: () => boolean;
   hasAuthenticatedSession: () => boolean;
@@ -75,13 +84,12 @@ export interface SyncControllerDeps {
   onStorageStatusChange?: () => void;
   onBlockedSyncFilesChange?: () => void;
   onStorageQuotaExceeded?: () => void | Promise<void>;
-  compatibility: Pick<SynchPluginUpdateService,
+  compatibility: Pick<
+    SynchPluginUpdateService,
     "confirmServer" | "isSyncBlocked" | "getSyncBlockedMessage" | "handleCompatibilityError"
   >;
   onSyncPaused?: () => void | Promise<void>;
-  onRemoteVaultUnavailable?: (
-    error: RemoteVaultUnavailableError,
-  ) => void | Promise<void>;
+  onRemoteVaultUnavailable?: (error: RemoteVaultUnavailableError) => void | Promise<void>;
   isOffline?: OfflineDetector;
 }
 
@@ -105,8 +113,10 @@ export class SyncController {
       plugin: deps.plugin,
       ...deps.runtime,
       diagnostics: deps.diagnostics,
-      canSync: () => !this.serverPaused &&
-        !deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
+      canSync: () =>
+        !this.serverPaused &&
+        !deps.compatibility.isSyncBlocked() &&
+        this.hasAuthenticatedVaultSession(),
       onServerConfirmed: (base, protocol) => deps.compatibility.confirmServer(base, protocol),
       onSyncError: (error, phase) => this.handleSyncError(error, phase),
       notifySyncConflict: (event) => this.notifySyncConflict(event),
@@ -222,6 +232,7 @@ export class SyncController {
   }
 
   async resetLocalSyncState(): Promise<void> {
+    this.serverPaused = false;
     this.syncRuntime.stopAutoSync();
     try {
       await this.syncRuntime.closeStore();
@@ -236,7 +247,8 @@ export class SyncController {
     this.setSyncStatus("not_ready");
   }
 
-  getSyncState(): UserVisibleSyncState {
+  getSyncState(): UserVisibleSyncState | "server_paused" {
+    if (this.serverPaused) return "server_paused";
     return this.reconcileCount > 0 ? "reconciling" : this.syncStatus;
   }
 
@@ -371,54 +383,61 @@ export class SyncController {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEntryVersionsPage | null> {
-    return this.withHistory("viewing version history", history =>
-      history.listEntryVersionsForPath(path, before, limit));
+    return this.withHistory("viewing version history", (history) =>
+      history.listEntryVersionsForPath(path, before, limit),
+    );
   }
 
   previewEntryVersionForPath(
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    return this.withHistory("previewing version history", history =>
-      history.previewEntryVersionForPath(path, version));
+    return this.withHistory("previewing version history", (history) =>
+      history.previewEntryVersionForPath(path, version),
+    );
   }
 
   restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    return this.withHistory("restoring version history", history =>
-      history.restoreEntryVersionForPath(path, version));
+    return this.withHistory("restoring version history", (history) =>
+      history.restoreEntryVersionForPath(path, version),
+    );
   }
 
   listDeletedEntries(
     before: DeletedEntryPageCursor | null,
     limit: number,
   ): Promise<SyncDeletedEntriesPage> {
-    return this.withHistory("viewing deleted files", history =>
-      history.listDeletedEntries(before, limit));
+    return this.withHistory("viewing deleted files", (history) =>
+      history.listDeletedEntries(before, limit),
+    );
   }
 
   restoreDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesRestoreResult> {
-    return this.withHistory("restoring deleted files", history =>
-      history.restoreDeletedEntries(entries));
+    return this.withHistory("restoring deleted files", (history) =>
+      history.restoreDeletedEntries(entries),
+    );
   }
 
   purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult> {
-    return this.withHistory("purging deleted files", history =>
-      history.purgeDeletedEntries(entries));
+    return this.withHistory("purging deleted files", (history) =>
+      history.purgeDeletedEntries(entries),
+    );
   }
 
-  previewDeletedEntry(
-    entryId: string,
-    fallbackPath: string,
-  ): Promise<SyncEntryVersionPreview> {
-    return this.withHistory("previewing deleted files", history =>
-      history.previewDeletedEntry(entryId, fallbackPath));
+  previewDeletedEntry(entryId: string, fallbackPath: string): Promise<SyncEntryVersionPreview> {
+    return this.withHistory("previewing deleted files", (history) =>
+      history.previewDeletedEntry(entryId, fallbackPath),
+    );
   }
 
-  private async withHistory<T>(action: string, request: (history: SyncHistory) => Promise<T>): Promise<T> {
+  private async withHistory<T>(
+    action: string,
+    request: (history: SyncHistory) => Promise<T>,
+  ): Promise<T> {
     if (!this.hasAuthenticatedVaultSession()) {
       throw new Error(`Connect and sign in before ${action}.`);
     }
@@ -447,11 +466,8 @@ export class SyncController {
 
   private setReconcileStatus(reconciling: boolean): void {
     const previousIsReconciling = this.reconcileCount > 0;
-    this.reconcileCount = Math.max(
-      0,
-      this.reconcileCount + (reconciling ? 1 : -1),
-    );
-    if (previousIsReconciling === (this.reconcileCount > 0)) {
+    this.reconcileCount = Math.max(0, this.reconcileCount + (reconciling ? 1 : -1));
+    if (previousIsReconciling === this.reconcileCount > 0) {
       return;
     }
 
@@ -477,16 +493,18 @@ export class SyncController {
     }
   }
 
-  private async handleSyncError(
-    error: unknown,
-    phase: SyncFailurePhase,
-  ): Promise<void> {
+  private async handleSyncError(error: unknown, phase: SyncFailurePhase): Promise<void> {
     if (this.deps.compatibility.handleCompatibilityError(error)) return;
     if (isSyncPausedError(error)) {
       if (this.serverPaused) return;
       this.serverPaused = true;
       this.recordSyncError(error, phase);
+      const wasAlreadyPaused = this.syncStatus === "paused";
       this.stopAutoSyncAndMarkPaused();
+      if (wasAlreadyPaused) {
+        this.deps.onSyncStatusChange?.();
+      }
+      this.deps.notifyError(error, phase);
       await this.deps.onSyncPaused?.();
       return;
     }
@@ -551,9 +569,7 @@ export class SyncController {
     new Notice(message, timeout);
   }
 
-  private async handleRemoteVaultUnavailable(
-    error: RemoteVaultUnavailableError,
-  ): Promise<void> {
+  private async handleRemoteVaultUnavailable(error: RemoteVaultUnavailableError): Promise<void> {
     this.deps.diagnostics.record({
       type: "remote_vault_unavailable",
       reason: error.reason === "not_found" ? "not_found" : "access_denied",

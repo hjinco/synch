@@ -34,6 +34,10 @@
   padding-inline: 0;
 }
 
+.synch-sync-server-paused .setting-item-description {
+  color: var(--text-warning);
+}
+
 .synch-storage-approaching,
 .synch-storage-warning,
 .synch-storage-needs-more {
@@ -149,6 +153,11 @@
   font-size: var(--font-ui-small);
   height: auto;
   padding: 0.3rem 0.65rem;
+}
+
+.synch-status-bar.synch-status-server-paused,
+.synch-mobile-status-indicator.synch-status-server-paused {
+  color: var(--text-warning);
 }
 
 .synch-status-bar {

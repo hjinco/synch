@@ -38,12 +38,21 @@ describe("SyncController", () => {
       let connection = new AbortController();
       const store = await createDexieSyncStore(plugin);
       try {
-        const { file, entry, emit, rename, edit } = await seedStartupNote(plugin, store, deps.runtime.getRemoteVaultKey());
+        const { file, entry, emit, rename, edit } = await seedStartupNote(
+          plugin,
+          store,
+          deps.runtime.getRemoteVaultKey(),
+        );
         controller.registerVaultEvents();
 
         if (scenario === "deleted destination") {
           const replaced = Object.assign(new TFile(), { path: "final.md", stat: file.stat });
-          await store.upsertEntry({ ...entry, entryId: "removed-note", path: replaced.path, revision: 5 });
+          await store.upsertEntry({
+            ...entry,
+            entryId: "removed-note",
+            path: replaced.path,
+            revision: 5,
+          });
           emit("delete", replaced);
         }
         await rename("temporary.md");
@@ -70,7 +79,9 @@ describe("SyncController", () => {
         }
         if (scenario === "read retry") {
           vi.spyOn(vault, "readBinary").mockRejectedValueOnce(new Error("Temporary read failure"));
-          await expect(controller.activateVaultEvents(connection.signal)).rejects.toThrow("Temporary read failure");
+          await expect(controller.activateVaultEvents(connection.signal)).rejects.toThrow(
+            "Temporary read failure",
+          );
           expect(await store.listDirtyEntries()).toEqual([]);
         }
         await controller.activateVaultEvents(connection.signal);
@@ -79,12 +90,19 @@ describe("SyncController", () => {
         await controller.syncNow();
 
         const hash = await hashBytes(new Uint8Array(await vault.readBinary(file)));
-        expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note", hash });
+        expect(await store.getEntryByPath(file.path)).toMatchObject({
+          entryId: "synced-note",
+          hash,
+        });
         const dirty = await store.listDirtyEntries();
         expect(dirty).toHaveLength(scenario === "deleted destination" ? 2 : 1);
-        expect(dirty).toContainEqual(expect.objectContaining({ entryId: "synced-note", op: "upsert", baseRevision: 3, hash }));
+        expect(dirty).toContainEqual(
+          expect.objectContaining({ entryId: "synced-note", op: "upsert", baseRevision: 3, hash }),
+        );
         if (scenario === "deleted destination") {
-          expect(dirty).toContainEqual(expect.objectContaining({ entryId: "removed-note", op: "delete", baseRevision: 5 }));
+          expect(dirty).toContainEqual(
+            expect.objectContaining({ entryId: "removed-note", op: "delete", baseRevision: 5 }),
+          );
         }
         expect(deps.notifyError).not.toHaveBeenCalled();
       } finally {
@@ -107,8 +125,15 @@ describe("SyncController", () => {
         const bytes = Uint8Array.of(255, 216, i);
         await plugin.app.vault.adapter.writeBinary(path, bytes.buffer);
         await store.upsertEntry({
-          entryId: `photo-${i}`, path, revision: 3, blobId: `blob-${i}`, hash: await hashBytes(bytes),
-          deleted: false, updatedAt: 1, localMtime: null, localSize: null,
+          entryId: `photo-${i}`,
+          path,
+          revision: 3,
+          blobId: `blob-${i}`,
+          hash: await hashBytes(bytes),
+          deleted: false,
+          updatedAt: 1,
+          localMtime: null,
+          localSize: null,
         });
       }
       expect(plugin.app.vault.getFiles()).toEqual([]);
@@ -117,7 +142,9 @@ describe("SyncController", () => {
 
       await plugin.app.vault.adapter.remove("Attachments/photo-0.jpg");
       await controller.syncNow();
-      expect(await store.listDirtyEntries()).toMatchObject([{ op: "delete", entryId: "photo-0", baseRevision: 3 }]);
+      expect(await store.listDirtyEntries()).toMatchObject([
+        { op: "delete", entryId: "photo-0", baseRevision: 3 },
+      ]);
       expect(diagnostics.getSnapshot().text).toContain(
         'local_file_queued operation="delete" path="Attachments/photo-0.jpg" source="scan"',
       );
@@ -132,7 +159,9 @@ describe("SyncController", () => {
     const { signal } = new AbortController();
     try {
       await controller.initializeStore("original", signal);
-      await expect(controller.initializeStore("other", signal)).rejects.toThrow("different remote vault");
+      await expect(controller.initializeStore("other", signal)).rejects.toThrow(
+        "different remote vault",
+      );
       expect(controller.hasStore()).toBe(false);
       expect(await controller.readStoredConnection()).toMatchObject({ remoteVaultId: "original" });
       await controller.initializeStore("original", signal);
@@ -147,13 +176,15 @@ describe("SyncController", () => {
     const vault = new InMemoryVaultAdapter();
     const rules: SyncFileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: [] };
     const controller = createController({ plugin, getSyncFileRules: () => rules });
-    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "statFile").mockImplementation(async path => {
-      const file = (await vault.listFiles()).find(file => file.path === path);
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "statFile").mockImplementation(async (path) => {
+      const file = (await vault.listFiles()).find((file) => file.path === path);
       if (!file) throw new Error("Missing test file");
       return { size: file.size, mtime: file.mtime, ctime: 1 };
     });
-    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async function (this: ObsidianSyncVaultAdapter) {
-      return (await vault.listFiles()).filter(file => this.isSyncablePath(file.path));
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async function (
+      this: ObsidianSyncVaultAdapter,
+    ) {
+      return (await vault.listFiles()).filter((file) => this.isSyncablePath(file.path));
     });
     await controller.initializeStore("vault-1", new AbortController().signal);
     const store = await createDexieSyncStore(plugin);
@@ -162,20 +193,40 @@ describe("SyncController", () => {
       const moved = "Archive/a.pdf";
       await vault.writeText(moved, "original");
       await store.upsertEntry({
-        entryId: "original", path, revision: 1, blobId: "original-blob", hash: await hashBytes(await vault.readBytes(moved)),
-        deleted: false, updatedAt: 1, localMtime: null, localSize: null,
+        entryId: "original",
+        path,
+        revision: 1,
+        blobId: "original-blob",
+        hash: await hashBytes(await vault.readBytes(moved)),
+        deleted: false,
+        updatedAt: 1,
+        localMtime: null,
+        localSize: null,
       });
       await controller.syncNow();
       expect(await store.getEntryByPath(moved)).toMatchObject({ entryId: "original" });
       await vault.writeText(path, "replacement");
       await controller.syncNow();
       expect(await store.listDirtyEntries()).toHaveLength(2);
-      await controller.updateDeviceFileRules(async (changed) => { changed(); rules.excludedFolders = ["Archive"]; return true; });
+      await controller.updateDeviceFileRules(async (changed) => {
+        changed();
+        rules.excludedFolders = ["Archive"];
+        return true;
+      });
       const replacementHash = await hashBytes(await vault.readBytes(path));
-      expect(await store.getEntryByPath(path)).toMatchObject({ entryId: "original", hash: replacementHash });
-      expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "original", baseRevision: 1, hash: replacementHash }]);
+      expect(await store.getEntryByPath(path)).toMatchObject({
+        entryId: "original",
+        hash: replacementHash,
+      });
+      expect(await store.listDirtyEntries()).toMatchObject([
+        { entryId: "original", baseRevision: 1, hash: replacementHash },
+      ]);
       expect(await vault.readText(moved)).toBe("original");
-      await controller.updateDeviceFileRules(async (changed) => { changed(); rules.excludedFolders = []; return true; });
+      await controller.updateDeviceFileRules(async (changed) => {
+        changed();
+        rules.excludedFolders = [];
+        return true;
+      });
       const archived = await store.getEntryByPath(moved);
       expect(archived?.entryId).toBeDefined();
       expect(archived?.entryId).not.toBe("original");
@@ -187,19 +238,29 @@ describe("SyncController", () => {
   });
 
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
-    const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
+    const scan = vi
+      .spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles")
+      .mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
     const stop = vi.spyOn(engine, "stopSession");
     const paused = Promise.withResolvers<void>();
     const onSyncPaused = vi.fn(() => paused.resolve());
     const onRemoteVaultUnavailable = vi.fn();
-    const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable });
+    const notifyError = vi.fn();
+    const controller = createController({
+      getSyncIntervalMs: () => 1_000,
+      onSyncPaused,
+      onRemoteVaultUnavailable,
+      notifyError,
+    });
     mockPeer();
     await controller.initializeStore("vault-1", new AbortController().signal);
     vi.useFakeTimers();
     const startup = controller.ensureAutoSyncState();
     await paused.promise;
     await startup;
+    expect(controller.getSyncState()).toBe("server_paused");
     expect(onSyncPaused).toHaveBeenCalledTimes(1);
+    expect(notifyError).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(scan).toHaveBeenCalledTimes(1);
@@ -212,7 +273,9 @@ describe("SyncController", () => {
   it("records a sync failure once before showing the existing error notice", async () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     const notifyError = vi.fn();
-    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new Error("sync failed"));
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(
+      new Error("sync failed"),
+    );
     const controller = createController({ diagnostics, notifyError });
     await controller.initializeStore("vault-1", new AbortController().signal);
 
@@ -224,10 +287,7 @@ describe("SyncController", () => {
     expect(snapshot.text).toContain("ERROR sync_error");
     expect(snapshot.text).toContain('name="Error"');
     expect(snapshot.text).toContain('message="sync failed"');
-    expect(notifyError).toHaveBeenCalledWith(
-      expect.any(Error),
-      "auto_sync",
-    );
+    expect(notifyError).toHaveBeenCalledWith(expect.any(Error), "auto_sync");
   });
 
   it.each(["startup", "manual"] as const)(
@@ -250,9 +310,11 @@ describe("SyncController", () => {
       );
       const { start, pull: pullAndPush } = mockPeer();
       try {
-        const initial = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
+        const initial =
+          first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
         await scanStarted.promise;
-        const concurrent = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
+        const concurrent =
+          first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
         finishScan.resolve();
         await Promise.all([initial, concurrent]);
         expect(getFiles).toHaveBeenCalledOnce();
@@ -280,8 +342,10 @@ describe("SyncController", () => {
       const scans = vi.spyOn(deps.plugin.app.vault, "getFiles");
       const { start, pull: sync } = mockPeer();
       try {
-        const firstRequest = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
-        const secondRequest = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
+        const firstRequest =
+          first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
+        const secondRequest =
+          first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
         await Promise.all([firstRequest, secondRequest]);
         expect(scans).toHaveBeenCalledOnce();
         expect(start).toHaveBeenCalledOnce();
@@ -339,7 +403,9 @@ describe("SyncController", () => {
         expect(start).toHaveBeenCalledBefore(sync);
         const entry = await store.getEntryByPath(path);
         expect(entry).toMatchObject({ path });
-        expect(await store.listDirtyEntries()).toMatchObject([{ entryId: entry?.entryId, op: "upsert" }]);
+        expect(await store.listDirtyEntries()).toMatchObject([
+          { entryId: entry?.entryId, op: "upsert" },
+        ]);
       } finally {
         release.resolve();
         await controller.stop();
@@ -449,10 +515,12 @@ describe("SyncController", () => {
     const flush = vi.spyOn(engine, "drain");
     const sync = Promise.withResolvers<[]>();
     const scanning = Promise.withResolvers<void>();
-    const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(() => {
-      scanning.resolve();
-      return sync.promise;
-    });
+    const scan = vi
+      .spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles")
+      .mockImplementation(() => {
+        scanning.resolve();
+        return sync.promise;
+      });
     const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController({ getSyncIntervalMs: () => 180_000 });
@@ -503,9 +571,7 @@ describe("SyncController", () => {
 
   it("resolves in-flight wait when the grace timeout elapses without stopping", async () => {
     vi.useFakeTimers();
-    vi.spyOn(engine, "drain").mockImplementation(
-      async () => await new Promise<void>(() => {}),
-    );
+    vi.spyOn(engine, "drain").mockImplementation(async () => await new Promise<void>(() => {}));
     const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController();
@@ -528,14 +594,12 @@ describe("SyncController", () => {
   });
 
   it("returns no blocked sync files without an active authenticated remote vault session", async () => {
-    const listBlockedSyncFiles = vi
-      .spyOn(engine, "listBlockedSyncFiles")
-      .mockResolvedValue([
-        {
-          path: "large.md",
-          reason: "incompatible_path",
-        },
-      ]);
+    const listBlockedSyncFiles = vi.spyOn(engine, "listBlockedSyncFiles").mockResolvedValue([
+      {
+        path: "large.md",
+        reason: "incompatible_path",
+      },
+    ]);
     const controller = createController({ hasActiveRemoteVaultSession: () => false });
 
     await expect(controller.listBlockedSyncFiles()).resolves.toEqual([]);
@@ -544,7 +608,9 @@ describe("SyncController", () => {
 });
 
 function mockPeer() {
-  const peer = createRealtimeSession({ pages: Array.from({ length: 6 }, () => ({ cursor: 0, commits: [], hasMore: false })) });
+  const peer = createRealtimeSession({
+    pages: Array.from({ length: 6 }, () => ({ cursor: 0, commits: [], hasMore: false })),
+  });
   const pull = vi.spyOn(peer, "listEntryStates");
   const watch = vi.spyOn(peer, "watchStorageStatus");
   const start = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(peer);
@@ -563,9 +629,16 @@ function createDeps({
   getSyncIntervalMs = () => 0,
   hasActiveRemoteVaultSession = () => true,
   ...overrides
-}: Partial<Omit<ControllerDeps, "runtime"> & Pick<ControllerDeps["runtime"],
-  "getSyncFileRules" | "getVaultConfigSyncRules" | "getSyncIntervalMs" | "hasActiveRemoteVaultSession"
->> = {}): ControllerDeps {
+}: Partial<
+  Omit<ControllerDeps, "runtime"> &
+    Pick<
+      ControllerDeps["runtime"],
+      | "getSyncFileRules"
+      | "getVaultConfigSyncRules"
+      | "getSyncIntervalMs"
+      | "hasActiveRemoteVaultSession"
+    >
+> = {}): ControllerDeps {
   return {
     plugin: createTestPlugin(),
     runtime: {

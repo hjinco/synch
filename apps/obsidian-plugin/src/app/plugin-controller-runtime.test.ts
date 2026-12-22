@@ -140,23 +140,25 @@ it.each([403, 404])(
   },
 );
 
-it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
+it("persists disabled sync, reports server_paused state, and notifies once after the server pauses sync", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
     tokenFailure: { status: 503, json: { error: "sync_paused" } },
   });
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
     expect(key).toBeTruthy();
-    expect(getNotices()).toEqual([]);
+    expect(controller.getSyncState()).toBe("server_paused");
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
     await controller.ensureAutoSyncState();
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
+    expect(controller.getSyncState()).toBe("server_paused");
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
     tokenRequests.mockClear();
     await controller.ensureAutoSyncState();
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
-    expect(getNotices()).toEqual([]);
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
   } finally {
     await controller.stop();
   }

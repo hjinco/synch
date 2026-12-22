@@ -421,7 +421,10 @@ describe("live region announcements across plugin surfaces", () => {
       getStorageDisplayState: () => storageDisplayState,
       getApiBaseUrl: () => "https://api.synch.run",
       getOrganizationRole: () => "owner",
+      getSubscriptionStatus: () => ({ state: "idle" }),
+      ensureSubscriptionStatusCheck: vi.fn(async () => {}),
       openUpgradePage: vi.fn(),
+      openBillingManagementPage: vi.fn(),
     } as unknown as SynchSettingsController;
 
     const syncSetting = new Setting({} as HTMLElement);
