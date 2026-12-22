@@ -421,11 +421,16 @@ async fn protect_transfers<S: Scan>(
                     }
                     Rc::make_mut(&mut entries)[i].dirty = None;
                 } else {
-                    if let Some(path) = e.local.as_ref().and_then(Row::live_path)
-                        && files.contains(path)
-                        && let Some(source) = watch.wait_for_occupant(&e.entry_id, path)
-                    {
-                        held.insert(source);
+                    // An unconfirmed rename can have a replacement at
+                    // either the local name or the last published name.
+                    let local = e.local.as_ref().and_then(Row::live_path);
+                    let remote = e.remote.as_ref().and_then(Row::live_path);
+                    for path in local.into_iter().chain(remote.filter(|_| remote != local)) {
+                        if files.contains(path)
+                            && let Some(source) = watch.wait_for_occupant(&e.entry_id, path)
+                        {
+                            held.insert(source);
+                        }
                     }
                     if let Some(local) = &e.local
                         && let (Some(path), Some(hash)) = (local.live_path(), local.hash.as_deref())

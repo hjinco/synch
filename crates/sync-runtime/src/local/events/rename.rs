@@ -54,6 +54,31 @@ fn occupying(previous: &StateRow, path: &str, owners: &read::PathOwners) -> bool
             .is_none_or(|r| previous.remote.as_ref() == Some(r))
 }
 
+// A different file can arrive after a missed removal. End the earlier
+// move before recording the incoming one, even if its bytes match. A
+// delayed rename without a matching live source proves no displacement.
+pub(super) async fn displace_observation<E: Events>(
+    io: &E,
+    coordinator: &Coordinator,
+    from: &str,
+    path: &str,
+    hash: &str,
+    check: &dyn Fn() -> Result<(), E::Error>,
+) -> Result<(), E::Error> {
+    if let Some(earlier) = coordinator.observed_at(path)
+        && earlier.source != from
+        && let Some(incoming) = io.local_at(from).await?
+        && incoming.entry_id != earlier.entry
+        && incoming.live_hash(from) == Some(hash)
+        && !coordinator.moved_from(&incoming.entry_id, from, hash)
+    {
+        check()?;
+        journal::save(io, coordinator, Some(earlier), None, true).await?;
+        coordinator.forget_destination(path);
+    }
+    Ok(())
+}
+
 // The incoming file may move several times before any scan. Confirm
 // the last occupant independently at each destination.
 pub(super) async fn occupant<E: Events>(
@@ -123,7 +148,16 @@ pub(super) async fn over_claim<E: Events>(
     // A missed removal (or another missed rename) can leave a published
     // occupant here. Let the scan find it at another name or queue its
     // deletion. Never retire an in-flight edit on the watcher's word.
-    if occupying(previous, path, &owners) {
+    // A move awaiting its receipt may only retain the remote claim here.
+    let pending_move = owners.visible.is_none()
+        && before == hash
+        && previous.remote == owners.remote
+        && previous.dirty.is_some()
+        && previous.local.as_ref().is_some_and(|local| {
+            matches!((local.live_path(), local.hash.as_deref()), (Some(old), Some(digest))
+                if old != path && coordinator.moved_from(id, old, digest))
+        });
+    if occupying(previous, path, &owners) || pending_move {
         coordinator.rescan_move(&source.entry_id, from, path, hash, Some(id));
         return Ok(Recording::Rescan);
     }

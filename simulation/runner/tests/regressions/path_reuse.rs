@@ -240,3 +240,182 @@ fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
     world.expect_stable()?;
     Ok(())
 }
+
+fn undo_unconfirmed_move() -> Result<(World, String)> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("note.md", b"before\n")])?["note.md"].clone();
+    world.rename(0, "note.md", "temp.md")?;
+    world.interrupt(0, Fault::AfterCommit)?;
+    world.rename_with_pending_upload(0, "temp.md", "note.md")?;
+    world.write(0, "note.md", b"local\n")?;
+    Ok((world, original))
+}
+
+#[test]
+fn a_new_file_at_the_undone_destination_cannot_take_the_moved_history() -> Result<()> {
+    for moved in [false, true] {
+        for restart in [false, true] {
+            let (mut world, original) = undo_unconfirmed_move()?;
+            if moved {
+                world.rename_unnoticed(0, "note.md", "other.md")?;
+            } else {
+                world.delete_unnoticed(0, "note.md")?;
+            }
+            world.write(0, "note.md", b"independent")?;
+            world.write(0, "note.md", b"revised independent")?;
+            if restart {
+                world.reopen(0)?;
+            }
+            world.sync_in_order(0, 1)?;
+            let mut expected = vec![("note.md", b"revised independent".as_slice())];
+            if moved {
+                expected.push(("other.md", b"local\n"));
+            }
+            let ids = world.expect_files(&expected)?;
+            assert_ne!(ids["note.md"], original, "moved={moved}, restart={restart}");
+            world.expect_stable()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn another_rename_on_a_peer_cannot_move_an_independent_replacement() -> Result<()> {
+    let (mut world, original) = undo_unconfirmed_move()?;
+    world.rename_unnoticed(0, "note.md", "other.md")?;
+    world.write(0, "note.md", b"new")?;
+    world.write(0, "note.md", b"revised")?;
+    world.pull(1)?;
+    world.rename(1, "temp.md", "remote.md")?;
+    world.push(1)?;
+    world.sync_in_order(0, 1)?;
+    let ids = world.expect_files(&[
+        ("note.md", b"revised"),
+        ("other.md", b"local\n"),
+        ("remote.md", b"before\n"),
+    ])?;
+    assert_eq!(ids["remote.md"], original);
+    assert_ne!(ids["note.md"], original);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn undoing_a_rename_does_not_require_a_second_sync_after_a_remote_edit() -> Result<()> {
+    for reuse in [false, true] {
+        let (mut world, original) = undo_unconfirmed_move()?;
+        if reuse {
+            world.write(0, "temp.md", b"unrelated")?;
+        }
+        world.pull(1)?;
+        world.write(1, "temp.md", b"remote\n")?;
+        world.push(1)?;
+        world.sync_in_order(0, 1)?;
+
+        let copy = conflict_path(&world)?;
+        let remote = if reuse { "note.md" } else { "temp.md" };
+        let mut expected = vec![(remote, b"remote\n".as_slice()), (&copy, b"local\n")];
+        if reuse {
+            expected.push(("temp.md", b"unrelated"));
+        }
+        let ids = world.expect_files(&expected)?;
+        assert_eq!(ids[remote], original);
+        assert_ne!(ids[&copy], original);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_remote_move_or_delete_can_follow_an_undone_rename_in_one_sync() -> Result<()> {
+    for deleted in [false, true] {
+        let (mut world, original) = undo_unconfirmed_move()?;
+        world.pull(1)?;
+        if deleted {
+            world.delete(1, "temp.md")?;
+        } else {
+            world.rename(1, "temp.md", "remote.md")?;
+        }
+        world.push(1)?;
+        world.reopen(0)?;
+        world.sync_in_order(0, 1)?;
+        if deleted {
+            let copy = conflict_path(&world)?;
+            let ids = world.expect_files(&[(&copy, b"local\n")])?;
+            assert_ne!(ids[&copy], original);
+        } else {
+            let ids = world.expect_files(&[("remote.md", b"local\n")])?;
+            assert_eq!(ids["remote.md"], original);
+        }
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn recreating_the_undone_name_with_identical_bytes_starts_new_history() -> Result<()> {
+    for from_excluded in [false, true] {
+        let (mut world, original) = undo_unconfirmed_move()?;
+        world.delete_unnoticed(0, "note.md")?;
+        if from_excluded {
+            world.write_unnoticed(0, ".private/draft.md", b"before\n");
+            world.rename(0, ".private/draft.md", "note.md")?;
+        } else {
+            world.write(0, "note.md", b"before\n")?;
+        }
+        world.reopen(0)?;
+        world.sync_in_order(0, 1)?;
+        let ids = world.expect_files(&[("note.md", b"before\n")])?;
+        assert_ne!(ids["note.md"], original);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn moving_a_different_note_onto_an_undone_rename_keeps_its_own_history() -> Result<()> {
+    for published in [false, true] {
+        for save in [false, true] {
+            for restart in [false, true] {
+                let mut world = World::pair()?;
+                let mut initial = vec![("note.md", b"first".as_slice())];
+                if published {
+                    initial.push(("other.md", b"other"));
+                }
+                let ids = world.seed(&initial)?;
+                world.rename(0, "note.md", "temp.md")?;
+                world.interrupt(0, Fault::AfterCommit)?;
+                world.rename_with_pending_upload(0, "temp.md", "note.md")?;
+                world.write(0, "note.md", b"local")?;
+                if !published {
+                    world.write(0, "other.md", b"other")?;
+                }
+                world.delete_unnoticed(0, "note.md")?;
+                world.rename(0, "other.md", "note.md")?;
+                let bytes = if save {
+                    world.write(0, "note.md", b"edited other")?;
+                    b"edited other".as_slice()
+                } else {
+                    b"other"
+                };
+                if restart {
+                    world.reopen(0)?;
+                }
+                world.sync_in_order(0, 1)?;
+                let after = world.expect_files(&[("note.md", bytes)])?;
+                assert_ne!(
+                    after["note.md"], ids["note.md"],
+                    "published={published} save={save} restart={restart}"
+                );
+                if published {
+                    assert_eq!(
+                        after["note.md"], ids["other.md"],
+                        "save={save} restart={restart}"
+                    );
+                }
+                world.expect_stable()?;
+            }
+        }
+    }
+    Ok(())
+}
