@@ -25,8 +25,12 @@ jobs:
           mkdir -p /tmp/upstream
           tar -xzf /tmp/upstream.tar.gz -C /tmp/upstream --strip-components=1
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: /tmp/upstream/.bun-version
+
       - name: Sync files from upstream
-        run: node /tmp/upstream/apps/api/scripts/self-host-update.mjs /tmp/upstream/apps/api "$GITHUB_WORKSPACE"
+        run: bun --no-env-file /tmp/upstream/apps/api/scripts/self-host-update.mjs /tmp/upstream/apps/api "$GITHUB_WORKSPACE"
 
       - name: Commit and push the update
         run: |

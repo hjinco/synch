@@ -24,7 +24,7 @@ GITHUB_SHA=$(git rev-parse HEAD)
 # Seed an independent snapshot history like the existing preview branch.
 previous=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m preview)
 git push -q origin HEAD:main "$previous:refs/heads/release/obsidian"
-version=$(node "$plugin/scripts/bump-release-version.mjs" patch --print)
+version=$(bun --no-env-file "$plugin/scripts/bump-release-version.mjs" patch --print)
 prepare=.github/scripts/prepare-obsidian-release.sh
 publish=.github/scripts/publish-obsidian-release.sh
 
@@ -78,7 +78,7 @@ mkdir "$tmp/tag"
 git archive "$release" | tar -xf - -C "$tmp/tag"
 diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
 [[ ! -e "$tmp/tag/apps/api" && ! -e "$tmp/tag/apps/cli" ]]
-# The review builder has Node and pnpm, but may have no Rust toolchain.
+# The review builder has Bun and pnpm, but may have no Rust toolchain.
 (
   cd "$tmp/tag"
   mkdir "$tmp/no-rust"

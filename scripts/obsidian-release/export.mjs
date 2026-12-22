@@ -172,8 +172,8 @@ function exportWorkspace(original, source) {
 
   const workspace = readJson(join(original, "package.json"));
   workspace.scripts = {
-    build: "node scripts/obsidian-release/build.mjs",
-    "build:wasm": workspace.scripts["build:wasm"],
+    build: "bun --no-env-file scripts/obsidian-release/build.mjs",
+    "build:wasm": "bun --no-env-file scripts/build-sync-wasm.mjs",
     lint: `${workspace.scripts.lint} && pnpm lint:obsidian`,
     "lint:obsidian": workspace.scripts["lint:obsidian"],
     test: "pnpm -r --parallel --if-present run test",
@@ -188,7 +188,8 @@ function buildOriginal(original) {
   execFileSync("pnpm", ["--filter", ".", "--filter", filter, "install", "--frozen-lockfile"], {
     cwd: original, stdio: "inherit", env,
   });
-  execFileSync("pnpm", ["build:plugin"], {
+  // Both release builds must regenerate their own Wasm, independent of Turbo.
+  execFileSync("pnpm", ["-C", plugin, "build"], {
     cwd: original, stdio: "inherit", env: { ...env, API_BASE_URL: apiBaseUrl },
   });
 }

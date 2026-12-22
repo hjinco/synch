@@ -1,6 +1,7 @@
 name: V3 sync simulation
 
 on:
+  workflow_call:
   schedule:
     # 00:17/01:17 New York and 05:17/06:17 London.
     - cron: "17 5 * * *"
@@ -20,22 +21,6 @@ on:
         description: Edit files during active transfers
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths: &simulation-files
-      - ".github/workflows/sync-simulation.yml"
-      - ".github/scripts/*sync-simulation.sh"
-      - "benchmarks/sync/simulation/**"
-      - "simulation/**"
-      - "apps/api/test/simulation/**"
-      - "apps/api/test/helpers/engine-runtime.ts"
-      - "apps/api/test/helpers/sqlite-coordinator.ts"
-      - "apps/api/src/server/engine/**"
-      - "apps/api/src/server/modules/sync/**"
-      - "apps/api/src/deploy/runtimes/bun/**"
-      - ".bun-version"
-  pull_request:
-    paths: *simulation-files
 
 permissions:
   contents: read
@@ -54,15 +39,11 @@ jobs:
           persist-credentials: false
       - name: Check seed selection and replay boundaries
         run: bash .github/scripts/test-sync-simulation.sh
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile --filter @synch/api...
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - uses: taiki-e/install-action@v2
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:

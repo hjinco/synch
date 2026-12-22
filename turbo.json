@@ -1,0 +1,225 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalCargoWorkspaces": true,
+    "experimentalTaskCommand": true,
+    "affectedUsingTaskInputs": true
+  },
+  "globalDependencies": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/**",
+    ".bun-version",
+    ".github/actions/setup-js/action.yml",
+    "turbo.json",
+    ".github/actions/setup-sync-wasm/action.yml"
+  ],
+  "globalEnv": ["RUSTUP_TOOLCHAIN", "CARGO_INCREMENTAL"],
+  "globalPassThroughEnv": ["CARGO_HOME", "RUSTUP_HOME"],
+  "tasks": {
+    "vault-crypto#build": {
+      "command": ["bun", "--no-env-file", "../../scripts/build-sync-wasm.mjs", "--vault"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/build-sync-wasm.mjs"],
+      "outputs": [
+        "!$TURBO_ROOT$/target/**",
+        "$TURBO_ROOT$/packages/vault-crypto/src/wasm/vault-bindings.js",
+        "$TURBO_ROOT$/packages/vault-crypto/src/wasm/vault-bindings.d.ts"
+      ]
+    },
+    "sync-runtime-wasm#build": {
+      "command": ["bun", "--no-env-file", "../../scripts/build-sync-wasm.mjs", "--runtime"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!$TURBO_ROOT$/crates/sync-native/**",
+        "$TURBO_ROOT$/scripts/build-sync-wasm.mjs",
+        "$TURBO_ROOT$/packages/sync-runtime/package.json"
+      ],
+      "outputs": [
+        "!$TURBO_ROOT$/target/**",
+        "$TURBO_ROOT$/packages/sync-runtime/src/wasm/bindings.js",
+        "$TURBO_ROOT$/packages/sync-runtime/src/wasm/bindings.d.ts",
+        "$TURBO_ROOT$/packages/sync-runtime/src/rules/defaults.ts"
+      ]
+    },
+    "sync-runtime-wasm#build:fixtures": {
+      "dependsOn": ["sync-runtime-wasm#build"],
+      "command": ["bun", "--no-env-file", "../../scripts/build-sync-wasm.mjs", "--fixtures"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/sync-runtime/tests/fixtures/**",
+        "$TURBO_ROOT$/apps/api/test/fixtures/replication.json"
+      ],
+      "outputs": [
+        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/bindings.js",
+        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/bindings.d.ts",
+        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/crypto-fixtures.js",
+        "$TURBO_ROOT$/packages/sync-runtime/tests/wasm/crypto-fixtures.d.ts"
+      ]
+    },
+    "sync-runtime-wasm#build:adaptive": {
+      "command": ["bun", "--no-env-file", "../../scripts/build-sync-wasm.mjs", "--adaptive-e2e"],
+      "inputs": [
+        "$TURBO_ROOT$/crates/**",
+        "!$TURBO_ROOT$/crates/sync-native/**",
+        "!$TURBO_ROOT$/crates/*/.turbo/**",
+        "$TURBO_ROOT$/scripts/build-sync-wasm.mjs",
+        "$TURBO_ROOT$/packages/sync-runtime/tests/fixtures/**",
+        "$TURBO_ROOT$/apps/api/test/fixtures/replication.json"
+      ],
+      "outputs": [
+        "$TURBO_ROOT$/target/adaptive-e2e/bindings.js",
+        "$TURBO_ROOT$/target/adaptive-e2e/crypto-fixtures.js",
+        "$TURBO_ROOT$/target/adaptive-e2e/vault-bindings.js"
+      ]
+    },
+    "synch-cli#build:adaptive": {
+      "command": ["bun", "--no-env-file", "../../tests/sync-e2e/adaptive/build-cli.mjs"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/crates/**",
+        "!$TURBO_ROOT$/crates/sync-runtime-wasm/**",
+        "!$TURBO_ROOT$/crates/*/.turbo/**",
+        "$TURBO_ROOT$/tests/sync-e2e/adaptive/build-cli.mjs"
+      ],
+      "outputs": [
+        "$TURBO_ROOT$/target/adaptive-e2e/release/synch",
+        "$TURBO_ROOT$/target/adaptive-e2e/release/synch.exe"
+      ]
+    },
+    "synch-cli#build": {},
+    "@synch/obsidian-plugin#build:bundle": {
+      "dependsOn": ["^source", "sync-runtime-wasm#build", "vault-crypto#build"],
+      "passThroughEnv": ["API_BASE_URL", "OBSIDIAN_PLUGIN_DIR"],
+      "cache": false
+    },
+    "@synch/api#check:vault-crypto": {
+      "dependsOn": ["@synch/vault-crypto#source", "vault-crypto#build"],
+      "inputs": ["package.json", "scripts/build-vault-crypto.mjs", "web/vendor/**"],
+      "cache": false
+    },
+    "synch-rust#test": {
+      "command": ["pnpm", "-w", "test:rust"],
+      "cache": false
+    },
+    "source": {
+      "dependsOn": ["^source"]
+    },
+    "typecheck": {
+      "dependsOn": ["^source"],
+      "cache": false
+    },
+    "//#ci:plan": {
+      "cache": false,
+      "inputs": [
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "tsconfig.base.json",
+        ".github/workflows/ci.yml",
+        "scripts/ci-*.mjs"
+      ]
+    },
+    "//#lint": {
+      "cache": false,
+      "inputs": [
+        "**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        "**/tsconfig*.json",
+        "**/package.json",
+        ".oxlintrc.json",
+        ".github/workflows/lint.yml"
+      ]
+    },
+    "//#ci:vault": {
+      "dependsOn": ["@synch/api#check:vault-crypto"],
+      "inputs": [".github/scripts/update-vault-crypto.sh", ".github/workflows/api-ci.yml"]
+    },
+    "//#ci:api": {
+      "dependsOn": ["@synch/api#source", "@synch/sync-client#source"],
+      "inputs": [
+        "scripts/sync-api-lockfile.mjs",
+        "scripts/api-lockfile/**",
+        ".github/scripts/promote-api-image*.mjs",
+        ".github/workflows/api-*.yml"
+      ]
+    },
+    "//#ci:docker": {
+      "dependsOn": ["@synch/sync-testkit#source", "sync-runtime-wasm#build:fixtures", "vault-crypto#build"],
+      "inputs": [
+        ".dockerignore",
+        ".github/workflows/sync-docker-upgrade.yml",
+        "tests/sync-e2e/docker/**",
+        "tests/sync-e2e/{package.json,setup.mjs}",
+        "tests/sync-e2e/harness/{device,network}.ts",
+        "apps/obsidian-plugin/src/{adapters,test-support}/deployment-store.ts",
+        "scripts/test-setup.mjs"
+      ]
+    },
+    "//#ci:clients": {
+      "dependsOn": ["sync-runtime-wasm#build:fixtures", "vault-crypto#build"],
+      "inputs": [
+        ".github/workflows/obsidian-plugin-ci.yml",
+        ".oxlintrc.json",
+        "eslint.config.mjs",
+        "manifest.json",
+        "LICENSE",
+        "scripts/check-sync-bundle.mjs",
+        "scripts/test-setup.mjs"
+      ]
+    },
+    "//#ci:cli": {
+      "dependsOn": ["synch-cli#build"],
+      "inputs": [".github/workflows/cli-ci.yml"]
+    },
+    "//#ci:rust": {
+      "dependsOn": ["synch-rust#test", "sync-runtime-wasm#build:fixtures"],
+      "inputs": [
+        ".github/workflows/sync-wasm.yml",
+        "scripts/turbo.test.mjs",
+        "packages/sync-runtime/src/**",
+        "packages/sync-runtime/tests/wasm/**",
+        "packages/vault-crypto/fixtures/**"
+      ]
+    },
+    "//#sync-server": {
+      "inputs": [
+        "apps/api/src/server/**",
+        "apps/api/src/deploy/runtimes/bun/**",
+        "apps/api/drizzle-do/**",
+        "apps/api/package.json"
+      ]
+    },
+    "//#ci:simulation": {
+      "dependsOn": ["//#sync-server", "sync-simulation-runner#build", "sync-simulation#build"],
+      "inputs": [
+        ".github/workflows/sync-simulation.yml",
+        ".github/scripts/*sync-simulation.sh",
+        "apps/api/test/simulation/**",
+        "apps/api/test/helpers/**"
+      ]
+    },
+    "//#ci:e2e": {
+      "dependsOn": [
+        "//#sync-server",
+        "@synch/sync-e2e#source",
+        "synch-cli#build",
+        "sync-runtime-wasm#build:fixtures",
+        "sync-runtime-wasm#build:adaptive",
+        "synch-cli#build:adaptive"
+      ],
+      "inputs": [
+        ".github/workflows/sync-e2e.yml",
+        "scripts/test-setup.mjs",
+        "apps/api/src/deploy/{config,editions}/**",
+        "apps/api/src/deploy/runtimes/cloudflare/**",
+        "apps/api/src/deploy/targets/*-community/**",
+        "apps/api/drizzle/**",
+        "apps/api/wrangler.jsonc",
+        "apps/api/scripts/build-public.mjs",
+        "apps/api/vite.config.mts",
+        "apps/api/metadata.json",
+        "apps/obsidian-plugin/src/{adapters,test-support,test-stubs}/**"
+      ]
+    }
+  }
+}

@@ -47,17 +47,10 @@ jobs:
           ref: ${{ github.event.issue.number && format('refs/pull/{0}/merge', github.event.issue.number) || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
-      - run: node scripts/build-sync-wasm.mjs
+      - run: bun --no-env-file scripts/build-sync-wasm.mjs
       - name: Select comparison baseline
         id: baseline
         run: |
@@ -96,9 +89,9 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
+          bun-version-file: .bun-version
       - uses: actions/download-artifact@v7
         continue-on-error: true
         with:
@@ -108,7 +101,7 @@ jobs:
       - name: Validate and format reports
         id: format
         continue-on-error: true
-        run: node .github/scripts/format-sync-client-benchmark.mjs "$RUNNER_TEMP/sync-benchmark" "$RUNNER_TEMP/sync-benchmark-comment.md"
+        run: bun --no-env-file .github/scripts/format-sync-client-benchmark.mjs "$RUNNER_TEMP/sync-benchmark" "$RUNNER_TEMP/sync-benchmark-comment.md"
       - name: Publish benchmark result
         env:
           GH_TOKEN: ${{ github.token }}

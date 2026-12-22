@@ -37,6 +37,8 @@ jobs:
   sync-e2e:
     if: github.ref == 'refs/heads/main' && !inputs.skip_sync_e2e
     uses: ./.github/workflows/sync-e2e.yml
+    with:
+      fresh: true
 
   rehearsal:
     if: github.ref == 'refs/heads/main' && !inputs.skip_rehearsal
@@ -45,14 +47,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - uses: ./.github/actions/setup-sync-wasm
       - run: bash .github/scripts/test-obsidian-release.sh
 
@@ -76,16 +71,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - uses: ./.github/actions/setup-sync-wasm
       - name: Verify the release and push main, release/obsidian and the version tag together
         id: release

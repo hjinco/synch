@@ -169,7 +169,7 @@ async function main() {
           const result = simulation
             ? await simulate(checkouts[side], config.groups[s].scenario, sample < 0, abort.signal)
             : await runComparisonSample(temporary, expected, sample < 0, output =>
-              command(process.execPath, ["--import", "tsx", "src/comparison-cli.ts",
+              command(process.execPath, ["--no-env-file", "src/comparison-cli.ts",
                 join(temporary, side ? "candidate-template" : "base-template"), String(s), output],
                 join(checkouts[side], "benchmarks/sync"), { timeoutMs: 4 * workerTimeoutMs(config.groups[s].scenario) }));
           timings[side].wallMs += performance.now() - sampleStart;

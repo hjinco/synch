@@ -22,8 +22,8 @@ export class Worker {
     } else {
       this.child = fork(fileURLToPath(new URL("sample-worker.ts", import.meta.url)), [], {
         cwd: fileURLToPath(new URL("../", import.meta.url)),
-        // The lifecycle suite runs in Bun. The measured worker always runs in Node.
-        execPath: process.versions.bun ? "node" : process.execPath,
+        // Keep the node-wasm measurement on Node regardless of the runner.
+        execPath: "node",
         execArgv: ["--import", "tsx", "--import", "./src/wasm.mjs"],
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });

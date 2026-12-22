@@ -1655,7 +1655,10 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     });
 
     it.each([...changes, "removal"])("rechecks %s while waiting for bytes", async change => {
-      const { device, runtime, store, vault, content, budget } = await setup();
+      const { device, runtime, store, vault, content, budget, remote } = await setup();
+      // Before the startup scan, V3 defers unknown modifications to recover offline moves.
+      // Exercise a live watcher so the edit itself must record the new bytes.
+      await runtime.reconcileOnce();
       await vault.save(path, new Uint8Array(3));
       const stat = await vault.adapter.statFile(path);
       const finish = Promise.withResolvers<void>();
@@ -1687,8 +1690,11 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       }
       await edit;
       expect(vault.reads).toEqual([{ api: "adapter", size: changed.length }]);
-      const [rows] = await store.readEntries(["all"]);
-      expect(rows[0].pendingHash).toBe(hash(changed));
+      expect(await store.readEntries(["all"])).toMatchObject([[{ pendingHash: hash(changed), dirty: true }]]);
+      expect((await runtime.syncOnce(undefined)).complete).toBe(true);
+      const peer = await setup(undefined, { remote });
+      await peer.runtime.pullOnlyOnce();
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(changed);
     });
 
     it.each(changes)("rejects %s during a read and rescans the new file", async change => {

@@ -11,7 +11,7 @@ set -euo pipefail
 plugin=apps/obsidian-plugin
 branch=release/obsidian
 previous=$(git rev-parse "refs/remotes/origin/$branch")
-version=$(node "$plugin/scripts/bump-release-version.mjs" "$1" --print)
+version=$(bun --no-env-file "$plugin/scripts/bump-release-version.mjs" "$1" --print)
 tag="refs/tags/$version"
 notes="$plugin/release-notes/latest.md"
 source="$RUNNER_TEMP/obsidian-source"
@@ -56,11 +56,11 @@ else
     fi
   fi
 
-  node "$plugin/scripts/bump-release-version.mjs" "$1"
-  node "$plugin/scripts/sync-release-metadata.mjs"
-  node "$plugin/scripts/prepare-release-notes.mjs" "$version"
+  bun --no-env-file "$plugin/scripts/bump-release-version.mjs" "$1"
+  bun --no-env-file "$plugin/scripts/sync-release-metadata.mjs"
+  bun --no-env-file "$plugin/scripts/prepare-release-notes.mjs" "$version"
   cp "$plugin/dist/release-notes.md" "$notes"
-  node "$plugin/scripts/reset-release-notes.mjs"
+  bun --no-env-file "$plugin/scripts/reset-release-notes.mjs"
   git add manifest.json versions.json "$plugin"/{package,manifest,versions}.json \
     "$plugin/release-notes/next.md" "$notes"
   git commit -m "chore: release obsidian plugin $version"
@@ -68,7 +68,7 @@ else
 fi
 
 unset GITHUB_TOKEN
-node scripts/obsidian-release/export.mjs --check --artifacts "$assets" "$source"
+bun --no-env-file scripts/obsidian-release/export.mjs --check --artifacts "$assets" "$source"
 
 # Build a tree from exactly the exported files, including deletions since the last release.
 tree=$(

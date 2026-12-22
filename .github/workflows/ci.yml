@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+      - run: pnpm install --frozen-lockfile --filter .
+      - name: Select affected suites with Turbo
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          targets=$(pnpm -s ci:plan "$BASE" "$GITHUB_SHA")
+          jq . <<< "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).lint
+    uses: ./.github/workflows/lint.yml
+
+  api-ci:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).api
+    # Only the called workflow's vendor refresh job requests write access.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/api-ci.yml
+    with:
+      refresh-vault: ${{ fromJSON(needs.plan.outputs.targets).vault }}
+
+  docker-upgrade:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).dockerOnly
+    uses: ./.github/workflows/sync-docker-upgrade.yml
+
+  # Preserve the api status check even when planning fails.
+  api:
+    needs: [plan, api-ci, docker-upgrade]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a successful plan and all selected API checks
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          API: ${{ needs.api-ci.result }}
+          DOCKER: ${{ needs.docker-upgrade.result }}
+        run: |
+          test "$PLAN" = success
+          if jq -e '.api' <<< "$TARGETS" > /dev/null; then
+            test "$API" = success
+          elif jq -e '.dockerOnly' <<< "$TARGETS" > /dev/null; then
+            test "$DOCKER" = success
+          else
+            test "$API" = skipped && test "$DOCKER" = skipped
+          fi
+
+  cli:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).cli
+    uses: ./.github/workflows/cli-ci.yml
+
+  rust:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).rust
+    uses: ./.github/workflows/sync-wasm.yml
+
+  plugin:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).plugin
+    uses: ./.github/workflows/obsidian-plugin-ci.yml
+    with:
+      packages: ${{ toJSON(fromJSON(needs.plan.outputs.targets).packages) }}
+
+  sync-e2e:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).e2e
+    uses: ./.github/workflows/sync-e2e.yml
+
+  simulation:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.targets).simulation
+    uses: ./.github/workflows/sync-simulation.yml

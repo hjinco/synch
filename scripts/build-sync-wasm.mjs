@@ -6,16 +6,29 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const [mode = "--all", ...extra] = process.argv.slice(2);
+const builds = {
+  "--all": ["runtime", "fixtures", "vault"],
+  "--production": ["runtime", "vault"],
+  "--runtime": ["runtime"],
+  "--fixtures": ["fixtures"],
+  "--vault": ["vault"],
+  "--adaptive-e2e": ["fixtures", "vault"],
+};
+assert(Object.hasOwn(builds, mode) && !extra.length, `Expected one of ${Object.keys(builds).join(", ")}`);
+const selected = builds[mode];
+
 // Keep Cargo outputs separate as well as bindings. Concurrent builds must never
 // publish a test-enabled binary to the plugin.
-const adaptiveTest = process.argv.includes("--adaptive-e2e");
-const productionOnly = process.argv.includes("--production");
-assert(!(adaptiveTest && productionOnly));
+const adaptiveTest = mode === "--adaptive-e2e";
 const target = join(root, "target", adaptiveTest ? "adaptive-e2e" : "");
-const testTarget = adaptiveTest ? target : join(target, "test-wasm");
+// Adaptive CLI and Wasm builds can run together without sharing Cargo's release lock.
+const testTarget = join(target, "test-wasm");
 const runtime = join(root, "packages/sync-runtime");
 const src = join(runtime, "src");
 const wasm = join(src, "wasm");
+const testWasm = adaptiveTest ? target : join(runtime, "tests/wasm");
+const vaultWasm = adaptiveTest ? target : join(root, "packages/vault-crypto/src/wasm");
 const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
 const sysroot = execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" }).trim();
 const run = (command, args, env = process.env) =>
@@ -33,12 +46,22 @@ const buildEnv = {
 };
 const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown"];
 const syncBuild = [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib"];
-if (!adaptiveTest) run("cargo", [...syncBuild, "--target-dir", target], buildEnv);
-if (!productionOnly) {
+const modules = [];
+if (selected.includes("runtime")) {
+  run("cargo", [...syncBuild, "--target-dir", target], buildEnv);
+  modules.push(["bindings", target, "release/sync_runtime_wasm.wasm", wasm]);
+}
+if (selected.includes("fixtures")) {
   run("cargo", [...syncBuild, "--features", "test-support", "--example", "crypto_fixtures",
     "--target-dir", testTarget], buildEnv);
+  modules.push(["bindings", testTarget, "release/sync_runtime_wasm.wasm", testWasm]);
+  modules.push(["crypto-fixtures", testTarget, "release/examples/crypto_fixtures.wasm", testWasm]);
 }
-run("cargo", [...cargoBuild, "--target-dir", target, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
+if (selected.includes("vault")) {
+  run("cargo", [...cargoBuild, "--target-dir", target, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
+  modules.push(["vault-bindings", target, "vault-crypto-release/vault_crypto.wasm", vaultWasm]);
+}
+
 // Multiple consumers can build concurrently in the same workspace.
 const out = mkdtempSync(join(target, "sync-runtime-bindings-"));
 process.on("exit", () => rmSync(out, { recursive: true, force: true }));
@@ -117,15 +140,6 @@ function wrapBase64(base64) {
   return lines.join("\n");
 }
 
-const testWasm = adaptiveTest ? target : join(runtime, "tests/wasm");
-const modules = [
-  ["vault-bindings", target, "vault-crypto-release/vault_crypto.wasm", adaptiveTest ? target : join(root, "packages/vault-crypto/src/wasm")],
-];
-if (!adaptiveTest) modules.push(["bindings", target, "release/sync_runtime_wasm.wasm", wasm]);
-if (!productionOnly) {
-  modules.push(["bindings", testTarget, "release/sync_runtime_wasm.wasm", testWasm]);
-  modules.push(["crypto-fixtures", testTarget, "release/examples/crypto_fixtures.wasm", testWasm]);
-}
 for (const [name, buildDir, module, dest] of modules) {
   const isVaultCrypto = name === "vault-bindings";
   run("wasm-bindgen", [
@@ -163,7 +177,7 @@ for (const [name, buildDir, module, dest] of modules) {
   }
 }
 
-if (adaptiveTest) process.exit(0);
+if (!selected.includes("runtime")) process.exit(0);
 
 // Materialize Rust defaults at build time so importing settings stays lazy.
 const rules = await import(pathToFileURL(join(wasm, "bindings.js")).href);

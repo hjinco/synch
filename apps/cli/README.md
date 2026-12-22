@@ -47,7 +47,7 @@ The vault holds temporary files for atomic installation and interrupted merges. 
 
 ## Development
 
-Install [cargo-nextest](../../CONTRIBUTING.md#run-rust-tests) for the test suite.
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) for the test suite.
 
 ```sh
 cargo run --locked -p synch-cli -- --help

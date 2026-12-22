@@ -132,12 +132,16 @@ export async function createReport(config: BenchmarkOptions, checkout = root, so
     },
     environment: {
       ...(hasNative ? { rustc: execFileSync("rustc", ["--version"], { cwd: checkout, encoding: "utf8" }).trim(), nativeProfile: simulation ? "simulation" : "release" } : {}),
-      node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), ...(simulation
+      bun: execFileSync("bun", ["--version"], { encoding: "utf8" }).trim(),
+      ...(config.groups.some(g => g.client === "node-wasm")
+        ? { node: execFileSync("node", ["--version"], { encoding: "utf8" }).trim() } : {}),
+      platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), ...(simulation
         ? { vault: "memory", store: "memory", clock: "discrete-event" }
         : { vault: "filesystem", hashBackend: "client-selected", nativeFileAccess: "available", cache: "OS-uncontrolled", rssSampleIntervalMs: 20 }),
-      ...(simulation ? {} : local ? { store: "memory" } : config.runtime === "cloudflare"
+      ...(local && !simulation ? { store: "memory" } : {}),
+      ...(config.runtime === "cloudflare"
         ? { wrangler: await version("apps/api/node_modules/wrangler"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) }
-        : { bun: execFileSync("bun", ["--version"], { encoding: "utf8" }).trim() }),
+        : {}),
     },
     options: { iterations: config.iterations, warmup: config.warmup, snapshots: config.snapshots, isolation: simulation ? "fresh-process/simulation" : local ? "fresh-process/local-store" : "fresh-process/prepared-session" },
     scenarios: config.groups.map(group => ({ ...group, samples: [] })),

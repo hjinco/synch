@@ -61,18 +61,11 @@ jobs:
           docker logs synch-api-smoke
           exit 1
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
         with:
-          build: "true"
+          build: build:wasm
       - name: Verify encrypted sync across Docker upgrades and crash recovery
         env:
           SYNC_UPGRADE_MATRIX: "1"

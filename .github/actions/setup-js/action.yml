@@ -1,0 +1,13 @@
+name: Set up Bun and pnpm
+description: Use the workspace pins for Bun scripts and pnpm, with Node for package tooling.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: pnpm
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: .bun-version
