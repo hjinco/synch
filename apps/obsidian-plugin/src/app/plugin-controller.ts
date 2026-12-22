@@ -7,6 +7,12 @@ import {
   isReservedSyncPath,
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
+import { checkServerHealth } from "../adapters/server-health";
+import { hasExistingVaultFiles } from "../adapters/local-vault-content";
+import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
+import type { SetupUriProtocolParams } from "../setup-uri/codec";
+import { ExportSetupModal } from "../ui/setup-uri/export-setup-modal";
+import { ImportSetupModal, type ImportedSetupResult } from "../ui/setup-uri/import-setup-modal";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
@@ -47,6 +53,8 @@ import { SynchPluginDataStore } from "../adapters/plugin-data";
 import type { SynchSettingsController } from "../ui/settings/controller";
 import { SynchSettingsStore } from "../settings/store";
 import { SynchRemoteVaultController } from "../ui/remote-vault/remote-vault-controller";
+import { ConnectVaultFlow } from "../ui/remote-vault/connect-vault-flow";
+import { openConfirmModal } from "../ui/modals/confirm-modal";
 import { SynchVersionHistoryController } from "../ui/version-history/version-history-controller";
 import { SynchConflictController } from "../ui/conflicts/conflict-controller";
 import type { ConflictAction } from "../ui/conflicts/conflict-files";
@@ -94,6 +102,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly pluginDataStore = new SynchPluginDataStore(this.plugin);
   private readonly settingsStore = new SynchSettingsStore(this.pluginDataStore);
   private needsMoreStorage = false;
+  private pendingSetupImport: ImportedSetupResult | null = null;
   private readonly sessionStore = new SynchPluginSessionStore({
     plugin: this.plugin,
     refreshUi: () => {
@@ -337,6 +346,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   async stop(): Promise<void> {
     this.lifetime.abort();
+    this.clearPendingSetupImport();
     this.vaultSettingsService.clear();
     this.subscriptionService.clearSubscriptionStatus();
     this.updateService.resetServerCompatibility();
@@ -446,6 +456,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   cancelDeviceLogin(): void {
+    this.clearPendingSetupImport();
     this.authManager.cancelDeviceLogin();
   }
 
@@ -783,7 +794,13 @@ export class SynchPluginController implements SynchSettingsController {
       throw new Error("Disconnect the current vault before changing the API server.");
     }
 
-    const changed = await this.settingsStore.updateApiBaseUrl(value);
+    const normalized = parseApiBaseUrlInput(value, getDefaultApiBaseUrl());
+    const health = await checkServerHealth(normalized);
+    if (!health.ok) {
+      throw new Error(health.message);
+    }
+
+    const changed = await this.settingsStore.updateApiBaseUrl(normalized);
     if (changed) {
       this.readinessCoordinator.connectionChanged("vault");
       this.updateService.clearCommunityPluginUpdateStatus();
@@ -823,12 +840,18 @@ export class SynchPluginController implements SynchSettingsController {
         }
         this.subscriptionService.clearSubscriptionStatus();
         this.clearSyncTokenState();
+        if (this.hasAuthenticatedSession()) {
+          await this.completePendingSetupImport();
+        } else {
+          this.clearPendingSetupImport();
+        }
         await this.ensureAutoSyncState();
       }
     }
   }
 
   async signOutDevice(): Promise<void> {
+    this.clearPendingSetupImport();
     try {
       await this.remoteVaultController.disconnectRemoteVault();
       await this.authManager.signOutDevice();
@@ -895,6 +918,130 @@ export class SynchPluginController implements SynchSettingsController {
         },
       ).open();
     } catch (error) { this.notifyError(error, "error.vaultConnection"); }
+  }
+
+  async openExportDeviceSetup(): Promise<void> {
+    if (!this.hasAuthenticatedSession() || !this.hasConnectedRemoteVault()) {
+      new Notice(t("setupUri.exportUnavailable"));
+      return;
+    }
+
+    const session = this.remoteVaultManager.getActiveSession();
+    const vaultId = this.connectedVaultId();
+    const storedKey = this.sessionStore.getStoredRemoteVaultKeySecret();
+    const remoteVaultKey = session?.remoteVaultKey ?? storedKey?.remoteVaultKey;
+    if (!vaultId || !remoteVaultKey) {
+      new Notice(t("setupUri.exportUnavailable"));
+      return;
+    }
+
+    const vaultName =
+      this.vaultSettingsService.getVaultName() ??
+      session?.summary.vaultName ??
+      this.plugin.app.vault.getName() ??
+      vaultId;
+
+    new ExportSetupModal(this.plugin.app, {
+      serverUrl: this.getApiBaseUrl(),
+      vaultId,
+      vaultName,
+      remoteVaultKey,
+    }).open();
+  }
+
+  async openImportSetupUri(initialInput?: string | SetupUriProtocolParams): Promise<void> {
+    if (this.startup.isPending) {
+      const ready = await this.waitForStartup();
+      if (!ready) return;
+    }
+
+    if (this.hasAuthenticatedSession()) {
+      new Notice(t("setupUri.importSignOutFirst"));
+      return;
+    }
+    if (this.isDeviceLoginInProgress()) {
+      new Notice(t("setupUri.importCancelLoginFirst"));
+      return;
+    }
+    if (this.hasConnectedRemoteVault()) {
+      new Notice(t("setupUri.importDisconnectFirst"));
+      return;
+    }
+
+    new ImportSetupModal(this.plugin.app, {
+      currentApiBaseUrl: this.getApiBaseUrl(),
+      initialInput,
+      onComplete: async (result) => {
+        await this.updateApiBaseUrl(result.serverUrl);
+        this.setPendingSetupImport(result);
+        void this.beginDeviceLogin();
+      },
+    }).open();
+  }
+
+  private setPendingSetupImport(next: ImportedSetupResult): void {
+    this.clearPendingSetupImport();
+    this.pendingSetupImport = next;
+  }
+
+  private clearPendingSetupImport(): void {
+    if (!this.pendingSetupImport) return;
+    this.pendingSetupImport.remoteVaultKey.fill(0);
+    this.pendingSetupImport = null;
+  }
+
+  private async completePendingSetupImport(): Promise<void> {
+    const pending = this.pendingSetupImport;
+    if (!pending) return;
+    this.pendingSetupImport = null;
+
+    try {
+      if (this.hasConnectedRemoteVault() || pending.serverUrl !== this.getApiBaseUrl()) {
+        return;
+      }
+
+      const authToken = this.authManager.getAuthSessionToken();
+      let mergeConfirmed = false;
+      if (await hasExistingVaultFiles(this.plugin.app)) {
+        const context = await this.createVaultAccessContext();
+        const flow = new ConnectVaultFlow({
+          ...context,
+          listLegacyVaults: () => this.remoteVaultManager.listRemoteVaults(),
+          hasExistingFiles: () => hasExistingVaultFiles(this.plugin.app),
+          bootstrap: (input, beforeActivate) => this.remoteVaultManager.bootstrapRemoteVault(input, beforeActivate),
+        });
+        const item = (await flow.list()).find(entry => entry.vault.id === pending.vaultId);
+        if (!item) throw new Error(t("vault.remoteAccessUnavailable"));
+        const blocked = await flow.blockingReason(item);
+        if (blocked) throw new Error(blocked);
+        mergeConfirmed = await openConfirmModal(this.plugin.app,
+          t("vault.nonEmptyPersonalWarning"), t("vault.nonEmptyPersonalConfirm"));
+        if (!mergeConfirmed) return;
+        flow.assertCurrentAccount();
+      }
+      new Notice(t("setupUri.connectingVault", { name: pending.vaultName }));
+      await this.remoteVaultManager.connectRemoteVaultWithKey(
+        { vaultId: pending.vaultId, remoteVaultKey: pending.remoteVaultKey },
+        async () => {
+          if (this.hasConnectedRemoteVault()) {
+            throw new Error("Disconnect the current vault before connecting another one.");
+          }
+          if (pending.serverUrl !== this.getApiBaseUrl() || authToken !== this.authManager.getAuthSessionToken()) {
+            throw new Error(t("sharing.accountChanged"));
+          }
+          if (!mergeConfirmed && await hasExistingVaultFiles(this.plugin.app)) {
+            throw new Error(t("vault.nonEmptyPersonalWarning"));
+          }
+          await this.pauseSyncForInitialSetup();
+        },
+      );
+      await this.readinessCoordinator.initializeSyncStoreForActiveRemoteVault();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      new Notice(t("setupUri.connectFailed", { message }));
+    } finally {
+      pending.remoteVaultKey.fill(0);
+    }
   }
 
   openRemoteVaultManagementPage(): void {

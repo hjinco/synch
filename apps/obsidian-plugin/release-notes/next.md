@@ -4,6 +4,8 @@
 
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
 - Manage vault collaborators directly inside Obsidian's Vault sharing modal, including inviting teammates by email (with copyable fallback links), viewing seat usage and members, removing members, and resending or canceling pending invitations.
+- Encrypted Setup URI (`obsidian://synch-setup`) and locally generated QR code onboarding to export and import server URL and vault encryption key using a short transfer passphrase.
+- Read-only active server summary row in Synch settings after sign-in showing the server URL, self-hosted server version, and an **Export device setup** action when a remote vault is connected.
 
 ## Changed
 
@@ -13,6 +15,7 @@
 - Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
+- Saving a custom server URL or importing a Setup URI now verifies `/health` (`synch-api`) before saving, blocking unreachable or invalid servers with a clear error message.
 
 ## Fixed
 

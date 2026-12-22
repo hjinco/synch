@@ -37,7 +37,8 @@ describe("SynchSettingTab", () => {
     await getButtonComponents()[1]?.click();
 
     expect(cancelDeviceLogin).toHaveBeenCalledTimes(1);
-    expect(getButtonComponents().at(-1)?.text).toBe(t("auth.signInOnThisDevice"));
+    expect(buttonTexts()).toContain(t("auth.signInOnThisDevice"));
+    expect(buttonTexts()).toContain(t("setupUri.import"));
   });
 
   it("shows the idle sign-in action above server settings when signed out", () => {
@@ -49,7 +50,7 @@ describe("SynchSettingTab", () => {
       t("server.heading"),
       t("server.mode"),
     ]);
-    expect(buttonTexts()).toEqual([t("auth.signInOnThisDevice")]);
+    expect(buttonTexts()).toEqual([t("auth.signInOnThisDevice"), t("setupUri.import")]);
     expect(getButtonComponents()[0]?.disabled).toBe(false);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
@@ -305,8 +306,8 @@ describe("SynchSettingTab", () => {
     const offline = Promise.withResolvers<void>();
     const setDesc = Setting.prototype.setDesc;
     const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (this: Setting, value) {
-      if (value === "2026.12.13.1") loaded.resolve();
-      if (value === t("server.versionUnknown")) offline.resolve();
+      if (value === "https://custom.test/api/ (2026.12.13.1)") loaded.resolve();
+      if (value === `https://custom.test/api/ (${t("server.versionUnknown")})`) offline.resolve();
       return setDesc.call(this, value);
     });
     onTestFinished(() => { spy.mockRestore(); });
@@ -314,9 +315,9 @@ describe("SynchSettingTab", () => {
     tab.getSettingDefinitions();
     expect(request).not.toHaveBeenCalled();
     tab.open();
-    expect(getSettingNames()).toContain(t("server.version"));
+    expect(getSettingNames()).toContain(t("server.heading"));
     await loaded.promise;
-    expect(getSettingDescriptions()).toContain("2026.12.13.1");
+    expect(getSettingDescriptions()).toContain("https://custom.test/api/ (2026.12.13.1)");
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
     tab.refresh();
     expect(request).toHaveBeenCalledTimes(1);
@@ -325,7 +326,7 @@ describe("SynchSettingTab", () => {
     tab.open();
     expect(request).toHaveBeenCalledTimes(2);
     await offline.promise;
-    expect(getSettingDescriptions()).toContain(t("server.versionUnknown"));
+    expect(getSettingDescriptions()).toContain(`https://custom.test/api/ (${t("server.versionUnknown")})`);
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(3);
@@ -348,9 +349,36 @@ describe("SynchSettingTab", () => {
     });
 
     expect(getSettingNames()).not.toContain(t("server.url"));
+    expect(getSettingNames()).toContain(t("server.heading"));
+    expect(getSettingDescriptions()).toContain("https://api.synch.test");
     expect(getTextComponents()).toEqual([]);
     expect(buttonTexts()).not.toContain(t("save"));
+    expect(buttonTexts()).not.toContain(t("setupUri.export"));
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
+  });
+
+  it("shows Export device setup on the read-only Server row when a vault is connected", async () => {
+    const openExportDeviceSetup = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getApiBaseUrl: () => "https://sync.example.com",
+      openExportDeviceSetup,
+    });
+
+    expect(getSettingNames()).toContain(t("server.heading"));
+    expect(getSettingDescriptions()).toContain("https://sync.example.com");
+    await findButton(t("setupUri.export"))?.click();
+    expect(openExportDeviceSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Import Setup URI from signed-out settings", async () => {
+    const openImportSetupUri = vi.fn(async () => {});
+    openSettingsTab({
+      hasAuthenticatedSession: () => false,
+      openImportSetupUri,
+    });
+
+    await findButton(t("setupUri.import"))?.click();
+    expect(openImportSetupUri).toHaveBeenCalledTimes(1);
   });
 
   it.each([
