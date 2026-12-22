@@ -31,7 +31,7 @@ use std::{
     task::Poll,
 };
 use sync_platform::{Crypto, native_crypto::MappedCrypto};
-use sync_runtime::local::events::Change;
+use sync_runtime::{application::blocks::benchmark::Request, local::events::Change};
 use sync_vault_io::Writer;
 pub use timeline::{Activity, Event, Step};
 use zeroize::Zeroizing;
@@ -202,7 +202,7 @@ impl World {
     pub fn reopen(&mut self, peer: usize) -> Result<()> {
         crate::admission::checked(&self.devices[peer])?;
         self.devices[peer] = self.devices[peer].restart(&self.key)?;
-        self.devices[peer].startup_scan.set(true);
+        self.devices[peer].session.invalidate();
         self.devices[peer].budget.enable_metrics();
         Ok(())
     }
@@ -234,11 +234,23 @@ impl World {
     }
 
     pub fn interrupt(&mut self, peer: usize, fault: Fault) -> Result<()> {
+        let request = match fault {
+            Fault::AfterCommit => Request::Push,
+            Fault::AfterWrite | Fault::NetworkError | Fault::WriteError => Request::Pull,
+        };
+        self.interrupt_transfer(peer, fault, request)
+    }
+
+    pub fn retry(&self, peer: usize) -> Result<()> {
+        self.clock.run(self.devices[peer].retry_transfer())
+    }
+
+    fn interrupt_transfer(&mut self, peer: usize, fault: Fault, request: Request) -> Result<()> {
         let control = &self.devices[peer].clock.1;
         control.triggered.take();
         control.armed.set(Some((fault, 0)));
         let result = self.clock.run(async {
-            let mut work = std::pin::pin!(self.devices[peer].drain(fault == Fault::AfterCommit));
+            let mut work = std::pin::pin!(self.devices[peer].transfer(request));
             poll_fn(|cx| {
                 let poll = work.as_mut().poll(cx);
                 if control.triggered.get().is_some()
@@ -321,28 +333,30 @@ impl World {
 }
 
 impl Device {
-    // A newer commit can retire a root between listing and GET. Re-list from
-    // the durable cursor, including when resuming a cancelled installation.
     async fn sync(&self, upload: bool) -> Result<()> {
-        let mut pull_first = false;
+        self.run_transfer(if upload { Request::Push } else { Request::Pull })
+            .await
+    }
+
+    async fn retry_transfer(&self) -> Result<()> {
+        self.run_transfer(Request::Retry).await
+    }
+
+    // A newer commit can retire a root between listing and GET. Permit
+    // the scheduler's retry only with evidence of a newer remote version,
+    // and never twice at the same stalled cursor pair.
+    async fn run_transfer(&self, mut request: Request) -> Result<()> {
         let mut last_retry = None;
         loop {
-            let result = self.drain(upload && !pull_first).await;
-            match result {
+            match self.transfer(request).await {
                 Err(e) if e == "invalid_reference" => {
-                    // Several writers can each retire a different version.
-                    // Re-list only while behind, and never retry the same
-                    // stalled cursor pair. A successful pull still owes a push.
                     let remote = self.remote.borrow().cursor;
                     let local = self.store.cursor_value();
                     if local >= remote || last_retry.is_some_and(|p| (remote, local) <= p) {
                         return Err(e);
                     }
                     last_retry = Some((remote, local));
-                    pull_first = true;
-                }
-                Ok(()) if pull_first && upload => {
-                    pull_first = false;
+                    request = Request::Retry;
                 }
                 other => return other,
             }

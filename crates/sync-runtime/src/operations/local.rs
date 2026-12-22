@@ -104,7 +104,7 @@ pub(super) async fn history_mutation_with<H: LocalHost, T>(
     let ops = host.operations();
     let epoch = ops.scheduler.store_epoch();
     ops.check_open().map_err(H::invalid)?;
-    ops.ensure_scanned(&host, scan).await?;
+    ops.ensure_scanned(|| host.changed(), scan).await?;
     // The scan may have yielded to shutdown or a different store attachment.
     ops.check_open().map_err(H::invalid)?;
     ops.check_store(&host, epoch, "local work")?;

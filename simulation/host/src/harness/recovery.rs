@@ -253,3 +253,46 @@ fn saving_a_moved_replacement_after_restart_keeps_both_edits() -> Result<()> {
     assert_eq!(bytes, MINE);
     Ok(())
 }
+
+#[test]
+fn a_download_retry_does_not_publish_an_unsent_local_note() -> Result<()> {
+    for failure in [Fault::NetworkError, Fault::WriteError] {
+        let (mut world, id) = published()?;
+        world.write(0, NOTE, b"new version".to_vec())?;
+        world.push(0)?;
+        let revision = world.cursor();
+        world.write(1, "draft.md", b"unsent".to_vec())?;
+        world.interrupt(1, failure)?;
+        assert_eq!(world.files(1)[NOTE], b"initial\n");
+        world.retry(1)?;
+        assert_eq!(world.files(1)[NOTE], b"new version");
+        assert_eq!(world.files(1)["draft.md"], b"unsent");
+        assert_eq!(world.cursor(), revision);
+        let fresh = world.join()?;
+        world.pull(fresh)?;
+        assert_eq!(
+            world.verify_store(fresh)?,
+            BTreeMap::from([(NOTE.into(), id)])
+        );
+        assert!(world.retry(1).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_upload_retries_the_queued_save_without_a_second_watcher_event() -> Result<()> {
+    let (mut world, id) = published()?;
+    world.write(0, NOTE, b"edited".to_vec())?;
+    let before = world.cursor();
+    for request in [Request::Push, Request::Retry] {
+        world.interrupt_transfer(0, Fault::NetworkError, request)?;
+        assert_eq!(world.cursor(), before);
+    }
+    world.retry(0)?;
+    assert_eq!(world.cursor(), before + 1);
+    world.pull(1)?;
+    assert_eq!(world.files(1)[NOTE], b"edited");
+    assert_eq!(world.verify_store(1)?[NOTE], id);
+    assert!(world.retry(0).is_err());
+    Ok(())
+}

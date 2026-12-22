@@ -14,7 +14,11 @@ use sync_content::{
 };
 use sync_platform::native_crypto::MappedCrypto;
 use sync_runtime::{
-    application::blocks::{self, Host, benchmark::Session, manifest},
+    application::blocks::{
+        self, Host,
+        benchmark::{Request, Session},
+        manifest,
+    },
     memory::{ByteBudget, ContentReservation, Hold, ResourceLimits, ResourceProfile, StageQueue},
     push::commit::{BatchReply, ServerRejection},
     realtime::{BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation},
@@ -45,8 +49,6 @@ pub struct Device {
 pub struct Peer {
     #[cfg(feature = "correctness")]
     pub(crate) peer: u64,
-    #[cfg(feature = "correctness")]
-    pub(crate) startup_scan: Cell<bool>,
     pub session: Session,
     pub store: Store,
     pub vault: Rc<Vault>,
@@ -130,8 +132,6 @@ impl Device {
         let inner = Rc::new(Peer {
             #[cfg(feature = "correctness")]
             peer: next.get() >> 32,
-            #[cfg(feature = "correctness")]
-            startup_scan: Cell::new(false),
             stages: budget.stages(),
             budget,
             cache,
@@ -178,14 +178,16 @@ impl Device {
         self.store.metrics()
     }
     pub async fn drain(&self, upload: bool) -> Result<()> {
-        // The benchmark queue starts below the app's ensure_transfer_scan.
-        // A reopened vault needs that check before either direction drains.
-        #[cfg(feature = "correctness")]
-        if self.startup_scan.get() {
-            self.scan().await?;
+        self.transfer(if upload { Request::Push } else { Request::Pull })
+            .await
+    }
+
+    pub(crate) async fn transfer(&self, request: Request) -> Result<()> {
+        if let Some(delay) = self.session.retry_delay() {
+            self.clock.wait(crate::clock::Lane::Timer, delay).await;
         }
         self.session
-            .drain(self.clone(), &self.store, vault_id(), upload, async || {
+            .drain(self.clone(), &self.store, vault_id(), request, async || {
                 self.scan().await.map(drop)
             })
             .await

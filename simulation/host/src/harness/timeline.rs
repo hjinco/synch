@@ -58,10 +58,11 @@ struct Work {
 }
 
 impl Work {
-    fn new(device: Device, operation: Operation) -> Self {
+    fn new(device: Device, operation: Operation, retry: bool) -> Self {
         let task = Box::pin(async move {
             match operation {
                 Operation::Scan => device.scan().await.map(drop),
+                _ if retry => device.retry_transfer().await,
                 Operation::Push => device.sync(true).await,
                 Operation::Pull => device.sync(false).await,
             }
@@ -71,6 +72,13 @@ impl Work {
             task,
             edited: false,
         }
+    }
+
+    // A transfer waiting for the scheduler's retry timer holds no snapshot
+    // that a concurrent watcher could invalidate. An explicit scan can run
+    // while that timer is still armed.
+    fn active(&self, device: &Device) -> bool {
+        matches!(self.operation, Operation::Scan) || device.session.retry_delay().is_none()
     }
 
     // Only retry these specific stale reads when a concurrent or
@@ -108,6 +116,7 @@ struct Actor {
     pull: bool,
     rescan: bool,
     scan_before_retry: bool,
+    retry_due: Option<Operation>,
     unresolved_edit: bool,
     rename_recovery: bool,
     moved_uploads: BTreeMap<String, String>,
@@ -125,7 +134,7 @@ impl Actor {
             // two drains. Let the runtime consume its own rescan request.
             self.rename_recovery = false;
         } else if error != INJECTED {
-            // The first scan cannot replace a dispatched rename. Cancelling
+            // A dispatched rename can survive its first failure. Cancelling
             // it in the next drain can expose the same edit a second time.
             let cancelled = self.rename_recovery
                 && !matches!(job.operation, Operation::Scan)
@@ -138,12 +147,17 @@ impl Actor {
             } else if job.edited && error == "Rename source reappeared" {
                 self.rename_recovery = true;
             }
-            self.scan_before_retry = true;
         }
-        self.rescan |= self.scan_before_retry;
         self.recovering = true;
-        self.pull = true;
-        self.push = true;
+        if matches!(job.operation, Operation::Scan) {
+            // Finish a watcher-requested scan even if a transfer is pending.
+            self.rescan = true;
+            self.scan_before_retry = true;
+        } else {
+            // Only deliver the scheduler's timer. Scanning here could repair
+            // a missing rescan request and queue a push the app never made.
+            self.retry_due = Some(job.operation);
+        }
         self.retries += 1;
         self.retries <= 32
     }
@@ -162,7 +176,12 @@ impl Actor {
     }
 
     fn busy(&self) -> bool {
-        self.job.is_some() || self.push || self.pull || self.rescan || self.restart
+        self.job.is_some()
+            || self.retry_due.is_some()
+            || self.push
+            || self.pull
+            || self.rescan
+            || self.restart
     }
 
     fn stop(&mut self, activity: &mut Activity) {
@@ -173,6 +192,7 @@ impl Actor {
             self.recovering = true;
             activity.cancelled += 1;
         }
+        self.retry_due = None;
         self.pull = true;
         self.push = true;
     }
@@ -182,7 +202,10 @@ impl Actor {
             return Poll::Pending;
         }
         if self.job.is_none() {
-            let operation = if !self.scan_before_retry && std::mem::take(&mut self.pull) {
+            let retry = !self.scan_before_retry && self.retry_due.is_some();
+            let operation = if retry {
+                self.retry_due.take().unwrap()
+            } else if !self.scan_before_retry && std::mem::take(&mut self.pull) {
                 Operation::Pull
             } else if std::mem::take(&mut self.rescan) {
                 self.push = true;
@@ -195,12 +218,14 @@ impl Actor {
             // A cancelled job may already have reopened an upload. Only a
             // transition during this job can explain its own stale source.
             d.store.take_reopened(&mut self.moved_uploads);
-            self.job = Some(Work::new(d.clone(), operation));
+            self.job = Some(Work::new(d.clone(), operation, retry));
         }
-        // A new job can start while the watcher is still recording a save.
+        // Poll first: the timer can fire and start the retry in this turn.
+        // A completed failure may also have armed the next timer already.
         let job = self.job.as_mut().unwrap();
-        job.edited |= observing;
-        job.task.as_mut().poll(cx)
+        let result = job.task.as_mut().poll(cx);
+        job.edited |= observing && (result.is_ready() || job.active(d));
+        result
     }
 }
 
@@ -479,7 +504,7 @@ impl Schedule<'_> {
             }
             _ => unreachable!(),
         };
-        if actor.job.is_some() {
+        if actor.job.as_ref().is_some_and(|job| job.active(&d)) {
             self.activity.edits_during_sync += 1;
         }
         self.activity.offline_edits += usize::from(actor.offline);
@@ -567,6 +592,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_save_during_backoff_is_not_a_concurrent_transfer_edit() -> Result<()> {
+        // Wake the editor before the newly scheduled retry timer.
+        let mut world = World::new(2, |ready| ready[0])?;
+        world.write(0, "shared.md", b"published".to_vec())?;
+        world.push(0)?;
+        let mut activity = Activity::default();
+        let step = |event| Step {
+            peer: 1,
+            delay: 1,
+            event,
+        };
+        world.play(
+            vec![
+                step(Event::Arm(Fault::NetworkError, 0)),
+                step(Event::Pull),
+                step(Event::Save("mine.md".into(), b"mine".to_vec())),
+            ],
+            &mut activity,
+            true,
+        )?;
+        assert_eq!(activity.retries, 1);
+        assert_eq!(activity.edits_during_sync, 0);
+        assert_eq!(world.files(1)["shared.md"], b"published");
+        world.pull(0)?;
+        assert_eq!(world.files(0)["mine.md"], b"mine");
+        Ok(())
+    }
+
+    #[test]
     fn a_missed_move_has_a_history_check_until_the_match_becomes_ambiguous() -> Result<()> {
         let world = World::new(2, |ids| ids[0])?;
         world.write(0, "a.md", b"published".to_vec())?;
@@ -598,14 +652,15 @@ mod tests {
         let changed = "Upload source changed";
         assert!(!actor.retry(&job, "Missing file", true));
         assert!(actor.retry(&job, changed, true));
-        assert!(actor.push && actor.pull);
+        assert!(actor.retry_due.is_some());
+        assert!(!actor.push && !actor.pull);
         assert!(!actor.rescan && !actor.scan_before_retry);
         assert!(!actor.retry(&job, changed, false));
         assert_eq!(actor.retries, 1);
     }
 
     #[test]
-    fn a_racing_rename_can_invalidate_one_more_drain_after_the_scan() {
+    fn a_racing_rename_can_invalidate_one_more_drain_without_injecting_a_scan() {
         let mut actor = Actor::default();
         let rename = Work {
             operation: Operation::Push,
@@ -620,19 +675,40 @@ mod tests {
         let changed = "Upload source changed";
         assert!(!actor.retry(&pull, changed, false));
         assert!(actor.retry(&rename, "Rename source reappeared", false));
-        assert!(std::mem::take(&mut actor.rescan));
-        actor.completed(Operation::Scan);
+        assert!(matches!(actor.retry_due.take(), Some(Operation::Push)));
+        assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
         assert!(!actor.retry(&pull, "Missing file", false));
         assert!(actor.retry(&pull, INJECTED, false));
         assert!(actor.retry(&pull, changed, false));
-        assert!(actor.scan_before_retry);
+        assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
+        assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
         assert!(!actor.retry(&pull, changed, false));
 
         assert!(actor.retry(&rename, "Rename source reappeared", false));
-        assert!(std::mem::take(&mut actor.rescan));
-        actor.completed(Operation::Scan);
         actor.completed(Operation::Push);
         assert!(!actor.retry(&pull, changed, false));
+    }
+
+    #[test]
+    fn a_retry_preserves_an_explicit_watcher_scan_through_interruption() {
+        let mut actor = Actor {
+            rescan: true,
+            ..Actor::default()
+        };
+        let mut job = Work {
+            operation: Operation::Pull,
+            task: Box::pin(async { Ok(()) }),
+            edited: true,
+        };
+        assert!(actor.retry(&job, STALE_LISTING, false));
+        assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
+        assert!(std::mem::take(&mut actor.rescan));
+        assert!(!actor.scan_before_retry);
+        job.operation = Operation::Scan;
+        assert!(actor.retry(&job, STALE_LISTING, false));
+        actor.stop(&mut Activity::default());
+        assert!(actor.scan_before_retry && actor.rescan);
+        assert!(actor.retry_due.is_none());
     }
 
     #[test]

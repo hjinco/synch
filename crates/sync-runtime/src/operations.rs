@@ -20,7 +20,7 @@ pub struct Operations {
     pub(crate) scheduler: crate::scheduler::Scheduler,
     pub(crate) event_gate: crate::local::events::EventGate,
 
-    selection: Rc<pull::SelectionCache<(u64, u32)>>,
+    pub(crate) selection: Rc<pull::SelectionCache<(u64, u32)>>,
     version: Cell<u32>,
     scanned: Cell<u32>,
     candidates: RefCell<Rc<config::Candidates>>,
@@ -166,16 +166,16 @@ impl Operations {
         Ok(summary)
     }
 
-    pub(crate) async fn ensure_scanned<R: Runtime>(
+    pub(crate) async fn ensure_scanned<E>(
         &self,
-        host: &R,
-        scan: impl AsyncFnOnce() -> Result<(), R::Error>,
-    ) -> Result<(), R::Error> {
+        changed: impl FnOnce() -> E,
+        scan: impl AsyncFnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         if !self.scanned() {
             scan().await?;
         }
         if !self.scanned() {
-            return Err(host.changed());
+            return Err(changed());
         }
         Ok(())
     }
@@ -190,8 +190,11 @@ impl Operations {
             .during(
                 || host.store_changed(phase),
                 async || {
-                    self.ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
-                        .await
+                    self.ensure_scanned(
+                        || host.changed(),
+                        async || queue_scan(host.clone())?.await.map(drop),
+                    )
+                    .await
                 },
             )
             .await

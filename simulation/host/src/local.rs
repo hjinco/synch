@@ -102,7 +102,7 @@ impl Observer for Local<'_> {
     type Reservation = (u64, ContentReservation<Vec<u8>, String>);
     #[cfg(feature = "correctness")]
     fn scan_pending(&self) -> bool {
-        self.device.startup_scan.get()
+        self.device.session.scan_pending()
     }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation> {
         let size = self
@@ -173,7 +173,7 @@ impl Device {
                     Ok(listing)
                 },
                 |error| error == STALE_LISTING,
-                self,
+                self.clone(),
                 Options::new(true, false, false, None),
             )
             .await
@@ -184,18 +184,14 @@ impl Device {
     }
 
     pub(crate) async fn scan_with_lookup(&self, lookup: bool) -> Result<Summary> {
-        let summary = self
-            .session
+        self.session
             .scan(
                 async || Ok(self.listing()),
                 |error| error == STALE_LISTING,
-                self,
+                self.clone(),
                 Options::new(lookup, false, false, Some(self.config.readers as f64)),
             )
-            .await?;
-        #[cfg(feature = "correctness")]
-        self.startup_scan.set(false);
-        Ok(summary)
+            .await
     }
 
     pub async fn observe(&self, path: &str, change: Change) -> Result<()> {
@@ -207,7 +203,7 @@ impl Device {
             change,
             Observation {
                 local_only: false,
-                gate: &self.session.events,
+                gate: self.session.events(),
                 check: &|| Ok(()),
             },
         )
@@ -219,7 +215,7 @@ impl Device {
         if !matches!(outcome, Outcome::Queued { .. }) {
             return Err("Local edit was ignored".into());
         }
-        self.session.saved(path);
+        self.session.observed(&outcome);
         Ok(())
     }
 }
