@@ -1,4 +1,4 @@
-import { relations, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
 	index,
 	integer,
@@ -130,38 +130,3 @@ export const vaultSyncStatus = sqliteTable(
 		),
 	],
 );
-
-export const vaultRelations = relations(vault, ({ many, one }) => ({
-	organization: one(organization, {
-		fields: [vault.organizationId],
-		references: [organization.id],
-	}),
-	memberships: many(vaultMembership),
-	wrappers: many(vaultKeyWrapper),
-	syncStatus: one(vaultSyncStatus, {
-		fields: [vault.id],
-		references: [vaultSyncStatus.vaultId],
-	}),
-}));
-
-export const vaultMembershipRelations = relations(vaultMembership, ({ one }) => ({
-	vault: one(vault, {
-		fields: [vaultMembership.vaultId],
-		references: [vault.id],
-	}),
-	user: one(user, {
-		fields: [vaultMembership.userId],
-		references: [user.id],
-	}),
-}));
-
-export const vaultKeyWrapperRelations = relations(vaultKeyWrapper, ({ one }) => ({
-	vault: one(vault, {
-		fields: [vaultKeyWrapper.vaultId],
-		references: [vault.id],
-	}),
-	user: one(user, {
-		fields: [vaultKeyWrapper.userId],
-		references: [user.id],
-	}),
-}));
