@@ -155,7 +155,7 @@ fn invalidated_scan_cannot_authorize_work() {
     let host = Rc::new(Host::default());
     let ensure = || {
         host.ops
-            .ensure_scanned(&host, async || host.scan().await)
+            .ensure_scanned(|| host.changed(), async || host.scan().await)
             .now_or_never()
             .unwrap()
     };

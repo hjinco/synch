@@ -372,3 +372,132 @@ fn retry_with_the_required_key_closes_the_gap() {
     assert_eq!(reader.writer().files.borrow()[ATTACHMENT], BYTES);
     assert_eq!(server.gets.get(), 1);
 }
+
+#[test]
+fn a_foreground_save_can_pause_a_scheduled_pull_only_after_a_gap_free_page() {
+    use crate::scheduler::{Action, Completed, Schedule, Work};
+    for gap in [false, true] {
+        let reader = Client::scheduled_reader();
+        let server = &reader.0.server;
+        let first: Vec<_> = (10..110)
+            .map(|n| {
+                let key = if gap && n == 10 {
+                    other_key()
+                } else {
+                    KeyVersion::MIN
+                };
+                deletion(&reader, id(n), &format!("{n}.md"), key)
+            })
+            .collect();
+        server.pages.borrow_mut().push_front(json!({
+            "targetCursor":33,"hasMore":true,"entries":first,
+            "nextAfter":{"updatedSeq":31,"entryId":id(109)}
+        }));
+        let mut schedule = Schedule::default();
+        schedule.start().unwrap();
+        let generation = schedule.status().generation;
+        schedule.queue(Work::Pull);
+        assert_eq!(schedule.begin_batch(generation), Some(Action::Pull));
+        schedule.saved(PATH);
+        let schedule = RefCell::new(schedule);
+        let mut queue = reader.queue();
+        queue.schedule = Some(&schedule);
+        block_on(queue.pull(None)).unwrap();
+        assert_eq!(reader.0.cursor.get(), 30);
+        assert_eq!(server.gets.get(), u32::from(gap));
+        let mut s = schedule.borrow_mut();
+        assert_eq!(s.pull_paused(), !gap);
+        if !gap {
+            assert!(matches!(
+                s.advance_batch(generation, Completed::Pull),
+                Some(Action::Push { .. })
+            ));
+            drop(s);
+            // The unseen next page owns PATH under a different identity.
+            reader.edit_at(id(130), PATH, b"local");
+            let pushed = block_on(queue.push(vec![], || false)).unwrap();
+            assert!(pushed.has_more);
+            assert_eq!(pushed.mutations_pushed, 0);
+            assert_eq!(server.commits.borrow().len(), 1);
+            let mut s = schedule.borrow_mut();
+            s.advance_batch(
+                generation,
+                Completed::Push {
+                    has_more: true,
+                    should_pull_after_push: false,
+                    stop_reason: None,
+                },
+            );
+            assert_eq!(s.begin_batch(generation), Some(Action::Pull));
+            drop(s);
+            block_on(queue.pull(None)).unwrap();
+            assert_eq!(server.requests.borrow()[1]["sinceCursor"], 30);
+            assert_eq!(reader.received(), b"local");
+            assert!(
+                reader
+                    .0
+                    .tables
+                    .get(&id(130).to_string())
+                    .unwrap()
+                    .has_pending()
+            );
+            assert!(reader.0.cursor.get() < 33);
+        } else {
+            assert_eq!(reader.received(), b"from scheduler");
+        }
+    }
+}
+
+#[test]
+fn a_successful_foreground_save_resumes_a_yielding_pull_across_a_cursor_gap() {
+    use crate::scheduler::{Action, Completed, Schedule, Work};
+    let server = Rc::default();
+    let client = Client::new(&server);
+    client.push(0, b"original").unwrap();
+    let old = client.state();
+    client.write(b"saved");
+    let mut next = old.clone().into();
+    block_on(
+        client
+            .blocks()
+            .draft_edit(&mut next, id(2), PATH, FileDigest::of(b"saved")),
+    )
+    .unwrap();
+    let edit = PushWrite::observed(Some(old), next, false).queue_block();
+    block_on(client.blocks().write_block(edit)).unwrap();
+    client.0.cursor.set(30);
+    let mut s = Schedule::default();
+    s.start().unwrap();
+    let run = s.status().generation;
+    s.queue(Work::Pull);
+    assert_eq!(s.begin_batch(run), Some(Action::Pull));
+    s.saved(PATH);
+    assert!(s.pause_for_saves());
+    assert!(matches!(
+        s.advance_batch(run, Completed::Pull),
+        Some(Action::Push { .. })
+    ));
+    let schedule = RefCell::new(s);
+    let mut queue = client.queue();
+    queue.schedule = Some(&schedule);
+    let result = block_on(queue.push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert!(result.has_more);
+    assert_eq!(client.0.cursor.get(), 30);
+    assert_eq!(result.cursor, 33);
+    let mut s = schedule.borrow_mut();
+    assert_eq!(
+        s.advance_batch(
+            run,
+            Completed::Push {
+                has_more: result.has_more,
+                should_pull_after_push: result.should_pull_after_push,
+                stop_reason: result.stop_reason,
+            }
+        ),
+        None
+    );
+    assert_eq!(s.begin_batch(run), Some(Action::Pull));
+    s.saved("next.md");
+    assert!(s.pause_for_saves());
+}

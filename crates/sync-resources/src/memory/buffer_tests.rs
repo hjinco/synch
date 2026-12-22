@@ -64,7 +64,6 @@ fn capacity_and_copies_are_charged_until_each_owner_finishes() {
     let stale = grant.clone();
     grant.release();
     assert!(stale.hold(1).is_err());
-    assert!(stale.try_grow_to(10).is_err());
     assert_eq!(owner.pending(), 1);
     assert_eq!(source.as_slice(), [1, 2, 3]);
     drop(source);

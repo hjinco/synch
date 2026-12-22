@@ -70,6 +70,8 @@ extern "C" {
     fn files_changed(this: &VaultFiles, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = verificationSize)]
     pub(crate) fn verification_size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hasMoveCapture)]
+    pub(crate) fn has_move_capture(this: &VaultFiles, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = moveVerifiedFile)]
     pub(crate) fn move_verified(
         this: &VaultFiles,
@@ -79,8 +81,12 @@ extern "C" {
         limit: u32,
         operation: &str,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = yieldBatch)]
+    pub(crate) async fn yield_batch(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = yieldUpload)]
     pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = isSnapshotMismatch)]
+    pub(crate) fn is_snapshot_mismatch(this: &VaultFiles, error: &JsValue) -> bool;
     #[wasm_bindgen(method, js_name = deferredSnapshot)]
     pub(crate) fn deferred_snapshot(this: &VaultFiles, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch, js_name = readSnapshot)]
@@ -217,7 +223,11 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             None
         };
         match wait_held(self.js.read_and_hash(path, limit), hold).await {
-            Err(error) if limit.is_some() && self.js.deferred_snapshot(&error) => {
+            Err(error)
+                if limit.is_some()
+                    && self.js.deferred_snapshot(&error)
+                    && !self.js.is_snapshot_mismatch(&error) =>
+            {
                 Err(self.js.files_changed(vec![path.into()]))
             }
             result => hashed(result?),

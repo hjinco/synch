@@ -80,12 +80,17 @@ impl Request {
         self.headers
             .insert("content-type", "application/octet-stream".into());
         self.upload = Some(bytes);
+        self.accepts_pending = true;
     }
 }
 
 impl Upload {
     fn path(self) -> String {
-        format!("transfers/{}", self.transfer)
+        Self::transfer_path(self.transfer)
+    }
+
+    fn transfer_path(transfer: Id) -> String {
+        format!("transfers/{transfer}")
     }
 
     pub fn begin(
@@ -201,6 +206,9 @@ impl Upload {
         Request::new("POST", format!("{}/renew", self.path()))
     }
     pub fn cancel(self) -> Request {
-        Request::new("DELETE", self.path())
+        Self::cancel_transfer(self.transfer)
+    }
+    pub fn cancel_transfer(transfer: Id) -> Request {
+        Request::new("DELETE", Self::transfer_path(transfer))
     }
 }

@@ -63,6 +63,10 @@ export class SynchVersionHistoryController
   async openPane(): Promise<void> {
     const leaf = await this.getOrCreatePaneLeaf({ active: true, reveal: true });
     await this.deps.plugin.app.workspace.revealLeaf(leaf);
+    const view = leaf.view;
+    if (view instanceof SynchVersionHistoryView) {
+      await view.refreshIfNeeded(this.getActiveFilePath());
+    }
   }
 
   private async getOrCreatePaneLeaf(options: {
@@ -274,10 +278,32 @@ export class SynchVersionHistoryController
       SYNCH_VERSION_HISTORY_VIEW_TYPE,
     )) {
       const view = leaf.view;
+      if (!(view instanceof SynchVersionHistoryView)) {
+        continue;
+      }
+      if (!view.containerEl.isShown()) {
+        view.markRefreshPending();
+        continue;
+      }
+      void view.refresh();
+    }
+  }
+
+  refreshVisibleViewsIfNeeded(): void {
+    const activeFilePath = this.getActiveFilePath();
+    for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(
+      SYNCH_VERSION_HISTORY_VIEW_TYPE,
+    )) {
+      const view = leaf.view;
       if (view instanceof SynchVersionHistoryView) {
-        void view.refresh();
+        void view.refreshIfNeeded(activeFilePath);
       }
     }
+  }
+
+  private getActiveFilePath(): string | null {
+    const file = this.deps.plugin.app.workspace.getActiveFile();
+    return file instanceof TFile ? file.path : null;
   }
 }
 
@@ -298,6 +324,13 @@ function toSynchEntryVersionsPage(page: {
 }
 
 function toSynchEntryVersion(version: EntryVersion): SynchEntryVersion {
+  const sizeBytes =
+    version.op === "upsert" &&
+    version.contentRef?.rootKind !== "manifest" &&
+    typeof version.rootCipherBytes === "number"
+      ? version.rootCipherBytes
+      : undefined;
+
   return {
     versionId: version.versionId,
     sourceRevision: version.sourceRevision,
@@ -305,6 +338,7 @@ function toSynchEntryVersion(version: EntryVersion): SynchEntryVersion {
     hasBlob: version.contentRef != null || version.blobId != null,
     reason: version.reason,
     capturedAt: version.capturedAt,
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
   };
 }
 

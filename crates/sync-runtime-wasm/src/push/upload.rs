@@ -78,7 +78,8 @@ impl Host for JsUploads {
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
-        let bounded = self.context.cache.budget().fixed_limits().is_some() || self.uses_snapshot();
+        let bounded =
+            self.context.cache.budget().resource_limits().is_some() || self.uses_snapshot();
         let read =
             self.js
                 .read_upload(path, source.bytes.map(|size| size.0), source.mtime, bounded);

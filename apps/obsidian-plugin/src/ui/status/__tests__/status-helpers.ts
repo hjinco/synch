@@ -1,7 +1,8 @@
+import { vi } from "bun:test";
 import { getStorageDisplayState } from "../../../adapters/storage-warning";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
 import type { SynchStorageDisplayState, SynchStorageStatus, SynchSyncState } from "../../contracts";
-import type { SynchStatusBarState } from "../status-bar";
+import type { SynchStatusBarController } from "../status-bar";
 
 export function createStatusPlugin() {
   const addedStatusBarItems: HTMLElement[] = [];
@@ -31,10 +32,19 @@ export function createStatusPlugin() {
 export function createState(
   syncState: SynchSyncState, percent: number,
   storage: SynchStorageStatus | null = null, display?: SynchStorageDisplayState,
-): SynchStatusBarState {
+  overrides: Partial<SynchStatusBarController> = {},
+): SynchStatusBarController {
   return {
     getSyncState: () => syncState,
     getSyncPercent: () => percent,
     getStorageDisplayState: () => display ?? getStorageDisplayState(storage, false),
+    isSyncEnabled: () => syncState !== "paused",
+    hasConnectedRemoteVault: () => syncState !== "not_ready",
+    setSyncEnabled: vi.fn(async () => {}),
+    syncNow: vi.fn(async () => {}),
+    openSyncLogs: vi.fn(),
+    openDeletedFiles: vi.fn(),
+    openConflictPane: vi.fn(async () => {}),
+    ...overrides,
   };
 }

@@ -1,7 +1,7 @@
 //! Sync sessions choose how much ciphertext to retain for retries.
 pub use sync_resources::memory::{
-    AdmissionMetrics, ByteBudget, Charged, CiphertextCache as RetryCache, ContentReservation,
-    FixedProfile, Hold, MemoryUsage, Priority, Purpose, ReadWindow, ResourceLimits, ResourceUsage,
+    AdmissionMetrics, ByteBudget, Charged, CiphertextCache as RetryCache, ContentReservation, Hold,
+    MemoryUsage, Priority, Purpose, ResourceLimits, ResourceProfile, ResourceUsage,
     SchedulingMetrics, SchedulingSnapshot, SchedulingTargets, Stage, StageGrant, StageQueue, Work,
     budget,
 };

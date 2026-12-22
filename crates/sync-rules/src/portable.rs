@@ -22,22 +22,20 @@ pub struct Violation<'a> {
 
 fn device_name(component: &str) -> bool {
     let (name, ext) = component.split_once('.').unwrap_or((component, ""));
-    if ext.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-        return false;
-    }
-    let name = name.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(
-        name.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || name
-        .strip_prefix("COM")
-        .or_else(|| name.strip_prefix("LPT"))
-        .is_some_and(|n| {
-            matches!(
-                n,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
+    let name = name.trim_end_matches(' ');
+    let reserved = match name.len() {
+        3 => ["CON", "PRN", "AUX", "NUL"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s)),
+        4 | 5 => name.split_at_checked(3).is_some_and(|(prefix, number)| {
+            (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+                && (matches!(number.as_bytes(), [b'0'..=b'9']) || matches!(number, "¹" | "²" | "³"))
+        }),
+        6 => name.eq_ignore_ascii_case("CONIN$"),
+        7 => name.eq_ignore_ascii_case("CONOUT$"),
+        _ => false,
+    };
+    reserved && !ext.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
 pub fn violations(path: &str) -> Vec<Violation<'_>> {
@@ -65,7 +63,9 @@ pub fn violations(path: &str) -> Vec<Violation<'_>> {
         if matches!(s, "." | "..") {
             add(DotComponent);
         }
-        if s.contains(['<', '>', ':', '"', '\\', '|', '?', '*']) {
+        if s.bytes()
+            .any(|b| matches!(b, b'<' | b'>' | b':' | b'"' | b'\\' | b'|' | b'?' | b'*'))
+        {
             add(WindowsReservedCharacter);
         }
         if s.bytes().any(|b| b < 32) {

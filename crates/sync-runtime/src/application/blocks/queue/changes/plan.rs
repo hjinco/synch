@@ -10,7 +10,7 @@ pub(super) enum Plan {
         same: bool,
     },
     Move,
-    /// Carry the local bytes to the remote name, then rebase the edit.
+    /// Rebase the verified local edit, following a remote rename if needed.
     CarryEdit,
     /// The incoming bytes are already at the locally chosen name.
     KeepName,
@@ -157,7 +157,9 @@ impl Plan {
     /// If only this device renamed the file, install at its chosen name
     /// and queue a rename of the authenticated revision.
     pub(super) fn keeps_local_name(&self, base: &str, source: &str, target: &str) -> bool {
-        matches!(self, Self::KeepName | Self::ReplaceMoved) && base == target && source != base
+        matches!(self, Self::KeepName | Self::ReplaceMoved | Self::CarryEdit)
+            && base == target
+            && source != base
     }
 
     pub(super) fn replaces_content(&self, deleted: bool) -> bool {

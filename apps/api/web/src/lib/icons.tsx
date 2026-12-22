@@ -6,6 +6,8 @@ import {
   Minus,
   Plus,
   AlertCircle,
+  Eye,
+  EyeOff,
   InfoCircle,
 } from "@untitledui/icons";
 
@@ -36,5 +38,7 @@ export const icons = {
   minus: adapt(Minus),
   plus: adapt(Plus),
   "circle-alert": adapt(AlertCircle),
+  eye: adapt(Eye),
+  "eye-off": adapt(EyeOff),
   info: adapt(InfoCircle),
 };

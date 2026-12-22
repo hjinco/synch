@@ -20,3 +20,6 @@ sync-native = { path = "../../crates/sync-native" }
 vault-crypto = { path = "../../crates/vault-crypto" }
 zeroize = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread","signal","time","net","macros"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)'] }

@@ -1,4 +1,8 @@
-import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
+import {
+  shouldSyncVaultConfigFolder,
+  shouldSyncVaultConfigPath,
+  type VaultConfigSyncRules,
+} from "@synch/sync-runtime/rules";
 import type { Plugin } from "obsidian";
 
 import type { SyncVaultFile } from "@synch/sync-runtime/vault";
@@ -18,6 +22,14 @@ export class ObsidianVaultConfigSource {
     );
   }
 
+  isSyncableFolder(path: string): boolean {
+    return shouldSyncVaultConfigFolder(
+      path,
+      this.getVaultConfigSyncRules(),
+      this.configDir(),
+    );
+  }
+
   async listFiles(): Promise<SyncVaultFile[]> {
     const rules = this.getVaultConfigSyncRules();
     if (!rules.enabled) {
@@ -26,6 +38,7 @@ export class ObsidianVaultConfigSource {
 
     const files: SyncVaultFile[] = [];
     await scanAdapterFolder(this.plugin.app.vault.adapter, this.configDir(), {
+      includeFolder: path => this.isSyncableFolder(path),
       includeFile: path => this.isSyncablePath(path),
       onFile: file => files.push(file),
     });

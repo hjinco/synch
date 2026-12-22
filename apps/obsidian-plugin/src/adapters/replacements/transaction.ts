@@ -17,7 +17,8 @@ export interface Replacement {
 
 // A journal record authorizes only one live path. All private names derive
 // from the operation ID. No destination chosen by the network can be used
-// as a scratch path, and nothing here replaces an occupied live path.
+// as a scratch path. Protected adapters reject occupied live paths; mobile
+// adapters check for occupancy immediately before publishing.
 export class ReplacementFiles {
   private readonly source: string;
   private readonly incoming: string;
@@ -37,6 +38,14 @@ export class ReplacementFiles {
 
   private digest(path: string, limit = this.limit) {
     return digest(this.adapter, path, limit);
+  }
+
+  private async copyToVacant(source: string, destination: string): Promise<boolean> {
+    const mode = await requireCopy(this.adapter);
+    // Mobile copy may overwrite. This check is serialized with journaled
+    // replacements, but another app can still write before the native copy.
+    if (mode === "direct" && await this.adapter.exists(destination)) return false;
+    return copyIfAbsent(this.adapter, source, destination);
   }
 
   private setPhase(phase: Replacement["phase"]): void {
@@ -73,7 +82,7 @@ export class ReplacementFiles {
   async publish(limit: number): Promise<boolean> {
     const { path, target } = this.record;
     this.setPhase("publishing");
-    if (!await copyIfAbsent(this.adapter, this.incoming, path)) {
+    if (!await this.copyToVacant(this.incoming, path)) {
       this.setPhase("prepared");
       return false;
     }
@@ -98,8 +107,7 @@ export class ReplacementFiles {
       },
     }, beside, () => started);
     if (!await this.adapter.exists(conflict)) {
-      await requireCopy(this.adapter);
-      await copyIfAbsent(this.adapter, source, conflict);
+      await this.copyToVacant(source, conflict);
     }
     if (await this.digest(conflict) !== hash || await this.digest(source) !== hash) {
       throw new Error("Could not preserve a concurrent attachment edit");
@@ -166,9 +174,8 @@ export class ReplacementFiles {
     if (live === null && phase !== "installed") {
       const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       if (!parent || (await this.adapter.stat(parent))?.type === "folder") {
-        await requireCopy(this.adapter);
         this.setPhase("restoring");
-        const restored = await copyIfAbsent(this.adapter, this.source, path);
+        const restored = await this.copyToVacant(this.source, path);
         live = await this.digest(path);
         if (live === null || (restored && live !== hash)) throw new Error("Incomplete attachment restore");
       }

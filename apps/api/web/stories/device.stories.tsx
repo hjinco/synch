@@ -25,6 +25,26 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Pending: Story = {};
+export const CliPending: Story = {
+  parameters: {
+    query: { user_code: "K7M2-P9Q4" },
+    msw: {
+      handlers: [
+        json("/v1/auth/device", { status: "pending", client_id: "synch-cli" }),
+      ],
+    },
+  },
+};
+export const CliApproved: Story = {
+  parameters: {
+    query: { user_code: "K7M2-P9Q4" },
+    msw: {
+      handlers: [
+        json("/v1/auth/device", { status: "approved", client_id: "synch-cli" }),
+      ],
+    },
+  },
+};
 export const Loading: Story = {
   parameters: { msw: { handlers: [loading("/v1/auth/get-session")] } },
 };

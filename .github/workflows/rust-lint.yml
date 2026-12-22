@@ -1,0 +1,44 @@
+name: Rust lint
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &rust-inputs
+      - "apps/cli/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/rust-lint.yml"
+  push:
+    branches: [main]
+    paths: *rust-inputs
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only supersede runs for the same PR.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/workflows/rust-lint.yml') }}
+          restore-keys: |
+            rust-lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-lint-${{ runner.os }}-${{ runner.arch }}-
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

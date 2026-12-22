@@ -44,6 +44,48 @@ describe("management loading feedback", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("copies vault ID and CLI connect command from vault row actions with inline feedback", async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [organization] });
+      return json({
+        vaults: [
+          {
+            id: "11111111-1111-1111-1111-111111111111",
+            name: "My notes",
+            organizationId: "org-1",
+            createdAt: "2026-01-01",
+          },
+        ],
+      });
+    });
+    render(
+      <VaultsPage
+        organizationId="org-1"
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+    await screen.findByText("My notes");
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Actions for My notes" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy vault ID" }));
+    await screen.findByText("Vault ID copied");
+    expect(await navigator.clipboard.readText()).toBe(
+      "11111111-1111-1111-1111-111111111111",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Actions for My notes" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy CLI command" }));
+    await screen.findByText("CLI command copied");
+    expect(await navigator.clipboard.readText()).toBe(
+      "synch vault connect --vault-id 11111111-1111-1111-1111-111111111111",
+    );
+  });
+
   it.each(["save", "refresh"])("ignores a late %s after leaving organization settings", async (pending) => {
     const delayed = deferredResponse();
     const detailPath = `/v1/organizations/${organization.id}`;
@@ -136,12 +178,12 @@ describe("management loading feedback", () => {
     });
     render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
     await screen.findByRole("heading", { name: "My organization" });
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "Other workspace" }));
     expect(screen.queryByLabelText("Email address")).toBeNull();
     await act(async () => switching.resolve(json({ message: "Try again" }, 503)));
     await screen.findByText("Try again");
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     expect((await screen.findByRole("menuitemradio", { name: "My organization" })).getAttribute("aria-checked")).toBe("true");
     await userEvent.keyboard("{Escape}");
     expect(screen.getByLabelText("Email address")).toBeTruthy();
@@ -165,7 +207,7 @@ describe("management loading feedback", () => {
     await userEvent.click(invite);
     await userEvent.click(invite);
     expect(invite.getAttribute("aria-busy")).toBe("true");
-    expect(screen.getByRole("button", { name: "Remove member" }).getAttribute("aria-busy")).toBe("false");
+    expect(screen.getByRole("button", { name: "Remove member Member" }).getAttribute("aria-busy")).toBe("false");
     expect(screen.getByText("member@example.com")).toBeTruthy();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     await act(async () => invitation.resolve(json({ message: "Invitation failed" }, 503)));
@@ -173,6 +215,48 @@ describe("management loading feedback", () => {
     expect((email as HTMLInputElement).value).toBe("invite@example.com");
     expect((invite as HTMLButtonElement).disabled).toBe(false);
     expect(invite.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("exposes scoped accessible names for member and invitation row controls", async () => {
+    const detailed = {
+      ...organization,
+      members: [
+        ...organization.members,
+        { id: "user-3", email: "nameless@example.com", name: "", role: "admin" as const },
+      ],
+      invitations: [
+        {
+          id: "inv-1",
+          email: "invitee@example.com",
+          role: "member" as const,
+          status: "pending" as const,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+        {
+          id: "inv-2",
+          email: "expired@example.com",
+          role: "member" as const,
+          status: "pending" as const,
+          expiresAt: "2020-01-01T00:00:00Z",
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [detailed] });
+      return json(detailed);
+    });
+    render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
+    await screen.findByRole("heading", { name: "My organization" });
+    expect(screen.getByRole("combobox", { name: "Role for Member" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove member Member" }).textContent).toBe("Remove member");
+    expect(screen.getByRole("combobox", { name: "Role for nameless@example.com" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove member nameless@example.com" }).textContent).toBe("Remove member");
+    expect(screen.getByRole("button", { name: "Resend invitation to invitee@example.com" }).textContent).toBe("Resend");
+    expect(screen.getByRole("button", { name: "Cancel invitation for invitee@example.com" }).textContent).toBe("Cancel invitation");
+    expect(screen.queryByRole("button", { name: "Resend invitation to expired@example.com" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel invitation for expired@example.com" }).textContent).toBe("Cancel invitation");
   });
 });
 
@@ -226,7 +310,7 @@ it("keeps an inaccessible vault URL until the user chooses an available organiza
   expect(open).not.toHaveBeenCalled();
   expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
   expect(screen.queryByRole("button", { name: "Create vault" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+  await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
   await userEvent.click(await screen.findByRole("menuitemradio", { name: organization.name }));
   expect(open).toHaveBeenCalledWith(organization.id);
 });
@@ -271,3 +355,31 @@ it.each([
   await waitFor(() => expect(open).toHaveBeenCalledWith(expected, true));
   expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
 });
+
+it("links empty organization vault lists directly to Remote vaults for that organization", async () => {
+  fetchMock.mockImplementation(async (input) => {
+    const url = requestUrl(input);
+    if (url.includes("get-session")) return json(session);
+    if (url === "/v1/organizations") return json({ organizations: [organization] });
+    return json({ ...organization, vaults: [] });
+  });
+  render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
+  const emptyCopy = await screen.findByText("No vaults available. Create a vault from Remote vaults.");
+  const emptyContainer = emptyCopy.parentElement!;
+  const link = emptyContainer.querySelector("a");
+  expect(link).toBeTruthy();
+  expect(link?.textContent).toBe("Remote vaults");
+  expect(link?.getAttribute("href")).toBe("http://localhost:3000/o/org-1/vaults?lang=en");
+});
+
+it.each(["en", "de", "ja", "ko", "zh-cn", "zh-tw"] as const)(
+  "uses consistent Synch and Synchrun naming in VaultSetup copy for %s",
+  async (locale) => {
+    const t = await translator("vaults", locale);
+    expect(t("emptyGuideInstallBody")).toContain("Synch");
+    expect(t("emptyGuideInstallBody")).toContain("Synchrun");
+    expect(t("setupSignIn", { email: "demo@example.com" })).toContain("Synchrun");
+    expect(t("setupCreateBody")).not.toContain("Synch");
+    expect(t("setupConnectBody", { name: "Notes" })).toContain("Synchrun");
+  },
+);

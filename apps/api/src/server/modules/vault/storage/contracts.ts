@@ -1,6 +1,7 @@
 import type { PurgeJob } from "./purge-jobs";
 import type { VaultAuthorizationFacts } from "../policy";
 import type {
+	AccessibleVaultRecord,
 	VaultBootstrapRecord,
 	VaultKeyEnvelope,
 	VaultKeyWrapperInput,
@@ -16,7 +17,7 @@ export interface VaultStore extends Pick<
 > {
 	readVaultAuthorizationFacts(userId: string, vaultId: string): Promise<VaultAuthorizationFacts>;
 	listVaultsForUser(userId: string, options?: VaultListOptions): Promise<VaultRecord[]>;
-	readAccessibleVaultForUser(userId: string, vaultId: string): Promise<VaultRecord | null>;
+	readAccessibleVaultForUser(userId: string, vaultId: string): Promise<AccessibleVaultRecord | null>;
 	readVaultBootstrapForUser(userId: string, vaultId: string): Promise<VaultBootstrapRecord | null>;
 	countVaultsForOrganization(organizationId: string): Promise<number>;
 

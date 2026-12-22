@@ -18,6 +18,24 @@ afterEach(() => {
 });
 
 describe("sqlite backend: health summary", () => {
+	it("retries a failed initialization and rolls back counts with their underlying rows", async () => {
+		const { handle, healthStore, unitOfWork } = await createSqliteCoordinator();
+		const snapshot = () => healthStore.readHealthSnapshot(1_000, 0);
+		handle.exec(`CREATE TRIGGER fail_seed BEFORE UPDATE OF entry_count ON coordinator_state
+			BEGIN SELECT RAISE(ABORT, 'failed to seed counts'); END`);
+		expect(snapshot).toThrow("failed to seed counts");
+		handle.exec("DROP TRIGGER fail_seed");
+		handle.exec(`INSERT INTO blobs (blob_id, state, size_bytes, created_at, last_uploaded_at)
+			VALUES (?, 'live', 10, 10, 10)`, encodeId(testId("first")));
+		expect(snapshot()).toMatchObject({ entryCount: 0, liveBlobCount: 1 });
+		expect(() => unitOfWork.run(() => {
+			handle.exec("UPDATE blobs SET state = 'pending_delete'");
+			expect(snapshot()?.liveBlobCount).toBe(0);
+			throw new Error("cancel commit");
+		})).toThrow("cancel commit");
+		expect(snapshot()).toMatchObject({ liveBlobCount: 1, pendingDeleteBlobCount: 0 });
+	});
+
 	it("reports entry/blob counts and defers to the injected socket counter", async () => {
 		const { handle, commitEntries } = await createSqliteCoordinator();
 		const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });

@@ -12,11 +12,11 @@ import {
   type SyncVaultAdapter,
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
-import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
-import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
-import { moveVerified } from "./verified-move";
-import { supportsProtectedCopy } from "./replacements/host-files";
-import { copyIfAbsent } from "./replacements/files";
+import { adapterFile, readAdapterBytes, scanAdapterFolders } from "./vault-files";
+import { createDirect, finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
+import { hasMoveCapture, moveVerified } from "./verified-move";
+import { writeMode } from "./replacements/host-files";
+import { copyIfAbsent, readCheckedFile, StorageCheckError } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   constructor(
@@ -93,8 +93,9 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       }
     }
 
-    for (const folder of this.getSyncFileRules().includedHiddenFolders) {
-      await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
+    const hiddenFolders = this.getSyncFileRules().includedHiddenFolders;
+    if (hiddenFolders.length > 0) {
+      await scanAdapterFolders(this.plugin.app.vault.adapter, hiddenFolders, {
         includeFolder: path => this.isScannableFolder(path),
         includeFile: path => this.isSyncablePath(path),
         onFile: file => {
@@ -129,15 +130,14 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async statFile(path: string) {
     const stat = await this.plugin.app.vault.adapter.stat(path);
-    if (!stat || stat.type !== "file") {
-      throw new Error(`Cannot stat vault file: ${path}`);
-    }
-
+    if (stat?.type !== "file") return null;
     return { size: stat.size, mtime: stat.mtime, ctime: stat.ctime };
   }
 
   async getFileSize(path: string): Promise<number> {
-    return (await this.statFile(path)).size;
+    const stat = await this.statFile(path);
+    if (!stat) throw new Error(`Cannot stat vault file: ${path}`);
+    return stat.size;
   }
 
   async lookupFile(path: string): Promise<SyncVaultFile | null> {
@@ -292,9 +292,23 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return recoverReplacements(this.plugin.app, limit);
   }
 
+  private createMobileFile(path: string, bytes: Uint8Array, signal?: AbortSignal | null, sha256?: string) {
+    return createDirect(this.plugin.app, path, bytes,
+      () => !signal?.aborted && !this.isProtectedVaultPath(path) && this.allowed(path), sha256);
+  }
+
+  async writeVerifiedBytesIfAbsent(path: string, bytes: Uint8Array, sha256: string): Promise<boolean | undefined> {
+    const signal = this.connection?.();
+    if (await writeMode(this.plugin.app.vault.adapter) !== "direct") return undefined;
+    return this.createMobileFile(path, bytes, signal, sha256);
+  }
+
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
-    if (!await supportsProtectedCopy(adapter)) return false;
+    const signal = this.connection?.();
+    const mode = await writeMode(adapter);
+    if (mode === "unsupported") return false;
+    if (mode === "direct") return this.createMobileFile(path, bytes, signal);
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;
@@ -302,12 +316,13 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       const before = await adapter.stat(scratch);
       if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0
           || before.size > bytes.length || (written && before.size !== bytes.length)) return false;
-      const current = new Uint8Array(await adapter.readBinary(scratch));
-      const after = await adapter.stat(scratch);
-      if (current.length !== before.size || after?.type !== "file" || before.size !== after.size
-          || before.ctime !== after.ctime || before.mtime !== after.mtime) return false;
-      for (let i = 0; i < current.length; i++) if (current[i] !== bytes[i]) return false;
-      return true;
+      try {
+        const { bytes: current } = await readCheckedFile(adapter, scratch, before, "bytes");
+        return current.every((byte, index) => byte === bytes[index]);
+      } catch (error) {
+        if (error instanceof StorageCheckError) return false;
+        throw error;
+      }
     };
     try {
       await this.writeBinary(scratch, bytes);
@@ -330,6 +345,10 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const manifest = this.plugin.manifest;
     const dir = manifest.dir ?? `${this.configDir()}/plugins/${manifest.id}`;
     return `${dir}/.synch-write-${encodeURIComponent(operationId)}.tmp`;
+  }
+
+  async hasMoveCapture(operation: string): Promise<boolean> {
+    return hasMoveCapture(this.plugin.app.vault.adapter, operation);
   }
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {

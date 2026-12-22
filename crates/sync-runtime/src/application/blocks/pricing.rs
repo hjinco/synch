@@ -19,6 +19,14 @@ pub(super) struct UploadCost {
 // Leave the existing allowance for crypto, indexes and worker scratch.
 const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
 
+// A direct file without reusable blocks needs no index or planning database.
+// Keep room for digest scratch, framing, metadata and the worker handoff
+// in addition to all variable-size copies in the ordinary calculation.
+const DIRECT_SCRATCH: u64 = 256 * 1024;
+// This only sizes local preparation. The wire also checks ciphertext
+// overhead and the negotiated item and frame limits before dispatch.
+pub(super) const BATCH_BYTES: u64 = crate::realtime::BlockBatch::MAX_ITEM_CIPHER_BYTES as u64;
+
 pub(super) struct DownloadCost {
     pub bytes: u64,
     pub purpose: Purpose,
@@ -39,6 +47,10 @@ impl Target {
     /// All lengths are checked against the 32-bit snapshot adapter before
     /// multiplication. Each phase releases its temporary copies before the next.
     pub(super) fn buffered_peak(&self, previous: Option<u64>) -> Option<u64> {
+        self.buffered_bytes(previous, SCRATCH)
+    }
+
+    fn buffered_bytes(&self, previous: Option<u64>, scratch: u64) -> Option<u64> {
         let length = self.length();
         u32::try_from(length.max(previous.unwrap_or(0))).ok()?;
         let transfer = match self.payload {
@@ -57,7 +69,7 @@ impl Target {
             Some(old) => 3 * length + 5 * old,
         };
         let verify = 2 * length.max(previous.unwrap_or(0));
-        Some(SCRATCH + transfer.max(publish).max(verify))
+        Some(scratch + transfer.max(publish).max(verify))
     }
 }
 
@@ -80,17 +92,11 @@ impl<H: Host, T> Blocks<'_, H, T> {
                     && matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })),
             }));
         }
-        let new_note = observed
-            .is_none_or(|state| state.base.revision == 0 && state.local.is_none())
-            && self.host.stages().is_some()
-            && rules::is_markdown(path)
+        let direct = self.host.stages().is_some()
             && matches!(target.payload, Payload::Direct(_))
             && length <= sync_content::v3::MIN_BLOCK as u64;
-        let purpose = if new_note {
-            Purpose::Note
-        } else {
-            Purpose::Other
-        };
+        let new_direct = direct
+            && observed.is_none_or(|state| state.base.revision == 0 && state.local.is_none());
         let previous = if let Some(row) = observed.and_then(|s| s.local.as_ref()) {
             // A pre-upgrade row can lack a length. Both snapshot admission and
             // native selection of direct versus staged writes need its real size.
@@ -106,7 +112,26 @@ impl<H: Host, T> Blocks<'_, H, T> {
         } else {
             None
         };
-        Ok(self.download_cost(target, previous, purpose))
+        // A clean, in-place update uses the same single block as a create.
+        // Account for the original and the conditional writer as well. A
+        // private stage can hold a file descriptor, so only widen buffered
+        // replacements and text updates that need no private stage.
+        let compact = direct
+            && self.batches.is_some()
+            && length <= BATCH_BYTES
+            && (new_direct
+                || previous.is_some_and(|old| {
+                    old <= BATCH_BYTES
+                        && (matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
+                            || manifest::Writes::direct_text(path, old, self.host.reader()))
+                        && observed.is_some_and(|s| target.clean_update(s, self.version))
+                }));
+        let purpose = if (new_direct || compact) && rules::is_markdown(path) {
+            Purpose::Note
+        } else {
+            Purpose::Other
+        };
+        Ok(self.priced_download(target, previous, purpose, compact))
     }
 
     pub(super) fn download_cost(
@@ -115,22 +140,39 @@ impl<H: Host, T> Blocks<'_, H, T> {
         previous: Option<u64>,
         purpose: Purpose,
     ) -> Option<DownloadCost> {
+        self.priced_download(target, previous, purpose, false)
+    }
+
+    fn priced_download(
+        &self,
+        target: &Target,
+        previous: Option<u64>,
+        purpose: Purpose,
+        compact: bool,
+    ) -> Option<DownloadCost> {
         let budget = self.host.budget();
         let verification_limit = previous.unwrap_or_else(|| target.length());
+        let scratch = if (compact || previous.is_none() && matches!(purpose, Purpose::Note))
+            && matches!(target.payload, Payload::Direct(_))
+        {
+            DIRECT_SCRATCH
+        } else {
+            SCRATCH
+        };
         let (bytes, snapshot) =
             if let Some(reader @ manifest::Reader::Snapshot { .. }) = self.host.reader() {
                 if !reader.verifies(target.length().max(verification_limit)) {
                     return None;
                 }
-                let bytes = target.buffered_peak(previous)?;
+                let bytes = target.buffered_bytes(previous, scratch)?;
                 budget
                     .fits_whole_file(bytes, purpose)
                     .then_some((bytes, true))?
             } else {
                 // Native staging streams. A protected direct note still needs a
                 // smaller grant to run alongside a large transfer.
-                let bytes = if matches!(purpose, Purpose::Note) {
-                    target.buffered_peak(previous)?
+                let bytes = if compact || matches!(purpose, Purpose::Note) {
+                    target.buffered_bytes(previous, scratch)?
                 } else {
                     SLOT
                 };
@@ -188,7 +230,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
         if !reader.verifies(length) {
             return None;
         }
-        let verification_limit = reader.verification_limit(length, budget.fixed_limits().is_some());
+        let verification_limit =
+            reader.verification_limit(length, budget.resource_limits().is_some());
         if !matches!(reader, manifest::Reader::Snapshot { .. }) {
             return self.upload_cost(path, length);
         }
@@ -202,18 +245,27 @@ impl<H: Host, T> Blocks<'_, H, T> {
     }
 
     pub(super) fn upload_cost(&self, path: &str, length: u64) -> Option<UploadCost> {
+        self.attempt_cost(path, length, false)
+    }
+
+    pub(super) fn attempt_cost(&self, path: &str, length: u64, direct: bool) -> Option<UploadCost> {
         let budget = self.host.budget();
         let reader = self.host.reader()?;
-        let fixed = budget.fixed_limits().is_some();
-        let bytes = reader.reservation(length, fixed)?;
+        let scheduled = budget.resource_limits().is_some();
         let purpose = upload_purpose(path);
+        let compact = self.batches.is_some() && length <= BATCH_BYTES;
+        let bytes = if direct && scheduled && (compact || matches!(purpose, Purpose::Note)) {
+            reader.reservation_with(length, scheduled, DIRECT_SCRATCH)?
+        } else {
+            reader.reservation(length, scheduled)?
+        };
         let fits = match reader {
             manifest::Reader::Snapshot { .. } => budget.fits_whole_file(bytes, purpose),
             _ => budget.fits_for(bytes, purpose),
         };
         fits.then(|| UploadCost {
             bytes,
-            verification_limit: reader.verification_limit(length, fixed),
+            verification_limit: reader.verification_limit(length, scheduled),
         })
     }
 }
@@ -221,15 +273,19 @@ impl<H: Host, T> Blocks<'_, H, T> {
 impl manifest::Reader {
     // Keep small saves within this grant and the adapter's read limit.
     // Larger changes are left for the next scan without waiting under a lock.
-    fn verification_limit(self, length: u64, fixed: bool) -> u64 {
-        let requested = length.max(if fixed { 4096 } else { MAX_BLOCK as u64 });
+    fn verification_limit(self, length: u64, scheduled: bool) -> u64 {
+        let requested = length.max(if scheduled { 4096 } else { MAX_BLOCK as u64 });
         match self {
             Self::Snapshot { limit } => requested.min(limit),
             Self::Sequential | Self::Ranges => requested,
         }
     }
 
-    pub(super) fn reservation(self, length: u64, fixed: bool) -> Option<u64> {
+    pub(super) fn reservation(self, length: u64, scheduled: bool) -> Option<u64> {
+        self.reservation_with(length, scheduled, SCRATCH)
+    }
+
+    fn reservation_with(self, length: u64, scheduled: bool, scratch: u64) -> Option<u64> {
         let snapshot = match self {
             Self::Snapshot { limit } => {
                 if length > limit {
@@ -241,23 +297,21 @@ impl manifest::Reader {
             }
             Self::Sequential | Self::Ranges => 0,
         };
-        if !fixed {
+        if !scheduled {
             return Some(SLOT + snapshot);
         }
 
-        // Keep the full slot's allowance for prior manifests, bounded
-        // indexes and crypto scratch, even when a large file became tiny.
         // Allow four framed copies for plaintext, sealing and transport.
         let block = length.min(MAX_BLOCK as u64);
         let transfer = 4 * (block + OVERHEAD as u64);
         let partition = plan::partition_window(length) as u64;
         let (planning, verification) = match self {
-            Self::Snapshot { .. } => (partition, 2 * self.verification_limit(length, fixed)),
+            Self::Snapshot { .. } => (partition, 2 * self.verification_limit(length, scheduled)),
             Self::Sequential | Self::Ranges => {
                 (partition + plan::read_window(length) as u64, block)
             }
         };
-        Some(SCRATCH + (snapshot + planning.max(transfer)).max(verification))
+        Some(scratch + (snapshot + planning.max(transfer)).max(verification))
     }
 }
 
@@ -270,6 +324,6 @@ pub fn snapshot_fits<B: Bytes + Clone, E>(
     manifest::Reader::Snapshot {
         limit: u32::MAX as u64,
     }
-    .reservation(length, budget.fixed_limits().is_some())
+    .reservation(length, budget.resource_limits().is_some())
     .is_some_and(|bytes| budget.fits_whole_file(bytes, purpose))
 }

@@ -267,7 +267,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Owners { current, draft } = owners;
         let mut writes = Vec::new();
         if let Some(draft) = draft {
-            writes.push(PushWrite::retire_config_draft(draft));
+            writes.push(PushWrite::retire_draft(draft));
         }
         writes.push(PushWrite::observed(current, installed(row), false));
         Ok(

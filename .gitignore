@@ -15,3 +15,4 @@ packages/sync-client/benchmarks/fixtures/
 .env
 
 benchmark-results/
+/tests/e2e/obsidian/.e2e/

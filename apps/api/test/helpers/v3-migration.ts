@@ -1,5 +1,6 @@
 import { CoordinatorEntryStore } from "../../src/server/engine/adapters/sqlite/entry-store";
 import { CoordinatorEntryVersionStore } from "../../src/server/engine/adapters/sqlite/entry-version-store";
+import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/health-store";
 import { envelope } from "./metadata-envelope";
 import { restoredSessions } from "./upload-sessions";
 import { Buffer } from "node:buffer";
@@ -33,7 +34,10 @@ export async function verifyV3Migration(handle: CoordinatorStorageHandle, lifecy
 	await lifecycle.migrate();
 	expect(db.select().from(schema.coordinatorState).get()).toMatchObject({
 		currentCursor: 7, storageUsedBytes: 45, storageLimitBytes: 1000, usageEpoch: 0,
+		entryCount: null, liveBlobCount: null,
 	});
+	const health = new CoordinatorHealthStore(handle, { count: () => 0 });
+	expect(health.readHealthSnapshot(124, 0)).toMatchObject({ entryCount: 0, liveBlobCount: 0 });
 	expect(handle.exec("SELECT state, kind FROM blobs WHERE state = 'unknown'").one())
 		.toEqual({ state: "unknown", kind: "whole" });
 	expect(db.select().from(schema.blobs).where(eq(schema.blobs.blobId, legacyId)).get()).toMatchObject({
@@ -63,6 +67,7 @@ export async function verifyV3Migration(handle: CoordinatorStorageHandle, lifecy
 	expect(restored.results).toMatchObject([{ status: "accepted", revision: 3, cursor: 8, restoredFromRevision: 1 }]);
 	expect(stores.blobs.readBlob(legacyId)).toMatchObject({ state: "live", deleteAfter: null, kind: "whole" });
 	expect(stores.state.readStorageUsedBytes()).toBe(45);
+	expect(health.readHealthSnapshot(124, 0)).toMatchObject({ entryCount: 1, liveBlobCount: 1 });
 
 	const entryId = testId("entry");
 	const digest = Buffer.alloc(32, 42);
@@ -93,6 +98,7 @@ export async function verifyV3Migration(handle: CoordinatorStorageHandle, lifecy
 		.toMatchObject({ ownerEntryId: entryId, cipherSha256: digest, pageMembers: 1 });
 	expect(() => handle.exec("DELETE FROM blobs WHERE blob_id = ?", encodeId(block))).toThrow(/FOREIGN KEY/i);
 	expect(() => handle.exec("DELETE FROM blobs WHERE blob_id = ?", encodeId(second))).toThrow(/FOREIGN KEY/i);
+	expect(health.readHealthSnapshot(124, 0)).toMatchObject({ entryCount: 1, liveBlobCount: 4 });
 
 	const caller = { localVaultId: testId("device"), entryId, userId: "user", expiresAt: 10 };
 	db.insert(schema.transfers).values({
@@ -102,6 +108,7 @@ export async function verifyV3Migration(handle: CoordinatorStorageHandle, lifecy
 		...caller, mutationId: testId("mutation"), requestHash: digest, revision: 2, cursor: 7,
 	}).run();
 	await lifecycle.purgeVaultState();
+	expect(health.readHealthSnapshot(124, 0)).toBeNull();
 	for (const table of [schema.transfers, schema.mutationReceipts, objectMembers, blobs]) {
 		expect(db.select().from(table).all()).toEqual([]);
 	}

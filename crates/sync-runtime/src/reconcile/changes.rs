@@ -2,11 +2,11 @@
 //! lock set against the original scan watch before committing any of them.
 use super::{BATCH, Entry, Scan, server_backed};
 use crate::{
-    coordinator::{Resources, Watch},
+    coordinator::{Resources, ScannedMove, Watch},
     local::events::Events,
 };
 use std::collections::{HashMap, HashSet};
-use sync_vault_store::{Op, PushWrite, Row, StateRow, Update};
+use sync_vault_store::{MoveEdit, Op, PushWrite, Row, StateRow, Update};
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -92,6 +92,41 @@ impl Changes {
             .is_some_and(|&i| self.baselines[i].delete_entry)
     }
 
+    // A new draft at the old name must not hit the unique local path
+    // index before the move vacates it. Include both in the same write,
+    // even when the listing separates them by several pages.
+    fn group_replacements(&mut self, entries: &[Entry]) {
+        if entries.is_empty() || (self.baselines.is_empty() && self.updates.len() <= BATCH) {
+            return;
+        }
+        let claims: HashMap<_, _> = self
+            .baselines
+            .iter()
+            .chain(&self.updates)
+            .filter_map(|u| Some((u.local.as_ref()?.live_path()?, &u.entry_id)))
+            .collect();
+        let mut linked = HashSet::new();
+        for entry in entries {
+            if let Some(local) = &entry.local
+                && (entry.base_is_v3 || local.v3.is_some())
+                && let Some(id) = local.live_path().and_then(|p| claims.get(p))
+                && *id != &entry.entry_id
+            {
+                linked.insert(entry.entry_id.clone());
+                linked.insert((*id).clone());
+            }
+        }
+        if !linked.is_empty() {
+            self.updates.retain_mut(|u| {
+                if !linked.contains(&u.entry_id) {
+                    return true;
+                }
+                self.baselines.push(std::mem::take(u));
+                false
+            });
+        }
+    }
+
     pub(super) fn plan(mut self, entries: &[Entry]) -> WritePlan {
         if !self.canceled.is_empty() {
             let queued: HashSet<_> = self
@@ -114,7 +149,9 @@ impl Changes {
         }
         self.baselines
             .retain(|u| self.positions.contains_key(&u.entry_id));
+        self.group_replacements(entries);
         let updates = self.baselines.iter().chain(&self.updates);
+        let mut candidate = possible_move(updates.clone());
         let mut ids: HashSet<_> = updates.clone().map(|u| u.entry_id.clone()).collect();
         let mut paths = self.displaced_paths;
         for write in &self.canceled_settings {
@@ -123,6 +160,12 @@ impl Changes {
         }
         if !ids.is_empty() {
             for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
+                if candidate
+                    .as_ref()
+                    .is_some_and(|c| c.draft == entry.entry_id)
+                {
+                    candidate = None;
+                }
                 paths.extend(entry.paths().cloned());
             }
             paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
@@ -141,6 +184,7 @@ impl Changes {
             batches.push(Op::CommitPush(self.canceled_settings));
         }
         WritePlan {
+            candidate,
             resources: Resources {
                 entries: ids.into_iter().collect(),
                 paths,
@@ -150,6 +194,32 @@ impl Changes {
             canceled: self.canceled,
         }
     }
+}
+
+// Only an explicit rename can confirm the pairing. With multiple
+// possible destinations a delayed watcher could be reading a new file
+// at an intermediate name, so leave independent identities alone.
+fn possible_move<'a>(updates: impl Iterator<Item = &'a Update>) -> Option<ScannedMove> {
+    let mut create = None;
+    let mut deletion = None;
+    for update in updates {
+        let Some(edit) = update.dirty.as_ref().filter(|d| d.pending.v3.is_some()) else {
+            continue;
+        };
+        match edit.pending.op {
+            crate::Operation::Upsert if edit.pending.base_revision != 0 => continue,
+            crate::Operation::Upsert if create.is_none() => create = Some(update.local.as_ref()?),
+            crate::Operation::Delete if deletion.is_none() => deletion = Some(&edit.mutation_id),
+            _ => return None,
+        }
+    }
+    let draft = create?;
+    Some(ScannedMove {
+        deletion: deletion?.parse().ok()?,
+        draft: draft.entry_id.clone(),
+        path: draft.live_path()?.to_owned(),
+        hash: draft.hash.clone()?,
+    })
 }
 
 fn merge_edit(base: &mut Update, update: Update) {
@@ -165,6 +235,7 @@ fn merge_edit(base: &mut Update, update: Update) {
 }
 
 pub(super) struct WritePlan {
+    candidate: Option<ScannedMove>,
     resources: Resources,
     clear_local: Vec<String>,
     batches: Vec<Op>,
@@ -194,6 +265,19 @@ impl WritePlan {
             }
             before_write()?;
             io.local().commit(op).await?;
+        }
+        if let Some((vault, entries)) = watch.moves_to_prune(&self.resources.entries) {
+            before_write()?;
+            io.local()
+                .commit(Op::ObservedMoves {
+                    vault,
+                    edit: MoveEdit::Prune(entries.clone()),
+                })
+                .await?;
+            watch.forget_moves(entries);
+        }
+        if let Some(candidate) = self.candidate {
+            watch.remember_move(candidate);
         }
         Ok(self.canceled)
     }
