@@ -113,13 +113,31 @@ describe("Reconcile queueing", () => {
     expect(await getLocalStateByPath(store, path)).toMatchObject({ localSize: 2 });
   });
 
-  it("rejects a short read even when the reported metadata stays the same", async ({ store }) => {
-    const file = { ...localFile("partial.bin", new Uint8Array(1)), size: 2 };
+  it("defers a short read without deleting a possible rename or blocking another note", async ({ store }) => {
+    const original = encodeUtf8("ab");
+    await store.upsertEntry(syncedEntry({
+      ...testFile("previous"), revision: 2, blobId: "old-blob", hash: await hashBytes(original),
+    }));
+    const file = { ...localFile("moved.bin", original), readBytes: async () => original.slice(0, 1) };
+    const other = localFile("other.md", encodeUtf8("safe"));
+    const record = vi.fn();
     const scan = createScan(store, {
-      scanner: { listFiles: async () => [file], statFile: async () => file },
+      diagnostics: { record },
+      scanner: {
+        listFiles: async () => [file, other],
+        lookupFile: async () => null,
+        statFile: async path => path === file.path ? file : other,
+      },
     });
-    await expect(scan.reconcileOnce()).rejects.toBeInstanceOf(SyncStateChangedError);
-    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await scan.reconcileOnce()).toMatchObject({ filesQueuedForUpsert: 1, filesQueuedForDelete: 0 });
+    expect(record).toHaveBeenCalledWith({
+      type: "file_snapshot_changed", path: file.path, stage: "scan", check: "byte_count", expectedSize: 2, bytesRead: 1,
+    });
+    expect(await store.listDirtyEntries()).toHaveLength(1);
+    expect(await getLocalStateByPath(store, other.path)).toMatchObject({ hash: await hashBytes(encodeUtf8("safe")) });
+    file.readBytes = async () => original.slice();
+    await scan.reconcileOnce();
+    expect(await getLocalStateByPath(store, file.path)).toMatchObject({ entryId: testFile("previous").entryId });
   });
 
   it("preserves the file receiver when reading bytes for hashing", async ({ store }) => {
@@ -190,6 +208,23 @@ describe("Reconcile queueing", () => {
     });
     await createScan(store, { scanner: { listFiles } }).reconcileOnce();
     expect(listFiles).toHaveBeenCalledTimes(writer === store ? 2 : 1);
+    expect(await store.listDirtyEntries()).toHaveLength(1);
+  });
+
+  it.for(["skipped", "lost", "inconsistent"])("rejects an ambiguous transaction response without replay (%s)", async (kind, { store }) => {
+    const file = localFile("note.md", new Uint8Array([1]));
+    const transact = store.transactEntries.bind(store);
+    const apply = vi.spyOn(store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
+      if (kind === "skipped") return true;
+      await transact(reads, decide);
+      if (kind === "lost") return undefined as unknown as boolean;
+      return false;
+    });
+    const scan = createScan(store, { scanner: { listFiles: async () => [file] } });
+    await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync transaction result");
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(await store.listDirtyEntries()).toHaveLength(kind === "skipped" ? 0 : 1);
+    await scan.reconcileOnce();
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 

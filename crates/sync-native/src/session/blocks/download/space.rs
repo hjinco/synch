@@ -64,7 +64,7 @@ impl Space {
                     let installs = install_volumes(vault, path, replacing)?;
                     copies.extend(installs.iter().map(|&volume| (volume, length)));
                 }
-                #[cfg(synch_fixed_e2e)]
+                #[cfg(synch_adaptive_e2e)]
                 if std::env::var("SYNCH_TEST_DISK_FULL").as_deref() == Ok("open") {
                     copies[0].0.available = 0;
                 }
@@ -96,7 +96,7 @@ impl Space {
         {
             return Err(Error::StaleLocal);
         }
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if std::env::var("SYNCH_TEST_DISK_FULL").as_deref() == Ok("install") {
             return Err(Error::StorageFull);
         }

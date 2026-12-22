@@ -72,11 +72,16 @@ export class ConnectVaultFlow {
     return null;
   }
 
+  async needsMergeWarning(item: ConnectableVault): Promise<boolean> {
+    if (!item.vault.personal) return false;
+    return await this.deps.hasExistingFiles();
+  }
+
   async localRequest(vaultId: string) {
     this.assertCurrentAccount();
     const request = await this.deps.manager.localRequest(vaultId);
     this.assertCurrentAccount();
-    return request;
+    return request?.purpose === "enrollment" ? request : null;
   }
 
   async verificationCode(vaultId: string): Promise<string> {
@@ -89,6 +94,7 @@ export class ConnectVaultFlow {
   async request(vaultId: string, restart = false): Promise<void> {
     const item = await this.requireAvailable(vaultId);
     if (!item.sharingEnabled) throw new Error(t("sharing.suspended"));
+    if (item.vault.status !== "pending_key") throw new Error(t("vault.remoteAccessUnavailable"));
     if (restart) await this.deps.manager.restart(vaultId);
     else await this.deps.manager.begin(vaultId);
     this.assertCurrentAccount();
@@ -96,14 +102,10 @@ export class ConnectVaultFlow {
 
   async connect(vaultId: string, password: string, confirmPassword?: string): Promise<void> {
     let item = await this.requireAvailable(vaultId);
-    if (confirmPassword !== undefined) {
-      if (item.vault.status === "pending_key" || await this.localRequest(vaultId)) {
-        this.assertCurrentAccount();
-        await this.deps.manager.receive(vaultId, password, confirmPassword);
-        item = await this.requireAvailable(vaultId);
-      } else {
-        await this.assertAvailable(item);
-      }
+    if (item.vault.status === "pending_key" && confirmPassword !== undefined) {
+      this.assertCurrentAccount();
+      await this.deps.manager.receive(vaultId, password, confirmPassword);
+      item = await this.requireAvailable(vaultId);
     }
     if (item.vault.status !== "active") throw new Error(t("sharing.waiting"));
     this.assertCurrentAccount();

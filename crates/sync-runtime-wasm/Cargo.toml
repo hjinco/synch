@@ -8,9 +8,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-test-support = ["sync-runtime/test-support"]
+test-support = ["sync-runtime/test-support", "dep:base64"]
 
 [dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
 sync-resources = { path = "../sync-resources" }
@@ -24,12 +25,5 @@ js-sys = "=0.3.107"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = "1"
 
-[[example]]
-name = "crypto_fixtures"
-crate-type = ["cdylib"]
-
-[dev-dependencies]
-base64 = "0.22"
-
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_adaptive_e2e)'] }

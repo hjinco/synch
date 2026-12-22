@@ -6,6 +6,7 @@ import {
   type SyncDiagnosticRecord,
 } from "@synch/sync-runtime/diagnostics";
 import { getOrCreateSecretScopeId } from "./secret-scope";
+import { logAttachmentReads } from "./replacements/files";
 
 // The vault's App survives plugin reloads, including re-evaluation of this module.
 const closingSessions = Symbol.for("synch.diagnostics.closingSessions");
@@ -19,12 +20,15 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
   private pending: SyncDiagnosticRecord[] = [];
   private timer?: number;
   private writing: Promise<void> = Promise.resolve();
+  private stopLoggingAttachments?: () => void;
 
   constructor(private readonly plugin: Plugin) {
     super(plugin.manifest.version);
   }
 
   initialize(): Promise<void> {
+    const adapter = this.plugin.app.vault?.adapter;
+    if (adapter) this.stopLoggingAttachments = logAttachmentReads(adapter, this);
     try {
       const db = new Dexie(`synch:diagnostics:${getOrCreateSecretScopeId(this.plugin)}`);
       db.version(1).stores({ records: "++" });
@@ -107,6 +111,7 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
   async close(syncStopped?: Promise<void>): Promise<void> {
     const closing = this.host[closingSessions] ??= new Set();
     const closed = (syncStopped ?? Promise.resolve()).finally(async () => {
+      this.stopLoggingAttachments?.();
       await this.flush();
       this.table = undefined;
       this.db?.close();

@@ -29,6 +29,7 @@ export interface SynchPluginSettings {
   fileRules: SyncFileRules;
   vaultConfigSync: VaultConfigSyncRules;
   syncEnabled: boolean;
+  pendingInitialSync: boolean;
   syncIntervalMs: number;
   conflictPolicy: SyncConflictPolicy;
 }
@@ -38,6 +39,7 @@ export const DEFAULT_SYNCH_PLUGIN_SETTINGS: SynchPluginSettings = {
   fileRules: DEFAULT_SYNC_FILE_RULES,
   vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
   syncEnabled: true,
+  pendingInitialSync: false,
   syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
   conflictPolicy: "conflict-copy",
 };
@@ -52,6 +54,7 @@ export function normalizeSynchPluginSettings(
       fileRules: DEFAULT_SYNC_FILE_RULES,
       vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
       syncEnabled: true,
+      pendingInitialSync: false,
       syncIntervalMs: REALTIME_SYNC_INTERVAL_MS,
       conflictPolicy: "conflict-copy",
     };
@@ -63,6 +66,7 @@ export function normalizeSynchPluginSettings(
     fileRules: normalizeSyncFileRules(record.fileRules),
     vaultConfigSync: normalizeVaultConfigSyncRules(record.vaultConfigSync),
     syncEnabled: typeof record.syncEnabled === "boolean" ? record.syncEnabled : true,
+    pendingInitialSync: typeof record.pendingInitialSync === "boolean" ? record.pendingInitialSync : false,
     syncIntervalMs: normalizeSyncIntervalMs(record.syncIntervalMs),
     conflictPolicy: normalizeSyncConflictPolicy(record.conflictPolicy),
   };

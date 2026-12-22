@@ -32,11 +32,17 @@ impl<I: Workspace> Drop for Reservation<'_, I> {
         self.0.release(self.1)
     }
 }
+enum Prepared {
+    Apply(Box<Application>),
+    Replan,
+    Defer,
+}
+
 struct Ready<'a, I: Workspace> {
     _reservation: Reservation<'a, I>,
     ids: Vec<String>,
     count: u64,
-    application: Option<Application>,
+    application: Prepared,
 }
 
 impl<I: Preparation> PullService<'_, I> {
@@ -90,13 +96,20 @@ impl<I: Workspace> PullService<'_, I> {
                 self.reset_claims();
                 let watch = self.coordinator.watch();
                 let result = async {
-                    let (batches, deferred) = self
+                    let (batches, mut deferred) = self
                         .plan(selection, &items, last, &completed)
                         .await
                         .map_err(ApplyFailure::BeforeWrite)?;
                     // Keep the content read and install futures off the enclosing
                     // history and sync stacks. Allocate once per window attempt.
-                    Box::pin(self.execute(&watch, batches, &mut completed, &mut totals)).await?;
+                    let held = Box::pin(self.execute(&watch, batches, &mut completed, &mut totals))
+                        .await?;
+                    // Keep dependent paths together and pin the cursor at the
+                    // first gap, just as for an unresolved move.
+                    if !held.is_empty() {
+                        deferred.extend(items.iter().filter(|e| held.contains(e.id())).cloned());
+                        deferred.sort_by_key(|e| e.state.updated_seq);
+                    }
                     Ok(deferred)
                 }
                 .await;
@@ -125,6 +138,10 @@ impl<I: Workspace> PullService<'_, I> {
                 .map(Entry::key),
         );
         Ok((totals, deferred))
+    }
+
+    fn defer_snapshot(&self, error: &I::Error) -> bool {
+        !self.options.read_only && self.io.local_failure(error) == LocalFailure::Snapshot
     }
 
     async fn start(
@@ -161,7 +178,9 @@ impl<I: Workspace> PullService<'_, I> {
             .map(|e| e.id().into())
             .collect();
         let application = match self.prepare(slot, batch).await {
-            Ok(a) => a,
+            Ok(Some(application)) => Prepared::Apply(Box::new(application)),
+            Ok(None) => Prepared::Replan,
+            Err(e) if self.defer_snapshot(&e) => Prepared::Defer,
             Err(e) => {
                 // A local edit invalidates preparation and triggers replanning.
                 if io.local_failure(&e) != LocalFailure::FilesChanged {
@@ -219,7 +238,8 @@ impl<I: Workspace> PullService<'_, I> {
         batches: Vec<Batch>,
         completed: &mut HashSet<String>,
         totals: &mut Totals,
-    ) -> Result<(), ApplyFailure<I::Error>> {
+    ) -> Result<HashSet<String>, ApplyFailure<I::Error>> {
+        let mut held = HashSet::new();
         let mut queue = vec![];
         for batch in batches {
             let estimate = self
@@ -279,9 +299,16 @@ impl<I: Workspace> PullService<'_, I> {
             let item = ready.remove(&next).expect("ordered result");
             let slot = next;
             next += 1;
-            let Some(ref application) = item.application else {
-                replan = true;
-                continue;
+            let application = match &item.application {
+                Prepared::Apply(application) => application,
+                Prepared::Replan => {
+                    replan = true;
+                    continue;
+                }
+                Prepared::Defer => {
+                    held.extend(item.ids);
+                    continue;
+                }
             };
             let mut apply = std::pin::pin!(self.apply_locked(watch, slot, application));
             let result = poll_fn(|cx| {
@@ -296,6 +323,10 @@ impl<I: Workspace> PullService<'_, I> {
                     totals.files_deleted += files.deleted;
                     totals.conflicts_created += application.conflicts + files.copies;
                     completed.extend(item.ids);
+                }
+                // An interrupted write must still go through journal recovery.
+                Err(ApplyFailure::BeforeWrite(error)) if self.defer_snapshot(&error) => {
+                    held.extend(item.ids);
                 }
                 Err(error) => failure = Some(error),
             }
@@ -314,6 +345,6 @@ impl<I: Workspace> PullService<'_, I> {
         if replan {
             return Err(ApplyFailure::BeforeWrite(self.io.stale()));
         }
-        Ok(())
+        Ok(held)
     }
 }

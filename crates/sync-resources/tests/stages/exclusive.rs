@@ -2,6 +2,27 @@ use super::*;
 use std::{cell::Cell, future::pending};
 
 #[test]
+fn adaptive_mobile_keeps_room_for_notes_at_the_new_bulk_limit() {
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianMobile,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let file = run_immediate(memory.request_whole_file(248 * MIB, Purpose::Other)).unwrap();
+    let note = run_immediate(memory.request_whole_file(8 * MIB, Purpose::Note)).unwrap();
+    assert_eq!(memory.usage().reserved, (256 * MIB) as f64);
+    let next = memory.request_bulk(1);
+    drop(note);
+    assert_eq!(memory.pending(), 1);
+    drop(file);
+    drop(run_immediate(next).unwrap());
+    idle(&memory);
+}
+
+#[test]
 fn ordinary_prices_wait_for_contention_and_preserve_note_capacity() {
     let memory = mobile(2);
     let queue = memory.stages().unwrap();
@@ -40,7 +61,6 @@ fn exceeding_just_the_bulk_share_evicts_caches_and_drains_zero_byte_grants() {
     assert_eq!(memory.pending(), 2);
     assert_eq!(memory.usage().reserved, (56 * MIB + 1) as f64);
     assert_eq!(memory.metrics().unwrap().peak_exclusive_overage, 0.);
-    assert!(job.reservation().try_grow_to(57 * MIB).is_err());
     drop(job);
     drop((run_immediate(later).unwrap(), run_immediate(bytes).unwrap()));
     idle(&memory);
@@ -183,7 +203,6 @@ fn fifo_keeps_legacy_growth_separate_and_reprices_only_after_final_release() {
     let file = run_immediate(first).unwrap();
     let late = file.hold(12).unwrap();
     assert!(file.retain(1.).is_err());
-    assert!(file.try_grow_to(13).is_err());
     file.release();
     let retry = memory.request_whole_file(18, Purpose::Other);
     assert_eq!(memory.pending(), 2);
@@ -201,8 +220,8 @@ fn fifo_keeps_legacy_growth_separate_and_reprices_only_after_final_release() {
 
 #[test]
 fn strict_budgets_control_work_and_invalid_sizes_never_get_an_overage() {
-    let cli = Memory::fixed(
-        FixedProfile::Cli,
+    let cli = Memory::adaptive(
+        ResourceProfile::Cli,
         None,
         Default::default(),
         Default::default(),
@@ -210,7 +229,8 @@ fn strict_budgets_control_work_and_invalid_sizes_never_get_an_overage() {
     )
     .unwrap();
     for memory in [cli, Memory::bounded(10, str::to_owned).unwrap()] {
-        assert!(run_immediate(memory.request_whole_file(161 * MIB, Purpose::Other)).is_err());
+        let oversized = memory.bulk_capacity() + 1;
+        assert!(run_immediate(memory.request_whole_file(oversized, Purpose::Other)).is_err());
         idle(&memory);
     }
     let memory = mobile(1);
@@ -271,28 +291,29 @@ fn failure_releases_the_exclusive_grant_and_a_retry_rechecks_its_price() {
 
 #[test]
 fn enabling_metrics_mid_file_and_closing_the_budget_keeps_the_exact_charge() {
-    let memory = Memory::fixed(
-        FixedProfile::ObsidianDesktop,
+    let memory = Memory::adaptive(
+        ResourceProfile::ObsidianDesktop,
         None,
-        Default::default(),
+        desktop_caps(),
         Default::default(),
         str::to_owned,
     )
     .unwrap();
-    let file = run_immediate(memory.request_whole_file(160 * MIB + 1, Purpose::Other)).unwrap();
+    let oversized = memory.resource_limits().unwrap().bytes + 1;
+    let file = run_immediate(memory.request_whole_file(oversized, Purpose::Other)).unwrap();
     let held = file.hold(1).unwrap();
     memory.enable_metrics();
-    let blocked = memory.request_whole_file(180 * MIB, Purpose::Other);
+    let blocked = memory.request_whole_file(oversized, Purpose::Other);
     memory.cancel("closed".into());
     assert_eq!(run_immediate(blocked).err().as_deref(), Some("closed"));
     file.release();
-    assert_eq!(memory.usage().reserved, (160 * MIB + 1) as f64);
+    assert_eq!(memory.usage().reserved, oversized as f64);
     drop(held);
     idle(&memory);
     assert_eq!(
         memory.metrics().unwrap(),
         AdmissionMetrics {
-            peak_charged: (160 * MIB + 1) as f64,
+            peak_charged: oversized as f64,
             peak_retained: 1.,
             peak_pending: 1,
             peak_exclusive_overage: 1.,

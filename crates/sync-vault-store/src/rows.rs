@@ -97,6 +97,12 @@ pub struct PendingRow {
     /// Internal snapshot guard stored in the entry's extra fields.
     #[serde(skip)]
     pub(crate) upload_attempt: Option<Value>,
+    /// A conditional merge that might have reached the working copy.
+    #[serde(skip)]
+    pub(crate) merge_output: Option<Value>,
+    /// A move out of the way of a newer revision of a different file.
+    #[serde(skip)]
+    pub(crate) displacement: Option<Box<Value>>,
     pub mutation_id: String,
     pub entry_id: String,
     pub op: Operation,
@@ -153,7 +159,11 @@ pub enum UploadPhase {
 }
 
 impl PendingRow {
-    /// Whether the current v3 edit can still be replaced before dispatch.
+    pub fn displacing(&self) -> bool {
+        self.displacement.is_some()
+    }
+
+    /// Whether the current v3 edit has not yet been dispatched.
     pub fn queued_block(&self) -> bool {
         self.queued_block
     }
@@ -212,6 +222,25 @@ impl StateRow {
     }
 
     pub fn conflict_path_for(&self, remote: &RemoteRow) -> Option<String> {
+        self.numbered_conflict(remote, 1)
+    }
+
+    /// A displacement can find even its own previous conflict name occupied
+    /// after an interrupted copy. Derive each name only from the moved file.
+    pub fn displacement_path(&self, slot: u32) -> Option<String> {
+        if slot == 0 {
+            self.base.path.clone()
+        } else {
+            self.numbered_conflict(self.remote.as_ref()?, slot)
+        }
+    }
+
+    pub fn pending_displacement_path(&self) -> Option<String> {
+        let marker = self.dirty.as_ref()?.displacement.as_deref()?;
+        self.displacement_path(marker["slot"].as_u64()?.try_into().ok()?)
+    }
+
+    fn numbered_conflict(&self, remote: &RemoteRow, slot: u32) -> Option<String> {
         let path = if remote.deleted {
             self.local.as_ref()?.path.as_deref()?
         } else {
@@ -227,12 +256,16 @@ impl StateRow {
             .rsplit_once('.')
             .filter(|(_, e)| !e.contains('/'))
             .map_or((path, String::new()), |(s, e)| (s, format!(".{e}")));
-        Some(format!("{stem} (conflict {mutation}){ext}"))
+        if slot == 1 {
+            Some(format!("{stem} (conflict {mutation}){ext}"))
+        } else {
+            Some(format!("{stem} (conflict {mutation} {slot}){ext}"))
+        }
     }
 }
 
 /// A snapshot written back as a whole record.
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StateInput {
     pub entry_id: String,
@@ -398,6 +431,8 @@ impl Record {
         let status = self.pending_status?;
         Some(PendingRow {
             upload_attempt: self.extra.get(Record::UPLOAD_ATTEMPT).cloned(),
+            displacement: self.extra.get(Record::DISPLACEMENT).cloned().map(Box::new),
+            merge_output: self.extra.get(Record::MERGE_OUTPUT).cloned(),
             deleted_after_v2: self
                 .extra
                 .get(Record::DELETED_AFTER_V2)

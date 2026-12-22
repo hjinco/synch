@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { isContentTransfer, SharedBandwidth } from "./bandwidth";
+import { isContentTransfer, SharedBandwidth, transferItems } from "./bandwidth";
 
 afterEach(() => vi.useRealTimers());
 
@@ -68,4 +68,16 @@ it("rejects invalid schedules", () => {
   for (const steps of [[], [{ afterMs: 0, bytesPerSecond: 0 }], [{ afterMs: 1, bytesPerSecond: 1 }], [{ afterMs: 0, bytesPerSecond: 1 }, { afterMs: 0, bytesPerSecond: 2 }]]) {
     expect(() => new SharedBandwidth(steps)).toThrow("Invalid bandwidth schedule");
   }
+});
+
+it("counts framed uploads and POST downloads as one transfer with multiple items", () => {
+  const upload = { url: "https://example.test/v1/sync/transfers/batch", method: "PUT", body: new ArrayBuffer(6) };
+  new DataView(upload.body).setUint16(4, 32);
+  const download = { url: "https://example.test/v1/sync/roots/batch", method: "POST", body: JSON.stringify({ items: [{}, {}] }) };
+  expect(isContentTransfer(upload)).toBe(true);
+  expect(transferItems(upload)).toBe(32);
+  expect(transferItems(download)).toBe(2);
+  expect(isContentTransfer(download)).toBe(true);
+  expect(isContentTransfer({ ...download, url: "https://example.test/v1/sync/transfers/id/seal" })).toBe(false);
+  expect(transferItems({ url: "https://example.test/v1/sync/roots/id/objects/id" })).toBe(1);
 });

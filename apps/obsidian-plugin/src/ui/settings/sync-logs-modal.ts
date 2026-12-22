@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 
 import { t } from "../../i18n";
+import { LiveRegionAnnouncer } from "../live-region";
 import { addReportArea, copyReport } from "./diagnostic-report";
 import type { SynchSyncLogs } from "../contracts";
 
@@ -8,6 +9,7 @@ export class SyncLogsModal extends Modal {
   private unsubscribe: (() => void) | null = null;
   private refreshTimer?: number;
   private textArea: HTMLTextAreaElement | null = null;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     app: App,
@@ -21,6 +23,8 @@ export class SyncLogsModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.render();
     this.unsubscribe = this.options.subscribeSyncLogs(() => {
       this.refreshTimer ??= window.setTimeout(() => {
@@ -36,6 +40,8 @@ export class SyncLogsModal extends Modal {
     window.clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     this.textArea = null;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
   }
 
@@ -51,8 +57,9 @@ export class SyncLogsModal extends Modal {
         cls: "synch-diagnostics-empty",
         text: t("diagnostics.empty"),
       });
+      this.announcer?.polite(t("diagnostics.empty"));
     } else {
-      textArea = addReportArea(contentEl, snapshot.text);
+      textArea = addReportArea(contentEl, snapshot.text, t("diagnostics.title"));
       this.textArea = textArea;
     }
 
@@ -65,8 +72,10 @@ export class SyncLogsModal extends Modal {
           try {
             await this.options.clearSyncLogs();
             new Notice(t("diagnostics.cleared"));
+            this.announcer?.polite(t("diagnostics.cleared"), { repeat: true });
           } catch {
             new Notice(t("diagnostics.clearFailed"));
+            this.announcer?.assertive(t("diagnostics.clearFailed"), { repeat: true });
           }
         }),
       );
@@ -75,11 +84,16 @@ export class SyncLogsModal extends Modal {
           .setButtonText(t("diagnostics.copy"))
           .setCta()
           .onClick(async () => {
-            await copyReport(
+            const copied = await copyReport(
               this.options.getSyncLogs().text,
               currentTextArea,
               { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
             );
+            if (copied) {
+              this.announcer?.polite(t("diagnostics.copied"), { repeat: true });
+            } else {
+              this.announcer?.assertive(t("diagnostics.copyFailed"), { repeat: true });
+            }
           }),
       );
     }

@@ -4,10 +4,15 @@ import type { MaintenanceJobStore } from "../../application/ports/maintenance";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class SqliteMaintenanceJobStore implements MaintenanceJobStore {
+	summaryRequestedAt: number | null = null;
+
 	constructor(private readonly sql: Pick<CoordinatorStorageHandle, "exec">) {}
 
 	enqueueEarlier(key: MaintenanceJobKey, dueAt: number, now: number): boolean {
 		const scheduledDueAt = initialJobDeadline(key, dueAt, now);
+		if (key === "health_summary_flush") {
+			this.summaryRequestedAt = Math.min(this.summaryRequestedAt ?? Infinity, scheduledDueAt);
+		}
 		const existing = this.sql.exec<{ due_at: number }>(
 			"SELECT due_at FROM maintenance_jobs WHERE key = ?", key,
 		).toArray()[0];

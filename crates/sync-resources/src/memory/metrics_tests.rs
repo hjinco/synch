@@ -157,28 +157,6 @@ fn dropping_a_waiter_drains_the_queue_and_shutdown_counts_only_remaining_waiters
 }
 
 #[test]
-fn bounded_growth_updates_the_peak_without_counting_another_grant() {
-    let budget = Memory::bounded(10, str::to_owned).unwrap();
-    budget.enable_metrics();
-    let active = acquire(&budget, 2.);
-    let cache = budget.create_cache(4).unwrap();
-    cache.put("v", "a", "m", &vec![1; 4]);
-    assert!(active.try_grow_to(9).unwrap());
-    assert!(active.try_grow_to(11).is_err());
-    assert!(active.retain(10.).is_err());
-    assert!(budget.request(11.).now_or_never().unwrap().is_err());
-    assert_eq!(
-        budget.metrics(),
-        Some(AdmissionMetrics {
-            peak_charged: 9.,
-            grants: 1,
-            evictions: 1,
-            ..Default::default()
-        })
-    );
-}
-
-#[test]
 fn legacy_growth_counts_overages_after_reclaiming_cached_bytes() {
     let budget = Memory::new(Some(10.), str::to_owned).unwrap();
     budget.enable_metrics();

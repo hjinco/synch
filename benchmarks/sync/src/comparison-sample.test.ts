@@ -23,6 +23,19 @@ it("uses the same native worker across the vault store crate split", async () =>
   expect(legacy).toEqual(["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"]);
 });
 
+it("builds the adaptive native worker on both sides of the profile rename", async () => {
+  const memory = join(temporary, "crates/sync-resources/src/memory");
+  await mkdir(memory, { recursive: true });
+  await writeFile(join(memory, "tuning.rs"), "");
+  const before = nativeBuildArgs(temporary);
+  expect(before).toContain("--cfg=synch_local_tuning");
+  expect(before).toContain("--cfg=synch_legacy_profile");
+  await writeFile(join(memory, "profile.rs"), "");
+  const after = nativeBuildArgs(temporary);
+  expect(after).toContain("--cfg=synch_local_tuning");
+  expect(after).not.toContain("--cfg=synch_legacy_profile");
+});
+
 function report(): Report {
   return {
     schemaVersion: 1, kind: "run", runtime: "self-host", definition: "a".repeat(64),

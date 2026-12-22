@@ -1,9 +1,9 @@
 import { createSyncAccess } from "@synch/sync-client/access";
-import type { Plugin } from "obsidian";
+import { Platform, type Plugin } from "obsidian";
 
 import { confirmDeployment, readDeployment, type Protocol } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
-import { defaultHttpClient } from "./http";
+import { defaultHttpClient, type HttpClient } from "./http";
 import {
   SyncRuntime,
   type SyncRuntimeDeps,
@@ -13,8 +13,19 @@ import { ObsidianVaultConfigSource } from "./vault-config-source";
 import type { VaultEventReadiness } from "./startup-vault-changes";
 import { ObsidianSyncChangeSource } from "./change-source";
 
+export interface ObsidianSyncTransport {
+  httpClient: HttpClient;
+  createWebSocket: SyncRuntimeDeps["createWebSocket"];
+}
+
+export const defaultSyncTransport: ObsidianSyncTransport = {
+  httpClient: defaultHttpClient,
+  createWebSocket: (url, protocols) => new WebSocket(url, protocols),
+};
+
 export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
+  | "adaptiveProfile"
   | "clientInfo"
   | "confirmDeployment"
   | "readDeployment"
@@ -27,6 +38,7 @@ export type ObsidianSyncRuntimeDeps = Omit<
 > & {
   onServerConfirmed: (base: string, protocol: Protocol) => void;
   invalidateSyncToken: () => void;
+  transport?: ObsidianSyncTransport;
   plugin: Plugin;
   vaultEvents: VaultEventReadiness;
 };
@@ -34,7 +46,10 @@ export type ObsidianSyncRuntimeDeps = Omit<
 export function createObsidianSyncRuntime(
   deps: ObsidianSyncRuntimeDeps,
 ): SyncRuntime {
-  const { plugin, vaultEvents, onServerConfirmed, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
+  const {
+    plugin, vaultEvents, onServerConfirmed, invalidateSyncToken, getApiBaseUrl, getSyncToken,
+    transport = defaultSyncTransport, ...runtime
+  } = deps;
   const vaultConfigSource = new ObsidianVaultConfigSource(
     plugin,
     deps.getVaultConfigSyncRules,
@@ -57,17 +72,18 @@ export function createObsidianSyncRuntime(
     clientInfo: {
       type: "obsidian-plugin", version: plugin.manifest.version,
     },
+    adaptiveProfile: Platform.isMobile ? "mobile" : "desktop",
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,
     ...createSyncAccess({
-      httpClient: defaultHttpClient,
+      httpClient: transport.httpClient,
       getApiBaseUrl,
       getSyncToken,
       invalidateSyncToken,
     }),
     getConfigDir: () => plugin.app.vault.configDir,
-    createWebSocket: (url, protocols) => new WebSocket(url, protocols),
+    createWebSocket: transport.createWebSocket,
     changeSource: new ObsidianSyncChangeSource({
       plugin,
       vaultAdapter,

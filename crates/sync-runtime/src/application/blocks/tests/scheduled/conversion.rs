@@ -260,10 +260,7 @@ fn deferred_pending_edits_do_not_hide_an_eligible_edit_on_the_next_page() {
     assert_eq!(*a.0.server.commits.borrow(), [json!(id(1100))]);
     let rows = block_on(store::read_checked(
         &a.0.tables,
-        &[Lookup::Pending {
-            limit: None,
-            exclude: vec![],
-        }],
+        &[Lookup::pending(None, vec![])],
     ))
     .unwrap();
     assert_eq!(rows[0].len(), 100);

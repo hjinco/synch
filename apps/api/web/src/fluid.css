@@ -140,12 +140,18 @@ html.transitioning *, html.transitioning *::before, html.transitioning *::after 
     background-color: color-mix(in oklab, var(--fluid-accent, #6B97FF) 40%, transparent);
   }
   :focus-visible {
-    outline: 1px solid var(--focus-ring, #6B97FF);
+    outline: 2px solid var(--focus-ring, #6B97FF);
     outline-offset: 2px;
     border-radius: var(--shape-input-radius, 8px);
   }
   a:focus-visible {
     border-radius: 2px;
+  }
+}
+@utility focus-visible-inset {
+  &:focus-visible {
+    outline: 2px solid var(--focus-ring, #6B97FF);
+    outline-offset: -2px;
   }
 }
 @keyframes spinner-turn {

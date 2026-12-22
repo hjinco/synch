@@ -115,7 +115,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let journal = async {
                 self.admit(path, false).await?;
                 Ok(self.can_create_at(row, path)
-                    && self.still_owned(intent, paths).await?
+                    && self.still_owns_files(intent, paths, &[path]).await?
                     && !writer.exists(path).await?)
             };
             let created = match stage {

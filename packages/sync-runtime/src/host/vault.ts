@@ -8,7 +8,7 @@ import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
-import { createScanYield, openEvent, listing, type ChangedFile } from "./local";
+import { createBatchYield, createScanYield, openEvent, listing, type ChangedFile } from "./local";
 import type { SyncEngineDeps } from "./platform";
 
 class PushNoProgressError extends Error {
@@ -35,12 +35,14 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     uuid: () => crypto.randomUUID(),
     now: () => Date.now(),
-    ...fileReads(vault, contentRuntime, vault, lookupFile),
+    ...fileReads(vault, contentRuntime, vault, lookupFile, deps.diagnostics),
     yieldUpload: createScanYield(),
+    yieldBatch: createBatchYield(),
     ...vaultFiles(vault),
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime, vaultAdapter: vault }, file),
+    openEvent: (file: ChangedFile | null, path: string) =>
+      openEvent({ contentRuntime, vaultAdapter: vault, diagnostics: deps.diagnostics }, file, path),
     uploadEvents: events,
     downloadEvents: events,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,

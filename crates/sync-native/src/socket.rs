@@ -53,7 +53,7 @@ struct Io {
 }
 impl Io {
     fn send_frame(&self, frame: &Value) -> Result<()> {
-        #[cfg(synch_fixed_e2e)]
+        #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.access.probe
             && frame["type"] == "commit_mutations"
         {
@@ -297,6 +297,8 @@ impl Socket {
                                     let _ = channel.invalid_json();
                                     continue
                                 };
+                                #[cfg(synch_adaptive_e2e)]
+                                crate::session::adaptive_e2e::interrupt_commit(&frame);
                                 let kind = frame["type"].as_str().unwrap_or("");
                                 let id = frame["requestId"].as_str();
                                 if channel.receive(kind, id, &frame, || frame.clone()).is_err() { break }

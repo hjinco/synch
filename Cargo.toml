@@ -1,6 +1,9 @@
 [workspace]
 members = [
     "apps/cli",
+    "benchmarks/sync/simulation",
+    "simulation/host",
+    "simulation/runner",
     "crates/sync-platform",
     "crates/sync-resources",
     "crates/sync-content",
@@ -16,6 +19,9 @@ members = [
     "crates/vault-crypto",
 ]
 resolver = "3"
+
+[workspace.metadata]
+name = "synch-rust"
 
 [profile.test]
 # Keep file and line numbers in backtraces without full debug symbols.
@@ -35,6 +41,13 @@ opt-level = 2
 [profile.release]
 lto = true
 opt-level = "s"
+
+# Keep the edit-run loop incremental. Virtual time is independent of codegen.
+[profile.simulation]
+inherits = "release"
+lto = false
+opt-level = 2
+incremental = true
 
 [profile.vault-crypto-release]
 inherits = "release"

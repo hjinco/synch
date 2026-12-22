@@ -16,14 +16,24 @@ export default defineConfig([
     name: "synch/obsidian-plugin-and-shared-runtime",
     basePath: repositoryRoot,
     files: ["apps/obsidian-plugin/src/**/*.ts", ...sharedSources],
-    extends: [obsidianmd.configs.recommended],
+    // Obsidian review also scans test-support helpers shipped in the source archive.
+    extends: obsidianmd.configs.recommended.map(config => ({
+      ...config,
+      ignores: config.ignores ? [...config.ignores, "!**/test-support/**"] : [],
+    })),
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: { project: true, tsconfigRootDir: repositoryRoot },
     },
   },
+  {
+    name: "synch/obsidian-release-metadata",
+    basePath: repositoryRoot,
+    files: ["manifest.json", "package.json", "LICENSE"],
+    extends: [obsidianmd.configs.recommended],
+  },
   globalIgnores([
-    "**/*.js", "**/*.mjs", "**/*.mts", "**/*.json", "**/*.test.ts",
-    "**/test-stubs/**", "**/test-support/**", "**/__tests__/**", "**/test/**",
+    "**/*.js", "**/*.mjs", "**/*.mts", "**/*.test.ts",
+    "**/test-stubs/**", "**/__tests__/**", "**/test/**",
   ]),
 ]);

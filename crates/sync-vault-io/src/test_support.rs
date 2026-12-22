@@ -12,6 +12,7 @@ pub struct MemoryWriter {
     pub dirs: RefCell<Vec<String>>,
     pub(crate) text_writes: Cell<usize>,
     pub conditional: Cell<bool>,
+    pub pause_create_probe: Cell<bool>,
     pub race: Cell<bool>,
     pub compare_bytes: Cell<bool>,
     #[cfg(test)]
@@ -82,6 +83,23 @@ impl Writer for MemoryWriter {
     async fn remove(&self, path: &str) -> Result<(), String> {
         self.files.borrow_mut().remove(path).unwrap();
         Ok(())
+    }
+    async fn create_verified_held(
+        &self,
+        _: &str,
+        _: &Vec<u8>,
+        _: &str,
+        _: sync_resources::memory::Hold,
+    ) -> Result<Option<bool>, String> {
+        std::future::poll_fn(|cx| {
+            if self.pause_create_probe.take() {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(None))
+            }
+        })
+        .await
     }
     async fn create(&self, path: &str, bytes: &Vec<u8>, _: &str) -> Result<Option<bool>, String> {
         if !self.conditional.get() {

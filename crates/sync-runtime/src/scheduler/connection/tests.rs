@@ -65,6 +65,8 @@ impl Socket for Rc<Device> {
         }
         Ok(NegotiatedSession {
             capabilities: Capabilities {
+                block_put_batch: None,
+                block_get_batch: None,
                 deployment: Deployment::SelfHosted,
                 api_version: None,
                 presence: !self.unsupported.get(),

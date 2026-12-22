@@ -6,8 +6,27 @@ export async function openConfirmModal(
   app: App,
   message: string,
   confirmText: string,
+  title?: string,
 ): Promise<boolean> {
-  return await new ConfirmModal(app, message, confirmText).openAndWait();
+  return await new ConfirmModal(app, message, confirmText, title).openAndWait();
+}
+
+export async function confirmDisconnectVault(app: App): Promise<boolean> {
+  return await openConfirmModal(
+    app,
+    t("vault.disconnectConfirm"),
+    t("vault.disconnect"),
+    t("vault.disconnectConfirmTitle"),
+  );
+}
+
+export async function confirmSignOut(app: App): Promise<boolean> {
+  return await openConfirmModal(
+    app,
+    t("auth.signOutConfirm"),
+    t("auth.signOut"),
+    t("auth.signOutConfirmTitle"),
+  );
 }
 
 class ConfirmModal extends Modal {
@@ -18,6 +37,7 @@ class ConfirmModal extends Modal {
     app: App,
     private readonly message: string,
     private readonly confirmText: string,
+    private readonly title?: string,
   ) {
     super(app);
   }
@@ -31,6 +51,9 @@ class ConfirmModal extends Modal {
 
   onOpen(): void {
     this.contentEl.empty();
+    if (this.title) {
+      this.setTitle(this.title);
+    }
     this.contentEl.createEl("p", { text: this.message });
     new Setting(this.contentEl)
       .addButton((button) =>

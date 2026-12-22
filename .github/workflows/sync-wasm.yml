@@ -1,22 +1,7 @@
-name: Sync runtime Wasm
+name: Rust workspace
 
 on:
-  pull_request:
-    paths: &inputs
-      - ".github/actions/setup-sync-wasm/**"
-      - "crates/**"
-      - "apps/api/test/fixtures/replication.json"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "scripts/build-sync-wasm.mjs"
-      - "packages/sync-runtime/src/**"
-      - "packages/sync-runtime/tests/fixtures/**"
-      - "packages/sync-runtime/tests/wasm/**"
-      - ".github/workflows/sync-wasm.yml"
-  push:
-    branches: [main]
-    paths: *inputs
+  workflow_call:
 
 permissions:
   contents: read
@@ -26,13 +11,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root-api
+      - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
-      - run: cargo nextest run --workspace --locked
-      - run: cargo test --doc --workspace --locked
-      - uses: ./.github/actions/setup-sync-wasm
-        with:
-          build: "true"
-      - name: Verify generated sync defaults
-        run: git diff --exit-code -- packages/sync-runtime/src/rules/defaults.ts
+      - run: pnpm test:rust
+        env:
+          # Unoptimized async recovery tests exceed libtest's default thread stack on Linux.
+          RUST_MIN_STACK: "8388608" # 8 MiB

@@ -86,10 +86,25 @@ pub fn submit<H: EventHost>(
                         change: &queued,
                     })?;
                     check()?;
+                    host.operations().record_save(&queued);
                     host.notify()?;
                     Ok("queued")
                 }
             }
         },
     ))
+}
+
+impl super::Operations {
+    pub(crate) fn record_save(&self, outcome: &Outcome) {
+        if let Outcome::Queued {
+            operation: "create" | "modify",
+            path,
+            ..
+        } = outcome
+            && crate::rules::is_markdown(path)
+        {
+            self.scheduler.schedule.borrow_mut().saved(path);
+        }
+    }
 }

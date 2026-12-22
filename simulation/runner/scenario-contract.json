@@ -1,0 +1,10 @@
+{
+  "shorthand": "abcdefghijklmnopqrstuvwxyz",
+  "first": { "a-first": "a", "b-first": "b" },
+  "offline": [
+    "write", "rename", "delete", "reopen", "loseCommitReply", "publish",
+    "renameDuringTransfer", "deleteDuringTransfer", "reopenDuringTransfer"
+  ],
+  "togetherOnly": ["writeDuringCommit"],
+  "automatic": [["write"], ["writeUnnoticed"], ["writeUnnoticed", "manualSync"]]
+}

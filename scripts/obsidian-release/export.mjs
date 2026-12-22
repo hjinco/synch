@@ -154,10 +154,13 @@ function exportWorkspace(original, source) {
     cpSync(join(original, path), join(source, path), { recursive: true });
   }
 
-  // The plugin source archive omits the native executable. Retain the locked
-  // versions of shared crates while pruning CLI-only packages from Cargo.lock.
+  // Only crates/ is copied into the export. Prune dependencies of omitted
+  // workspace members while retaining locked versions for the shared crates.
   const cargoManifest = join(source, "Cargo.toml");
-  writeFileSync(cargoManifest, readFileSync(cargoManifest, "utf8").replace(/^    "apps\/cli",\n/m, ""));
+  const cargo = readFileSync(cargoManifest, "utf8");
+  const members = /^members\s*=\s*\[[^\]]*\]/m;
+  assert.match(cargo, members, "Missing Cargo workspace members");
+  writeFileSync(cargoManifest, cargo.replace(members, 'members = ["crates/*"]'));
   execFileSync("cargo", ["update", "--workspace"], { cwd: source, env, stdio: "inherit" });
 
   const manifest = readJson(join(source, "manifest.json"));
@@ -169,8 +172,8 @@ function exportWorkspace(original, source) {
 
   const workspace = readJson(join(original, "package.json"));
   workspace.scripts = {
-    build: "node scripts/obsidian-release/build.mjs",
-    "build:wasm": workspace.scripts["build:wasm"],
+    build: "bun --no-env-file scripts/obsidian-release/build.mjs",
+    "build:wasm": "bun --no-env-file scripts/build-sync-wasm.mjs",
     lint: `${workspace.scripts.lint} && pnpm lint:obsidian`,
     "lint:obsidian": workspace.scripts["lint:obsidian"],
     test: "pnpm -r --parallel --if-present run test",
@@ -185,7 +188,8 @@ function buildOriginal(original) {
   execFileSync("pnpm", ["--filter", ".", "--filter", filter, "install", "--frozen-lockfile"], {
     cwd: original, stdio: "inherit", env,
   });
-  execFileSync("pnpm", ["build:plugin"], {
+  // Both release builds must regenerate their own Wasm, independent of Turbo.
+  execFileSync("pnpm", ["-C", plugin, "build"], {
     cwd: original, stdio: "inherit", env: { ...env, API_BASE_URL: apiBaseUrl },
   });
 }

@@ -281,7 +281,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
-        if self.ownership(id, &[path]).await?.has_other_owner
+        if !self.ownership(id, &[path]).await?.exclusive()
             || self.host.writer().exists(path).await?
         {
             return Err(H::invalid(OCCUPIED));

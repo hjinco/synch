@@ -329,3 +329,39 @@ it.each([
 	expect((await f.commit(...edits)).broadcastCursor).toBe(12);
 	expect(f.receipts()).toHaveLength(11);
 });
+
+it.each([[1000, "short", 1000], [2000, "short", 2000], [2000, "x".repeat(2200), 500]] as const)(
+	"paginates unfiltered continuations without skipping encrypted entries (case %#)",
+	async (limit, encryptedMetadata, expected) => {
+		const f = await fixture();
+		const blobId = testId("shared");
+		await f.upload(blobId, 10);
+		const ids = Array.from({ length: limit + 102 }, (_, i) => testId(`entry-${i}`));
+		f.sqlite.unitOfWork.run(({ blobs, entries: entryStore, state }) => {
+			blobs.updateState(blobId, "live", null);
+			let cursor = state.currentCursor();
+			for (const id of ids) {
+				cursor += 1;
+				entryStore.upsertEntry({
+					entryId: id, revision: 1, blobId, encryptedMetadata,
+					deleted: false, updatedSeq: cursor, updatedAt: f.clock.now(),
+					updatedByUserId: author.userId, updatedByLocalVaultId: author.localVaultId,
+					lastMutationId: testId(`create-${id}`),
+				});
+			}
+			state.saveCommit(cursor, f.clock.now());
+		});
+		const first = await f.engine.entries.listStates(author, { sinceCursor: 0, after: null, limit: 100, targetCursor: null });
+		const received = [...first.entries];
+		let after = first.nextAfter;
+		while (after) {
+			const page = await f.engine.entries.listStates(author, {
+				sinceCursor: 0, after, limit, targetCursor: first.targetCursor,
+			});
+			expect(page.entries).toHaveLength(Math.min(expected, ids.length - received.length));
+			received.push(...page.entries);
+			after = page.nextAfter;
+		}
+		expect(received.map(row => row.entryId)).toEqual(ids);
+	},
+);

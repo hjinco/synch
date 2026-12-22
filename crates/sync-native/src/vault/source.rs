@@ -132,18 +132,38 @@ impl RangeSource for Source {
             return Err(Error::Local("Range exceeds source length".into()));
         }
         self.check_identity()?;
-        let file = self.file.as_file_mut();
-        let cursor = file.stream_position()?;
-        let result = file
-            .seek(SeekFrom::Start(offset))
-            .and_then(|_| file.read_exact(buffer));
-        file.seek(SeekFrom::Start(cursor))?;
-        match result {
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::StaleLocal),
-            result => result?,
-        }
+        read_range_at(self.file.as_file_mut(), self.before.len(), offset, buffer)?;
         self.check_identity()
     }
+}
+
+fn read_range_at(
+    file: &mut (impl Read + Seek),
+    length: u64,
+    offset: u64,
+    buffer: &mut [u8],
+) -> Result<()> {
+    // A direct upload can use a single range without a sequential scan.
+    // Require EOF on that handle even when stat still reports the old size.
+    let whole = offset == 0 && buffer.len() as u64 == length;
+    let cursor = file.stream_position()?;
+    let result = file
+        .seek(SeekFrom::Start(offset))
+        .map_err(Error::from)
+        .and_then(|_| read_exact_bytes(file, buffer, whole));
+    file.seek(SeekFrom::Start(cursor))?;
+    result
+}
+
+fn read_exact_bytes(reader: &mut impl Read, buffer: &mut [u8], require_eof: bool) -> Result<()> {
+    match reader.read_exact(buffer) {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::StaleLocal),
+        result => result?,
+    }
+    if require_eof && read_retry(reader, &mut [0])? != 0 {
+        return Err(Error::StaleLocal);
+    }
+    Ok(())
 }
 
 impl Vault {
@@ -190,15 +210,46 @@ impl Vault {
         expected: Option<Stat>,
         check: impl Fn() -> Result<()>,
     ) -> Result<(String, u64)> {
+        self.scan_digest(path, expected, check, false)
+            .map(|(hash, bytes, _, _)| (hash, bytes))
+    }
+
+    pub(crate) fn scan_digest(
+        &self,
+        path: &str,
+        expected: Option<Stat>,
+        check: impl Fn() -> Result<()>,
+        measure: bool,
+    ) -> Result<(String, u64, f64, f64)> {
+        use std::time::Instant;
+        let started = measure.then(Instant::now);
+        let mut cpu = std::time::Duration::ZERO;
         let mut digest = Sha256::new();
         let mut buffer = [0; Self::DIGEST_WINDOW];
         check()?;
         let len = read_chunks(&mut self.source(path, expected)?, &mut buffer, |bytes| {
             check()?;
+            let start = measure.then(Instant::now);
             digest.update(bytes);
+            if let Some(start) = start {
+                cpu += start.elapsed();
+            }
             Ok(())
         })?;
-        Ok((format!("{:x}", digest.finalize()), len))
+        let start = measure.then(Instant::now);
+        let hash = format!("{:x}", digest.finalize());
+        if let Some(start) = start {
+            cpu += start.elapsed();
+        }
+        let read = started
+            .map(|s| s.elapsed().saturating_sub(cpu))
+            .unwrap_or_default();
+        Ok((
+            hash,
+            len,
+            read.as_secs_f64() * 1000.,
+            cpu.as_secs_f64() * 1000.,
+        ))
     }
 
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
@@ -214,15 +265,7 @@ impl Vault {
             let mut bytes = Vec::new();
             bytes.try_reserve_exact(length).map_err(|_| too_large())?;
             bytes.resize(length, 0);
-            match reader.read_exact(&mut bytes) {
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Err(Error::StaleLocal);
-                }
-                result => result?,
-            }
-            if read_retry(reader, &mut [0])? != 0 {
-                return Err(Error::StaleLocal);
-            }
+            read_exact_bytes(reader, &mut bytes, true)?;
             Ok(bytes)
         })
     }
@@ -441,6 +484,20 @@ mod tests {
     }
 
     #[test]
+    fn whole_range_checks_eof_even_when_the_reported_length_is_stale() {
+        for (actual, reported) in [(b"x".as_slice(), 0), (b"notes", 4), (b"not", 4)] {
+            let mut file = io::Cursor::new(actual);
+            file.set_position(1);
+            let mut buffer = vec![0; reported];
+            assert_eq!(
+                read_range_at(&mut file, reported as u64, 0, &mut buffer),
+                Err(Error::StaleLocal)
+            );
+            assert_eq!(file.position(), 1);
+        }
+    }
+
+    #[test]
     fn range_reads_are_exact_bounded_and_preserve_the_forward_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path(), dir.path()).unwrap();
@@ -450,6 +507,9 @@ mod tests {
         let mut buf = [0; 2];
         assert_eq!(source.read_next(&mut buf).unwrap(), 2);
         assert_eq!(&buf, b"ab");
+        let mut whole = [0; 6];
+        source.read_range(0, &mut whole).unwrap();
+        assert_eq!(&whole, b"abcdef");
         source.read_range(4, &mut buf).unwrap();
         assert_eq!(&buf, b"ef");
         source.read_range(0, &mut buf).unwrap();

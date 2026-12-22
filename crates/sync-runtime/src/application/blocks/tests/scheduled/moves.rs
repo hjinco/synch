@@ -258,7 +258,11 @@ fn cancelling_a_conflict_after_publication_releases_every_path_and_reservation()
     b.0.tables.faults.assert_paused(Point::BeforeEntryCommit);
     assert_eq!(b.writer().files.borrow()[TO], b"theirs");
     assert_eq!(b.writer().files.borrow()[&copy], b"mine");
-    for path in [PATH, TO, &copy] {
+    // The old base is locked for ownership checks, but unrelated saves
+    // there must still reach the watcher.
+    assert!(locked(PATH));
+    assert!(!b.0.events.contains(PATH));
+    for path in [TO, &copy] {
         assert!(b.0.events.contains(path));
         assert!(locked(path));
     }
@@ -295,7 +299,8 @@ fn cancelling_a_rename_over_a_local_deletion_keeps_the_journal_and_vacancy() {
     let mut work = Box::pin(queue.pull(None));
     assert!(work.as_mut().now_or_never().is_none());
     b.0.tables.faults.assert_paused(Point::EntryStored);
-    assert!(b.0.events.contains(PATH) && b.0.events.contains(TO));
+    assert!(!b.0.events.contains(PATH));
+    assert!(b.0.events.contains(TO));
     assert!(b.budget().usage().reserved > 0.);
     assert!(b.writer().files.borrow().is_empty());
     let journal = b.state();
@@ -407,4 +412,86 @@ fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
         assert_eq!(b.state().base.path.as_deref(), Some(TO));
         assert_eq!(b.state().base.v3, a.state().base.v3);
     }
+}
+
+fn interrupted_merge_move(reuse: bool) -> Client {
+    let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
+    if reuse {
+        b.change(Some(("local.md", b"mine\nb\nc\n")));
+        b.recreate_source();
+    }
+    a.change(Some((TO, b"a\nb\ntheirs\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body.clone()));
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(pull(&b).is_err());
+    let next = restart(&b);
+    next.writer().compare_bytes.set(true);
+    assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nc\n");
+    assert_eq!(next.state().base.revision, 1);
+    assert_eq!(next.state().remote.unwrap().revision, 2);
+    a.change(Some((TO, b"a\nb\nlatest\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body));
+    a.0.server.page(35, true);
+    next
+}
+
+#[test]
+fn a_later_save_at_the_merge_destination_is_never_adopted_as_the_original_edit() {
+    for changed in [b"oops\nb\nc\n".as_slice(), b"mine\nb", b"mine\nb\nc\nplus"] {
+        let next = interrupted_merge_move(true);
+        let journal = next.state();
+        next.write_at(TO, changed);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.state(), journal);
+        assert_eq!(next.writer().files.borrow()[TO], changed);
+        assert_eq!(next.received(), b"new");
+    }
+}
+
+#[test]
+fn a_newer_head_can_supersede_an_interrupted_clean_merge_after_the_move() {
+    for reuse in [false, true] {
+        let next = interrupted_merge_move(reuse);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.state().base.revision, 3);
+        assert_eq!(next.0.cursor.get(), 35);
+        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nlatest\n");
+        assert_eq!(next.writer().files.borrow().len(), 1 + usize::from(reuse));
+        if reuse {
+            assert_eq!(next.received(), b"new");
+        }
+        assert_eq!(push(&next), 1 + usize::from(reuse));
+        assert!(next.state().dirty.is_none());
+    }
+}
+
+#[test]
+fn a_save_after_the_merge_move_retries_the_merge_before_preferring_remote() {
+    let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
+    a.change(Some((TO, b"a\nb\ntheirs\n")));
+    assert_eq!(push(&a), 1);
+    a.0.server.retained.replace(Some(body.clone()));
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(pull(&b).is_err());
+    let next = restart(&b);
+    next.writer().compare_bytes.set(true);
+    next.write_at(TO, b"mine\nb\nc\nextra\n");
+    next.0.prefer_remote.set(true);
+    let journal = next.state();
+    next.0.deferred.set(false);
+    pull(&next).unwrap();
+    assert_eq!(next.state(), journal);
+    assert_eq!(next.writer().files.borrow().len(), 1);
+    assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nc\nextra\n");
+    next.0.deferred.set(true);
+    a.0.server.retained.replace(Some(body));
+    pull(&next).unwrap();
+    assert_eq!(next.state().base.revision, 2);
+    assert_eq!(
+        next.writer().files.borrow()[TO],
+        b"mine\nb\ntheirs\nextra\n"
+    );
+    assert_eq!(push(&next), 1);
 }

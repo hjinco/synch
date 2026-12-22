@@ -1,7 +1,7 @@
 //! Shared budgets select descriptors on the byte ledger itself. No work
 //! holds one resource while waiting for the rest of its stage.
 use super::{
-    FixedProfile, Policy, ResourceLimits, SchedulingTargets, admission::Slot, pipeline::Flow,
+    Policy, ResourceLimits, ResourceProfile, SchedulingTargets, admission::Slot, pipeline::Flow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,10 @@ impl Descriptor {
         self.work.map_or(Priority::Attachment, |work| work.priority) as usize
     }
 
+    pub(super) fn needs_bulk_bytes(&self) -> bool {
+        self.bytes > 0. && self.policy == Policy::Bulk
+    }
+
     pub(super) fn cost(&self) -> ResourceUsage {
         ResourceUsage::for_stage(self.work.map(|w| w.stage), self.policy)
     }
@@ -98,12 +102,23 @@ impl ResourceUsage {
         }
     }
 
-    fn fits(self, used: Self, targets: SchedulingTargets) -> bool {
+    fn available(self, targets: SchedulingTargets) -> Self {
         // A resource draining above target must not stall unrelated stages.
-        (self.cpu == 0 || used.cpu < targets.cpu_jobs)
-            && (self.disk == 0 || used.disk < targets.disk_reads)
-            && (self.http == 0 || used.http < targets.http_requests)
-            && (self.bulk_http == 0 || used.bulk_http < (targets.http_requests - 1).max(1))
+        Self {
+            cpu: targets.cpu_jobs.saturating_sub(self.cpu),
+            disk: targets.disk_reads.saturating_sub(self.disk),
+            http: targets.http_requests.saturating_sub(self.http),
+            bulk_http: (targets.http_requests - 1)
+                .max(1)
+                .saturating_sub(self.bulk_http),
+        }
+    }
+
+    fn fits(self, permits: Self) -> bool {
+        self.cpu <= permits.cpu
+            && self.disk <= permits.disk
+            && self.http <= permits.http
+            && self.bulk_http <= permits.bulk_http
     }
 
     pub(super) fn acquire(&mut self, cost: Self) {
@@ -125,9 +140,14 @@ const WEIGHTS: [u8; 5] = [5, 4, 3, 2, 1];
 const ROUND: u64 = 15;
 
 pub(super) struct Schedule {
-    pub profile: FixedProfile,
+    pub profile: ResourceProfile,
     pub limits: ResourceLimits,
     pub targets: SchedulingTargets,
+    pub local: Option<Box<super::tuning::Controller>>,
+    pub planning: Option<std::sync::Arc<std::sync::Mutex<super::PlanningMetrics>>>,
+    pub http: super::adaptive::Controller,
+    pub baseline: SchedulingTargets,
+    pub manual_blocks: bool,
     pub used: ResourceUsage,
     pub flow: Flow,
     pub grants: u64,
@@ -135,11 +155,17 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub fn new(profile: FixedProfile, limits: ResourceLimits) -> Self {
+    pub fn new(profile: ResourceProfile, limits: ResourceLimits) -> Self {
+        let baseline = limits.initial_targets(profile);
         Self {
             profile,
             limits,
-            targets: limits.fixed_targets(),
+            targets: baseline,
+            baseline,
+            manual_blocks: false,
+            local: None,
+            planning: None,
+            http: Default::default(),
             used: ResourceUsage::default(),
             flow: Flow::default(),
             grants: 0,
@@ -154,14 +180,20 @@ impl Schedule {
     /// Age by actual admissions, never by polls or wall time. Once an old
     /// job needs more bytes, let existing buffers drain and continue taking
     /// small interactive jobs strictly within their protected allowance.
-    pub fn select<'a>(
+    pub fn select(
         &self,
-        queue: impl Iterator<Item = &'a Descriptor>,
+        waiting: &super::Waiting,
+        candidate: Option<&Descriptor>,
         reserved: f64,
         bulk: f64,
         idle: bool,
         exclusive: bool,
     ) -> Option<usize> {
+        let permits = self.used.available(self.targets);
+        if candidate.is_none() && !waiting.can_start(permits, false, false) {
+            return None;
+        }
+        let queue = waiting.requests().chain(candidate);
         let free = self.limits.bytes as f64 - reserved;
         let bulk_free = (self.limits.bytes - self.limits.protected_bytes) as f64 - bulk;
         let fits =
@@ -186,8 +218,8 @@ impl Schedule {
             if draining && waiter.kind != Kind::Continuation {
                 continue;
             }
-            if waiter.bytes > 0.
-                && ((protected_only && waiter.policy == Policy::Bulk) || waiter.bytes > available)
+            if (protected_only && waiter.needs_bulk_bytes())
+                || (waiter.bytes > 0. && waiter.bytes > available)
             {
                 continue;
             }
@@ -198,8 +230,9 @@ impl Schedule {
             } else {
                 &mut keep_protected
             };
-            let slots = self.flow.remaining(waiter.policy, self.targets);
-            if waiter.kind == Kind::Payload && slots <= u64::from(*preserve) {
+            if waiter.kind == Kind::Payload
+                && self.flow.remaining(waiter, self.targets) <= u64::from(*preserve)
+            {
                 continue;
             }
             let cost = waiter.cost();
@@ -207,7 +240,7 @@ impl Schedule {
                 continue;
             }
             let bytes_fit = waiter.kind == Kind::Continuation || fits(waiter);
-            if !bytes_fit || !cost.fits(self.used, self.targets) {
+            if !bytes_fit || !cost.fits(permits) {
                 if self.aged(waiter) {
                     // Preserve one payload slot against alternating stage
                     // and payload pressure, without blocking continuations.
@@ -226,6 +259,12 @@ impl Schedule {
                     }
                     // Once its bytes fit, let both resources drain together.
                     preserve_pair |= bytes_fit && cost.cpu != 0 && cost.disk != 0;
+                    if candidate.is_none()
+                        && (protected_only || preserve_pair)
+                        && !waiting.can_start(permits, protected_only, preserve_pair)
+                    {
+                        break;
+                    }
                 }
                 continue;
             }

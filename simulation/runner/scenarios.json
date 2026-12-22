@@ -1,0 +1,363 @@
+[
+  {
+    "name": "rename-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "renameDuringTransfer", "transfer": "upload", "from": "note.md", "to": "archive/note.md" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": [{ "path": "archive/note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "delete-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "deleteDuringTransfer", "transfer": "upload", "path": "note.md" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": []
+  },
+  {
+    "name": "reopen-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "write", "path": "other.md", "content": "arriving" },
+      { "device": "b", "op": "publish" },
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "reopenDuringTransfer", "transfer": "upload" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "note.md", "content": "edited", "from": "note.md" },
+      { "path": "other.md", "content": "arriving" }
+    ]
+  },
+  {
+    "name": "discard-new-during-upload",
+    "initial": [],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "shared" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "write", "path": "draft.md", "content": "temporary" },
+      { "device": "b", "op": "deleteDuringTransfer", "transfer": "upload", "path": "draft.md" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "shared" }]
+  },
+  {
+    "name": "rename-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "renameDuringTransfer", "transfer": "download", "from": "note.md", "to": "archive/note.md" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [{ "path": "archive/note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "delete-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "deleteDuringTransfer", "transfer": "download", "path": "note.md" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "reopen-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "reopenDuringTransfer", "transfer": "download" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "publish-then-move",
+    "initial": [],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "shared" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "reopen" },
+      { "device": "b", "op": "publish" },
+      { "device": "b", "op": "rename", "from": "note.md", "to": "archive/note.md" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [{ "path": "archive/note.md", "content": "shared" }]
+  },
+  {
+    "name": "four-ordered-editors",
+    "devices": ["laptop", "tablet", "desktop", "phone"],
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "laptop", "op": "delete", "path": "note.md" },
+      { "device": "tablet", "op": "write", "path": "tablet.md", "content": "offline" },
+      { "device": "desktop", "op": "write", "path": "desktop.md", "content": "offline" },
+      { "device": "phone", "op": "write", "path": "note.md", "content": "edited first" },
+      { "device": "phone", "op": "reopen" }
+    ],
+    "sync": ["phone", "desktop", "laptop", "tablet"],
+    "changes": 3,
+    "expected": [
+      { "path": "note.md", "content": "edited first", "from": "note.md" },
+      { "path": "tablet.md", "content": "offline" },
+      { "path": "desktop.md", "content": "offline" }
+    ]
+  },
+  {
+    "name": "four-automatic-replicas",
+    "devices": 4,
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [{ "device": "d", "op": "write", "path": "note.md", "content": "from the fourth" }],
+    "sync": "automatic",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "from the fourth", "from": "note.md" }]
+  },
+  {
+    "name": "three-offline-editors",
+    "devices": 3,
+    "initial": [{ "path": "shared.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "a.md", "content": "A" },
+      { "device": "b", "op": "write", "path": "b.md", "content": "B" },
+      { "device": "c", "op": "write", "path": "shared.md", "content": "after" },
+      { "device": "c", "op": "reopen" }
+    ],
+    "sync": "together",
+    "changes": 3,
+    "expected": [
+      { "path": "a.md", "content": "A" },
+      { "path": "b.md", "content": "B" },
+      { "path": "shared.md", "content": "after", "from": "shared.md" }
+    ]
+  },
+  {
+    "name": "save-during-peer-commit",
+    "devices": 3,
+    "initial": [],
+    "actions": [
+      { "device": "c", "op": "write", "path": "image.png", "content": [1, 255] },
+      { "device": "b", "op": "writeDuringCommit", "sender": "c", "path": "note.md", "content": "saved while sending" },
+      { "device": "c", "op": "reopen" }
+    ],
+    "sync": "together",
+    "changes": 2,
+    "expected": [
+      { "path": "image.png", "content": [1, 255] },
+      { "path": "note.md", "content": "saved while sending" }
+    ]
+  },
+  {
+    "name": "unchanged-save-during-peer-commit",
+    "initial": [{ "path": "note.md", "content": "same" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "new.md", "content": "added" },
+      { "device": "b", "op": "writeDuringCommit", "sender": "a", "path": "note.md", "content": "same" }
+    ],
+    "sync": "together",
+    "changes": 1,
+    "expected": [
+      { "path": "new.md", "content": "added" },
+      { "path": "note.md", "content": "same", "from": "note.md" }
+    ]
+  },
+  {
+    "name": "rename-before-edit",
+    "initial": [
+      { "path": "notes.md", "content": "before" },
+      { "path": "image.png", "content": [0, 255] }
+    ],
+    "actions": [
+      { "device": "a", "op": "rename", "from": "notes.md", "to": "archive/notes.md" },
+      { "device": "b", "op": "write", "path": "notes.md", "content": "offline edit" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "archive/notes.md", "content": "offline edit", "from": "notes.md" },
+      { "path": "image.png", "content": [0, 255], "from": "image.png" }
+    ]
+  },
+  {
+    "name": "edit-before-rename",
+    "initial": [{ "path": "notes.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "rename", "from": "notes.md", "to": "archive/notes.md" },
+      { "device": "b", "op": "write", "path": "notes.md", "content": "offline edit" },
+      { "device": "a", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [{ "path": "archive/notes.md", "content": "offline edit", "from": "notes.md" }]
+  },
+  {
+    "name": "lost-commit-reply",
+    "legacy": true,
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "after" },
+      { "device": "a", "op": "loseCommitReply" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  },
+  {
+    "name": "lost-reply-on-first-sync",
+    "legacy": true,
+    "initial": [],
+    "actions": [
+      { "device": "a", "op": "write", "path": "photo.png", "content": [255, 0, 1] },
+      { "device": "a", "op": "write", "path": "caption.md", "content": "사진" },
+      { "device": "a", "op": "loseCommitReply" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "photo.png", "content": [255, 0, 1] },
+      { "path": "caption.md", "content": "사진" }
+    ]
+  },
+  {
+    "name": "save-again-after-lost-reply",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "b", "op": "write", "path": "note.md", "content": "first save" },
+      { "device": "b", "op": "loseCommitReply" },
+      { "device": "a", "op": "write", "path": "other.md", "content": "other device" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "second save" }
+    ],
+    "sync": "b-first",
+    "changes": 3,
+    "expected": [
+      { "path": "note.md", "content": "second save", "from": "note.md" },
+      { "path": "other.md", "content": "other device" }
+    ]
+  },
+  {
+    "name": "independent-offline-restarts",
+    "legacy": true,
+    "initial": [
+      { "path": "keep.md", "content": "before" },
+      { "path": "old.md", "content": "remove me" }
+    ],
+    "actions": [
+      { "device": "a", "op": "delete", "path": "old.md" },
+      { "device": "a", "op": "write", "path": "empty.md", "content": "" },
+      { "device": "b", "op": "write", "path": "keep.md", "content": "편집\n" },
+      { "device": "a", "op": "reopen" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "together",
+    "changes": 3,
+    "expected": [
+      { "path": "keep.md", "content": "편집\n", "from": "keep.md" },
+      { "path": "empty.md", "content": "" }
+    ]
+  },
+  {
+    "name": "reuse-moved-name",
+    "initial": [{ "path": "note.md", "content": "same bytes" }],
+    "actions": [
+      { "device": "b", "op": "rename", "from": "note.md", "to": "archive/note.md" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "same bytes" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [
+      { "path": "archive/note.md", "content": "same bytes", "from": "note.md" },
+      { "path": "note.md", "content": "same bytes" }
+    ]
+  },
+  {
+    "name": "edit-after-offline-restart",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "rename", "from": "note.md", "to": "archive/note.md" },
+      { "device": "b", "op": "reopen" },
+      { "device": "b", "op": "write", "path": "archive/note.md", "content": "edited after restart" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "replacement" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [
+      { "path": "archive/note.md", "content": "edited after restart", "from": "note.md" },
+      { "path": "note.md", "content": "replacement" }
+    ]
+  },
+  {
+    "name": "save-between-offline-restarts",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "reopen" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "offline draft" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "offline draft", "from": "note.md" }]
+  },
+  {
+    "name": "save-unchanged-note",
+    "legacy": true,
+    "initial": [{ "path": "note.md", "content": "unchanged" }],
+    "actions": [
+      { "device": "b", "op": "write", "path": "note.md", "content": "unchanged" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 0,
+    "expected": [{ "path": "note.md", "content": "unchanged", "from": "note.md" }]
+  },
+  {
+    "name": "automatic-save",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "after" }
+    ],
+    "sync": "automatic",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  },
+  {
+    "name": "recover-missed-save",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "writeUnnoticed", "path": "note.md", "content": "after" },
+      { "device": "a", "op": "manualSync" }
+    ],
+    "sync": "automatic",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  },
+  {
+    "name": "delete-last-note",
+    "legacy": true,
+    "initial": [{ "path": "last.md", "content": "remove me" }],
+    "actions": [
+      { "device": "b", "op": "delete", "path": "last.md" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": []
+  }
+]

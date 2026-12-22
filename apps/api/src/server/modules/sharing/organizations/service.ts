@@ -4,7 +4,11 @@ import { vaultEnrollmentStatus } from "../../vault";
 import { forbidden, type SharingAuthorization } from "../access/authorization";
 import { isOrganizationManager } from "../access/policy";
 import type { SharingRefreshService } from "../access/refresh";
-import type { OrganizationMembership, SharingStore } from "../storage/contracts";
+import type {
+	OrganizationMembership,
+	OrganizationVaultGrant,
+	SharingStore,
+} from "../storage/contracts";
 import { SharingError } from "../types";
 
 type Store = Pick<
@@ -14,8 +18,7 @@ type Store = Pick<
 	| "invitations"
 	| "organization"
 	| "vaults"
-	| "grant"
-	| "grants"
+	| "organizationGrants"
 	| "rename"
 	| "membership"
 	| "changeOrganizationRole"
@@ -28,16 +31,30 @@ export class OrganizationService {
 		private readonly store: Store,
 		private readonly policy: SubscriptionPolicyReader,
 		private readonly authorization: Pick<SharingAuthorization, "requireOrganization">,
-		private readonly refreshes: Pick<SharingRefreshService, "flush">,
+		private readonly refreshes: Pick<SharingRefreshService, "flushOrganization">,
 		private readonly config: { billingBaseURL?: string },
 	) {}
 
+	private billingUrl(organizationId: string): string | null {
+		return this.config.billingBaseURL
+			? new URL(
+					`/billing?organizationId=${encodeURIComponent(organizationId)}`,
+					this.config.billingBaseURL,
+				).toString()
+			: null;
+	}
+
 	async listOrganizations(userId: string) {
 		return Promise.all(
-			(await this.store.organizations(userId)).map(async (org) => ({
-				...org,
-				plan: await this.policy.readOrganizationPolicy(org.id),
-			})),
+			(await this.store.organizations(userId)).map(async (org) => {
+				const plan = await this.policy.readOrganizationPolicy(org.id);
+				return {
+					...org,
+					plan,
+					sharing: organizationSharingPolicy(plan.id),
+					billingUrl: this.billingUrl(org.id),
+				};
+			}),
 		);
 	}
 
@@ -64,55 +81,58 @@ export class OrganizationService {
 
 	async organization(userId: string, organizationId: string) {
 		const actor = await this.authorization.requireOrganization(userId, organizationId);
-		const [organization, plan, members, vaults] = await Promise.all([
+		const manage = isOrganizationManager(actor.role);
+		const [organization, plan, members, vaults, grants, invitations] = await Promise.all([
 			this.store.organization(organizationId),
 			this.policy.readOrganizationPolicy(organizationId),
 			this.visibleMembers(actor),
 			this.store.vaults(organizationId),
+			this.store.organizationGrants(organizationId, manage ? undefined : userId),
+			this.visibleInvitations(actor),
 		]);
-		const manage = isOrganizationManager(actor.role);
-		const visibleVaults = [];
-		for (const vault of vaults) {
-			const grant = await this.store.grant(vault.id, userId);
-			const status = vaultEnrollmentStatus(grant);
-			const grants = manage ? await this.store.grants(vault.id) : [];
-			visibleVaults.push({
+		const grantsByVault = new Map<string, Map<string, OrganizationVaultGrant>>();
+		for (const grant of grants) {
+			let vaultGrants = grantsByVault.get(grant.vaultId);
+			if (!vaultGrants) {
+				vaultGrants = new Map();
+				grantsByVault.set(grant.vaultId, vaultGrants);
+			}
+			vaultGrants.set(grant.userId, grant);
+		}
+		const visibleVaults = vaults.map((vault) => {
+			const vaultGrants = grantsByVault.get(vault.id);
+			const actorGrant = vaultGrants?.get(userId);
+			return {
 				id: vault.id,
 				name: vault.name,
 				shared: vault.sharedAt !== null,
-				personal: grant?.isCreator === true,
+				personal: actorGrant?.isCreator === true,
 				canManage: manage,
-				status,
+				status: vaultEnrollmentStatus(actorGrant),
 				members: manage
 					? members.map((member) => {
-							const grant = grants.find((grant) => grant.userId === member.id);
+							const memberGrant = vaultGrants?.get(member.id);
 							return {
 								userId: member.id,
 								name: member.name,
 								email: member.email,
 								canManage: isOrganizationManager(member.role),
-								status: vaultEnrollmentStatus(grant),
+								status: vaultEnrollmentStatus(memberGrant),
 							};
 						})
 					: [],
-			});
-		}
-		await this.refreshes.flush();
+			};
+		});
 		return {
 			id: organizationId,
-			billingUrl: this.config.billingBaseURL
-				? new URL(
-						`/billing?organizationId=${encodeURIComponent(organizationId)}`,
-						this.config.billingBaseURL,
-					).toString()
-				: null,
+			billingUrl: this.billingUrl(organizationId),
 			name: organization!.name,
 			role: actor.role,
 			plan,
 			sharing: organizationSharingPolicy(plan.id),
 			members,
 			vaults: visibleVaults,
-			invitations: await this.visibleInvitations(actor),
+			invitations,
 		};
 	}
 
@@ -130,7 +150,7 @@ export class OrganizationService {
 		const actor = await this.authorization.requireOrganization(userId, organizationId);
 		const target = await this.store.membership(organizationId, targetId);
 		if (!target) {
-			if (!role) return { pending: !(await this.refreshes.flush()) };
+			if (!role) return { pending: !(await this.refreshes.flushOrganization(organizationId)) };
 			forbidden();
 		}
 		const decision = memberChangeDecision(
@@ -148,15 +168,11 @@ export class OrganizationService {
 			);
 		if (role) {
 			await this.store.changeOrganizationRole(organizationId, targetId, role);
-		} else {
-			await this.store.removeOrganizationMember(organizationId, targetId);
+			await this.store.audit(organizationId, userId, "member_role_changed", targetId);
+			return { pending: false };
 		}
-		await this.store.audit(
-			organizationId,
-			userId,
-			role ? "member_role_changed" : "member_removed",
-			targetId,
-		);
-		return { pending: !(await this.refreshes.flush()) };
+		await this.store.removeOrganizationMember(organizationId, targetId);
+		await this.store.audit(organizationId, userId, "member_removed", targetId);
+		return { pending: !(await this.refreshes.flushOrganization(organizationId)) };
 	}
 }

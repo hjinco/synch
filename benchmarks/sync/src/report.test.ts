@@ -15,6 +15,22 @@ function report(): Report {
   };
 }
 describe("durable comparison results", () => {
+  it("checks HTTP handoffs against the sample duration and the dispatch span", () => {
+    const run = report();
+    const metrics = run.scenarios[0].samples[0].metrics!;
+    const valid = { uploadRequests: 3, firstUploadDispatchMs: 20, lastUploadDispatchMs: 70,
+      uploadDispatchGapP95Ms: 35, uploadDispatchGapMaxMs: 35 };
+    Object.assign(metrics, valid);
+    validateReport(run);
+    for (const change of [
+      { firstUploadDispatchMs: null }, { firstUploadDispatchMs: 75 }, { lastUploadDispatchMs: 101 },
+      { uploadDispatchGapMaxMs: 51 }, { uploadDispatchGapP95Ms: 36 }, { uploadRequests: 1 },
+    ]) {
+      Object.assign(metrics, valid, change);
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
+  });
+
   it("defaults to both smoke clients on the self-hosted API and preserves explicit server selection", () => {
     expect(options([])).toMatchObject({ runtime: "self-host", iterations: 1 });
     expect(options([], true).iterations).toBe(3);
@@ -24,6 +40,16 @@ describe("durable comparison results", () => {
     ]);
     expect(options(["--runtime", "cloudflare"]).runtime).toBe("cloudflare");
     expect(() => options(["--client", "all", "--suite", "bandwidth"])).toThrow("smoke");
+  });
+
+  it("requires scheduling measurements for adaptive transfers", () => {
+    const workloads = selectScenarios("scheduling");
+    expect(workloads.map(s => s.operation)).toEqual(["push", "pull"]);
+    for (const scenario of workloads) {
+      const run = report();
+      run.scenarios[0].scenario = scenario;
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
   });
 
   it("keys comparison groups by client and requires smoke milestones", () => {
@@ -88,6 +114,23 @@ describe("durable comparison results", () => {
     validateReport(candidate);
     metrics.scheduling = scheduling;
     expect(() => renderReport({ schemaVersion: 1, kind: "comparison", base, candidate })).not.toThrow();
+
+    candidate.scenarios[0].scenario = selectScenarios("scheduling")[0];
+    Object.assign(metrics, { effectiveMiBPerSec: 4, noteAppliedP95Ms: 90, peakChargedBytes: 2 ** 20 });
+    expect(renderReport(candidate)).toContain("| push-mixed-adaptive | Run | 4.0 | 90.0 | 1.0 | 0.0 | 3.0 | 3.0 |");
+    const archived = structuredClone(candidate);
+    const group = archived.scenarios[0];
+    Object.assign(group.scenario, { scheduler: "adaptive" });
+    expect(renderReport(archived)).toContain("push-mixed-adaptive");
+    Object.assign(group.scenario, { id: "push-mixed-fixed", scheduler: "fixed" });
+    expect(() => validateReport(archived)).toThrow("Invalid");
+    group.samples[0].metrics!.scheduling!.targetChanges = 0;
+    expect(renderReport(archived)).toContain("| push-mixed-fixed | Run |");
+    expect(() => selectScenarios("scheduling", "push-mixed-fixed")).toThrow("Unknown scenario");
+
+    const invalidWorkload = structuredClone(candidate);
+    invalidWorkload.scenarios[0].scenario.operation = "pull";
+    expect(() => validateReport(invalidWorkload)).toThrow("Invalid");
 
     for (const invalid of [
       { scheduling: {} }, { scheduling: null }, { scheduling: { ...scheduling, path: "private" } },
@@ -233,5 +276,144 @@ describe("offline reconcile results", () => {
     const transfer = report();
     transfer.scenarios[0].samples[0].policy = null;
     expect(() => validateReport(transfer)).toThrow("Invalid");
+  });
+});
+
+it("isolates local work experiments by client and validates aggregate counters", () => {
+  const groups = options(["--suite", "local"]).groups;
+  expect(groups.map(g => g.client)).toEqual([...Array(3).fill("node-wasm"), "rust-native"]);
+  expect(() => options(["--scenario", "local-read-ahead-adaptive", "--client", "node-wasm"])).toThrow("No local");
+  for (const group of groups) {
+    const run = report();
+    run.scenarios[0] = { ...group, samples: run.scenarios[0].samples };
+    const metrics = run.scenarios[0].samples[0].metrics!;
+    const local = { scanFiles: 1, scanBytes: 100, scanReadMs: 5, scanDigestMs: 3, cpuChanges: 0, diskChanges: 0 };
+    const planning = { calls: 1, bytes: 100, discardedBytes: 0, peakReadBytes: 100, windowChanges: 0 };
+    Object.assign(metrics, {
+      local, filesApplied: 1, scanMs: 20, maxEventLoopDelayMs: 2, noteAppliedP95Ms: 90, peakChargedBytes: 1024 ** 2,
+      scheduling: { peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 2, peakBulkHttpRequests: 1,
+        peakBulkPayloads: 1, peakProtectedPayloads: 1, peakWaitingPayloads: 3, targetChanges: 0 },
+      ...(group.client === "rust-native" ? { planning } : {}),
+    });
+    expect(renderReport(run)).toContain("Local work medians");
+    const base = structuredClone(run);
+    base.scenarios[0].samples[0].metrics!.scanMs = 45;
+    const comparison = renderReport({ schemaVersion: 1, kind: "comparison", base, candidate: run });
+    expect(comparison).toContain(`| ${group.scenario.id} | Base | 45.0 |`);
+    expect(comparison).toContain(`| ${group.scenario.id} | Candidate | 20.0 |`);
+    metrics.filesApplied = 0;
+    expect(() => validateReport(run)).toThrow("Invalid");
+    metrics.filesApplied = 1;
+    metrics.noteAppliedP95Ms = 101;
+    expect(() => validateReport(run)).toThrow("Invalid");
+    metrics.noteAppliedP95Ms = 90;
+    if (group.scenario.localWork === "disk") {
+      local.cpuChanges = 1;
+      expect(() => validateReport(run)).toThrow("Invalid");
+      local.cpuChanges = 0;
+    }
+    if (group.client === "rust-native") {
+      planning.discardedBytes = 101;
+      expect(() => validateReport(run)).toThrow("Invalid");
+      planning.discardedBytes = 0;
+    }
+    Object.assign(local, { path: "private" });
+    expect(() => validateReport(run)).toThrow("Invalid");
+  }
+});
+
+it("compares all initial sizes on both clients with shaped transfers only on Node/Wasm", () => {
+  const { groups } = options(["--suite", "initial-all"], true);
+  expect(groups).toHaveLength(18);
+  for (const { scenario, client } of groups) {
+    expect(options(["--client", client, "--scenario", scenario.id]).groups).toEqual([{ scenario, client }]);
+  }
+  const native = options(["--suite", "initial-all", "--client", "rust-native"]).groups;
+  expect(native).toHaveLength(8);
+  expect(native).toEqual(groups.filter(g => g.client === "rust-native"));
+  expect(() => options(["--suite", "initial-all", "--client", "rust-native", "--scenario", "push-initial-priority"])).toThrow();
+});
+
+it("measures initial transfers on both clients and requires completed foreground saves", () => {
+  expect(options(["--suite", "initial-sync"]).groups.map(g => [g.client, g.scenario.operation])).toEqual([
+    ["node-wasm", "push"], ["node-wasm", "pull"], ["rust-native", "push"], ["rust-native", "pull"],
+  ]);
+  expect(() => options(["--suite", "initial-latency", "--client", "rust-native"])).toThrow();
+  const data = report();
+  const group = data.scenarios[0];
+  group.scenario = selectScenarios("initial-latency")[0];
+  const metrics = group.samples[0].metrics!;
+  Object.assign(metrics, { filesApplied: 1, filesPerSec: 10, scanAndTransferMs: 120, peakChargedBytes: 1024 });
+  expect(() => validateReport(data)).toThrow();
+  Object.assign(metrics, {
+    priorityEdits: 20, priorityEditP95Ms: 6, uploadRequests: 3, commitRequests: 2,
+    transferItemsP50: 5, transferItemsP95: 9, commitItemsP95: 7,
+  });
+  expect(() => validateReport(data)).not.toThrow();
+  expect(renderReport(data)).toContain("| node-wasm | push-initial-priority | Run | 120.0 | 10.0 | — | 3.0 | 5.0 / 9.0 | 2.0 | 7.0 | 6.0 | 1.0 |");
+});
+
+describe("paired samples and clock separation", () => {
+  function batch(times: number[], warmup = 500) {
+    const run = report();
+    run.timings = { buildMs: 50, wallMs: 5000 };
+    run.options = { ...run.options, iterations: times.length, warmup: 1 };
+    const group = run.scenarios[0];
+    const first = group.samples[0];
+    group.samples = [warmup, ...times].map((totalMs, i) => ({
+      ...first, rehearsal: i === 0, wallMs: totalMs + 20,
+      preparationPhasesMs: i === 0 ? { seed: 5, restore: 1 } : { restore: 1 },
+      metrics: { ...first.metrics!, totalMs },
+    }));
+    return run;
+  }
+
+  it("uses the median of paired changes and includes seed cost in the loop", () => {
+    const base = batch([10, 100, 1000]);
+    const candidate = batch([20, 50, 2000], 1);
+    const comparison = { schemaVersion: 1, kind: "comparison", base, candidate, wallMs: 12345 } as const;
+    const text = renderReport(comparison);
+    expect(text).toContain("A/A comparison");
+    expect(text).toContain("100.0% | 100.0% | 1 / 0 / 2 | 3/3");
+    expect(text).toContain("Comparison total 12345.0 ms");
+    expect(text).toContain("50.0 ms for builds");
+    expect(text).toContain("| Base | 10.0 | 100.0 | 5.0 | 120.0 | 5.0 | — | 4.0 |");
+    candidate.source.dirtyHash = "3".repeat(64);
+    expect(renderReport(comparison)).not.toContain("A/A comparison");
+    candidate.scenarios[0].samples.reverse();
+    const partial = renderReport(comparison);
+    expect(partial).toContain("failed/incomplete");
+    expect(partial).not.toContain("%");
+  });
+
+  it("rejects invalid timing and snapshot fields in untrusted JSON", () => {
+    for (const patch of [
+      { timings: { wallMs: Infinity, buildMs: 3 } }, { timings: { wallMs: 9, buildMs: -1 } },
+      { options: { ...report().options, snapshots: 1 } },
+    ]) expect(() => validateReport({ ...report(), ...patch })).toThrow();
+    const data = batch([10]);
+    data.scenarios[0].samples[0].wallMs = -1;
+    expect(() => validateReport(data)).toThrow();
+  });
+
+  it("requires the frozen workload ID, compatible backend and clean reopen counters", () => {
+    const data = report();
+    const group = data.scenarios[0];
+    const definition = options(["--backend", "wasm", "--workload", "single-push", "--dataset", "notes-10"]).groups[0];
+    Object.assign(group, definition);
+    group.samples[0].fixture = { ...group.samples[0].fixture!, files: 10, bytes: 40960, changedBytes: 4096 };
+    Object.assign(group.samples[0].metrics!, { filesApplied: 1, uploadRequests: 1, firstNoteCommitAckMs: 15, noteAppliedP95Ms: 16 });
+    validateReport(data);
+    for (const patch of [
+      { id: "forged" }, { fixture: "large" }, { plan: { ...group.scenario.plan, extra: "ignored" } },
+      { plan: { ...group.scenario.plan, concurrency: 1 } }, { plan: { ...group.scenario.plan, dataset: "constructor" } },
+      { pageDelayMs: 88 }, { operation: "pull" }, { plan: null },
+    ]) {
+      const run = structuredClone(data);
+      Object.assign(run.scenarios[0].scenario, patch);
+      expect(() => validateReport(run)).toThrow("Invalid");
+    }
+    group.client = "simulation";
+    expect(() => validateReport(data)).toThrow();
   });
 });

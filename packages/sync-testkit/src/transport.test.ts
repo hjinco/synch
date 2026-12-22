@@ -27,3 +27,26 @@ it("parses structured errors and forwards cancellation", async () => {
   client.close();
   expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].signal?.aborted).toBe(true);
 });
+
+it("keeps v3 object and batch downloads binary while parsing upload results and download errors", async () => {
+  const json = { status: "sealed" };
+  const fetch = vi.fn(async () => Response.json(json));
+  vi.stubGlobal("fetch", fetch);
+  const client = createTransport();
+  const object = "http://localhost/v1/sync/roots/id/objects/id?revision=1";
+  const batch = "http://localhost/v1/sync/roots/batch";
+  try {
+    for (const input of [{ method: "GET", url: object }, { method: "POST", url: batch }] as const) {
+      const response = await client.httpClient.request(input);
+      expect(response.arrayBuffer).toBeInstanceOf(ArrayBuffer);
+      expect(response.text).toBeUndefined();
+      expect(response.json).toBeUndefined();
+    }
+    const put = await client.httpClient.request({ method: "PUT", url: object.replace("/roots/", "/transfers/") });
+    expect(put.json).toEqual(json);
+    fetch.mockResolvedValueOnce(Response.json({ error: "forbidden" }, { status: 403 }));
+    expect((await client.httpClient.request({ method: "POST", url: batch })).json).toEqual({ error: "forbidden" });
+  } finally {
+    client.close();
+  }
+});
