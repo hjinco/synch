@@ -74,4 +74,38 @@ describe("normalizeSynchPluginSettings", () => {
       expect(normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs).toBe(expected);
     }
   });
+
+  it("defaults missing excludedPatterns for legacy settings", () => {
+    const legacy = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          includeImages: true,
+          includeAudio: false,
+          includeVideos: false,
+          includePdf: true,
+          includeOtherFiles: false,
+          excludedFolders: ["Archive"],
+          includedHiddenFolders: [],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(legacy.fileRules.excludedPatterns).toEqual([]);
+    expect(legacy.fileRules.excludedFolders).toEqual(["Archive"]);
+  });
+
+  it("preserves valid excludedPatterns and rejects invalid patterns", () => {
+    const valid = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          ...DEFAULT_SYNC_FILE_RULES,
+          excludedPatterns: [" *.tmp ", "exports/**/", "*.tmp", ""],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(valid.fileRules.excludedPatterns).toEqual(["*.tmp", "exports/**"]);
+  });
 });

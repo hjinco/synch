@@ -354,63 +354,6 @@ pub struct ContentReservation<B, E> {
     pub(super) budget: ByteBudget<B, E>,
 }
 
-impl<B: Bytes + Clone, E: Clone> ContentReservation<B, E> {
-    /// Try to reserve a total capacity before growing a bounded buffer.
-    /// On contention, leave both the grant and the cache unchanged.
-    pub fn try_grow_to(&self, total: u64) -> Result<bool, E> {
-        self.budget.check()?;
-        self.lease.try_grow_to(total).map_err(self.budget.invalid)
-    }
-
-    /// Pass in all buffers covered by this grant. If the new capacity cannot
-    /// be acquired immediately, drop them and return the old grant before
-    /// joining the FIFO. A missing buffer means the reader must start over.
-    pub fn grow_or_restart<T>(
-        self,
-        total: u64,
-        buffers: T,
-    ) -> impl Future<Output = Result<ReadWindow<T, Self>, E>> {
-        ReadWindow {
-            buffers: Some(buffers),
-            reservation: self,
-        }
-        .grow(total)
-    }
-}
-
-/// Keep the window intact while reading. Fields drop in declaration order:
-/// even an unpolled or cancelled read frees buffers before waking waiters.
-pub struct ReadWindow<T, R> {
-    pub buffers: Option<T>,
-    pub reservation: R,
-}
-
-impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
-    async fn grow(mut self, total: u64) -> Result<Self, E> {
-        if self.reservation.try_grow_to(total)? {
-            return Ok(self);
-        }
-        self.buffers = None;
-        let previous = &self.reservation;
-        if previous.lease.payload {
-            return Err((previous.budget.invalid)(
-                "Restart through pipeline admission.",
-            ));
-        }
-        if Rc::strong_count(&previous.lease) != 1 {
-            return Err((previous.budget.invalid)(
-                "Cannot restart a shared reservation.",
-            ));
-        }
-        previous.lease.release();
-        self.reservation = previous
-            .budget
-            .request_with(total as f64, previous.lease.policy)
-            .await?;
-        Ok(self)
-    }
-}
-
 impl<B: 'static, E> Reservation for ContentReservation<B, E> {
     type Error = E;
     fn retain(&self, bytes: f64) -> Result<(), E> {

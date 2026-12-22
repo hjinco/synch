@@ -120,6 +120,8 @@ export function isServerPause(code?: string | null, api_message?: string | null)
 
 export function isSyncableVaultPath(name: string, rules: import('../../src/rules/types').SyncFileRules, dir: string): boolean;
 
+export function matchExcludedPatterns(paths: readonly string[], patterns: readonly string[]): Uint8Array;
+
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
 export function minimumApiVersion(): string | undefined;
@@ -140,6 +142,8 @@ export function serverUpgradeDeadline(): string | undefined;
 
 export function shouldSyncPath(path: string, rules: import('../../src/rules/types').SyncFileRules, dir?: string | null): boolean;
 
+export function shouldSyncVaultConfigFolder(path: string, rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): boolean;
+
 export function shouldSyncVaultConfigPath(path: string, rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): boolean;
 
 export function socketDefaults(): import('../../src/transport/realtime/protocol').SyncRealtimeClientOptions & { protocol: string, authPrefix: string };
@@ -147,6 +151,8 @@ export function socketDefaults(): import('../../src/transport/realtime/protocol'
 export function socketUrl(base: string, vault: string): string;
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
+
+export function validateGlobPattern(pattern: string): string | null;
 
 export function vaultPathAliasKey(path: string): string;
 
@@ -178,6 +184,7 @@ export interface InitOutput {
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
     readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly matchExcludedPatterns: (a: unknown, b: unknown) => [number, number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
@@ -193,6 +200,7 @@ export interface InitOutput {
     readonly sharedbudget_resourceLimits: (a: number) => [number, number, number];
     readonly sharedbudget_tuneLocal: (a: number, b: number, c: number) => [number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
+    readonly shouldSyncVaultConfigFolder: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
@@ -243,6 +251,7 @@ export interface InitOutput {
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForSyncWork: (a: number) => unknown;
+    readonly validateGlobPattern: (a: unknown) => [number, number, number];
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly writeVaultBytes: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

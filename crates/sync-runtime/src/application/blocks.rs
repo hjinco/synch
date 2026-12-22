@@ -8,7 +8,7 @@ pub mod benchmark;
 mod dispatch;
 mod download;
 mod legacy;
-pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
+pub use legacy::{WholeStage, WholeUse, WholeWork};
 mod ownership;
 mod pricing;
 mod rescan;

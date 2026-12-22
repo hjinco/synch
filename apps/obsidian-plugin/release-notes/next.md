@@ -9,6 +9,9 @@
 - Add show/hide password toggles to vault creation and connection dialogs.
 - Add a Create vault button to the empty remote vault picker.
 
+- Added glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
+- Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
+
 ## Changed
 
 - Faster initial uploads and downloads on mobile, especially for vaults with many small notes.
@@ -21,6 +24,8 @@
 - Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
 - Show the Subscription row in Synch settings for signed-in official cloud users even when no remote vault is connected.
 - Check organization vault limits before opening the Create vault password and backup flow, showing a limit dialog with a direct Upgrade link when at capacity.
+- Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
+- Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 
 ## Fixed
 

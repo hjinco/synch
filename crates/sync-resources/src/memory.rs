@@ -25,7 +25,7 @@ use waiting::Waiting;
 mod buffer;
 pub use buffer::{Charged, Hold};
 mod shared;
-pub use shared::{ByteBudget, CiphertextCache, ContentReservation, ReadWindow};
+pub use shared::{ByteBudget, CiphertextCache, ContentReservation};
 mod cache;
 use cache::Cache;
 use cache::CacheId;
@@ -58,7 +58,7 @@ enum Policy {
     LegacyV2,
     /// A strict grant, independent of whether the host can stream the input.
     Bounded,
-    /// A scheduled note or control job must remain small across growth.
+    /// A scheduled note or control job that fits within the protected byte allowance.
     Protected,
     /// A strict grant that also leaves the protected allowance available.
     Bulk,
