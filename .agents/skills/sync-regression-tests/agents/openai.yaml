@@ -1,0 +1,4 @@
+interface:
+  display_name: "Synch Regression Tests"
+  short_description: "Turn sync failures into deterministic regression tests"
+  default_prompt: "Use $sync-regression-tests to reproduce this Synch bug through user actions and verify the regression at the appropriate test boundary."
