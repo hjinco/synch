@@ -44,3 +44,6 @@
 - Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
 - Preserve keyboard focus and scroll position across rerenders and screen transitions in folder selection, deleted files, conflicts, version history, and vault connection views.
 - Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals.
+- Show loading state and prevent duplicate requests when previewing versions in version history.
+- Keep loaded rows and scroll position intact when paginating, toggling items, or previewing in Deleted files and folder selection modals.
+- Show clipboard confirmation or manual copy fallback notice when copying a vault verification code.

@@ -23,9 +23,7 @@ export interface FolderTreeNode {
 }
 
 export function buildFolderTree(availableFolders: readonly string[]): FolderTreeNode[] {
-  const unique = [...new Set(availableFolders)].sort((left, right) =>
-    left.localeCompare(right),
-  );
+  const unique = [...new Set(availableFolders)].sort((left, right) => left.localeCompare(right));
   const byPath = new Map<string, FolderTreeNode>();
   const roots: FolderTreeNode[] = [];
 
@@ -41,7 +39,7 @@ export function buildFolderTree(availableFolders: readonly string[]): FolderTree
       slashIndex = candidate.lastIndexOf("/");
     }
 
-    const parent = parentPath ? byPath.get(parentPath) ?? null : null;
+    const parent = parentPath ? (byPath.get(parentPath) ?? null) : null;
     const node: FolderTreeNode = {
       path,
       depth: parent ? parent.depth + 1 : 0,
@@ -99,10 +97,6 @@ export class FolderSelectionModal extends Modal {
   }
 
   onOpen(): void {
-    this.render();
-  }
-
-  private render(): void {
     const { contentEl } = this;
     contentEl.empty();
     this.rows.clear();
@@ -122,22 +116,20 @@ export class FolderSelectionModal extends Modal {
       });
     } else {
       const roots = buildFolderTree(this.options.availableFolders);
-      const expandAllByDefault =
-        this.options.availableFolders.length <= DEFAULT_EXPANDED_THRESHOLD;
+      const expandAllByDefault = this.options.availableFolders.length <= DEFAULT_EXPANDED_THRESHOLD;
       this.initializeExpandedState(roots, expandAllByDefault);
 
-      const searchSetting = new Setting(contentEl)
-        .addText((text) => {
-          text
-            .setPlaceholder(t("excluded.searchPlaceholder"))
-            .setValue(this.searchQuery)
-            .onChange((value) => {
-              this.handleSearch(value);
-            });
-          text.inputEl.type = "search";
-          text.inputEl.setAttribute("aria-label", t("excluded.searchPlaceholder"));
-          text.inputEl.classList.add("synch-folder-search-input");
-        });
+      const searchSetting = new Setting(contentEl).addText((text) => {
+        text
+          .setPlaceholder(t("excluded.searchPlaceholder"))
+          .setValue(this.searchQuery)
+          .onChange((value) => {
+            this.handleSearch(value);
+          });
+        text.inputEl.type = "search";
+        text.inputEl.setAttribute("aria-label", t("excluded.searchPlaceholder"));
+        text.inputEl.classList.add("synch-folder-search-input");
+      });
       searchSetting.settingEl.addClass("synch-folder-search-setting");
       const searchIcon = searchSetting.settingEl.createSpan({
         cls: "synch-folder-search-icon",
@@ -167,20 +159,20 @@ export class FolderSelectionModal extends Modal {
       })
       .addButton((button) => {
         button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
-        button.setButtonText(t("done")).setCta().onClick(() => {
-          void this.options.onSubmit(
-            [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
-          );
-          this.close();
-        });
+        button
+          .setButtonText(t("done"))
+          .setCta()
+          .onClick(() => {
+            void this.options.onSubmit(
+              [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
+            );
+            this.close();
+          });
       });
     actionsSetting.settingEl.addClass("synch-modal-actions");
   }
 
-  private initializeExpandedState(
-    nodes: readonly FolderTreeNode[],
-    expandAll: boolean,
-  ): void {
+  private initializeExpandedState(nodes: readonly FolderTreeNode[], expandAll: boolean): void {
     const visit = (node: FolderTreeNode): boolean => {
       this.parentByPath.set(node.path, node.parentPath);
       let hasSelectedDescendant = false;
@@ -189,7 +181,10 @@ export class FolderSelectionModal extends Modal {
           hasSelectedDescendant = true;
         }
       }
-      if (node.children.length > 0 && (expandAll || hasSelectedDescendant || this.selectedFolders.has(node.path))) {
+      if (
+        node.children.length > 0 &&
+        (expandAll || hasSelectedDescendant || this.selectedFolders.has(node.path))
+      ) {
         this.expandedFolders.add(node.path);
       }
       return hasSelectedDescendant || this.selectedFolders.has(node.path);
@@ -222,10 +217,7 @@ export class FolderSelectionModal extends Modal {
             "aria-expanded": String(this.expandedFolders.has(node.path)),
           },
         });
-        setIcon(
-          chevronBtn,
-          this.expandedFolders.has(node.path) ? "chevron-down" : "chevron-right",
-        );
+        setIcon(chevronBtn, this.expandedFolders.has(node.path) ? "chevron-down" : "chevron-right");
         chevronBtn.addEventListener("click", () => {
           this.toggleExpanded(node.path);
         });
@@ -238,18 +230,16 @@ export class FolderSelectionModal extends Modal {
       setIcon(folderIcon, "folder");
 
       let rowToggle!: ToggleComponent;
-      const setting = new Setting(rowEl)
-        .setName(node.path)
-        .addToggle((toggle) => {
-          rowToggle = toggle;
-          toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, `folder:toggle:${node.path}`);
-          toggle.onChange((value) => {
-            if (this.syncingToggles) {
-              return;
-            }
-            this.handleToggle(node.path, value);
-          });
+      const setting = new Setting(rowEl).setName(node.path).addToggle((toggle) => {
+        rowToggle = toggle;
+        toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, `folder:toggle:${node.path}`);
+        toggle.onChange((value) => {
+          if (this.syncingToggles) {
+            return;
+          }
+          this.handleToggle(node.path, value);
         });
+      });
       setting.settingEl.addClass("synch-folder-row-setting");
 
       this.rows.set(node.path, {
@@ -264,6 +254,14 @@ export class FolderSelectionModal extends Modal {
         this.renderNodes(container, node.children);
       }
     }
+  }
+
+  onClose(): void {
+    this.rows.clear();
+    this.parentByPath.clear();
+    this.expandedFolders.clear();
+    this.emptySearchEl = null;
+    this.contentEl.empty();
   }
 
   private handleToggle(folder: string, value: boolean): void {
@@ -308,9 +306,7 @@ export class FolderSelectionModal extends Modal {
 
         row.toggle.setValue(isOn);
         row.toggle.setDisabled(isInherited);
-        row.setting.setDesc(
-          isInherited ? this.options.labels.inherited(inheritedFrom) : "",
-        );
+        row.setting.setDesc(isInherited ? this.options.labels.inherited(inheritedFrom) : "");
         if (isInherited) {
           row.rowEl.addClass("is-inherited");
         } else {
