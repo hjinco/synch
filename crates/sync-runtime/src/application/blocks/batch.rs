@@ -38,6 +38,7 @@ pub(super) struct Batches<H: Host> {
     // Per-drain preparation starts small until the first negotiated batch.
     items: std::cell::Cell<u64>,
     metadata: commit::Commits<H::Error>,
+    bulk_metadata: std::cell::Cell<bool>,
     journal: journal::Journal<H::Error>,
     notes: Lane<H>,
     bulk_notes: Lane<H>,
@@ -50,6 +51,7 @@ impl<H: Host> Default for Batches<H> {
             quota: Default::default(),
             items: Default::default(),
             metadata: Default::default(),
+            bulk_metadata: Default::default(),
             journal: Default::default(),
             notes: Default::default(),
             bulk_notes: Default::default(),
@@ -59,15 +61,26 @@ impl<H: Host> Default for Batches<H> {
 }
 
 impl<H: Host> Batches<H> {
+    // Only wait for peers in a window of independent moves and deletions.
+    // A pending upload may be unable to start until an earlier job finishes.
+    pub(super) fn set_bulk_metadata(&self, enabled: bool) {
+        if self.bulk_metadata.replace(enabled) && !enabled {
+            self.metadata.flush_tail();
+        }
+    }
+
     // Once every remaining job has joined a request, there is nothing
     // left to coalesce. Dispatch a partial group alongside its peers.
     pub(super) fn flush_tail(&self, active: usize) {
         let lanes = [&self.notes, &self.bulk_notes, &self.attachments];
-        let waiting: usize = lanes
+        // Metadata cannot feed an upload. Once there is no queued work,
+        // release its tail even if an unrelated file is slow to prepare.
+        self.metadata.flush_tail();
+        let transfers: usize = lanes
             .iter()
             .map(|lane| lane.uploads.waiting() + lane.downloads.waiting() + lane.commits.waiting())
             .sum();
-        if waiting != active {
+        if transfers + self.metadata.waiting() != active {
             return;
         }
         // An upload can still supply another commit.
@@ -94,6 +107,13 @@ impl From<Limits> for Limit {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) fn wide_batches(&self) -> bool {
+        self.host
+            .budget()
+            .resource_limits()
+            .is_some_and(|l| l.wide_batches())
+    }
+
     pub(super) fn preparation_window(&self, direction: Direction) -> Option<usize> {
         let budget = self.host.budget();
         let mut window = budget.preparation_window()?;

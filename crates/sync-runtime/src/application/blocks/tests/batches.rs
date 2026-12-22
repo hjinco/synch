@@ -105,6 +105,10 @@ impl Uploads {
         if fault == Some("lost") {
             return Err("lost commit batch".into());
         }
+        if fault == Some("stall_two") {
+            self.commit_fault.set(Some("stall"));
+            return std::future::pending().await;
+        }
         if fault == Some("stall") {
             return std::future::pending().await;
         }
@@ -645,6 +649,84 @@ fn a_stalled_metadata_batch_holds_no_payload_and_cancellation_keeps_the_journals
         let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
         assert!(!state.dirty.unwrap().queued_block());
     }
+}
+
+fn moved_folder(server: &Rc<Server>, count: u32) -> Client {
+    server.batch_put.limit.set(Some(100));
+    let budget = ByteBudget::for_sync(
+        crate::memory::ResourceProfile::ObsidianDesktop,
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = uploader_with_budget(server, 0, budget);
+    let notes = 10001..10001 + count;
+    for n in notes.clone() {
+        add_draft(&client, n, &format!("notes/{n}.md"), b"draft");
+        run_ready(queue(&client).push(vec![], || false)).unwrap();
+    }
+    server.puts.set(0);
+    server.batch_put.requests.borrow_mut().clear();
+    server.batch_put.commits.borrow_mut().clear();
+    server.commits.borrow_mut().clear();
+    client.0.cursor.set(32);
+    for n in notes {
+        client.change_entry(id(n), Some((&format!("archive/{n}.md"), b"draft")));
+    }
+    client
+}
+
+#[test]
+fn a_stalled_rename_does_not_hold_back_the_end_of_a_large_folder_move() {
+    let server = Rc::default();
+    let client = moved_folder(&server, 517);
+    server.batch_put.commit_fault.set(Some("stall"));
+    let queue = queue(&client);
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..512 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == 517 {
+            break;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), 517);
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.batch_put.requests.borrow().is_empty());
+    assert!(server.batch_put.commits.borrow().iter().all(|&n| n <= 100));
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(push).is_err());
+    assert_eq!(queue.blocks.waiting_metadata(), 0);
+    assert!(client.budget().is_idle());
+}
+
+#[test]
+fn a_mixed_folder_does_not_wait_for_unrelated_uploads_to_send_the_last_rename() {
+    let server = Rc::default();
+    let client = moved_folder(&server, 211);
+    // Block more range uploads than can open at once. Some are still
+    // queued when the last independent rename is ready to send.
+    client.0.upload_limit.set(u64::MAX);
+    for n in 20001..=20200 {
+        add_draft(&client, n, &format!("new/{n}.md"), b"new");
+    }
+    let busy = hold_http(&client);
+    server.batch_put.commit_fault.set(Some("stall_two"));
+    let queue = queue(&client);
+    let mut push = Box::pin(queue.push(vec![], || false));
+    for _ in 0..512 {
+        assert!(push.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == 211 {
+            break;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), 211);
+    assert!(server.batch_put.commits.borrow().len() >= 3);
+    assert_eq!(server.puts.get(), 0);
+    assert!(server.batch_put.requests.borrow().is_empty());
+    client.stages().unwrap().invalidate();
+    drop(busy);
+    assert!(run_ready(push).is_err());
+    assert!(client.budget().is_idle());
 }
 
 #[test]

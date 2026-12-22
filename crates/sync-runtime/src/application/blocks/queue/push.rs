@@ -264,25 +264,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 // Keep the network busy across local pages, without loading
                 // the whole vault before the first upload. Bound the number
                 // of path claims and re-enter the ordinary drain regularly.
-                let mut refill = if regular
+                let full_window = regular
                     && metadata
                     && jobs.len() == self.listing_window()
-                    && remaining.is_empty()
-                    && jobs.iter().all(|job| direct_candidate(&job.state))
-                {
+                    && remaining.is_empty();
+                let wide = self.blocks.wide_batches();
+                let refill_metadata =
+                    full_window && wide && jobs.iter().all(|job| fresh_metadata(&job.state));
+                if let Some(batches) = &self.blocks.batches {
+                    batches.set_bulk_metadata(refill_metadata);
+                }
+                let mut refill = if refill_metadata {
+                    // Metadata releases its payload slot while waiting for a
+                    // receipt. Bound the live journals independently of bytes.
+                    (LARGE_LIST - jobs.len()) / PAGE
+                } else if full_window && jobs.iter().all(|job| direct_candidate(&job.state)) {
                     // Amortize the final upload and commit drain across more
                     // independent pages on desktop. Only path claims grow.
-                    let windows = if self
-                        .blocks
-                        .host
-                        .budget()
-                        .resource_limits()
-                        .is_some_and(|l| l.wide_batches())
-                    {
-                        24
-                    } else {
-                        MAX_REFILLS + 1
-                    };
+                    let windows = if wide { 24 } else { MAX_REFILLS + 1 };
                     (windows - 1) * jobs.len() / PAGE
                 } else {
                     0
@@ -361,6 +360,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 .await?;
                             }
                             let interactive = waiting.front().is_some_and(|job| job.interactive);
+                            if interactive
+                                && refill_metadata
+                                && let Some(batches) = &self.blocks.batches
+                            {
+                                batches.set_bulk_metadata(false);
+                            }
                             *may_start |= interactive;
                             if *may_start
                                 && !interactive
@@ -369,13 +374,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 && urgent < PAGE
                             {
                                 refill -= 1;
-                                if self
-                                    .blocks
-                                    .preparation_window(Direction::Put)
-                                    .is_none_or(|w| w <= PAGE)
-                                    || !self
-                                        .refill_direct(waiting, &mut paths, &mut skip, &mut claims)
-                                        .await?
+                                if !self
+                                    .refill_page(
+                                        waiting,
+                                        &mut paths,
+                                        &mut skip,
+                                        &mut claims,
+                                        refill_metadata,
+                                    )
+                                    .await?
                                 {
                                     refill = 0;
                                 }
@@ -465,20 +472,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     // A mixed page or a name dependency needs the usual ordered handling.
     // Keep the independent prefix and stop refilling at the first dependency.
-    async fn refill_direct(
+    async fn refill_page(
         &self,
         waiting: &mut VecDeque<Job>,
         paths: &mut WindowPaths,
         skip: &mut HashSet<String>,
         claims: &mut Option<HashSet<String>>,
+        metadata: bool,
     ) -> Result<bool, H::Error> {
+        if !metadata
+            && self
+                .blocks
+                .preparation_window(Direction::Put)
+                .is_none_or(|w| w <= PAGE)
+        {
+            return Ok(false);
+        }
         let Some(more) = self.pending(&[pending_page(skip)], skip, claims).await? else {
             return Ok(false);
         };
         let full = more.len() == PAGE;
         let mut more = more.into_iter();
+        let eligible = if metadata {
+            fresh_metadata
+        } else {
+            direct_candidate
+        };
         while let Some(state) = more.next() {
-            if !direct_candidate(&state) || !paths.claim(&state, false) {
+            if !eligible(&state) || !paths.claim(&state, metadata) {
                 // Every claimed name stays promotable in the waiting queue.
                 // Return the unclaimed suffix to the next ordered drain.
                 skip.remove(&state.entry_id);
