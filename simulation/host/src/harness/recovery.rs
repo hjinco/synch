@@ -60,13 +60,13 @@ fn deleting_or_moving_a_file_after_a_lost_receipt_survives_restart() -> Result<(
         let (mut world, id) = published()?;
         world.rename(0, NOTE, "temporary.md")?;
         world.interrupt(0, Fault::AfterCommit)?;
-        world.move_during_upload("temporary.md", MOVED)?;
+        world.rename_with_pending_upload(0, "temporary.md", MOVED)?;
         if delete {
             world.delete(0, MOVED)?;
         }
         world.reopen(0)?;
         world.scan(0)?;
-        world.settle_edits()?;
+        world.settle_edits(0)?;
         let ids = pull_and_check_replicas(&mut world)?;
         if delete {
             assert!(ids.is_empty());
@@ -89,7 +89,7 @@ fn an_offline_replacement_cannot_take_the_history_of_a_dispatched_move() -> Resu
         world.reopen(0)?;
         world.write(0, NOTE, b"replacement\n")?;
         world.scan(0)?;
-        world.settle_edits()?;
+        world.settle_edits(0)?;
         let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids.len(), 2);
         assert_eq!(ids[MOVED], id);
@@ -143,7 +143,7 @@ fn the_last_save_wins_when_an_interrupted_upload_is_reopened() -> Result<()> {
             .vault
             .put(NOTE, b"last, longer save".to_vec());
         world.scan(0)?;
-        world.settle_edits()?;
+        world.settle_edits(0)?;
         let ids = pull_and_check_replicas(&mut world)?;
         assert_eq!(ids, BTreeMap::from([(NOTE.into(), id)]));
         assert_eq!(world.files(1)[NOTE], b"last, longer save");

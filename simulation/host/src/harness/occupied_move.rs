@@ -12,7 +12,7 @@ fn published() -> Result<(World, String, String)> {
 
 fn converge(world: &mut World, path: &str, id: &str) -> Result<()> {
     world.scan(0)?;
-    world.settle_edits()?;
+    world.settle_edits(0)?;
     world.pull_all()?;
     let fresh = world.join()?;
     world.pull(fresh)?;
@@ -140,7 +140,7 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     world.clock.run(d.vault.remove("b.md"))?;
     world.rename(0, "x.md", "b.md")?;
     world.clock.run(d.scan_with_lookup(false))?;
-    world.settle_edits()?;
+    world.settle_edits(0)?;
     world.pull_all()?;
     let ids = world.verify_store(1)?;
     assert_eq!(ids["c.md"], third);

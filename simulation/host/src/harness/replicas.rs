@@ -7,7 +7,12 @@ type Identities = BTreeMap<String, String>;
 impl World {
     /// Two independent devices. Edits stay local until the test requests sync.
     pub fn pair() -> Result<Self> {
-        Self::new(2, |ready| ready[0])
+        Self::replicas(2)
+    }
+
+    /// Fixed scheduling for tests that only specify the devices' actions.
+    pub fn replicas(count: usize) -> Result<Self> {
+        Self::new(count, |ready| ready[0])
     }
 
     /// Publish a starting vault in the given order and verify every device.

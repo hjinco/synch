@@ -2,7 +2,7 @@
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
 mod boundaries;
 pub(crate) use boundaries::Boundary;
-pub use boundaries::{Transfer, TransferEdit};
+pub use boundaries::{Transfer, TransferEdit, UploadStage};
 #[cfg(test)]
 mod captures;
 #[cfg(test)]
@@ -173,15 +173,7 @@ impl World {
         let d = &self.devices[peer];
         self.clock.run(async {
             d.vault.rename(from, to).await?;
-            d.observe(
-                to,
-                Change::Rename {
-                    old_path: from.into(),
-                    from_included: true,
-                    has_file: true,
-                },
-            )
-            .await
+            d.observe_rename(from, to).await
         })
     }
 
@@ -284,6 +276,18 @@ impl World {
 }
 
 impl Device {
+    async fn observe_rename(&self, from: &str, to: &str) -> Result<()> {
+        self.observe(
+            to,
+            Change::Rename {
+                old_path: from.into(),
+                from_included: true,
+                has_file: true,
+            },
+        )
+        .await
+    }
+
     async fn sync(&self, upload: bool) -> Result<()> {
         self.run_transfer(if upload { Request::Push } else { Request::Pull })
             .await

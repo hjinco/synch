@@ -2,17 +2,14 @@
 //! actually be reached before the test can interrupt or edit the file.
 use super::*;
 use std::{future::poll_fn, pin::Pin, task::Poll};
-#[cfg(test)]
 use sync_runtime::application::blocks::TransferChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Boundary {
     Download,
-    #[cfg(test)]
     Published(&'static str),
     #[cfg(test)]
     Listing,
-    #[cfg(test)]
     Reading,
     Upload,
     #[cfg(test)]
@@ -21,7 +18,6 @@ pub(crate) enum Boundary {
 }
 
 impl Faults {
-    #[cfg(test)]
     pub(crate) async fn published(&self, path: &str) {
         if let Some(at @ Boundary::Published(name)) = self.pause_at.get()
             && path == name
@@ -79,6 +75,14 @@ impl Device {
         })
         .await
     }
+}
+
+/// A cancelled push may leave different work outstanding at each stage.
+#[derive(Clone, Copy, Debug)]
+pub enum UploadStage {
+    Reading,
+    Upload,
+    Commit,
 }
 
 #[derive(Clone, Copy)]
@@ -147,7 +151,22 @@ impl World {
         self.scan(peer)
     }
 
-    #[cfg(test)]
+    /// Drop the push before the requested operation completes. Keep the
+    /// vault open so edits can arrive before the next sync or restart.
+    pub fn cancel_upload(&self, peer: usize, stage: UploadStage) -> Result<()> {
+        let at = match stage {
+            UploadStage::Reading => Boundary::Reading,
+            UploadStage::Upload => Boundary::Upload,
+            UploadStage::Commit => Boundary::Commit,
+        };
+        self.cancel_at(peer, Request::Push, at)
+    }
+
+    /// Stop an active pull after the named file reached disk.
+    pub fn cancel_after_install(&self, peer: usize, path: &'static str) -> Result<()> {
+        self.cancel_at(peer, Request::Pull, Boundary::Published(path))
+    }
+
     /// Cancel the chosen request at an exact I/O boundary. The device
     /// stays open so a test can model a late edit before reopening it.
     pub(super) fn cancel_at(&self, peer: usize, request: Request, at: Boundary) -> Result<()> {
@@ -157,31 +176,30 @@ impl World {
             device.until(at, work.as_mut()).await
         })
     }
-}
 
-#[cfg(test)]
-impl World {
-    // A watcher can apply the move immediately or defer it until the
-    // outstanding upload is resolved. Never swallow unrelated errors.
-    pub(super) fn move_during_upload(&self, from: &str, to: &str) -> Result<()> {
-        match self.rename(0, from, to) {
+    /// A watcher can apply the move immediately or defer it until the
+    /// outstanding upload is resolved. Never swallow unrelated errors.
+    pub fn rename_with_pending_upload(&self, peer: usize, from: &str, to: &str) -> Result<()> {
+        match self.rename(peer, from, to) {
             Err(Error::Unresolved(sync_runtime::local::events::Unresolved::Revision)) => Ok(()),
             other => other,
         }
     }
 
-    pub(super) fn settle_edits(&self) -> Result<()> {
+    /// Publish local edits, rescanning only if a changed file invalidates the push.
+    pub fn settle_edits(&self, peer: usize) -> Result<()> {
         for _ in 0..8 {
-            if self.try_push_edits()? {
+            if self.try_push_edits(peer)? {
                 return Ok(());
             }
-            self.scan(0)?;
+            self.scan(peer)?;
         }
         Err("local edits did not settle after rescanning".into())
     }
 
-    pub(super) fn try_push_edits(&self) -> Result<bool> {
-        Self::push_completed(self.push(0))
+    /// Attempt one push. False lets a test edit files before the required rescan.
+    pub fn try_push_edits(&self, peer: usize) -> Result<bool> {
+        Self::push_completed(self.push(peer))
     }
 
     pub(super) fn push_completed(result: Result<()>) -> Result<bool> {
@@ -224,5 +242,20 @@ fn a_dropped_waiter_does_not_own_a_later_upload() -> Result<()> {
     world.reopen(1)?;
     world.sync_in_order(1, 0)?;
     world.expect_files(&[("note.md", b"interrupted")])?;
+    Ok(())
+}
+
+#[test]
+fn cancellation_requires_the_requested_io_on_the_selected_device() -> Result<()> {
+    let world = World::pair()?;
+    world.write(0, "note.md", b"draft")?;
+    assert!(world.cancel_upload(1, UploadStage::Upload).is_err());
+    assert!(world.cancel_after_install(1, "note.md").is_err());
+    assert_eq!(world.cursor(), 0);
+    world.push(0)?;
+    // An installation at another path does not satisfy the interruption.
+    assert!(world.cancel_after_install(1, "other.md").is_err());
+    world.pull_all()?;
+    world.expect_files(&[("note.md", b"draft")])?;
     Ok(())
 }

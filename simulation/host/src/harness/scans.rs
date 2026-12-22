@@ -103,7 +103,7 @@ fn a_chain_of_moves_can_cross_a_missed_intermediate_rename() -> Result<()> {
         if interrupted {
             world.rename(0, "note.md", "first.md")?;
             world.interrupt(0, Fault::AfterCommit)?;
-            world.move_during_upload("first.md", "second.md")?;
+            world.rename_with_pending_upload(0, "first.md", "second.md")?;
         } else {
             // A crash can drop the watcher after the filesystem move.
             world
@@ -210,7 +210,7 @@ fn copies_and_saves_cannot_steal_a_pending_move_even_after_restart() -> Result<(
                 world.interrupt(0, Fault::AfterCommit)?;
             }
             if moved && committed {
-                world.move_during_upload("temp.md", "final.md")?;
+                world.rename_with_pending_upload(0, "temp.md", "final.md")?;
             } else if moved {
                 // A queued move can also survive a missed notification.
                 world

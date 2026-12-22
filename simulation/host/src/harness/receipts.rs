@@ -13,7 +13,7 @@ fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
         assert!(!d.store.take_reopened(&mut moved));
         assert_eq!(moved.len(), 1);
         world.clock.run(d.vault.rename("b.md", "c.md"))?;
-        world.try_push_edits()?;
+        world.try_push_edits(0)?;
         let mut unrelated = BTreeMap::from([(id, "unrelated".into())]);
         assert!(!d.store.take_reopened(&mut unrelated));
         assert!(unrelated.is_empty());
@@ -170,7 +170,7 @@ fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result
         }
         world.interrupt(0, Fault::AfterCommit)?;
         if !deleted {
-            world.move_during_upload("note.md", "temp.md")?;
+            world.rename_with_pending_upload(0, "note.md", "temp.md")?;
         }
         world.write(0, "temp.md", b"edited")?;
         let before = world.cursor();

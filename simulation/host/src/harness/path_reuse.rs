@@ -210,7 +210,7 @@ fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Resul
         }
         world.interrupt(0, Fault::AfterCommit)?;
         let committed = world.cursor();
-        world.move_during_upload("temp.md", "note.md")?;
+        world.rename_with_pending_upload(0, "temp.md", "note.md")?;
         world.write(0, "note.md", b"last save")?;
         assert_eq!(world.cursor(), committed);
         world.push(0)?;

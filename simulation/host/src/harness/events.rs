@@ -84,6 +84,24 @@ impl World {
         self.devices[peer].vault.put(path, bytes.to_vec());
     }
 
+    /// Move on disk without delivering an event. A later scan or delayed
+    /// notification is the first chance for the runtime to learn of it.
+    pub fn rename_unnoticed(&self, peer: usize, from: &str, to: &str) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(device.vault.rename(from, to))
+    }
+
+    pub fn delete_unnoticed(&self, peer: usize, path: &str) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(device.vault.remove(path))
+    }
+
+    /// Deliver a delayed rename notification without moving the file again.
+    pub fn notify_rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(device.observe_rename(from, to))
+    }
+
     pub fn manual_sync(&self, peer: usize) -> Result<()> {
         let device = self.devices.get(peer).ok_or("unknown peer")?;
         self.clock.run(device.transfer(Request::ManualSync))?;
@@ -252,6 +270,31 @@ mod tests {
         assert_eq!(world.writes(), before);
         world.manual_sync(1)?;
         assert_eq!(world.expect_files(&[("note.md", b"after")])?, ids);
+        Ok(())
+    }
+
+    #[test]
+    fn disk_only_changes_wait_for_a_notification_or_scan() -> Result<()> {
+        let world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"before"), ("b.md", b"remove")])?;
+        world.start_watching()?;
+        let before = world.writes();
+        world.rename_unnoticed(1, "a.md", "moved.md")?;
+        world.delete_unnoticed(1, "b.md")?;
+        world.run_until_idle()?;
+        assert_eq!(world.writes(), before);
+        assert_eq!(world.files(1).len(), 1);
+        assert_eq!(world.files(1)["moved.md"], b"before");
+        assert_eq!(world.files(0)["a.md"], b"before");
+        assert_eq!(world.files(0)["b.md"], b"remove");
+        world.notify_rename(1, "a.md", "moved.md")?;
+        world.run_until_idle()?;
+        assert_eq!(world.files(0)["moved.md"], b"before");
+        world.manual_sync(1)?;
+        assert_eq!(
+            world.expect_files(&[("moved.md", b"before")])?["moved.md"],
+            ids["a.md"]
+        );
         Ok(())
     }
 }
