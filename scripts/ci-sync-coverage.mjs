@@ -5,7 +5,12 @@ import scenarios from "../simulation/runner/scenarios.json" with { type: "json" 
 // test must not silently turn a required host into an unsupported one.
 const samples = new Map([
   ["native-plugin", ["independent-offline-restarts"]],
-  ["plugin", ["automatic-save", "four-automatic-replicas"]],
+  ["plugin", [
+    "automatic-save", "four-automatic-replicas", "recover-missed-save",
+    "three-offline-editors", "independent-offline-restarts", "four-ordered-editors",
+    "rename-before-edit", "edit-before-rename", "reuse-moved-name", "edit-after-offline-restart",
+    "save-between-offline-restarts", "save-unchanged-note", "delete-last-note",
+  ]],
 ]);
 const suites = {
   rust: ["rust"],

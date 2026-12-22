@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import contract from "../../../simulation/runner/scenario-contract.json";
 import { action, parseScenarios } from "../../harness/scenario-schema";
 import { generatedFile, rustActions } from "../../generate-actions";
-import { sharedScenarios } from "../../harness/scenarios";
+import { executeActions, sharedScenarios, type TestDevice } from "../../harness/scenarios";
 
 it("keeps Rust actions in sync with the scenario schema", () => {
   const allowed = [...contract.offline, ...contract.togetherOnly, ...contract.automatic.flat()];
@@ -75,4 +75,61 @@ it("resolves shorthand and named devices in the requested order", () => {
   const sync = [...devices].reverse();
   const actions = [{ op: "reopen", device: sync[0] }];
   expect(parseScenarios([{ ...sample, devices, actions, sync }])[0]).toMatchObject({ devices, sync });
+});
+
+it("keeps the shared sync automatic samples dependent on one observed save", () => {
+  for (const [name, count, writer] of [
+    ["automatic-save", 2, 0],
+    ["four-automatic-replicas", 4, 3],
+  ] as const) {
+    const scenario = sharedScenarios.find(s => s.name === name)!;
+    expect(scenario.devices).toHaveLength(count);
+    expect(scenario.sync).toBe("automatic");
+    expect(scenario.actions).toHaveLength(1);
+    expect(scenario.actions[0]).toMatchObject({ op: "write", device: scenario.devices[writer] });
+    expect(scenario.changes).toBe(1);
+  }
+});
+
+it("validates the whole shared sync schedule before any device changes", async () => {
+  const saved: string[] = [];
+  const device: TestDevice = {
+    async write(path) { saved.push(path); },
+    async writeUnnoticed() {}, async rename() {}, async remove() {}, async manualSync() {}, async reopen() {},
+  };
+  const [scenario] = parseScenarios([{
+    name: "join", initial: [], expected: [], changes: 2, sync: "together",
+    actions: [
+      { op: "write", device: "a", path: "first.md", content: "first" },
+      { op: "writeDuringCommit", sender: "a", device: "b", path: "second.md", content: "next" },
+    ],
+  }]);
+  const devices = new Map([["a", device]]);
+  await expect(executeActions(scenario, devices)).rejects.toThrow("join: missing device b");
+  devices.set("b", device);
+  await expect(executeActions(scenario, devices)).rejects.toThrow("action 2 (b writeDuringCommit): a cannot control transfers");
+  expect(saved).toEqual([]);
+});
+
+it("reports the shared sync action and keeps the original failure", async () => {
+  const [scenario] = parseScenarios([{
+    name: "drafts", initial: [], expected: [], changes: 0, sync: "a-first",
+    actions: [
+      { op: "write", device: "a", path: "note.md", content: [0, 255] },
+      { op: "reopen", device: "b" },
+      { op: "delete", device: "a", path: "note.md" },
+    ],
+  }]);
+  const saved = new Map<string, Uint8Array>();
+  const failure = new Error("unavailable");
+  const device: TestDevice = {
+    async write(path, bytes) { saved.set(path, bytes); },
+    async writeUnnoticed() {}, async rename() {}, async manualSync() {},
+    async reopen() { throw failure; },
+    async remove(path) { saved.delete(path); },
+  };
+  await expect(executeActions(scenario, new Map([["a", device], ["b", device]]))).rejects.toMatchObject({
+    message: "drafts: action 2 (b reopen) failed", cause: failure,
+  });
+  expect(saved.get("note.md")).toEqual(Uint8Array.of(0, 255));
 });

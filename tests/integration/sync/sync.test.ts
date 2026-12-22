@@ -3,7 +3,8 @@ import { signUp } from "@synch/sync-testkit/account";
 import { seedLegacy } from "../../harness/legacy";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { syncAndSettle, SyncWorld } from "../../harness/world";
-import { runScenario, sharedScenarios } from "../../harness/scenarios";
+import { sharedScenarios } from "../../harness/scenarios";
+import { runScenario } from "./wasm-scenario";
 import { recordPass } from "../../harness/coverage";
 import { suiteAccount, testRuntimes } from "../../harness/server";
 

@@ -288,6 +288,34 @@
     ]
   },
   {
+    "name": "edit-after-offline-restart",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "rename", "from": "note.md", "to": "archive/note.md" },
+      { "device": "b", "op": "reopen" },
+      { "device": "b", "op": "write", "path": "archive/note.md", "content": "edited after restart" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "replacement" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [
+      { "path": "archive/note.md", "content": "edited after restart", "from": "note.md" },
+      { "path": "note.md", "content": "replacement" }
+    ]
+  },
+  {
+    "name": "save-between-offline-restarts",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "reopen" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "offline draft" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "offline draft", "from": "note.md" }]
+  },
+  {
     "name": "save-unchanged-note",
     "legacy": true,
     "initial": [{ "path": "note.md", "content": "unchanged" }],

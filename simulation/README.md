@@ -11,7 +11,11 @@ native and Wasm. Its [host](host/src/session.rs) supplies an in-memory vault
 and store, a virtual clock and a Bun/SQLite server worker. The
 Wasm tests start independent sessions with in-memory vaults and stores against
 local self-host and Cloudflare servers. Native CLI tests use temporary
-on-disk vaults. All three hosts read the same file.
+on-disk vaults. The [headless plugin](../tests/integration/adaptive/platform.test.ts)
+also reads the same file for cases without transport interruptions. In
+`edit-after-offline-restart`, all four hosts check that moving a note,
+reopening the vault, editing the moved note and reusing the original
+path preserves the correct history.
 
 ```sh
 cargo run --locked --profile simulation -p sync-simulation-runner -- --case reuse-moved-name
@@ -19,9 +23,10 @@ cargo run --locked --profile simulation -p sync-simulation-runner -- --case all
 
 pnpm test:integration:native -t "shared sync"
 pnpm test:integration:sync -t "shared sync"
+pnpm test:integration:adaptive -t "shared sync"
 ```
 
-Append ` / reuse-moved-name` to either test filter to run that case alone.
+Append ` / reuse-moved-name` to a test filter to run that case alone.
 
 1. Give the case a unique `name`. Reserve `all` for the runner. Use `legacy: true`
    to also check a behavior supported by the legacy server.
@@ -64,7 +69,7 @@ Append ` / reuse-moved-name` to either test filter to run that case alone.
    expected server cursor increase since seeding, including accepted changes
    with lost replies. A batch can contain multiple changes.
 
-All three hosts check the devices before joining a fresh replica. They also check
+Rust, Wasm and native tests check the devices before joining a fresh replica. They also check
 that another sync leaves file identities and contents intact and causes no
 additional uploads or commits.
 

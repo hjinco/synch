@@ -88,16 +88,22 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       await expect(app.getSyncTokenForActiveRemoteVault()).rejects.toThrow("Offline");
       expect(offlineRequests).toEqual(["/v1/sync/token"]);
     }
+    // A disconnected test participant stopped automatic sync. Re-enable it
+    // through the same readiness check as the plugin's sync toggle.
+    async function reconnect() {
+      offline = false;
+      await app.readiness.ensureAutoSyncState();
+    }
     function resume() {
       offline = false;
       app.startup.queueAutoSyncResume();
     }
 
     const pending = async () => (await store.listDirtyEntries(1)).length > 0;
-    async function waitForSync(cursor: number) {
+    async function waitForSync(cursor?: number) {
       await vi.waitFor(async () => {
         if (errors.length) throw new AggregateError(errors, `${name}: ${errors.join(", ")}`);
-        expect(await store.getCursor(), name).toBe(cursor);
+        if (cursor !== undefined) expect(await store.getCursor(), name).toBe(cursor);
         expect(await pending(), name).toBe(false);
         expect(app.sync.hasInFlightSync(), name).toBe(false);
         expect(app.sync.getSyncState(), name).toBe("up_to_date");
@@ -105,7 +111,7 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     }
 
     return {
-      name, network, store, errors, vault, layoutReady, pending, connect, disconnect, resume, expectOffline, waitForSync,
+      name, network, store, errors, vault, layoutReady, pending, connect, disconnect, reconnect, resume, expectOffline, waitForSync,
       sync: () => app.syncNow(),
       state: () => app.sync.getSyncState(),
       stop: close,

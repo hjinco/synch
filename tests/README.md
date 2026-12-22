@@ -122,7 +122,17 @@ pnpm test:integration:native --max-concurrency 1
 
 For shared cases, follow the [scenario format](../simulation/README.md#reproduce-a-user-report).
 The [execution contract](../simulation/runner/scenario-contract.json) is read by
-Rust, Wasm and native tests. See `four-ordered-editors` for a custom sync order,
+Rust, Wasm, native and plugin tests. The [action runner](harness/scenarios.ts)
+executes edits on a `TestDevice` for each participant. The
+[Wasm](integration/sync/wasm-scenario.ts),
+[native](integration/adaptive/native-device.ts) and
+[plugin](integration/adaptive/plugin-device.ts) implementations own their
+sessions across restarts. The plugin runs every case using only ordinary
+edits, reloads, missed events and manual sync. Transport interruptions
+require the native or Wasm adapter. The runner checks all participants
+and required controls before making the first edit.
+
+See `four-ordered-editors` for a custom sync order,
 `reopen-during-upload` and `delete-during-download` for in-flight actions, and
 `save-during-peer-commit` for a save before a different device sends a commit.
 

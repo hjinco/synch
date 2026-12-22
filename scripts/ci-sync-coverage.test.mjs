@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import scenarios from "../simulation/runner/scenarios.json" with { type: "json" };
 import { coverage } from "./ci-sync-coverage.mjs";
 
 const name = "independent-offline-restarts";
@@ -17,13 +18,17 @@ test("a skipped shared case fails only its required hosts", () => {
   assert.deepEqual(coverage("rust", cases, []).missing, ["rust/" + name, "rust/automatic-save"]);
 });
 
-test("plugin coverage requires both the pair and all four automatic replicas", () => {
-  const fourth = { name: "four-automatic-replicas" };
-  const all = [...cases, fourth];
-  const pair = [{ name, host: "native-plugin" }, { name: "automatic-save", host: "plugin" }];
-  assert.throws(() => coverage("adaptive", cases, pair), /Missing required/);
-  assert.deepEqual(coverage("adaptive", all, pair).missing, ["plugin/" + fourth.name]);
-  assert.deepEqual(coverage("adaptive", all, [...pair, { ...fourth, host: "plugin" }]).missing, []);
+test("plugin coverage requires the mixed pair and every supported application scenario", () => {
+  const userActions = new Set(["write", "writeUnnoticed", "manualSync", "delete", "rename", "reopen"]);
+  const results = scenarios.filter(s => s.actions.every(a => userActions.has(a.op)))
+    .map(({ name }) => ({ name, host: "plugin" }));
+  results.push({ name, host: "native-plugin" });
+  assert.throws(() => coverage("adaptive", cases, []), /Missing required/);
+  assert.deepEqual(coverage("adaptive", scenarios, results).missing, []);
+  for (const omitted of results) {
+    const remaining = results.filter(result => result !== omitted);
+    assert.deepEqual(coverage("adaptive", scenarios, remaining).missing, [omitted.host + "/" + omitted.name]);
+  }
 });
 
 test("both native API targets require every case, independently of Wasm and plugin coverage", () => {
