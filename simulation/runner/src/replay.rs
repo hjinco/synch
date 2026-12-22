@@ -151,7 +151,6 @@ mod tests {
 
     #[test]
     fn all_faults_and_races_converge_and_replay_with_fresh_keys() {
-        let generated: Vec<_> = (1..=512).map(Scenario::generate).collect();
         let mut hits = Vec::new();
         let mut concurrent = 0;
         let mut offline = 0;
@@ -161,14 +160,15 @@ mod tests {
             for race in [
                 Merge,
                 ConcurrentMerge,
+                EditDuringDownload,
                 RenameFirst,
                 EditBeforeRename,
                 DeleteFirst,
                 EditBeforeDelete,
                 Overlap,
             ] {
-                let s = generated
-                    .iter()
+                let s = (1..=512)
+                    .map(|seed| Scenario::generate_with_edits(seed, race == EditDuringDownload))
                     .find(|s| s.fault == fault && s.race == race)
                     .unwrap_or_else(|| panic!("generator missed {fault:?} {race:?}"));
                 let run = record(s.clone());

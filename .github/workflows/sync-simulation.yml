@@ -41,6 +41,7 @@ jobs:
         run: bash .github/scripts/test-sync-simulation.sh
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile --filter @synch/api...
+        id: dependencies
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
@@ -51,6 +52,18 @@ jobs:
       - name: Test the simulation host and replay tools
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         run: cargo nextest run --locked -p sync-simulation -p sync-simulation-host -p sync-simulation-runner --cargo-profile simulation
+      # A failing nextest case must not suppress the per-scenario report.
+      - name: Run shared Rust integration cases
+        id: shared
+        if: "!cancelled() && matrix.shard == 0 && steps.dependencies.outcome == 'success'"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm test:integration:rust
+      - name: Require all shared scenarios on Rust
+        if: "!cancelled() && (steps.shared.outcome == 'success' || steps.shared.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm ci:sync-coverage rust
       - name: Run V3 sync simulations
         id: simulation
         shell: bash

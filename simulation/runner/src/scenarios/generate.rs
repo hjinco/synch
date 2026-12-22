@@ -16,6 +16,7 @@ impl Random {
 pub enum Race {
     Merge,
     ConcurrentMerge,
+    EditDuringDownload,
     RenameFirst,
     EditBeforeRename,
     DeleteFirst,
@@ -66,7 +67,7 @@ impl Scenario {
             Fault::AfterWrite,
         ];
         let fault = faults[rng.pick(faults.len())];
-        let races = [
+        let mut races = vec![
             Merge,
             ConcurrentMerge,
             RenameFirst,
@@ -75,6 +76,9 @@ impl Scenario {
             EditBeforeDelete,
             Overlap,
         ];
+        if race_edits {
+            races.push(EditDuringDownload);
+        }
         let race = races[rng.pick(races.len())];
         let first = rng.pick(peers);
         let second = (first + 1 + rng.pick(peers - 1)) % peers;

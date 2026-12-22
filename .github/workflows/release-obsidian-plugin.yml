@@ -18,7 +18,7 @@ on:
         default: false
         type: boolean
       skip_sync_e2e:
-        description: Skip Sync E2E before release.
+        description: Skip sync integration and CLI E2E checks before release.
         type: boolean
         default: false
       skip_rehearsal:
@@ -34,9 +34,9 @@ permissions:
   contents: read
 
 jobs:
-  sync-e2e:
+  sync-tests:
     if: github.ref == 'refs/heads/main' && !inputs.skip_sync_e2e
-    uses: ./.github/workflows/sync-e2e.yml
+    uses: ./.github/workflows/sync-tests.yml
     with:
       fresh: true
 
@@ -52,11 +52,11 @@ jobs:
       - run: bash .github/scripts/test-obsidian-release.sh
 
   release:
-    needs: [sync-e2e, rehearsal]
+    needs: [sync-tests, rehearsal]
     if: |
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
-      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped')) &&
+      (needs.sync-tests.result == 'success' || (inputs.skip_sync_e2e && needs.sync-tests.result == 'skipped')) &&
       (needs.rehearsal.result == 'success' || (inputs.skip_rehearsal && needs.rehearsal.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:

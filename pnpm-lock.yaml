@@ -496,17 +496,17 @@ importers:
         specifier: 1.5.0
         version: 1.5.0
 
-  tests/sync-e2e:
+  tests:
     devDependencies:
       '@synch/sync-runtime':
         specifier: workspace:*
-        version: link:../../packages/sync-runtime
+        version: link:../packages/sync-runtime
       '@synch/sync-testkit':
         specifier: workspace:*
-        version: link:../../packages/sync-testkit
+        version: link:../packages/sync-testkit
       '@synch/sync-transport':
         specifier: workspace:*
-        version: link:../../packages/sync-transport
+        version: link:../packages/sync-transport
       '@types/node':
         specifier: ^25.6.0
         version: 25.6.0

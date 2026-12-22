@@ -2,19 +2,28 @@
 //! actually be reached before the test can interrupt or edit the file.
 use super::*;
 use std::{future::poll_fn, pin::Pin, task::Poll};
+#[cfg(test)]
 use sync_runtime::application::blocks::TransferChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Boundary {
+    Download,
+    #[cfg(test)]
     Published(&'static str),
+    #[cfg(test)]
     Listing,
+    #[cfg(test)]
     Reading,
+    #[cfg(test)]
     Upload,
+    #[cfg(test)]
     Uploaded,
+    #[cfg(test)]
     Commit,
 }
 
 impl Faults {
+    #[cfg(test)]
     pub(crate) async fn published(&self, path: &str) {
         if let Some(at @ Boundary::Published(name)) = self.pause_at.get()
             && path == name
@@ -74,6 +83,7 @@ impl Device {
     }
 }
 
+#[cfg(test)]
 impl World {
     /// Cancel the chosen request at an exact I/O boundary. The device
     /// stays open so a test can model a late edit before reopening it.

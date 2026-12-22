@@ -21,6 +21,38 @@ impl World {
         self.expect_snapshot(&expected)
     }
 
+    /// A connected save delivers a watcher notification only for queued work.
+    /// Seeding has already started every peer's scheduler.
+    pub fn write_online(&self, peer: usize, path: &str, bytes: &[u8]) -> Result<()> {
+        if self.write_observed(peer, path, bytes.to_vec())? {
+            self.online(peer, Request::LocalChange)?;
+        }
+        Ok(())
+    }
+
+    /// Simulate a disk edit whose watcher notification never arrived.
+    pub fn write_unnoticed(&self, peer: usize, path: &str, bytes: &[u8]) {
+        self.devices[peer].vault.put(path, bytes.to_vec());
+    }
+
+    pub fn manual_sync(&self, peer: usize) -> Result<()> {
+        self.online(peer, Request::ManualSync)
+    }
+
+    // The simulated server has no socket. Deliver a cursor event to the other
+    // connected peers only after a new commit, never in response to a check.
+    fn online(&self, peer: usize, request: Request) -> Result<()> {
+        let before = self.cursor();
+        self.clock.run(self.devices[peer].transfer(request))?;
+        if self.cursor() > before {
+            let listeners = self.devices.iter().enumerate().filter(|(i, _)| *i != peer);
+            self.clock.run(try_join_all(
+                listeners.map(|(_, device)| device.transfer(Request::CursorChanged)),
+            ))?;
+        }
+        Ok(())
+    }
+
     /// Publish one offline editor's work before the other sees the update.
     /// Keep the number of syncs explicit for tests of conflict resolution.
     pub fn sync_in_order(&self, first: usize, second: usize) -> Result<()> {
@@ -70,7 +102,14 @@ impl World {
             match actual.get(path) {
                 None => return Err(format!("peer {peer} missing file {path}").into()),
                 Some(found) if found != bytes => {
-                    return Err(format!("peer {peer} wrong file contents at {path}").into());
+                    return Err(format!(
+                        "peer {peer} wrong file contents at {path}, expected {} ({} bytes), got {} ({} bytes)",
+                        crate::digest(bytes),
+                        bytes.len(),
+                        crate::digest(found),
+                        found.len()
+                    )
+                    .into());
                 }
                 _ => {}
             }
@@ -81,8 +120,9 @@ impl World {
         self.verify_store(peer)
     }
 
-    /// Check current replicas, join a new one with no local history, then
-    /// rescan and sync each. Even a redundant upload or commit is a failure.
+    /// Run this active check only after checking the expected files passively.
+    /// Join a new replica with no local history, then rescan and sync each.
+    /// Even a redundant upload or commit is a failure.
     pub fn expect_stable(&mut self) -> Result<Identities> {
         let files = self.files(0);
         let ids = self.expect_snapshot(&files)?;
@@ -147,6 +187,27 @@ mod tests {
             world.write(1, "note.md", b"local edit"),
             Err(Error::IgnoredEdit)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_stalled_queued_save_needs_an_explicit_recovery_action() -> Result<()> {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("note.md", b"before")])?;
+        let before = world.writes();
+        // The watcher queued the draft, but the notification to the scheduler
+        // was lost. Even repeated assertions must leave the draft unpublished.
+        world.write(1, "note.md", b"after")?;
+        for _ in 0..2 {
+            assert!(world.expect_files(&[("note.md", b"after")]).is_err());
+            assert_eq!(world.writes(), before);
+            assert_eq!(world.files(0)["note.md"], b"before");
+            assert_eq!(world.files(1)["note.md"], b"after");
+        }
+        world.manual_sync(1)?;
+        assert_eq!(world.expect_files(&[("note.md", b"after")])?, ids);
+        assert_eq!(world.cursor(), before.0 + 1);
+        world.expect_stable()?;
         Ok(())
     }
 

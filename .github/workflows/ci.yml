@@ -92,10 +92,10 @@ jobs:
     with:
       packages: ${{ toJSON(fromJSON(needs.plan.outputs.targets).packages) }}
 
-  sync-e2e:
+  sync-tests:
     needs: plan
-    if: fromJSON(needs.plan.outputs.targets).e2e
-    uses: ./.github/workflows/sync-e2e.yml
+    if: fromJSON(needs.plan.outputs.targets).sync
+    uses: ./.github/workflows/sync-tests.yml
 
   simulation:
     needs: plan

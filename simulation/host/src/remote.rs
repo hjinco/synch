@@ -501,6 +501,10 @@ impl http::Host for Device {
             .boundary(crate::harness::Fault::NetworkError)
             .await?;
         let (status, reply) = self.transfer_reply(request, body)?;
+        #[cfg(feature = "correctness")]
+        if matches!(reply, Reply::Ciphertext(_)) {
+            self.clock.1.pause(crate::harness::Boundary::Download).await;
+        }
         #[cfg(all(test, feature = "correctness"))]
         if body.is_some() {
             self.clock.1.pause(crate::harness::Boundary::Uploaded).await;

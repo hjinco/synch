@@ -69,10 +69,11 @@ jobs:
       - name: Verify encrypted sync across Docker upgrades and crash recovery
         env:
           SYNC_UPGRADE_MATRIX: "1"
+          SYNC_UPGRADE_TO_IMAGE: synch-api:ci
         run: |
           docker pull ghcr.io/hjinco/synch-api:latest
-          jq -r '.node[], .seaweedfs' tests/sync-e2e/docker/images.json | while read -r image; do
+          jq -r '.node[], .seaweedfs' tests/integration/upgrade/images.json | while read -r image; do
             docker pull "$image"
           done
-          pnpm -C tests/sync-e2e typecheck
-          pnpm -C tests/sync-e2e test:docker-upgrade
+          pnpm -C tests typecheck
+          pnpm -C tests integration:upgrade

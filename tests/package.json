@@ -1,0 +1,21 @@
+{
+  "name": "@synch/sync-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "integration:sync": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./integration/sync",
+    "integration:native": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs --preload ./integration/adaptive/setup.mjs ./integration/native",
+    "integration:adaptive": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 90000 --preload ./setup.mjs --preload ./integration/adaptive/setup.mjs ./integration/adaptive",
+    "integration:upgrade": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./integration/upgrade",
+    "e2e:cli": "bun test --preload ../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./e2e/cli",
+    "typecheck": "bun check --noEmit"
+  },
+  "devDependencies": {
+    "@synch/sync-runtime": "workspace:*",
+    "@synch/sync-testkit": "workspace:*",
+    "@synch/sync-transport": "workspace:*",
+    "@types/node": "^25.6.0",
+    "bun-types": "1.5.0",
+    "zod": "4.3.6"
+  }
+}

@@ -185,13 +185,15 @@ impl Device {
     }
 
     pub(crate) async fn transfer(&self, request: Request) -> Result<()> {
-        if let Some(delay) = self.session.retry_delay() {
-            self.clock.wait(crate::clock::Lane::Timer, delay).await;
-        }
         self.session
-            .drain(self.clone(), &self.store, vault_id(), request, async || {
-                self.scan().await.map(drop)
-            })
+            .drain(
+                self.clone(),
+                &self.store,
+                vault_id(),
+                request,
+                async || self.scan().await.map(drop),
+                async |delay| self.clock.wait(crate::clock::Lane::Timer, delay).await,
+            )
             .await
     }
 }

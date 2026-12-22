@@ -38,7 +38,7 @@ pub fn execute(
     let original_id = recovery::publish_base(&mut world, s)?;
     let mut expected = Files::new();
     offline::background(s, &mut world, &mut expected)?;
-    conflict::race(s, &world, &mut expected)?;
+    conflict::race(s, &mut world, &mut expected)?;
     let mut outcome = invariants::verify(&mut world, s.race, &original_id, expected)?;
     drop(world);
     if let Some(events) = &s.timeline {

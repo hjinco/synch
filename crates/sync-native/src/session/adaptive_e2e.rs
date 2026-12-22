@@ -1,4 +1,4 @@
-//! Only built by tests/sync-e2e/adaptive. Observe the real CLI command through
+//! Only built by tests/integration/adaptive. Observe the real CLI command through
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;
@@ -35,6 +35,20 @@ pub(super) async fn open(
         get_batches: Cell::default(),
     });
     Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
+}
+
+// Drop the accepted reply before the runtime can apply it or retry. The
+// next CLI invocation must recover from the persisted request alone.
+pub(crate) fn interrupt_commit(frame: &serde_json::Value) {
+    if frame["type"] == "commit_mutations_committed"
+        && std::env::var("SYNCH_TEST_LOSE_COMMIT").as_deref() == Ok("1")
+        && frame["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["status"] == "accepted"))
+    {
+        eprintln!("Interrupted after accepted commit");
+        std::process::exit(86);
+    }
 }
 
 pub(crate) struct Probe {
@@ -133,7 +147,20 @@ impl Run {
         } else {
             None
         };
+        // Only the shared synthetic fixtures opt into path-level assertions.
+        let mut ids = std::collections::BTreeMap::new();
+        if std::env::var("SYNCH_TEST_SHARED").as_deref() == Ok("1") {
+            let rows = self.store.read(&[Lookup::All]).await?;
+            for row in &rows[0] {
+                if let Some(path) = &row.local_path_key
+                    && ids.insert(path.clone(), row.entry_id.clone()).is_some()
+                {
+                    return Err(invalid("Duplicate live local path"));
+                }
+            }
+        }
         let stats = serde_json::json!({
+            "ids":ids,
             "upgrade":upgrade,
             "metrics":budget.metrics(), "overlap":probe.overlap.get(), "cancelled":probe.interrupted.get(),
             "uploads":probe.uploads.get(), "commits":probe.commits.get(),

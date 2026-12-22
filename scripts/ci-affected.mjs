@@ -14,8 +14,9 @@ if (task === "test") {
       separate.push("pnpm -C apps/api test:" + suite);
     }
   }
-  if (plan.e2e) separate.push("pnpm -C tests/sync-e2e test:e2e", "pnpm -C tests/sync-e2e test:adaptive");
-  if (plan.api || plan.dockerOnly) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm -C tests/sync-e2e test:docker-upgrade");
+  if (plan.sync) separate.push("pnpm test:integration:sync", "pnpm test:integration:native", "pnpm test:integration:adaptive", "pnpm test:e2e");
+  if (plan.simulation) separate.push("pnpm test:integration:rust", "pnpm test:simulation");
+  if (plan.api || plan.dockerOnly) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade");
   if (separate.length) {
     console.log("CI runs these suites separately.");
     console.log(separate.join("\n"));

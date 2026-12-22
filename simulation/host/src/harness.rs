@@ -1,8 +1,6 @@
 //! V3 test driver. A single timeline owns the order of all peer I/O.
 //! Fresh vault keys, encrypted bodies and nonces never enter the event stream.
-#[cfg(test)]
 mod boundaries;
-#[cfg(test)]
 pub(crate) use boundaries::Boundary;
 #[cfg(test)]
 mod captures;
@@ -142,8 +140,11 @@ impl World {
     }
 
     pub fn write(&self, peer: usize, path: &str, bytes: impl Into<Vec<u8>>) -> Result<()> {
+        self.write_observed(peer, path, bytes.into()).map(drop)
+    }
+
+    fn write_observed(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
         let d = &self.devices[peer];
-        let bytes = bytes.into();
         let (change, unchanged) = match d.vault.files.borrow().get(path) {
             Some(file) => (Change::Modify, file.bytes.as_ref() == &bytes),
             None => (Change::Create, false),
@@ -157,10 +158,10 @@ impl World {
             if let Some(row) = d.store.local_state(path).and_then(|s| s.local)
                 && row.cached_hash(path, file.stat()) == Some(&crate::digest(&file.bytes))
             {
-                return Ok(());
+                return Ok(false);
             }
         }
-        result
+        result.map(|()| true)
     }
 
     pub fn rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {

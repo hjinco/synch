@@ -74,13 +74,13 @@
       ]
     },
     "synch-cli#build:adaptive": {
-      "command": ["bun", "--no-env-file", "../../tests/sync-e2e/adaptive/build-cli.mjs"],
+      "command": ["bun", "--no-env-file", "../../tests/integration/adaptive/build-cli.mjs"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/crates/**",
         "!$TURBO_ROOT$/crates/sync-runtime-wasm/**",
         "!$TURBO_ROOT$/crates/*/.turbo/**",
-        "$TURBO_ROOT$/tests/sync-e2e/adaptive/build-cli.mjs"
+        "$TURBO_ROOT$/tests/integration/adaptive/build-cli.mjs"
       ],
       "outputs": [
         "$TURBO_ROOT$/target/adaptive-e2e/release/synch",
@@ -148,9 +148,9 @@
       "inputs": [
         ".dockerignore",
         ".github/workflows/sync-docker-upgrade.yml",
-        "tests/sync-e2e/docker/**",
-        "tests/sync-e2e/{package.json,setup.mjs}",
-        "tests/sync-e2e/harness/{controls,device,network}.ts",
+        "tests/integration/upgrade/**",
+        "tests/{package.json,setup.mjs}",
+        "tests/harness/{controls,device,network}.ts",
         "apps/obsidian-plugin/src/{adapters,test-support}/deployment-store.ts",
         "scripts/test-setup.mjs"
       ]
@@ -176,6 +176,7 @@
       "inputs": [
         ".github/workflows/sync-wasm.yml",
         "scripts/turbo.test.mjs",
+        "scripts/ci-sync-coverage*.mjs",
         "packages/sync-runtime/src/**",
         "packages/sync-runtime/tests/wasm/**",
         "packages/vault-crypto/fixtures/**"
@@ -198,17 +199,17 @@
         "apps/api/test/helpers/**"
       ]
     },
-    "//#ci:e2e": {
+    "//#ci:sync": {
       "dependsOn": [
         "//#sync-server",
-        "@synch/sync-e2e#source",
+        "@synch/sync-tests#source",
         "synch-cli#build",
         "sync-runtime-wasm#build:fixtures",
         "sync-runtime-wasm#build:adaptive",
         "synch-cli#build:adaptive"
       ],
       "inputs": [
-        ".github/workflows/sync-e2e.yml",
+        ".github/workflows/sync-tests.yml",
         "simulation/runner/scenarios.json",
         "scripts/test-setup.mjs",
         "apps/api/src/deploy/{config,editions}/**",

@@ -41,7 +41,7 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
       }
     }
     // The harness also imports API and plugin files outside the pnpm graph.
-    if (selected("e2e")) packages.add("@synch/sync-e2e");
+    if (selected("sync")) packages.add("@synch/sync-tests");
   }
   const clients = [...packages].sort((a, b) => a.localeCompare(b));
 
@@ -53,10 +53,10 @@ export function ciPlan(base = "origin/main", head = "HEAD") {
     dockerOnly: !api && selected("docker"),
     cli: selected("cli"),
     rust: selected("rust"),
-    // The E2E workflow typechecks its own harness.
-    plugin: selected("clients") || clients.some(name => name !== "@synch/sync-e2e"),
+    // The sync workflow typechecks its own harness.
+    plugin: selected("clients") || clients.some(name => name !== "@synch/sync-tests"),
     packages: clients,
-    e2e: selected("e2e"),
+    sync: selected("sync"),
     simulation: selected("simulation"),
   };
 }

@@ -10,7 +10,7 @@ on:
         default: before
         options: [before, after]
       skip_sync_e2e:
-        description: Skip Sync E2E before deployment.
+        description: Skip sync integration and CLI E2E checks before deployment.
         type: boolean
         default: false
 
@@ -39,12 +39,12 @@ jobs:
         if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
         run: bun --no-env-file .github/scripts/promote-api-image-commit.mjs
 
-  sync-e2e:
+  sync-tests:
     needs: release
     if: ${{ !inputs.skip_sync_e2e }}
     with:
       ref: ${{ needs.release.outputs.revision }}
-    uses: ./.github/workflows/sync-e2e.yml
+    uses: ./.github/workflows/sync-tests.yml
 
   docker-upgrade:
     needs: release
@@ -54,11 +54,11 @@ jobs:
     uses: ./.github/workflows/sync-docker-upgrade.yml
 
   deploy:
-    needs: [release, sync-e2e]
+    needs: [release, sync-tests]
     if: |
       !cancelled() &&
       needs.release.result == 'success' &&
-      (needs.sync-e2e.result == 'success' || (inputs.skip_sync_e2e && needs.sync-e2e.result == 'skipped'))
+      (needs.sync-tests.result == 'success' || (inputs.skip_sync_e2e && needs.sync-tests.result == 'skipped'))
     runs-on: ubuntu-latest
 
     steps:

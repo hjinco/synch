@@ -22,6 +22,9 @@ pub enum Request {
     Push,
     Pull,
     Retry,
+    LocalChange,
+    CursorChanged,
+    ManualSync,
 }
 
 impl Session {
@@ -70,6 +73,7 @@ impl Session {
         vault: Id,
         request: Request,
         scan: impl AsyncFn() -> Result<(), H::Error>,
+        wait: impl AsyncFn(f64),
     ) -> Result<(), H::Error> {
         let scheduler = &self.core.scheduler;
         let run = Run {
@@ -82,6 +86,9 @@ impl Session {
         };
         // A caller may advance virtual time, but cannot invent a retry or
         // choose which work to replay. The scheduler retains the failed batch.
+        if let Some(delay) = self.retry_delay() {
+            wait(delay).await;
+        }
         if let Some(tick) = self.timer.take() {
             if scheduler.timers.accept(tick) != Some(Timer::SyncRetry) {
                 return Err(H::invalid("Unexpected simulation timer"));
@@ -91,6 +98,23 @@ impl Session {
         }
         match request {
             Request::Retry => scheduler.retry_due(&run).await?,
+            Request::LocalChange => {
+                scheduler.notify_local(&run)?;
+                // Only deliver a debounce callback the real scheduler armed.
+                // A missing timer must leave the edit unsent.
+                if let Some(tick) = self.timer.take() {
+                    wait(tick.delay()).await;
+                    if scheduler.timers.accept(tick) != Some(Timer::Push) {
+                        return Err(H::invalid("Unexpected local change timer"));
+                    }
+                    scheduler.push_due(&run).await?;
+                }
+            }
+            Request::CursorChanged => scheduler.request_pull(&run).await?,
+            Request::ManualSync => {
+                (run.scan)().await?;
+                scheduler.sync_now(&run).await?;
+            }
             Request::Push | Request::Pull => {
                 {
                     let mut schedule = scheduler.schedule.borrow_mut();

@@ -1,0 +1,70 @@
+name: Sync integration and CLI E2E
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+      fresh:
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-tests:
+    name: ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: wasm
+            build: build:e2e
+            test: integration:sync
+          - suite: adaptive
+            build: build:adaptive
+            test: integration:adaptive
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup-js
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-sync-wasm
+        id: build
+        with:
+          build: ${{ matrix.build }}
+          fresh: ${{ inputs.fresh }}
+      - run: pnpm -C tests typecheck
+        if: matrix.suite == 'wasm'
+      - name: Run ${{ matrix.suite }} integration tests
+        id: integration
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm -C tests "${{ matrix.test }}"
+      - name: Require shared scenarios on every supported host
+        if: "!cancelled() && (steps.integration.outcome == 'success' || steps.integration.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
+        run: pnpm ci:sync-coverage "${{ matrix.suite }}"
+      - name: Run native integration against both API servers
+        id: native
+        if: "!cancelled() && matrix.suite == 'adaptive' && steps.build.outcome == 'success'"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/native.jsonl
+        run: pnpm -C tests integration:native
+      - name: Require every native scenario on both API servers
+        if: "!cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure')"
+        env:
+          SYNCH_CASE_REPORT: ${{ runner.temp }}/native.jsonl
+        run: pnpm ci:sync-coverage native
+      # Reuse the Wasm build but still run CLI checks if integration fails.
+      - name: Verify CLI end to end
+        if: "!cancelled() && matrix.suite == 'wasm' && steps.build.outcome == 'success'"
+        env:
+          SYNC_E2E_CLI_BIN: ${{ github.workspace }}/target/debug/synch
+        run: pnpm -C tests e2e:cli
