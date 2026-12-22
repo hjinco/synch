@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "packageManager": "pnpm@12.28.0",
   "scripts": {
+    "prepare": "node -e \"if (!process.env.CI && require('node:fs').existsSync('.git')) require('node:child_process').spawnSync('lefthook', ['install'], { stdio: 'inherit', shell: process.platform === 'win32' })\"",
+    "format": "oxfmt --write \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+    "format:check": "oxfmt --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
     "ci:sync-coverage": "bun --no-env-file scripts/ci-sync-coverage.mjs",
     "ci:automation": "pnpm test:turbo && bash .github/scripts/test-sync-simulation.sh",
     "ci:rehearsal": "bash .github/scripts/test-obsidian-release.sh",
@@ -56,6 +59,8 @@
   "devDependencies": {
     "@pnpm/lockfile.fs": "1100.2.20",
     "@pnpm/lockfile.pruner": "1100.0.32",
-    "turbo": "2.11.17"
+    "turbo": "2.11.17",
+    "lefthook": "^2.3.3",
+    "oxfmt": "^0.83.0"
   }
 }
