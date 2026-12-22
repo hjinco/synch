@@ -838,7 +838,9 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 24px 0 20px;
+  margin: 20px 0 0;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .synch-sharing-vault-heading {
@@ -857,19 +859,189 @@
   padding: 10px;
   border-radius: var(--radius-m);
   background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
 }
 
 .synch-sharing-badge {
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: var(--radius-s);
   background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
 
 .synch-sharing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
   padding: 16px 0 8px;
+}
+
+.synch-sharing-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.synch-sharing-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.synch-sharing-section-title {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.synch-sharing-seat-usage {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.synch-sharing-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.synch-sharing-banner-warning {
+  border-color: var(--text-warning);
+}
+
+.synch-sharing-banner-title {
+  margin: 0;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.synch-sharing-banner-action .setting-item-info,
+.synch-sharing-invite-form .setting-item-info,
+.synch-sharing-invite-link-row .setting-item-info {
+  display: none;
+}
+
+.modal.synch-sharing-modal .synch-sharing .synch-sharing-banner-action,
+.modal.synch-sharing-modal .synch-sharing .synch-sharing-invite-form,
+.modal.synch-sharing-modal .synch-sharing .synch-sharing-invite-link-row {
+  padding: 0;
+}
+
+.synch-sharing-invite-form .setting-item-control {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.synch-sharing-invite-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.synch-sharing-invite-form select {
+  flex: 0 0 auto;
+}
+
+.synch-sharing-invite-form button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .synch-sharing-invite-form .setting-item-control {
+    flex-wrap: wrap;
+  }
+}
+
+.synch-sharing-invite-link {
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.synch-sharing-invite-link-row .setting-item-control {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.synch-sharing-invite-link-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.synch-sharing-list,
+.synch-sharing-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  overflow: hidden;
+}
+
+.synch-sharing-card {
+  padding: 12px 14px;
+}
+
+.modal.synch-sharing-modal .synch-sharing .synch-sharing-list-row {
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.modal.synch-sharing-modal .synch-sharing .synch-sharing-list-row + .synch-sharing-list-row {
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.synch-sharing-list-row .setting-item-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.synch-sharing-list-row .setting-item-name {
+  overflow-wrap: anywhere;
+}
+
+.synch-sharing-list-row .setting-item-control {
+  flex: 0 0 auto;
+  width: auto;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.synch-sharing-list-row button {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  padding: 4px 8px;
+}
+
+.synch-sharing-list-row button:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.synch-sharing-list-row button.synch-sharing-danger-action:hover {
+  color: var(--text-error);
 }
 
 .synch-sharing-empty {
@@ -891,16 +1063,25 @@
   border: 0;
 }
 
-.synch-sharing-panel .setting-item-control {
-  flex-wrap: wrap;
+.synch-sharing-card .setting-item {
+  padding: 0;
+}
+
+.synch-sharing-card .setting-item-control {
+  flex-wrap: nowrap;
   justify-content: flex-start;
   width: 100%;
   gap: 8px;
 }
 
-.synch-sharing-panel input {
-  width: 100%;
+.synch-sharing-card input {
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.synch-sharing-card button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .synch-sharing-footer {
