@@ -4,6 +4,7 @@ export type SyncDiagnosticSource =
   | "startup"
   | "manual"
   | "periodic"
+  | "snapshot_retry"
   | "local_change"
   | "reconnect";
 
@@ -56,16 +57,18 @@ export interface SnapshotChange {
   actualCtime?: number | string;
 }
 
+export type SnapshotTimestampChange =
+  | { expectedMtime: number; actualMtime: number }
+  | { expectedCtime: number | string; actualCtime: number | string };
+
 export type SyncDiagnosticEvent =
   | SnapshotChange
-  | {
+  | (SnapshotTimestampChange & {
       type: "file_snapshot_reverified";
       path: string;
       stage: SnapshotChange["stage"];
-      expectedCtime: number | string;
-      actualCtime: number | string;
       hashMatched: true;
-    }
+    })
   | { type: "session_started"; pluginVersion: string }
   | {
       type: "file_transfer_stage";

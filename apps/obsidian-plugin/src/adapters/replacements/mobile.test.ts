@@ -45,6 +45,25 @@ it("uses direct writes only for a mobile adapter that overwrites an occupied fil
   expect(copy).toHaveBeenCalledTimes(2);
 });
 
+it("preserves an edit on replacement and deletion even when mtime varies and both reads agree", async () => {
+  const { storage, vault } = setup();
+  const edited = Uint8Array.of(9, 8);
+  const expected = await hashBytes(base);
+  await vault.writeBinary(path, edited);
+  expect(await writeMode(storage)).toBe("direct");
+  const stat = storage.stat.bind(storage);
+  let clock = 100;
+  vi.spyOn(storage, "stat").mockImplementation(async name => {
+    const current = await stat(name);
+    return current && name === path ? { ...current, mtime: clock++ } : current;
+  });
+  const read = vi.spyOn(storage, "readBinary");
+  expect(await vault.replaceBinaryIfUnchanged(path, expected, next, id, base.length)).toBe(false);
+  expect(await vault.moveVerifiedFile(path, null, expected, base.length, id)).toBe(false);
+  expect(read.mock.calls.filter(([name]) => name === path)).toHaveLength(4);
+  expect(await vault.readBytes(path)).toEqual(edited);
+});
+
 it("keeps protected mobile copies enabled and retries transient probe errors", async () => {
   const { storage, vault, copy } = setup();
   copy.mockRejectedValueOnce(new Error("offline"));

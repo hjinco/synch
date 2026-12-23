@@ -148,7 +148,11 @@ impl Control for Run {
         })
     }
     fn idle(&self) -> Result<(), JsValue> {
-        self.app.status("up_to_date")
+        self.app.status(if self.engine.snapshots_pending() {
+            "pending"
+        } else {
+            "up_to_date"
+        })
     }
     fn polling(&self) -> bool {
         match self.current_rules() {

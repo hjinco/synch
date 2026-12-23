@@ -49,7 +49,15 @@ function wasmDevice(world: SyncWorld, device: Device): TestDevice {
           rename: (from, to) => rename(from, to, false),
           remove: path => remove(path, false),
         }));
-        expect(result.complete).toBe(true);
+        if (transfer === "upload") {
+          // The edit removed the source during verification. The one-shot
+          // sync must report the deferred read even if it published the edit.
+          expect(result.complete).toBe(false);
+          expect(peer.diagnostics.getSnapshot().text).toMatch(/file_snapshot_changed .*stage="verify" check="missing"/);
+          expect(peer.errors).toEqual([]);
+        } else {
+          expect(result.complete).toBe(true);
+        }
         await peer.runtime.reconcileOnce();
       },
       async reopenDuringTransfer(transfer) {

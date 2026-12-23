@@ -54,6 +54,13 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Ok(());
         }
         let was_periodic = state.enabled.replace(periodic);
+        if periodic {
+            state.snapshots.take();
+            self.core.scheduler.timers.cancel(Timer::SnapshotRetry);
+            if !state.current(epoch) {
+                return Ok(());
+            }
+        }
         if !periodic {
             self.core.scheduler.timers.cancel(Timer::Periodic);
             self.wait_periodic().await?;
@@ -66,7 +73,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 } else {
                     TransferRequest::START
                 };
-                return self.realtime(h, transfer).await;
+                return self.realtime(h, transfer, Source::Startup).await;
             }
         }
         let result = async {
@@ -130,7 +137,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             self.session.enabled.set(true);
             self.periodic_cycle(h).await
         } else {
-            self.realtime(h, TransferRequest::SYNC_NOW).await
+            self.sync_snapshots(h, Source::Manual).await
         }
     }
     pub(crate) async fn periodic_cycle(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {

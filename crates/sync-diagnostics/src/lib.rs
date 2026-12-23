@@ -171,8 +171,10 @@ pub fn event(event: &Value, timestamp: &str) -> Option<Record> {
             Level::Info,
             b.field("path")
                 .field("stage")
-                .field("expectedCtime")
-                .field("actualCtime")
+                .optional("expectedMtime")
+                .optional("actualMtime")
+                .optional("expectedCtime")
+                .optional("actualCtime")
                 .field("hashMatched"),
         ),
         "file_snapshot_changed" => (

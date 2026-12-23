@@ -1,5 +1,5 @@
 import { hashBytes, type HashedBytes } from "../content/content";
-import type { SnapshotChange, SyncDiagnostics } from "../diagnostics/types";
+import type { SnapshotChange, SnapshotTimestampChange, SyncDiagnostics } from "../diagnostics/types";
 import { LocalFilesChangedError } from "../errors";
 import type { FileSnapshot } from "./vault-ports";
 
@@ -13,7 +13,7 @@ export type SnapshotRead = {
 // Only this read failed. A stale listing, transaction or ownership check
 // must still invalidate the entire plan.
 export class SnapshotMismatch extends LocalFilesChangedError {
-  constructor(path: string, readonly check: SnapshotChange["check"]) {
+  constructor(readonly path: string, readonly check: SnapshotChange["check"]) {
     super([path]);
     if (check === "read_limit") this.message = "File exceeds snapshot limit";
   }
@@ -39,23 +39,33 @@ function value(n: number | undefined) {
   return n === undefined ? "missing" : Number.isFinite(n) ? n : String(n);
 }
 
+type Timestamp = "mtime" | "ctime";
+
 export function checkStat(
   read: SnapshotRead, check: "listing" | "after_read", before: FileSnapshot, after: FileSnapshot | null,
+  recheck?: Timestamp,
 ) {
   if (!after) throw mismatch(read, { check: "missing", expectedSize: before.size });
   const size = before.size !== after.size;
   const mtime = before.mtime !== after.mtime;
   // A listing records only size and mtime. Compare ctime between live stats.
   const ctime = check === "after_read" && before.ctime !== after.ctime;
-  if (size || mtime) {
-    throw mismatch(read, {
-      check,
-      ...(size && { expectedSize: before.size, actualSize: value(after.size) }),
-      ...(mtime && { expectedMtime: value(before.mtime), actualMtime: value(after.mtime) }),
-      ...(ctime && { expectedCtime: value(before.ctime), actualCtime: value(after.ctime) }),
-    });
+  if (!size && !mtime && !ctime) return after;
+
+  // A stale listing has no bytes to compare. Between live reads only the
+  // timestamp that triggered the recheck may keep changing.
+  if (!size && check === "after_read") {
+    if (ctime && !mtime && recheck !== "mtime") return after;
+    if (mtime && !ctime && recheck !== "ctime" && Number.isFinite(before.mtime) && Number.isFinite(after.mtime)) {
+      return after;
+    }
   }
-  return after;
+  throw mismatch(read, {
+    check,
+    ...(size && { expectedSize: before.size, actualSize: value(after.size) }),
+    ...(mtime && { expectedMtime: value(before.mtime), actualMtime: value(after.mtime) }),
+    ...(ctime && { expectedCtime: value(before.ctime), actualCtime: value(after.ctime) }),
+  });
 }
 
 export type HashSnapshot = (bytes: Uint8Array) => Promise<HashedBytes>;
@@ -87,31 +97,37 @@ export async function withSnapshot<T extends SnapshotBytes = HashedBytes>(
   readBytes: () => Promise<Uint8Array>, { hash, consume, maxBytes }: SnapshotOptions<T>,
 ): Promise<T | HashedBytes> {
   let expected: string;
-  let actualCtime: number | string;
+  let recheck: Timestamp;
+  let changed: SnapshotTimestampChange;
   {
     const bytes = checkBytes(read, await readBytes(), before.size, maxBytes);
     const first = await (consume ?? hash)(bytes);
     const after = checkStat(read, "after_read", before, await current());
-    if (before.ctime === after.ctime) return first;
-    actualCtime = value(after.ctime);
+    if (before.mtime !== after.mtime) {
+      recheck = "mtime";
+      changed = { expectedMtime: before.mtime, actualMtime: after.mtime };
+    } else if (before.ctime !== after.ctime) {
+      recheck = "ctime";
+      changed = { expectedCtime: value(before.ctime), actualCtime: value(after.ctime) };
+    } else {
+      return first;
+    }
     if (first.hash !== undefined) {
       expected = first.hash;
     } else {
       expected = (await hash(first.bytes)).hash;
       // Hashing raw bytes can yield. Check for growth before allocating again.
-      checkStat(read, "after_read", before, await current());
+      checkStat(read, "after_read", before, await current(), recheck);
     }
   }
 
-  // Some providers report a different ctime on every stat. One fresh read
-  // must agree on content, size and mtime even if ctime changes again.
+  // Some providers report a different timestamp on every stat. Re-read once.
   const second = await hash(checkBytes(read, await readBytes(), before.size, maxBytes));
-  checkStat(read, "after_read", before, await current());
-  const expectedCtime = value(before.ctime);
-  if (expected !== second.hash) throw mismatch(read, { check: "content", expectedCtime, actualCtime });
+  checkStat(read, "after_read", before, await current(), recheck);
+  if (expected !== second.hash) throw mismatch(read, { check: "content", ...changed });
   read.diagnostics?.record({
     type: "file_snapshot_reverified", path: read.path, stage: read.stage,
-    expectedCtime, actualCtime, hashMatched: true,
+    ...changed, hashMatched: true,
   });
   return second;
 }

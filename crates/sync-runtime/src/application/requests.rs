@@ -113,6 +113,10 @@ impl<E> Default for ScanRequests<E> {
     }
 }
 impl<E> ScanRequests<E> {
+    pub(super) fn running(&self) -> bool {
+        self.running.get().is_some()
+    }
+
     pub(super) fn forget(&self) {
         self.running.clear();
         self.queued.clear();
@@ -245,6 +249,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         h: &impl ApplicationHost<S>,
         transfer: TransferRequest,
+        source: Source,
     ) -> Result<(), S::Error> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
@@ -270,11 +275,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !state.current(job.epoch) {
                 return Ok(());
             }
-            let source = if transfer.start_session {
-                Source::Startup
-            } else {
-                Source::Manual
-            };
             let result = async {
                 let scan = {
                     let _running = running;

@@ -29,6 +29,7 @@ pub use resources::JournalSource;
 mod periodic;
 mod requests;
 mod rules;
+mod snapshots;
 use crate::scheduler::queue::SerialQueue;
 use requests::{Rescans, ScanRequests, Slot};
 
@@ -42,6 +43,7 @@ impl<F: Fn()> Drop for OnDrop<F> {
 }
 
 pub(crate) struct Session<E> {
+    snapshots: std::cell::RefCell<snapshots::SnapshotRetries>,
     periodic: Slot<E>,
     enabled: Cell<bool>,
     rules: rules::RuleUpdates,
@@ -52,6 +54,7 @@ pub(crate) struct Session<E> {
 impl<E> Default for Session<E> {
     fn default() -> Self {
         Self {
+            snapshots: Default::default(),
             periodic: Default::default(),
             enabled: Default::default(),
             rules: Default::default(),
@@ -63,6 +66,7 @@ impl<E> Default for Session<E> {
 }
 impl<E> Session<E> {
     pub(crate) fn invalidate(&self) {
+        self.snapshots.take();
         self.enabled.set(false);
         self.scans.forget();
         self.rescans.forget();
@@ -109,6 +113,7 @@ pub enum Source {
     Startup,
     Manual,
     Periodic,
+    SnapshotRetry,
     LocalChange,
 }
 
@@ -134,6 +139,9 @@ pub trait ApplicationHost<S: Socket>: SessionHost<S> {
     async fn yield_turn(&self) {}
     fn register_events(&self) -> Result<(), S::Error>;
     async fn failure(&self, error: S::Error, phase: &'static str) -> Result<(), S::Error>;
+    async fn snapshot_failures(&self, _files: &[(String, String)]) -> Result<(), S::Error> {
+        Ok(())
+    }
     fn clear_storage(&self) -> Result<(), S::Error> {
         Ok(())
     }
@@ -238,6 +246,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         if !current() {
             return Ok(false);
         }
+        self.arm_snapshots(host);
         let needed = request.sync_even_if_clean
             || scan.files_queued_for_upsert > 0
             || scan.files_queued_for_delete > 0
@@ -246,6 +255,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         Ok(current()
             && (!needed || self.core.scheduler.sync_now(host).await?)
             && current()
-            && !scan.deferred_reads)
+            && !scan.deferred_reads
+            && !self.snapshots_pending())
     }
 }

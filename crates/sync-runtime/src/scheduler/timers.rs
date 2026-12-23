@@ -7,6 +7,7 @@ pub enum Timer {
     Periodic,
     Push,
     SyncRetry,
+    SnapshotRetry,
     Reconnect,
 }
 
@@ -68,8 +69,13 @@ impl Timers {
     }
     pub(super) fn cancel_store_work(&self) {
         let mut pending = self.0.borrow_mut();
-        let old =
-            [Timer::Push, Timer::SyncRetry, Timer::Periodic].map(|timer| pending.remove(&timer));
+        let old = [
+            Timer::Push,
+            Timer::SyncRetry,
+            Timer::SnapshotRetry,
+            Timer::Periodic,
+        ]
+        .map(|timer| pending.remove(&timer));
         drop(pending);
         for cancel in old.into_iter().flatten().filter_map(|p| p.cancel) {
             cancel();

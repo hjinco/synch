@@ -326,6 +326,7 @@ impl<P> Events for Io<P> {
 }
 
 pub(crate) struct ScanSource {
+    pub(crate) run: crate::scheduler::Run,
     pub(crate) listing: Listing,
     pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
@@ -397,7 +398,14 @@ impl Scan for Scanner {
         self.budget.clone()
     }
     fn defer_hash(&self, error: &JsValue) -> bool {
-        self.source.listing.defer_hash(error, self.source.retrying)
+        let defer = self.source.listing.defer_hash(error, self.source.retrying);
+        if defer {
+            self.source.run.defer_snapshot(error);
+        }
+        defer
+    }
+    fn recheck_snapshot(&self, path: &str) -> bool {
+        self.source.run.engine.recheck_snapshot(path)
     }
     fn can_hash(&self, file: &Listed) -> bool {
         (self.snapshot.is_none() || self.source.listing.can_snapshot())
@@ -464,6 +472,8 @@ impl Scan for Scanner {
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(method, getter)]
+    fn deferred(this: &EventFile) -> JsValue;
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
@@ -548,15 +558,16 @@ impl Observer for Io<EventSource> {
         })?;
         self.stages
             .event(self.source.purpose, async {
-                decode(
-                    wait_held(
-                        self.source
-                            .file
-                            .hash_current(reservation.0, self.snapshot.is_some()),
-                        hold,
-                    )
-                    .await?,
+                let file = &self.source.file;
+                let value = wait_held(
+                    file.hash_current(reservation.0, self.snapshot.is_some()),
+                    hold,
                 )
+                .await?;
+                if value.is_null() {
+                    self.source.run.defer_snapshot(&file.deferred());
+                }
+                decode(value)
             })
             .await
     }

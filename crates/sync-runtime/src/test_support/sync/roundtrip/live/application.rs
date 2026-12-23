@@ -13,6 +13,15 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
         }
         Ok(())
     }
+    async fn snapshot_failures(&self, files: &[(String, String)]) -> Result<()> {
+        for (path, reason) in files {
+            self.live
+                .errors
+                .borrow_mut()
+                .push(format!("{path}: {reason}"));
+        }
+        Ok(())
+    }
     fn can_sync(&self) -> bool {
         self.live.callback("can_sync");
         self.engine.store().is_some()
@@ -371,6 +380,106 @@ fn stopped_startup_cannot_open_a_connection() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn snapshot_retries_coalesce_paths_and_stop_after_four_failed_passes() {
+    crate::test_support::run_ready(async {
+        let a = Rc::new(pair().0);
+        a.engine.start_auto_sync(&*a).await.unwrap();
+        let timers = &a.engine.core.scheduler.timers;
+        let defer = |device: &Device, path: &str| {
+            device
+                .engine
+                .defer_snapshot(device, path.into(), "content".into());
+        };
+        defer(&a, PATH);
+        defer(&a, "ready.md");
+        for delay in [1000., 3000., 10000., 30000.] {
+            assert_eq!(timers.delay(Timer::SnapshotRetry), Some(delay));
+            assert!(!timers.armed(Timer::SyncRetry));
+            assert!(a.live.errors.borrow().is_empty());
+            let during = a.during_callback("scan_io", async move |device| {
+                defer(&device, PATH);
+                defer(&device, PATH);
+            });
+            a.engine
+                .tick(&*a, timers.tick(Timer::SnapshotRetry))
+                .await
+                .unwrap();
+            during.await;
+        }
+        assert_eq!(scans(&a), 5);
+        assert!(!timers.armed(Timer::SnapshotRetry));
+        assert_eq!(*a.live.errors.borrow(), [format!("{PATH}: content")]);
+        a.engine.sync_now(&*a).await.unwrap();
+        assert!(!a.engine.snapshots_pending());
+    });
+}
+
+#[test]
+fn snapshot_retries_wait_for_admission_and_restore_a_cancelled_scan() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let timers = &a.engine.core.scheduler.timers;
+        let retry = || a.engine.tick(&a, timers.tick(Timer::SnapshotRetry));
+        a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
+        a.live.deferred.set(true);
+        retry().await.unwrap();
+        assert_eq!(scans(&a), 1);
+        a.live.deferred.set(false);
+        a.live.scanning.close();
+        assert!(retry().now_or_never().is_none());
+        assert_eq!(timers.delay(Timer::SnapshotRetry), Some(1000.));
+        a.live.scanning.open();
+        retry().await.unwrap();
+        assert!(!timers.armed(Timer::SnapshotRetry));
+        assert!(!a.engine.snapshots_pending());
+    });
+}
+
+#[test]
+fn snapshot_retries_cannot_cross_a_stop_store_change_or_periodic_switch() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let timers = &a.engine.core.scheduler.timers;
+        let schedule = || {
+            a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
+            timers.tick(Timer::SnapshotRetry)
+        };
+        let ignored = async |late| {
+            let before = scans(&a);
+            assert!(!timers.armed(Timer::SnapshotRetry));
+            assert!(!a.engine.snapshots_pending());
+            a.engine.tick(&a, late).await.unwrap();
+            assert_eq!(scans(&a), before);
+        };
+
+        let late = schedule();
+        a.engine.stop_auto_sync(&a, true).unwrap();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        ignored(late).await;
+
+        let late = schedule();
+        let store = a.engine.detach_store().unwrap();
+        a.engine.set_store(store, Default::default());
+        ignored(late).await;
+
+        let late = schedule();
+        a.live.interval.set(500.);
+        a.engine.start_auto_sync(&a).await.unwrap();
+        a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
+        assert!(!timers.armed(Timer::SnapshotRetry));
+        a.live.interval.set(0.);
+        a.engine.start_auto_sync(&a).await.unwrap();
+        ignored(late).await;
+
+        let late = schedule();
+        a.engine.sync_now(&a).await.unwrap();
+        ignored(late).await;
+    });
 }
 
 #[test]

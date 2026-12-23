@@ -81,6 +81,7 @@ impl sync_runtime::operations::ScanHost for Run {
             .with_source(
                 crate::local::ScanSource {
                     listing,
+                    run: self.clone(),
                     retrying: listed.replace(true),
                     index: index.clone(),
                 },

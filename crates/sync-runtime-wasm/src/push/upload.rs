@@ -33,7 +33,11 @@ extern "C" {
 
 }
 
-type Uploads = sync_runtime::application::UploadContent<crate::transfer::Browser, JsBytes>;
+#[derive(Clone)]
+pub(super) struct Uploads {
+    pub content: sync_runtime::application::UploadContent<crate::transfer::Browser, JsBytes>,
+    pub run: crate::scheduler::Run,
+}
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
 impl ContentHost for JsUploads {
@@ -52,7 +56,7 @@ impl ContentHost for JsUploads {
 impl Host for JsUploads {
     type Reservation = crate::memory::ContentReservation;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        let budget = self.context.cache.budget();
+        let budget = self.context.content.cache.budget();
         if self.uses_snapshot() {
             return budget
                 .request_whole_file(
@@ -69,7 +73,11 @@ impl Host for JsUploads {
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.js.as_ref();
-        files.deferred_snapshot(error)
+        if !files.deferred_snapshot(error) {
+            return false;
+        }
+        self.context.run.defer_snapshot(error);
+        true
     }
     async fn read_source(
         &self,
@@ -78,8 +86,14 @@ impl Host for JsUploads {
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
-        let bounded =
-            self.context.cache.budget().resource_limits().is_some() || self.uses_snapshot();
+        let bounded = self
+            .context
+            .content
+            .cache
+            .budget()
+            .resource_limits()
+            .is_some()
+            || self.uses_snapshot();
         let read =
             self.js
                 .read_upload(path, source.bytes.map(|size| size.0), source.mtime, bounded);
@@ -95,6 +109,7 @@ impl Host for JsUploads {
     ) -> Result<Uploaded, JsValue> {
         let js = self.js.clone();
         self.context
+            .content
             .upload(
                 blob_id,
                 path,
@@ -119,6 +134,6 @@ impl Host for JsUploads {
             .await
     }
     fn retry_cache(&self) -> &crate::memory::RetryCache {
-        &self.context.cache
+        &self.context.content.cache
     }
 }

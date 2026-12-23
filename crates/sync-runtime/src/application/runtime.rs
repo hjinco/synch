@@ -528,6 +528,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         match timer {
             Timer::Periodic => self.periodic_cycle(host).await?,
             Timer::Push => scheduler.push_due(host).await?,
+            Timer::SnapshotRetry => self.retry_snapshots(host).await?,
             Timer::SyncRetry => scheduler.retry_due(host).await?,
             Timer::Reconnect => self.links.ensure(scheduler, host).await?,
             Timer::Poll => {

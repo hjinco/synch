@@ -140,6 +140,10 @@ pub trait Scan {
     fn defer_hash(&self, _error: &Self::Error) -> bool {
         false
     }
+    // A failed read can hide a same-size edit at the cached timestamp.
+    fn recheck_snapshot(&self, _path: &str) -> bool {
+        false
+    }
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
 }
 
@@ -610,6 +614,7 @@ pub(crate) async fn attempt<S: Scan>(
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
                 .is_some()
+            && !io.recheck_snapshot(&file.path)
         {
             continue;
         }
