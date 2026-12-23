@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "network": "mobile",
+  "disk": {
+    "statMs": 0.5, "readMs": 4, "writeMs": 8, "bandwidthMiBps": 40,
+    "readMiBps": 60, "writeMiBps": 15, "iops": 250, "queueDepth": 2
+  },
+  "memoryMiB": 128,
+  "memory": { "capacityMiB": 64, "pressureMiB": 32 },
+  "server": { "requestLimit": 1, "processingMs": 3, "storageMs": 7 }
+}

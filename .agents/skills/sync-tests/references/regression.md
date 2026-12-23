@@ -2,15 +2,15 @@
 
 Add the case to the matching [domain module](../../../../tests/simulation/regressions/cases/).
 Register new modules in `main.rs`. A replacement engine should be able to run the
-same test through the public [World API](../../../../tests/simulation/host/src/harness.rs).
-This host negotiates V3. Keep V2 protocol checks with the runtime or legacy client suite.
+same test through the public [World API](../../../../tests/simulation/harness/src/lib.rs).
+The harness drives the shared host using V3. Keep V2 protocol checks with the runtime or legacy client suite.
 
 ## Reduce the failure
 
 1. Identify the first wrong observation and the expected outcome from the user's actions. Use synthetic paths and bytes. Keep vault data and secrets out of fixtures and logs.
 2. For a simulation failure, try the reduced trace first. See [simulation and replay](simulation.md). A replay mismatch can indicate changed scheduling. Confirm the same symptom before diagnosing the product.
 3. Remove unrelated devices, operations and delays. Keep the necessary ordering, missed notification, restart or interruption. Use a public transfer boundary or fault that fails if the requested interruption never occurs. Keep seeds, replay files, scheduler choices and arbitrary sleeps out of permanent tests.
-4. If an action is missing, expose the smallest meaningful operation on the host. Keep private device, store and clock access inside the harness.
+4. Add missing user actions to `World` in the harness. If the harness needs a new low-level hook, expose it through the host’s [correctness controls](../../../../simulation/host/src/control.rs). Keep device, store and clock internals private to the host.
 
 ## Observe before recovery
 
@@ -26,7 +26,8 @@ This host negotiates V3. Keep V2 protocol checks with the runtime or legacy clie
 The bytes can be correct even when the file inherits the deleted note's history. The ID assertion catches that failure.
 
 ```rust
-use sync_simulation_host::{Result, harness::World};
+use sync_simulation_harness::World;
+use sync_simulation_host::Result;
 
 #[test]
 fn edited_move_keeps_history_at_a_deleted_name_after_restart() -> Result<()> {
@@ -54,4 +55,4 @@ Run the focused test before the fix when possible. Confirm the intended failure,
 cargo nextest run --locked -p sync-regressions --cargo-profile simulation --test regressions edited_move_keeps_history
 ```
 
-Replace the filter with the new test name. Omit it to run the regression target. Use `pnpm test:regression` for all engine cases or `pnpm test:simulation` to include the host, contracts, explorer and generated smoke runs. Recheck the original failure separately when available.
+Replace the filter with the new test name. Omit it to run the regression target. Use `pnpm test:regression` for all engine cases or `pnpm test:simulation` to include the host, harness, contracts, explorer and generated smoke runs. Recheck the original failure separately when available.

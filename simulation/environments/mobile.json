@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "network": {
+    "rttMs": 120,
+    "links": [{ "afterMs": 0, "uploadMiBps": 2, "downloadMiBps": 10 }]
+  },
+  "disk": "fast",
+  "memoryMiB": 512
+}

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sync_simulation_host::harness::Fault;
+use sync_simulation_harness::Fault;
 
 // xorshift32 is only used for synthetic inputs and scheduling, never encryption.
 pub struct Random(pub u32);
@@ -38,6 +38,8 @@ pub enum Action {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<sync_simulation_host::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Vec<super::timeline::Timed>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -104,6 +106,7 @@ impl Scenario {
             actions.push((i, action));
         }
         Self {
+            config: None,
             timeline: Some(super::timeline::generate(peers, &mut rng, race_edits)),
             race_edits,
             seed,

@@ -1,4 +1,5 @@
-use sync_simulation_host::{Result, harness::World};
+use sync_simulation_harness::World;
+use sync_simulation_host::Result;
 
 #[test]
 fn the_watcher_and_manual_scan_keep_excluded_files_local() -> Result<()> {

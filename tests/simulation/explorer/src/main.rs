@@ -24,12 +24,22 @@ fn range(first: &str, count: &str) -> Result<std::ops::RangeInclusive<u32>, Stri
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
+    let (config, args) = match args {
+        [option, rest @ ..] if option == "--config-stdin" => {
+            let config: sync_simulation_host::Config =
+                serde_json::from_reader(std::io::stdin().lock())
+                    .map_err(|error| error.to_string())?;
+            config.validate().map_err(|e| e.to_string())?;
+            (Some(config), rest)
+        }
+        _ => (None, args),
+    };
     let (race_edits, args) = match args {
         [option, rest @ ..] if option == "--race-edits" => (true, rest),
         _ => (false, args),
     };
     match args {
-        [option, file] if option == "--replay" && !race_edits => {
+        [option, file] if option == "--replay" && !race_edits && config.is_none() => {
             let bytes = fs::read(file).map_err(|e| e.to_string())?;
             let trace: Trace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let seed = trace.scenario.seed;
@@ -37,7 +47,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("Replayed seed {seed}");
         }
         [option, seed, file] if option == "--record" => {
-            return explore::run(range(seed, "1")?, race_edits, false, Some(Path::new(file)));
+            return explore::run(
+                range(seed, "1")?,
+                race_edits,
+                false,
+                Some(Path::new(file)),
+                config,
+            );
         }
         _ => {
             let (keep_going, args) = match args {
@@ -49,7 +65,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 [seed, count] => range(seed, count)?,
                 _ => return Err(USAGE.into()),
             };
-            return explore::run(seeds, race_edits, keep_going, None);
+            return explore::run(seeds, race_edits, keep_going, None, config);
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -1,10 +1,8 @@
 //! Recovery contracts expressed as edits, I/O interruptions and replica state.
 //! These run without the random scenario generator or a recorded poll order.
 use std::collections::BTreeMap;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, UploadStage, World},
-};
+use sync_simulation_harness::{Fault, Request, UploadStage, World};
+use sync_simulation_host::Result;
 
 const NOTE: &str = "note.md";
 const MOVED: &str = "archive/note.md";

@@ -2,7 +2,8 @@
 members = [
     "apps/cli",
     "benchmarks/sync/simulation",
-    "tests/simulation/host",
+    "simulation/host",
+    "tests/simulation/harness",
     "tests/simulation/explorer",
     "tests/simulation/regressions",
     "tests/contracts/rust",

@@ -1950,6 +1950,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sync-simulation-harness",
  "sync-simulation-host",
 ]
 
@@ -2030,6 +2031,7 @@ dependencies = [
 name = "sync-regressions"
 version = "0.1.0"
 dependencies = [
+ "sync-simulation-harness",
  "sync-simulation-host",
 ]
 
@@ -2105,10 +2107,8 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
- "sync-platform",
  "sync-runtime",
  "sync-simulation-host",
- "zeroize",
 ]
 
 [[package]]
@@ -2117,7 +2117,22 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sync-simulation-harness",
  "sync-simulation-host",
+]
+
+[[package]]
+name = "sync-simulation-harness"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sync-content",
+ "sync-runtime",
+ "sync-simulation-host",
+ "sync-vault-io",
+ "sync-vault-store",
 ]
 
 [[package]]

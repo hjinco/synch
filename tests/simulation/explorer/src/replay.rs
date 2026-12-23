@@ -1,10 +1,6 @@
 use crate::scenarios::{self, Outcome, Random, Scenario};
 use serde::{Deserialize, Serialize};
-use std::{
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -18,7 +14,7 @@ struct Decision {
 pub struct Trace {
     pub scenario: Scenario,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<sync_simulation_host::harness::Activity>,
+    pub activity: Option<sync_simulation_harness::Activity>,
     decisions: Vec<Decision>,
 }
 
@@ -94,15 +90,11 @@ impl Trace {
         })
         .require_worker()
         .map_err(|error| error.to_string())?;
-        if run.trace.decisions != self.decisions {
-            let step = self
-                .decisions
-                .iter()
-                .zip(&run.trace.decisions)
-                .take_while(|(expected, actual)| expected == actual)
-                .count();
-            return Err(format!("replay diverged at I/O choice {step}"));
-        }
+        sync_simulation_host::replay::verify_steps(
+            "I/O choice",
+            &self.decisions,
+            &run.trace.decisions,
+        )?;
         if self.activity != run.trace.activity {
             return Err("replay diverged in device activity".into());
         }
@@ -123,17 +115,7 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
     };
     let mut activity = None;
     let result = if s.valid() {
-        catch_unwind(AssertUnwindSafe(|| {
-            scenarios::execute(&s, &mut activity, choose)
-        }))
-        .unwrap_or_else(|payload| {
-            let msg = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("unknown panic");
-            Err(format!("simulation panic: {msg}").into())
-        })
+        sync_simulation_host::replay::capture(|| scenarios::execute(&s, &mut activity, choose))
     } else {
         Err("invalid scenario".into())
     };
@@ -155,7 +137,7 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
 mod tests {
     use super::*;
     use crate::scenarios::Race::*;
-    use sync_simulation_host::harness::Fault::*;
+    use sync_simulation_harness::Fault::*;
 
     #[test]
     fn all_faults_and_races_converge_and_replay_with_fresh_keys() {
@@ -240,6 +222,32 @@ mod tests {
     }
 
     #[test]
+    fn recorded_config_survives_replay_and_invalid_rates_are_rejected() {
+        let mut s = Scenario::generate(7);
+        let mut config: sync_simulation_host::Config = serde_json::from_value(serde_json::json!({
+            "environment": {
+                "rttMs": 120, "statMs": 0.5, "readMs": 4, "writeMs": 8,
+                "diskBytesPerSecond": 41943040,
+                "links": [{"afterMs": 0, "upload": 2097152, "download": 10485760}]
+            },
+            "concurrency": 2, "readers": 2, "batchSize": 4, "memoryMiB": 64
+        }))
+        .unwrap();
+        s.config = Some(config.clone());
+        let run = record(s.clone());
+        let bytes = serde_json::to_vec(&run.trace).unwrap();
+        let trace: Trace = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(trace.scenario.config.as_ref().unwrap().memory_mib, 64);
+        assert_eq!(trace.replay().unwrap(), run.result.unwrap());
+        config.environment.links[0].upload = 0;
+        s.config = Some(config);
+        assert_eq!(
+            record(s).result.unwrap_err().to_string(),
+            "Invalid simulation environment"
+        );
+    }
+
+    #[test]
     fn changed_activity_invalidates_an_otherwise_identical_replay() {
         let mut run = record(Scenario::generate(1));
         run.trace.activity.as_mut().unwrap().events += 1;
@@ -252,6 +260,7 @@ mod tests {
     #[test]
     fn same_seed_repeats_choices_and_opposite_schedules_preserve_both_edits() {
         let s = Scenario {
+            config: None,
             seed: 1,
             timeline: None,
             race_edits: false,

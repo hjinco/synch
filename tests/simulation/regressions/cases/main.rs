@@ -11,7 +11,8 @@ mod receipts;
 mod recovery;
 mod replacement;
 
-use sync_simulation_host::{Result, harness::World};
+use sync_simulation_harness::World;
+use sync_simulation_host::Result;
 
 // Only the generated conflict name comes from disk. Each test supplies
 // the expected bytes and every other path independently.

@@ -1,8 +1,6 @@
 use super::conflict_path;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, World},
-};
+use sync_simulation_harness::{Fault, Request, World};
+use sync_simulation_host::Result;
 
 const NOTE: &str = "note.md";
 const MOVED: &str = "archive/moved.md";

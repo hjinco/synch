@@ -1,8 +1,6 @@
 use super::conflict_path;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, World},
-};
+use sync_simulation_harness::{Fault, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity() -> Result<()> {

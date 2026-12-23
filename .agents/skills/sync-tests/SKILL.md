@@ -1,6 +1,6 @@
 ---
 name: sync-tests
-description: Use when implementing, fixing or reviewing Synch client or engine sync behavior, investigating simulation failures, or writing and running sync tests across Rust, CLI, Wasm and Obsidian. Covers client compatibility with API servers. Excludes server-only API tests.
+description: Use when implementing, fixing or reviewing Synch client or engine sync behavior, changing the shared sync simulator, investigating simulation failures, or writing and running sync tests across Rust, CLI, Wasm and Obsidian. Covers client compatibility with API servers. Excludes server-only API tests.
 ---
 
 # Synch sync tests
@@ -27,10 +27,12 @@ distinct names. Add another layer only for a distinct risk.
 | --- | --- |
 | Journal atomicity, locks, authenticated installation, parsing or adapter decisions | Unit tests beside the owning Rust or TypeScript component. Keep internal safety checks when adding a public regression. |
 | A specific sequence of edits, conflicts, interruptions or restarts across devices | [Engine regressions](references/regression.md) |
-| Unknown ordering bugs, failing seeds, trace reduction or simulator behavior | [Simulation](references/simulation.md) |
+| Unknown orderings, failing seeds, profile correctness, explorer replay or simulator behavior | [Simulation](references/simulation.md) |
 | A portable guarantee across clients or API targets | [Contracts](references/contracts.md) |
 | Bindings, persistent storage, plugin lifecycle, mixed clients, transfers or upgrades | [Integration](references/integration.md) |
 | Actual app events, filesystem watchers or process termination | [End to end](references/e2e.md) |
+
+For sync performance measurements, comparisons and benchmark fault recordings, use [sync-benchmarks](../sync-benchmarks/SKILL.md).
 
 For focused Rust unit tests use `cargo nextest run --locked -p <package> <filter>`.
 For TypeScript use the owning package's pnpm test script so its preload hooks run,

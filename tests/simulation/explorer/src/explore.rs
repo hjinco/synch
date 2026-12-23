@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use sync_simulation_host::harness::Activity;
+use sync_simulation_harness::Activity;
 
 // The caller may start the next batch only if this one finished.
 const COMPLETED_WITH_FAILURES: u8 = 3;
@@ -119,6 +119,7 @@ pub fn run(
     race_edits: bool,
     keep_going: bool,
     output: Option<&Path>,
+    config: Option<sync_simulation_host::Config>,
 ) -> Result<ExitCode, String> {
     let root = env::var_os("SYNCH_SIMULATION_OUTPUT")
         .map(PathBuf::from)
@@ -138,11 +139,12 @@ pub fn run(
     };
     explore(seeds, keep_going, |seed, failures| {
         mark("started", seed)?;
-        let scenario = if race_edits {
+        let mut scenario = if race_edits {
             Scenario::generate_with_edits(seed, true)
         } else {
             Scenario::generate(seed)
         };
+        scenario.config = config.clone();
         let attempt = check(scenario, output, &root, failures)?;
         match &attempt {
             Attempt::Passed(_) => mark("passed", seed)?,

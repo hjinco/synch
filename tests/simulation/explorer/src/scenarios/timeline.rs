@@ -3,7 +3,7 @@
 use super::{Files, Random, Result, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use sync_simulation_host::harness::{Activity, Event, Fault, Step};
+use sync_simulation_harness::{Activity, Event, Fault, Step};
 
 const SHARED: [&str; 2] = ["team.md", "ideas.md"];
 const BASE: &str = "Initial note\n";

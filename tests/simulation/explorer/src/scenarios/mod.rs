@@ -6,7 +6,8 @@ mod recovery;
 mod timeline;
 pub use generate::{Action, Race, Random, Scenario};
 use std::collections::BTreeMap;
-use sync_simulation_host::{Result, harness::World};
+use sync_simulation_harness::World;
+use sync_simulation_host::Result;
 
 type Files = BTreeMap<String, Vec<u8>>;
 const NOTE: &str = "note.md";
@@ -25,13 +26,17 @@ pub struct Outcome {
 
 pub fn execute(
     s: &Scenario,
-    activity: &mut Option<sync_simulation_host::harness::Activity>,
+    activity: &mut Option<sync_simulation_harness::Activity>,
     choose: impl FnMut(&[u64]) -> u64 + 'static,
 ) -> Result<Outcome> {
     let selector = std::rc::Rc::new(std::cell::RefCell::new(choose));
     let create = || {
         let shared = selector.clone();
-        World::new(s.peers, move |ready| shared.borrow_mut()(ready))
+        let choose = move |ready: &[u64]| shared.borrow_mut()(ready);
+        match &s.config {
+            Some(config) => World::with_config(s.peers, choose, config.clone()),
+            None => World::new(s.peers, choose),
+        }
     };
     let mut world = create()?;
     let original_id = recovery::publish_base(&mut world, s)?;

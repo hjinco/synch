@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, World},
-};
+use sync_simulation_harness::{Fault, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn edited_move_keeps_history_at_a_deleted_name_after_restart() -> Result<()> {

@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, World},
-};
+use sync_simulation_harness::{Fault, Request, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn reconnect_catches_up_on_a_save_missed_while_disconnected() -> Result<()> {

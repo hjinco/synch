@@ -1,12 +1,10 @@
 //! Moving an upload source again while its receipt is still outstanding.
-use sync_simulation_host::{
-    Result,
-    harness::{
-        Fault,
-        UploadStage::{self, Commit, Upload},
-        World,
-    },
+use sync_simulation_harness::{
+    Fault,
+    UploadStage::{self, Commit, Upload},
+    World,
 };
+use sync_simulation_host::Result;
 
 fn interrupted(at: UploadStage, copy: bool) -> Result<(World, String)> {
     let world = World::pair()?;

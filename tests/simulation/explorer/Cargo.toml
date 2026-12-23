@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-sync-simulation-host = { path = "../host", features = ["correctness"] }
+sync-simulation-host = { path = "../../../simulation/host" }
+sync-simulation-harness = { path = "../harness" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

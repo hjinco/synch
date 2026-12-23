@@ -108,6 +108,15 @@
       "inputs": ["$TURBO_DEFAULT$", "!**/*.md"],
       "cache": false
     },
+    "@synch/sync-benchmarks#typecheck": {
+      "dependsOn": ["^source"],
+      "inputs": [
+        "$TURBO_DEFAULT$", "!**/*.md", "$TURBO_ROOT$/simulation/config/**",
+        "$TURBO_ROOT$/simulation/scenarios/**", "$TURBO_ROOT$/simulation/environments/**",
+        "$TURBO_ROOT$/tests/simulation/explore.ts"
+      ],
+      "cache": false
+    },
     "//#ci:plan": {
       "cache": false,
       "inputs": [
@@ -176,7 +185,7 @@
     },
     "//#ci:rust": {
       "dependsOn": ["synch-rust#test", "sync-runtime-wasm#build:fixtures"],
-      "inputs": ["tests/contracts/schema/**", "tests/contracts/scenarios/**", ".github/workflows/sync-wasm.yml", ".config/nextest.toml", "packages/vault-crypto/fixtures/**"]
+      "inputs": ["simulation/scenarios/catalog.json", "tests/contracts/schema/**", "tests/contracts/scenarios/**", ".github/workflows/sync-wasm.yml", ".config/nextest.toml", "packages/vault-crypto/fixtures/**"]
     },
     "//#sync-server": {
       "inputs": [
@@ -188,6 +197,7 @@
       "dependsOn": ["//#sync-server", "sync-simulation-explorer#build", "sync-regressions#build", "sync-contracts#build", "sync-simulation#build"],
       "inputs": [
         "tests/contracts/schema/**", "tests/contracts/scenarios/**", ".github/workflows/sync-simulation.yml", ".github/scripts/*sync-simulation.sh",
+        "simulation/config/**", "simulation/scenarios/**", "simulation/environments/**", "tests/simulation/explore.ts",
         "apps/api/test/simulation/**", "apps/api/test/helpers/**", ".config/nextest.toml"
       ]
     },

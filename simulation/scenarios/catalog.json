@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "noteBytes": 4096,
+  "attachmentBytes": 8388608,
+  "datasets": {
+    "notes-10": { "fixture": "initial-notes-10", "notes": 10, "attachments": 0 },
+    "notes-1k": { "fixture": "initial-notes-1k", "notes": 1000, "attachments": 0 },
+    "notes-10k": { "fixture": "initial-notes-10k", "notes": 10000, "attachments": 0 },
+    "notes-50k": { "fixture": "initial-notes-50k", "notes": 50000, "attachments": 0 },
+    "notes-100k": { "fixture": "initial-notes-100k", "notes": 100000, "attachments": 0 },
+    "mixed": { "fixture": "mixed", "notes": 240, "attachments": 1 },
+    "attachments": { "fixture": "attachment", "notes": 0, "attachments": 1 }
+  },
+  "workloads": {
+    "initial-scan": {
+      "operation": "reconcile", "clients": ["simulation", "node-wasm"], "devices": ["client"],
+      "setup": "populate", "measure": ["scan"], "expect": "pending"
+    },
+    "reopen": {
+      "operation": "reconcile", "clients": ["simulation", "node-wasm"], "devices": ["client"],
+      "setup": "checkpoint", "measure": ["scan"], "expect": "clean", "changed": 0
+    },
+    "initial-push": {
+      "operation": "push", "clients": ["simulation", "node-wasm", "rust-native"], "devices": ["client", "receiver"],
+      "setup": "queue", "measure": ["push"], "expect": "clean"
+    },
+    "initial-pull": {
+      "operation": "pull", "clients": ["simulation", "node-wasm", "rust-native"], "devices": ["source", "client"],
+      "setup": "seed", "measure": ["pull"], "expect": "clean"
+    },
+    "initial-edit": {
+      "operation": "pull", "clients": ["simulation", "node-wasm"], "devices": ["source", "client"],
+      "setup": "seed", "measure": ["pull-with-edit", "push"], "trigger": "first-note", "expect": "foreground"
+    },
+    "single-push": {
+      "operation": "push", "clients": ["simulation", "node-wasm"], "devices": ["client", "receiver"],
+      "setup": "local-edit", "measure": ["observe", "push"], "expect": "modified", "changed": 1
+    },
+    "single-pull": {
+      "operation": "incremental", "clients": ["simulation", "node-wasm"], "devices": ["source", "client"],
+      "setup": "remote-edit", "measure": ["pull"], "expect": "modified", "changed": 1
+    },
+    "priority": {
+      "operation": "push", "clients": ["simulation", "node-wasm"], "devices": ["client", "receiver"],
+      "setup": "queue", "measure": ["priority-push"], "trigger": "spread", "saves": 20, "expect": "clean"
+    },
+    "offline": {
+      "operation": "push", "clients": ["simulation", "node-wasm"], "devices": ["client", "receiver"],
+      "setup": "local-edit", "measure": ["scan", "push"], "expect": "modified", "changed": 100
+    },
+    "move": {
+      "operation": "push", "clients": ["simulation", "node-wasm"], "devices": ["client", "receiver"],
+      "setup": "move", "measure": ["rename", "push"], "expect": "moved", "changed": 1000
+    },
+    "resume": {
+      "operation": "pull", "clients": ["simulation", "node-wasm"], "devices": ["source", "client"],
+      "setup": "seed", "measure": ["interrupt", "restart", "pull"], "trigger": "one-third", "expect": "clean"
+    },
+    "watch-create": {
+      "operation": "push", "clients": ["node-wasm"], "devices": ["client", "receiver"],
+      "setup": "populate", "measure": ["watch-create", "push"], "expect": "clean"
+    }
+  }
+}
