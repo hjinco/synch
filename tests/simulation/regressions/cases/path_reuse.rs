@@ -426,3 +426,28 @@ fn moving_a_different_note_onto_an_undone_rename_keeps_its_own_history() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn offline_rename_and_path_reuse_reach_a_device_that_missed_the_move() -> Result<()> {
+    let mut world = World::pair_with_other_files()?;
+    let offline = world.join()?;
+    let path = "private-note.bin";
+    let original = world.seed(&[(path, b"original")])?;
+    world.rename(0, path, "archive.bin")?;
+    world.push(0)?;
+    world.pull(1)?;
+    world.write(1, path, b"replacement")?;
+    world.push(1)?;
+    world.write(offline, "offline.md", b"offline")?;
+    world.sync_sequence(&[offline, 0, 1])?;
+
+    let ids = world.expect_files(&[
+        (path, b"replacement"),
+        ("archive.bin", b"original"),
+        ("offline.md", b"offline"),
+    ])?;
+    assert_eq!(ids["archive.bin"], original[path]);
+    assert_ne!(ids[path], original[path]);
+    world.expect_stable()?;
+    Ok(())
+}

@@ -1,4 +1,5 @@
 use super::conflict_path;
+use std::collections::BTreeMap;
 use sync_simulation_harness::{Fault, Request, World};
 use sync_simulation_host::Result;
 
@@ -11,19 +12,19 @@ const OVERLAP: &[u8] = b"theirs\nb\nc\n";
 const MERGED: &[u8] = b"mine\nb\ntheirs\n";
 
 // The server starts keeping versions on the first update. Publish the
-// common text as a revision so either device can merge against it.
-fn publish_base(world: &World) -> Result<String> {
+// common text as a revision so every device can merge against it.
+fn publish_base(world: &World, base: &[u8]) -> Result<String> {
     let id = world.seed(&[(NOTE, b"draft\n")])?[NOTE].clone();
-    world.write(0, NOTE, BASE)?;
+    world.write(0, NOTE, base)?;
     world.push(0)?;
     world.pull_all()?;
-    assert_eq!(world.expect_files(&[(NOTE, BASE)])?[NOTE], id);
+    assert_eq!(world.expect_files(&[(NOTE, base)])?[NOTE], id);
     Ok(id)
 }
 
 /// Both devices edit offline. Either editor can also move the note.
 fn edit_and_move(world: &World, mover: usize, to: &str) -> Result<String> {
-    let id = publish_base(world)?;
+    let id = publish_base(world, BASE)?;
     world.write(0, NOTE, LOCAL)?;
     world.write(1, NOTE, REMOTE)?;
     world.rename(mover, NOTE, to)?;
@@ -84,7 +85,7 @@ fn only_overlapping_edits_use_the_device_conflict_policy() -> Result<()> {
     for prefer_remote in [false, true] {
         for overlap in [false, true] {
             let mut world = World::pair()?;
-            let original = publish_base(&world)?;
+            let original = publish_base(&world, BASE)?;
             let incoming = if overlap { OVERLAP } else { REMOTE };
             world.write(0, NOTE, LOCAL)?;
             world.write(1, NOTE, incoming)?;
@@ -268,7 +269,7 @@ fn a_clean_merge_survives_a_restart_after_the_move_or_the_merged_write() -> Resu
 fn a_newer_edit_can_merge_after_an_interrupted_move_even_with_a_reused_name() -> Result<()> {
     for reuse in [false, true] {
         let mut world = World::pair()?;
-        let original = publish_base(&world)?;
+        let original = publish_base(&world, BASE)?;
         world.write(0, NOTE, LOCAL)?;
         if reuse {
             world.rename(0, NOTE, "local.md")?;
@@ -306,7 +307,7 @@ fn a_newer_edit_can_merge_after_an_interrupted_move_even_with_a_reused_name() ->
 #[test]
 fn an_append_before_install_merges_against_the_previous_note_after_restart() -> Result<()> {
     let mut world = World::pair()?;
-    let original = publish_base(&world)?;
+    let original = publish_base(&world, BASE)?;
     world.write(1, NOTE, OVERLAP)?;
     world.push(1)?;
     world.interrupt(0, Fault::WriteError)?;
@@ -370,6 +371,61 @@ fn joining_with_a_different_file_at_the_same_path_respects_conflict_policy() -> 
         assert_eq!(ids[NOTE], original[NOTE]);
         assert_eq!(world.cursor(), expected.len() as u64);
         assert_eq!(world.expect_stable()?, ids);
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_markdown_edits_merge_in_every_reconnect_order() -> Result<()> {
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut world = World::replicas(3)?;
+        let original = publish_base(&world, b"one\n-\ntwo\n-\nthree\n")?;
+        world.write(0, NOTE, "첫째\n-\ntwo\n-\nthree\n")?;
+        world.write(1, NOTE, "one\n-\n둘째\n-\nthree\n")?;
+        world.write(2, NOTE, "one\n-\ntwo\n-\n셋째\n")?;
+        world.sync_sequence(&order)?;
+        let ids = world.expect_files(&[(NOTE, "첫째\n-\n둘째\n-\n셋째\n".as_bytes())])?;
+        assert_eq!(ids[NOTE], original, "order={order:?}");
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_binary_edit_is_copied_unless_remote_is_preferred() -> Result<()> {
+    let path = "Folder/image.bin";
+    let local = &[0, 255, 9, 3];
+    let remote = &[0, 8, 254, 3];
+    for prefer_remote in [false, true] {
+        let mut world = World::pair_with_other_files()?;
+        let original = world.seed(&[(path, b"base")])?;
+        world.set_prefer_remote(0, prefer_remote)?;
+        for (peer, bytes) in [(0, local), (1, remote)] {
+            world.write_unnoticed(peer, path, bytes);
+            world.scan(peer)?;
+        }
+        world.push(1)?;
+        world.pull(0)?;
+
+        let mut expected = BTreeMap::from([(path.to_owned(), remote.to_vec())]);
+        if !prefer_remote {
+            let copy = conflict_path(&world)?;
+            assert!(copy.starts_with("Folder/image (conflict ") && copy.ends_with(").bin"));
+            expected.insert(copy, local.to_vec());
+        }
+        assert_eq!(world.files(0), expected);
+        world.push(0)?;
+        world.pull_all()?;
+        let ids = world.expect_snapshot(&expected)?;
+        assert_eq!(ids[path], original[path]);
+        world.expect_stable()?;
     }
     Ok(())
 }

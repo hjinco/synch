@@ -129,37 +129,6 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
     });
 }
 
-#[test]
-fn offline_rename_and_path_reuse_reach_a_device_that_missed_the_move() {
-    crate::test_support::run_ready(async {
-        let [a, b, c] = three();
-        a.publish(PATH, "original").await;
-        let id = a.entry_id(PATH).await;
-        for d in [&b, &c] {
-            d.pull(PullMode::Scheduled).await.unwrap();
-        }
-        a.rename(PATH, "archive.bin").await;
-        a.push().await.unwrap();
-        b.pull(PullMode::Scheduled).await.unwrap();
-        b.publish(PATH, "replacement").await;
-        c.edit("offline.md", "offline").await;
-        converge(
-            [&c, &a, &b],
-            &Files::from([
-                (PATH.into(), "replacement".into()),
-                ("archive.bin".into(), "original".into()),
-                ("offline.md".into(), "offline".into()),
-            ]),
-        )
-        .await;
-        for d in [&a, &b, &c] {
-            assert_eq!(d.entry_id("archive.bin").await, id);
-            assert_ne!(d.entry_id(PATH).await, id);
-            assert!(d.copies().is_empty());
-        }
-    });
-}
-
 // Fixed xorshift32 sequence so a failing schedule replays across platforms.
 pub(super) fn pick(seed: &mut u32, count: usize) -> usize {
     *seed ^= *seed << 13;
@@ -223,34 +192,6 @@ fn seeded_offline_edits_survive_rotating_writers_and_reconnects() {
                 }
             }
         });
-    }
-}
-
-#[test]
-fn independent_markdown_edits_merge_in_every_reconnect_order() {
-    const NOTE: &str = "shared.md";
-    for first in 0..3 {
-        for next in [1, 2] {
-            crate::test_support::run_ready(async {
-                let devices = three();
-                devices[0].publish(NOTE, "one\n-\ntwo\n-\nthree\n").await;
-                for d in &devices[1..] {
-                    d.pull(PullMode::Scheduled).await.unwrap();
-                }
-                devices[0].edit(NOTE, "첫째\n-\ntwo\n-\nthree\n").await;
-                devices[1].edit(NOTE, "one\n-\n둘째\n-\nthree\n").await;
-                devices[2].edit(NOTE, "one\n-\ntwo\n-\n셋째\n").await;
-                let order = std::array::from_fn::<_, 3, _>(|i| &devices[(first + i * next) % 3]);
-                converge(
-                    order,
-                    &Files::from([(NOTE.into(), "첫째\n-\n둘째\n-\n셋째\n".into())]),
-                )
-                .await;
-                for d in &devices {
-                    assert!(d.copies().is_empty());
-                }
-            });
-        }
     }
 }
 
