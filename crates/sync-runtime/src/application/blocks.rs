@@ -247,6 +247,11 @@ pub trait Host: Clone + 'static {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
     }
+    /// A verified removal retains its original across restarts and
+    /// restore_capture can publish it at a different, vacant path.
+    fn supports_capture_restore(&self) -> bool {
+        false
+    }
     /// Atomic renames never hide a source between capture and publication.
     /// Adapters that stage a move must report an unconsumed capture even
     /// if a different file has appeared at either name.

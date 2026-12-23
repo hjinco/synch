@@ -8,6 +8,35 @@ import { catchUp, nativeDevice, observeNative, quiet } from "../../harness/clien
 import { setupPluginVault, verifyPluginRecovery } from "../../harness/clients/plugin-scenario";
 
 describe("native + plugin", () => {
+  it("preserves file identities when offline clients miss a three-file rename cycle", async () => {
+    const { plugin, before, originals, freshPeer, baseUrl, bearer, remote } = await setupPluginVault([
+      { path: "a.md", content: "left" }, { path: "b.md", content: "right" }, { path: "c.md", content: "third" },
+    ]);
+    const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });
+    await quiet(native, "pull", before);
+    const reader = await freshPeer("offline");
+    await reader.connect();
+    await reader.waitForSync(before);
+    reader.disconnect();
+    await reader.expectOffline();
+
+    let cursor = before;
+    for (const [from, to] of [["a.md", "temp.md"], ["b.md", "a.md"], ["c.md", "b.md"], ["temp.md", "c.md"]]) {
+      await plugin.vault.rename(from, to);
+      await plugin.waitForSync(++cursor);
+    }
+    await quiet(native, "pull", cursor);
+    await reader.reconnect();
+    await reader.waitForSync(cursor);
+    const files = fixtureFiles([
+      { path: "a.md", content: "right" }, { path: "b.md", content: "third" }, { path: "c.md", content: "left" },
+    ]);
+    const ids = expectReplicas([await observeNative(native), await observePlugin(reader)], files, cursor);
+    expect(ids.get("a.md")).toBe(originals.get("b.md"));
+    expect(ids.get("b.md")).toBe(originals.get("c.md"));
+    expect(ids.get("c.md")).toBe(originals.get("a.md"));
+  });
+
   const name = "independent-offline-restarts";
   it(`shared sync / ${name}`, async () => {
     const scenario = sharedScenarios.find(test => test.name === name);

@@ -1,5 +1,7 @@
+mod cycles;
 mod pipeline;
 mod prepare;
+mod rotation;
 use super::{selection::Replay, *};
 use crate::{application::pull::PullStore, coordinator::Watch, pull::SelectionStore};
 use pipeline::{Ahead, WindowPlan};
@@ -13,6 +15,8 @@ struct Pull {
     // Only IDs and lower bounds survive the bounded local lookup.
     installs: BTreeMap<String, u64>,
     install_gap: Option<u64>,
+    // A blocked rename may close a cycle on a later page.
+    moves: rotation::Moves,
     checkpoint: u64,
     paused: bool,
 }
@@ -21,6 +25,7 @@ impl Pull {
     fn can_checkpoint(&self, deferred: Option<u64>) -> bool {
         deferred.is_none()
             && self.install_gap.is_none()
+            && self.moves.is_empty()
             && self.installs.is_empty()
             && self.replay.missing.is_empty()
             && !self.replay.pending()
@@ -111,6 +116,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 BTreeMap::new()
             },
             install_gap: None,
+            moves: BTreeMap::new(),
             checkpoint: cursor,
             paused: false,
             replay: Replay::load(self, ids.is_none()).await?,
@@ -128,12 +134,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             for batch in ids.chunks(PAGE) {
                 self.pages(cursor, Some(batch.to_vec()), &mut run).await?;
             }
+            self.finish_cycles(&mut run, &mut None).await?;
         } else {
-            let deferred = self.pages(cursor, None, &mut run).await?;
+            let mut deferred = self.pages(cursor, None, &mut run).await?;
             if run.paused {
                 return Ok(());
             }
             self.replay_installs(cursor, &mut run).await?;
+            self.finish_cycles(&mut run, &mut deferred).await?;
             let deferred = deferred.into_iter().chain(run.install_gap).min();
             if !run.replay.missing.is_empty() {
                 return Err(H::invalid("Missing deferred file in v3 snapshot"));
@@ -156,6 +164,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     async fn pending_installs(&self) -> Result<BTreeMap<String, u64>, H::Error> {
         let mut installs = BTreeMap::new();
+        let mut moves = BTreeMap::new();
         let mut after = String::new();
         loop {
             self.check()?;
@@ -173,10 +182,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 if count > PAGE || row.entry_id <= after || !row.has_pending_install() {
                     return Err(H::invalid("Invalid installation index"));
                 }
+                if self.blocks.host.supports_capture_restore()
+                    && let (Some(source), Some(head)) = (&row.base_path, row.remote())
+                    && !head.deleted
+                    && head.path.as_ref().is_some_and(|p| p != source)
+                    && revision::same_content(&row.base(), &head)
+                {
+                    moves.insert(source.clone(), (0, head));
+                }
                 after.clone_from(&row.entry_id);
                 installs.insert(row.entry_id, row.remote_revision);
             }
             if count < PAGE {
+                // A newer head can hide a member of an interrupted cycle.
+                // Finish the journaled moves before resolving any successors.
+                self.resume_cycles(&moves).await?;
                 return Ok(installs);
             }
         }
@@ -525,6 +545,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 run.replay.missing.insert(entry.to_string());
                 delayed.push((seq, entry.to_string()));
+                continue;
+            }
+            if let Some(record) = &record
+                && let Some(source) = record.base_path.as_deref()
+                && source != target.path
+                && self.blocks.host.supports_capture_restore()
+                && record.base_v3.is_some()
+                && revision::same_content(&record.base(), &target.row)
+            {
+                self.install_batch(&mut batch, None, deferred, run).await?;
+                paths = Paths::default();
+                Box::pin(self.apply_rename(remote, target, source, seq, deferred, run)).await?;
                 continue;
             }
             let independent = width > 1

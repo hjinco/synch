@@ -202,3 +202,22 @@ fn a_snapshot_rejects_a_same_length_replacement_during_the_read() -> Result<()> 
         Ok(())
     })
 }
+
+#[test]
+fn a_swap_recovers_when_the_adapter_captured_both_files() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+    for (from, to) in [("a.md", "temp.md"), ("b.md", "a.md"), ("temp.md", "b.md")] {
+        world.rename(0, from, to)?;
+        world.push(0)?;
+    }
+    world.devices[1].vault.capture_next_move.set(true);
+    world.interrupt_on(1, Request::Pull, Fault::AfterWrite, 1)?;
+    assert!(world.files(1).is_empty());
+    world.sync_once(1)?;
+    let ids = world.expect_files(&[("a.md", b"right"), ("b.md", b"left")])?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    world.expect_stable()?;
+    Ok(())
+}

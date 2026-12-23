@@ -6,6 +6,7 @@
 
 ## Fixed
 
+- Fixed a sync stall when two or more files traded names while a device was offline. Each file keeps its history.
 - Real-time sync now retries files that changed while Synch was reading them, even if you don’t edit them again.
 - Fixed a sync interruption when a file's modification time changed during verification but its contents stayed the same.
 - Fixed a sync stall when connecting a vault that already contains files at the same paths as the remote vault. Identical files now keep their remote history. Different versions follow your conflict settings.

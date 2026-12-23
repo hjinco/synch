@@ -115,7 +115,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // The captured edit and the rename must become eligible for
         // upload together, even when recovery finishes the publication.
-        let writes = vec![write, copy];
+        self.commit_moves(vec![write, copy]).await
+    }
+
+    pub(super) async fn commit_moves(&self, writes: Vec<PushWrite>) -> Result<(), H::Error> {
         self.check_generation()?;
         if !store::run(self.tables, Op::CommitPush(writes))
             .await
