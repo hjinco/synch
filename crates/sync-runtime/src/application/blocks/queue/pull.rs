@@ -1,3 +1,4 @@
+mod claims;
 mod cycles;
 mod pipeline;
 mod prepare;
@@ -17,6 +18,7 @@ struct Pull {
     install_gap: Option<u64>,
     // A blocked rename may close a cycle on a later page.
     moves: rotation::Moves,
+    blocked: Vec<String>,
     checkpoint: u64,
     paused: bool,
 }
@@ -100,12 +102,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     pub(in crate::application::blocks) async fn pull_without_scan(
         &self,
-        ids: Option<Vec<String>>,
+        mut ids: Option<Vec<String>>,
     ) -> Result<(), H::Error> {
-        self.blocks.guarded(self.pull_inner(ids)).await
+        // A repaired head needs a new snapshot. A previously occupied
+        // name can then require one more pass after its owner moves.
+        // Release the guarded listing before allocating its successor.
+        for _ in 0..3 {
+            if !self.blocks.guarded(self.pull_inner(ids.take())).await? {
+                break;
+            }
+        }
+        Ok(())
     }
 
-    async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<(), H::Error> {
+    async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<bool, H::Error> {
+        let mut retry = false;
         self.check()?;
         let cursor = self.store.cursor().await?;
         let mut run = Pull {
@@ -117,6 +128,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             },
             install_gap: None,
             moves: BTreeMap::new(),
+            blocked: Vec::new(),
             checkpoint: cursor,
             paused: false,
             replay: Replay::load(self, ids.is_none()).await?,
@@ -138,7 +150,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             let mut deferred = self.pages(cursor, None, &mut run).await?;
             if run.paused {
-                return Ok(());
+                return Ok(false);
             }
             self.replay_installs(cursor, &mut run).await?;
             self.finish_cycles(&mut run, &mut deferred).await?;
@@ -151,7 +163,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 crate::checkpoint::pull(run.checkpoint, None, deferred, run.target),
             )
             .await?;
-            self.remember(run.replay.pending());
+            let mut pending = run.replay.pending();
+            if let Some(schedule) = self.schedule {
+                // A concurrent local edit can defer a download until push.
+                // Only durable path claims need a separate completion gate.
+                let claims = self.resolve_claims(&run.blocked).await?;
+                self.check()?;
+                pending |= claims.pending;
+                retry = claims.retry;
+                schedule.borrow_mut().claims_pending = claims.pending;
+            }
+            self.remember(pending);
             if self.read_only && (deferred.is_some() || run.replay.pending()) {
                 return Err(H::invalid(
                     "Pull incomplete. Some files could not be applied.",
@@ -159,7 +181,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         }
         run.progress.total_known = true;
-        (self.report)(run.progress)
+        (self.report)(run.progress)?;
+        Ok(retry)
     }
 
     async fn pending_installs(&self) -> Result<BTreeMap<String, u64>, H::Error> {
@@ -247,6 +270,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.install_gap = Some(run.install_gap.map_or(seq, |first| first.min(seq)));
         }
         if !applied {
+            run.blocked.push(entry.to_string());
             // Completions can arrive out of order. Keep the earliest gap.
             *deferred = Some(deferred.map_or(seq, |first| first.min(seq)));
             return Ok(());
@@ -439,6 +463,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Err(H::invalid("Stale installation revision"));
             }
             if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
+                self.applied(entry, seq, Ok(false), deferred, run)?;
+                continue;
+            }
+            // A newer head (even a deletion) must not retire the path
+            // marker while an adapter still holds the displaced edit.
+            if self.schedule.is_some()
+                && let Some(marker) = run.replay.marker(entry)
+                && !self.resume_claim(entry, &marker.path).await?
+            {
                 self.applied(entry, seq, Ok(false), deferred, run)?;
                 continue;
             }

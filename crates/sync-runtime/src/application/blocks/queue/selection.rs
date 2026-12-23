@@ -120,6 +120,10 @@ impl Replay {
             .is_some_and(|m| m.path == path && m.revision == revision)
     }
 
+    pub fn marker(&self, entry: Id) -> Option<&Marker> {
+        self.marked.get(&entry)
+    }
+
     pub fn marked(&self, entry: Id) -> bool {
         self.marked.contains_key(&entry)
     }

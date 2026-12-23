@@ -110,13 +110,11 @@ impl PushWrite {
         owner: Id,
         slot: u32,
     ) -> Option<(Self, StateRow)> {
-        // An independent save can claim even a conflict copy before
-        // publication. Advance one name at a time without losing the capture.
-        if expected.dirty.as_ref()?.displacing() {
-            if expected.displacement(vault, owner)?.checked_add(1)? != slot {
-                return None;
-            }
-        } else if slot > 1 {
+        // The first reservation may skip occupied names. Once a capture
+        // can exist, redirect only from the matching journal to its next slot.
+        if expected.dirty.as_ref()?.displacing()
+            && expected.displacement(vault, owner)?.checked_add(1)? != slot
+        {
             return None;
         }
         let marker = Box::new(expected.displacement_binding(vault, owner, slot)?);

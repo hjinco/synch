@@ -311,6 +311,8 @@ fn an_interrupted_cycle_never_overwrites_a_save_in_the_vacancy() -> Result<()> {
         world.write_unnoticed(1, gap, b"new save");
         world.pull(1)?;
         assert_eq!(world.files(1)[gap], b"new save");
+        assert_eq!(world.sync_once(1), Err("Incomplete one-shot sync".into()));
+        assert_eq!(world.files(1)[gap], b"new save");
         assert!(!world.cursors_aligned());
     }
     Ok(())

@@ -6,6 +6,8 @@
 
 ## Fixed
 
+- Fixed a sync stall when devices created or moved different files to the same path. Synch keeps both files and uses a conflict name when needed.
+- Fixed a case where sync reported completion while a file was still waiting for its destination.
 - Fixed a sync stall when two or more files traded names while a device was offline. Each file keeps its history.
 - Real-time sync now retries files that changed while Synch was reading them, even if you don’t edit them again.
 - Fixed a sync interruption when a file's modification time changed during verification but its contents stayed the same.

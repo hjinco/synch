@@ -157,6 +157,7 @@ impl Scheduler {
         self.schedule.borrow_mut().queue(Work::Both);
         self.run_sync(io, DrainMode::Immediate).await?;
         Ok(current()
+            && !self.schedule.borrow().claims_pending
             && !self.pending_work()
             && !self.timers.armed(Timer::SyncRetry)
             && !self.timers.armed(Timer::Reconnect))

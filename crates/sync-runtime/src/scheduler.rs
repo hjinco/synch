@@ -170,6 +170,7 @@ pub(crate) struct Schedule {
     reconnect: Backoff,
     polling: bool,
     rules_pending: bool,
+    pub(crate) claims_pending: bool,
 }
 
 impl Schedule {
