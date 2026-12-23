@@ -1,7 +1,7 @@
 //! Read-only consumers share the transfer decoders. No installation or cursor
 //! write is permitted, even when the caller requests an older path.
 use super::*;
-use crate::history::{Cursor, Version};
+use crate::history::{self, Version};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn find_version(
@@ -10,34 +10,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         matches: impl Fn(&Version) -> bool,
         check: impl Fn() -> Result<(), H::Error>,
     ) -> Result<Option<Version>, H::Error> {
-        let mut before: Option<Cursor> = None;
-        loop {
+        let id = entry.to_string();
+        history::find_version(matches, async |before, limit| {
             check()?;
-            let request = serde_json::json!({"entryId":entry,"before":before,"limit":25});
-            let Some(page) = self
+            let request = history::Page::request(&id, before, limit);
+            let page = self
                 .stage(ResourceStage::Http, self.host.versions(&request))
-                .await?
-            else {
-                return Ok(None);
-            };
-            if page.entry_id != entry.to_string()
-                || page.versions.len() > 25
-                || page.has_more != page.next_before.is_some()
-                || before
-                    .as_ref()
-                    .zip(page.next_before.as_ref())
-                    .is_some_and(|(prev, next)| next >= prev)
+                .await?;
+            if let Some(page) = &page
+                && (page.validate(&id, before).is_err()
+                    || page.versions.len() > limit as usize
+                    || page.has_more != page.next_before.is_some())
             {
                 return Err(H::invalid("Invalid version history"));
             }
-            if let Some(version) = page.versions.into_iter().find(&matches) {
-                return Ok(Some(version));
-            }
-            if !page.has_more {
-                return Ok(None);
-            }
-            before = page.next_before;
-        }
+            Ok(page)
+        })
+        .await
     }
 
     pub(super) async fn preview<R>(

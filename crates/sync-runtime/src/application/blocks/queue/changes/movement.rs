@@ -40,6 +40,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     .await?
                     != hash)
         {
+            if change.draft.is_some() {
+                blocks.coordinator.request_rescan();
+            }
             return Ok(Action::recheck(Rescan::source(state)));
         }
         if matches!(change.plan, Plan::KeepName) {
@@ -254,7 +257,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
     ) -> Result<Action, H::Error> {
         let paths = &self.change.paths;
         let blocks = self.blocks;
-        if paths.moved()
+        // Keep the first-pull journal across publication under either
+        // policy. A restart needs the source digest and possible copy name.
+        if self.change.may_have_published(&state)
             && let Some(stage) = self.ready.take()
         {
             let install = paths.install();

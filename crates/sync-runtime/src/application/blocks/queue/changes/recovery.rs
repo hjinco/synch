@@ -4,7 +4,7 @@ use super::*;
 use crate::pull::PathFilter;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
-    pub(super) async fn recover_install(
+    pub(in super::super) async fn recover_install(
         &self,
         state: &StateRow,
         old: &RemoteRow,
@@ -56,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // A durable vacancy released the source. Keep its exact lookup
         // if either destination could still refer to it on this device.
         if let Some(base) = base
-            && (state.local.is_some() || state.dirty.is_some() || {
+            && (installed_file(state).is_some() || state.dirty.is_some() || {
                 let key = rules::path_alias_key(base);
                 paths.iter().any(|p| rules::path_alias_key(p) == key)
             })
@@ -96,9 +96,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             blocks.pending_append(state, old).await?
         };
-        let required = append
+        let mut required = append
             .as_ref()
             .map_or(length.max(previous), |note| note.size);
+        // A save can grow the uninstalled draft after the journal commit.
+        if state.base.revision == 0 && candidate.is_some() {
+            blocks.admit(path, false).await?;
+            if let Some(size) = host.verification_size(path).await? {
+                required = required.max(size);
+            }
+        }
         let Some(bytes) = blocks.move_cost(required) else {
             return Ok(false);
         };
@@ -143,6 +150,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Some(name) => writer.exists(name).await?,
                 None => false,
             };
+            if state.base.revision == 0
+                && let Some((copy, id)) = candidate.zip(copy_id)
+            {
+                if present && !writer.exists(copy).await? {
+                    return attempt.recover_draft(state, head, path, id, bytes).await;
+                }
+                // A move already in progress needs the original capture
+                // and copy name. The ordinary replay handles the same head.
+                if old == head {
+                    return Ok(true);
+                }
+            }
             let moved_conflict =
                 candidate.is_some() && !old.deleted && base == Some(path) && source != base;
             // The separate draft may have disappeared during a rollback.
@@ -388,7 +407,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(false);
         }
-        if owner.published_source() {
+        if owner.published_source() || ownership::rotated_payload(&state) {
             // Restoring the old remote index would collide with the new
             // file. The unchanged local edit can instead stay journaled
             // against the authenticated head, without changing its base.

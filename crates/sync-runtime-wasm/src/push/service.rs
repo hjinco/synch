@@ -165,7 +165,10 @@ impl Io {
         let uploads = JsUploads {
             js: self.clone(),
             cipher: writer.cipher()?,
-            context,
+            context: super::upload::Uploads {
+                content: context,
+                run: runtime.clone(),
+            },
         };
         Ok(Adapter {
             writer,

@@ -41,6 +41,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .blocks
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
+        if let Some(file) = self.change.draft {
+            if owner.local_draft() != Some(&state)
+                || !self.blocks.host.writer().exists(&paths.source).await?
+            {
+                return Ok(Action::Defer);
+            }
+            // Whole-file payloads may only supply a digest after staging.
+            if row.hash.as_ref() == Some(&super::digest(&file.sha256)) {
+                return self.accept_draft(state, row, file.length).await;
+            }
+            return self.move_local(state, row, true).await;
+        }
         if owner.state.as_ref() != Some(&state) {
             return Err(H::invalidated(TransferChange::RemoteEdit));
         }
@@ -110,7 +122,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         } else {
             install
         };
-        if paths.moved()
+        if change.may_have_published(&state)
             && change.replacing
             && !recorded
             && self.replay
@@ -216,6 +228,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         verified_size: Option<u64>,
     ) -> Result<(), H::Error> {
         if self.replay {
+            return Ok(());
+        }
+        if let Some(file) = self.change.draft {
+            *state = self.journal_draft(state, row, file).await?;
             return Ok(());
         }
         let old = state.clone();

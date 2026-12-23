@@ -1,6 +1,6 @@
 //! Decide what happens to the entry before reserving content or locking paths.
 //! A name and the bytes stored under it can change independently.
-use super::{Action, Incoming, dispatch, pricing, revision};
+use super::{Action, Incoming, clean_tombstone, dispatch, pricing, revision};
 use sync_vault_store::{RemoteRow, StateRow};
 
 pub(super) enum Plan {
@@ -40,6 +40,29 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Install));
     }
+    if replay && row.path.as_deref() == Some(path) && super::ownership::rotated_payload(state) {
+        return Ok(Plan::Finish(Action::Install));
+    }
+    // A first-pull conflict has a verified local create but no common base.
+    // Only replay the exact journaled head and its original source.
+    if replay
+        && base.revision == 0
+        && !row.deleted
+        && row.v3.is_some()
+        && let (Some(local), Some(p)) = (&state.local, &state.dirty)
+        && local.live_path() == Some(path)
+        && p.queued_block()
+        && p.blocked.is_none()
+        && p.matches_v3_edit(local, base)
+        && !p.displacing()
+        && p.upload_attempt().is_none()
+    {
+        return Ok(Plan::Conflict(
+            state
+                .conflict_path_for(row)
+                .ok_or("Missing conflict path")?,
+        ));
+    }
     // V2 released the remote path when recording an excluded move.
     // Only a marked legacy deletion can use the still-installed source.
     // The clean v2 identity and source bytes must still match below.
@@ -58,14 +81,14 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Defer));
     }
-    // A restore and a second deletion can both happen between pulls.
-    if row.deleted
-        && base.deleted
-        && base.revision > 0
-        && state.dirty.is_none()
-        && state.local.as_ref().is_none_or(|local| local.deleted)
-    {
-        return Ok(Plan::AdvanceDeletion);
+    // A restore may be followed by a rename or another deletion between
+    // pulls. No previous file remains to move from the deleted name.
+    if clean_tombstone(state) {
+        return Ok(if row.deleted {
+            Plan::AdvanceDeletion
+        } else {
+            Plan::Finish(Action::Install)
+        });
     }
     if !row.deleted
         && base_path == path

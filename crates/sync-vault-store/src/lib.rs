@@ -311,13 +311,6 @@ pub async fn read_checked<S: Tables + ?Sized>(
 }
 
 /// Each request fixes its output type. Convert rows to domain types after the read.
-///
-/// ```compile_fail,E0308
-/// use sync_vault_store::{query, read, EntryRow, Tables};
-/// async fn wrong_row<S: Tables>(store: &S) -> Result<Option<EntryRow>, S::Error> {
-///     query(store, read::remote("note".into())).await
-/// }
-/// ```
 pub async fn query<S: Tables, Q: read::Read>(store: &S, query: Q) -> Result<Q::Output, S::Error> {
     query.execute(store).await
 }

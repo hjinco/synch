@@ -53,6 +53,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         .is_some(),
             ),
         };
+        self.protect_dispatch(replay, entry, path, head).await?;
+        self.displace(entry, Some(deletion), moved, path, slot)
+            .await
+    }
+
+    // A deferred, authenticated claim protects the path across restarts.
+    // A local draft has no server-backed name, so it always needs a copy.
+    pub(in crate::application::blocks::queue) async fn displace(
+        &self,
+        entry: Id,
+        deletion: Option<&StateRow>,
+        moved: &StateRow,
+        path: &str,
+        slot: u32,
+    ) -> Result<bool, H::Error> {
+        let blocks = &self.blocks;
+        let invalid = || H::invalid("Invalid displaced move");
+        let writer = blocks.host.writer();
+        let recovery = moved.displacement(blocks.vault, entry);
         let name = moved.displacement_path(slot).ok_or_else(invalid)?;
         let destination = name.as_str();
         if !rules::portable(destination) || blocks.host.exclusion(destination).await?.excluded() {
@@ -86,7 +105,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
         };
-        self.protect_dispatch(replay, entry, path, head).await?;
         let mut attempt = blocks
             .reserved(
                 path,
@@ -97,7 +115,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await?;
         attempt.host.limit_verification(limit);
         let resources = Resources {
-            entries: vec![deletion.entry_id.clone(), moved.entry_id.clone()],
+            entries: vec![entry.to_string(), moved.entry_id.clone()],
             paths: vec![path.to_owned(), destination.to_owned()],
         };
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
@@ -105,10 +123,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             self.check()?;
             attempt.admit(path, false).await?;
             attempt.admit(destination, true).await?;
+            if deletion.is_none() {
+                let owners = attempt
+                    .read_owners(vec![
+                        Lookup::LocalPath(path.into()),
+                        Lookup::RemotePath(path.into()),
+                        Lookup::LocalPath(destination.into()),
+                        Lookup::RemotePath(destination.into()),
+                    ])
+                    .await?;
+                self.check()?;
+                return Ok(
+                    matches!(owners[0].as_slice(), [r] if r.state() == *expected)
+                        && owners[1].is_empty()
+                        && owners[2].is_empty()
+                        && owners[3].iter().all(|r| r.state() == *expected)
+                        && !blocks.coordinator.recovery_pending(&expected.entry_id)
+                        && !blocks.coordinator.recovery_pending(&entry.to_string()),
+                );
+            }
             let current = attempt.ownership(entry, &[path, destination]).await?;
             Ok::<_, H::Error>(
-                current.state.as_ref() == Some(deletion)
-                    && current.replacing_move() == Some(expected),
+                current.state.as_ref() == deletion && current.replacing_move() == Some(expected),
             )
         };
         if !verified(moved).await? {
@@ -202,7 +238,15 @@ impl Displacement<'_> {
             }
             Outcome::Deferred => return Ok(false),
         };
-        let mut next = installed(journal.remote.clone().ok_or_else(invalid)?);
+        let mut next = match &journal.remote {
+            Some(remote) => installed(remote.clone()),
+            None if journal.base.revision == 0 && self.slot > 0 => {
+                store::Record::empty(journal.entry_id.clone())
+                    .state()
+                    .into()
+            }
+            None => return Err(invalid()),
+        };
         let edited = self.slot != 0 || journal.base.hash.as_deref() != Some(&digest(&file.sha256));
         if edited {
             blocks

@@ -374,7 +374,13 @@ impl blocks::Host for Direct {
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
-        files.deferred_snapshot(error)
+        if !files.deferred_snapshot(error) {
+            return false;
+        }
+        if self.policy.check("snapshot retry").is_ok() {
+            self.policy.host.defer_snapshot(error);
+        }
+        true
     }
     fn reader(&self) -> Option<blocks::manifest::Reader> {
         self.supports("read")
@@ -430,6 +436,9 @@ impl blocks::Host for Direct {
         crate::platform::boolean(
             crate::platform::wait(files.has_move_capture(&format!("{mutation}-0"))).await?,
         )
+    }
+    fn supports_capture_restore(&self) -> bool {
+        self.supports("restoreCapture")
     }
     async fn move_checked(
         &self,

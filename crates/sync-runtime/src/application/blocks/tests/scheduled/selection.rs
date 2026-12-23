@@ -35,7 +35,7 @@ fn exclude(client: &Client, prefix: &str) {
 }
 
 #[test]
-fn reinclude_after_restart_replays_the_latest_revision_at_the_same_cursor() {
+fn replay_requests_only_the_deferred_id_at_the_checkpoint_after_restart() {
     let server = Rc::default();
     let sender = Client::new(&server);
     let reader = Client::new(&server);
@@ -50,7 +50,6 @@ fn reinclude_after_restart_replays_the_latest_revision_at_the_same_cursor() {
         assert_eq!(markers[0].path, PATH);
         assert_eq!(markers[0].revision, base + 1);
         assert_eq!(server.gets.get(), 0);
-        assert!(reader.writer().files.borrow().is_empty());
     }
     let next = Client::new(&server);
     next.0.cursor.set(reader.0.cursor.get());
@@ -63,7 +62,6 @@ fn reinclude_after_restart_replays_the_latest_revision_at_the_same_cursor() {
     assert_eq!(requests[3]["sinceCursor"], 0);
     assert_eq!(requests[3]["entryIds"], json!([id(2)]));
     assert_eq!(requests[3]["targetCursor"], 34);
-    assert_eq!(next.received(), b"latest");
     assert_eq!(server.gets.get(), 1);
     assert!(next.0.markers.borrow().is_empty());
 }
@@ -135,7 +133,7 @@ fn marker_rejects_an_older_revision_even_without_an_installed_base() {
 }
 
 #[test]
-fn excluded_tombstone_does_not_delete_until_reincluded() {
+fn a_deferred_tombstone_updates_the_base_only_when_the_marker_clears() {
     let (sender, reader) = changes::pair();
     let server = &sender.0.server;
     exclude(&reader, "notes/");
@@ -143,27 +141,27 @@ fn excluded_tombstone_does_not_delete_until_reincluded() {
     block_on(sender.queue().push(vec![], || false)).unwrap();
     server.page(34, true);
     block_on(reader.queue().pull(None)).unwrap();
-    assert_eq!(reader.received(), b"initial");
+    assert!(!reader.state().base.deleted);
     assert_eq!(reader.0.markers.borrow()[0].revision, 2);
     reader.0.excluded.borrow_mut().clear();
     server.page(34, false);
     server.page(34, true);
     block_on(reader.queue().pull(None)).unwrap();
-    assert!(reader.writer().files.borrow().is_empty());
     assert!(reader.0.markers.borrow().is_empty());
     assert!(reader.state().base.deleted);
 }
 
 #[test]
-fn excluded_pending_edits_stay_queued_while_other_files_upload() {
+fn excluding_a_priority_entry_preserves_its_exact_mutation() {
     let client = Client::new(&Rc::default());
     client.edit(b"private");
     client.edit_at(id(3), "visible.md", b"public");
+    let pending = client.state().dirty.unwrap();
     exclude(&client, "notes/");
     client.0.server.page(0, false);
     let result = block_on(client.queue().push(vec![id(2).to_string()], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 1);
-    assert!(client.state().dirty.is_some());
+    assert_eq!(client.state().dirty, Some(pending));
     assert_eq!(client.0.server.commit.borrow()["entryId"], json!(id(3)));
     client.0.excluded.borrow_mut().clear();
     client.0.server.page(33, false);

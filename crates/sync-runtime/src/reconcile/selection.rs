@@ -118,16 +118,14 @@ pub(super) async fn select<S: Scan>(
         if changes.removes_entry(&e.entry_id) {
             continue;
         }
-        if let Some(path) = e
-            .local
-            .as_ref()
-            .filter(|r| !r.deleted)
-            .and_then(|r| r.path.as_deref())
-            .filter(|s| !s.is_empty())
+        if let Some(local) = &e.local
+            && let Some(path) = local.live_path()
             && (!rules.included(path)?
                 || (!files.contains(path) && exclusions.excluded(rules, path).await?))
         {
-            if e.dirty.is_some() || !server_backed(e.remote.as_ref()) {
+            // protect_transfers hides queued V3 edits from this scan. An
+            // unpublished draft still owns its path until it is re-included.
+            if local.v3.is_none() && (e.dirty.is_some() || !server_backed(e.remote.as_ref())) {
                 changes.clear_pending(e)
             }
         } else {

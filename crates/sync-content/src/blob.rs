@@ -8,7 +8,10 @@ pub use size::{LogicalBytes, StoredBytes, WholeV2Sizes, WorkingBytes};
 
 use sync_platform::Crypto;
 
-use crate::crypto::Cipher;
+use crate::{
+    crypto::Cipher,
+    v3::{FileDigest, Id},
+};
 
 #[allow(async_fn_in_trait)]
 pub trait Fetch: crate::ports::Hash {
@@ -84,12 +87,43 @@ impl<B> Unverified<'_, B> {
         hash: impl AsyncFnOnce(B) -> Result<(String, B), E>,
         mismatch: impl FnOnce() -> E,
     ) -> Result<(String, VerifiedContent<B>), E> {
+        let expected = self.expected;
+        self.verify_with(hash, |actual| Some(actual.as_str()) == expected, mismatch)
+            .await
+    }
+
+    async fn verify_with<D, E>(
+        self,
+        hash: impl AsyncFnOnce(B) -> Result<(D, B), E>,
+        matches: impl FnOnce(&D) -> bool,
+        mismatch: impl FnOnce() -> E,
+    ) -> Result<(D, VerifiedContent<B>), E> {
         let (actual, bytes) = hash(self.plaintext).await?;
-        if Some(actual.as_str()) != self.expected {
+        if !matches(&actual) {
             return Err(mismatch());
         }
         Ok((actual, VerifiedContent(bytes)))
     }
+}
+
+/// A whole root in a v3 session carries its own length and optional digest
+/// check. Keep the v2 reader's mandatory string hash policy separate.
+pub async fn read_retained_whole<C: Crypto>(
+    cipher: &Cipher<C>,
+    encrypted: &C::Bytes,
+    root: Id,
+    verifies: impl FnOnce(FileDigest) -> bool,
+    invalid: fn(&str) -> C::Error,
+) -> Result<(FileDigest, C::Bytes), C::Error> {
+    let opened = decrypt(cipher, encrypted, &root.to_string(), None, invalid).await?;
+    let (file, content) = opened
+        .verify_with(
+            async |bytes| Ok((FileDigest::from_buffer(&bytes), bytes)),
+            |file| verifies(*file),
+            || invalid("Invalid legacy download"),
+        )
+        .await?;
+    Ok((file, content.into_bytes()))
 }
 
 /// Fails with `mismatch` unless the plaintext hashes to `expected`.

@@ -2,8 +2,9 @@
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
-use download::{InstallBase, RevisionMetadata};
+use download::InstallBase;
 mod apply;
+mod collision;
 mod movement;
 mod paths;
 mod plan;
@@ -84,19 +85,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         updated_at: f64,
     ) -> Result<Option<(RemoteRow, bool)>, H::Error> {
         let entry_id = revision.entry_id.to_string();
-        let (path, legacy) = match self.revision_metadata(revision, wire).await? {
-            RevisionMetadata::Deferred => return Ok(None),
-            RevisionMetadata::Opened(meta) => (meta.path, false),
-            RevisionMetadata::Legacy => {
-                let path = self
-                    .legacy_deletion(&entry_id, revision.revision, blob_id, wire)
-                    .await?;
-                (path, true)
-            }
+        let Some(opened) = self.open_metadata(revision, blob_id, wire).await? else {
+            return Ok(None);
         };
         let row = RemoteRow {
             entry_id,
-            path: Some(path),
+            path: Some(opened.meta.path),
             revision: revision.revision,
             v3: Some(Box::new(RevisionInfo {
                 metadata_key_version: self.version,
@@ -109,7 +103,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             deleted: true,
             updated_at,
         };
-        Ok(Some((row, legacy)))
+        Ok(Some((row, opened.legacy)))
     }
 }
 
@@ -124,12 +118,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
         }
-        let revision = Revision {
-            entry_id: item.entry_id,
-            revision: item.revision,
-            op: Operation::Delete,
-            content_ref: None,
-        };
+        let revision = item.revision();
         let Some((row, legacy)) = blocks
             .authenticate_tombstone(
                 revision,
@@ -220,10 +209,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Action::Defer | Action::Rescan(_) => false,
             Action::Install => {
                 let result = blocks
-                    .install_authenticated(&remote, target, self.read_only, base)
+                    .install_authenticated(&remote, &target, self.read_only, base)
                     .await?;
-                self.finish_install(result, revision, self.read_only)
-                    .await?
+                if let Installation::Collision(draft) = result {
+                    match Box::pin(self.resolve_draft(*draft, &remote, &target)).await {
+                        Err(e) if blocks.host.defer_install_error(&e)? => false,
+                        result => matches!(result?, Action::Done),
+                    }
+                } else {
+                    self.finish_install(result, revision, self.read_only)
+                        .await?
+                }
             }
         };
         if !applied {
@@ -262,7 +258,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     ) -> Result<bool, H::Error> {
         match result {
             Installation::Applied => Ok(true),
-            Installation::Deferred => Ok(false),
+            Installation::Deferred | Installation::Collision(_) => Ok(false),
             Installation::Recheck(scan) => {
                 self.rescan(*scan, revision, read_only).await?;
                 Ok(false)
@@ -434,8 +430,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
-        let mut plan =
-            plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
+        // An unsubmitted create found under the path lock has a different ID
+        // and no common base. Authenticate it before pricing the resolution.
+        let (mut plan, draft) = if state.entry_id != row.entry_id {
+            let (plan, file) = self.plan_draft(&state, &row, path).await?;
+            (plan, Some(file))
+        } else {
+            (
+                plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?,
+                None,
+            )
+        };
         let mut paths = Paths::new(&state, path, row.deleted, &plan);
         if paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
@@ -445,6 +450,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(Action::Defer);
         }
         if let Plan::Conflict(ref copy) = plan
+            && state.base.revision > 0
             && let Incoming::File(remote, target) = incoming
         {
             if let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await? {
@@ -487,12 +493,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Plan::Conflict(ref name) => Some((host.uuid()?, name.as_str())),
             _ => None,
         };
+        let mut resources = paths.resources(&row.entry_id, conflict);
+        if draft.is_some() {
+            resources.entries.push(state.entry_id.clone());
+        }
         let change = Change {
             revision,
             incoming,
             replacing: plan.replaces_content(row.deleted),
             plan: &plan,
-            resources: paths.resources(&row.entry_id, conflict),
+            draft,
+            resources,
             paths,
             conflict,
         };
@@ -554,6 +565,7 @@ struct Change<'a> {
     revision: Revision,
     incoming: Incoming<'a>,
     plan: &'a Plan,
+    draft: Option<FileDigest>,
     replacing: bool,
     paths: Paths,
     conflict: Option<(Id, &'a str)>,
@@ -561,6 +573,10 @@ struct Change<'a> {
 }
 
 impl Change<'_> {
+    fn may_have_published(&self, state: &StateRow) -> bool {
+        self.paths.moved() || state.base.revision == 0 && self.conflict.is_some()
+    }
+
     fn replacement(&self) -> Option<(&Remote, &Target)> {
         match self.incoming {
             Incoming::File(remote, target) if self.replacing => Some((remote, target)),

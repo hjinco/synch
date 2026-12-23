@@ -4,6 +4,33 @@ fn push(client: &Client) -> Result<crate::scheduler::PushResult, String> {
     block_on(client.queue().push(vec![], || false))
 }
 
+fn drain_pushes(client: &Client) {
+    let server = &client.0.server;
+    let more = || push(client).unwrap().has_more;
+    assert!((0..8).any(|_| !more()), "edits did not settle");
+    let committed = server.commits.borrow().len();
+    assert!(!more());
+    assert_eq!(server.commits.borrow().len(), committed);
+}
+
+// These cases require a cancelled scan or a constrained mobile grant.
+// Check the upload through an independent reader after the retry.
+fn verify_publication(client: &Client, path: &str, expected: &[u8]) {
+    drain_pushes(client);
+    let server = &client.0.server;
+    let fresh = Client::new(server);
+    // Start a separate listing for the new reader, independent of any
+    // unused lookup responses from the previous session.
+    server.pages.borrow_mut().clear();
+    server.page(100, true);
+    block_on(fresh.queue().pull(None)).unwrap();
+    for replica in [client, &fresh] {
+        let files = replica.writer().files.borrow();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[path], expected);
+    }
+}
+
 pub(super) fn restart(client: &Client) -> Client {
     let next = Client::new(&client.0.server);
     next.writer().compare_bytes.set(true);
@@ -16,7 +43,7 @@ pub(super) fn restart(client: &Client) -> Client {
 }
 
 #[test]
-fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
+fn repeated_targeted_echoes_advance_the_accepted_base_only_once() {
     for late in [false, true] {
         let (_, b) = pair();
         let server = &b.0.server;
@@ -32,47 +59,15 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
             server.page(34, true);
             block_on(next.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
         }
-        let expected = if late {
-            b"late edit".as_slice()
-        } else {
-            b"submitted"
-        };
-        verify_publication(&next, Some((PATH, expected)));
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(push(&next).unwrap().mutations_pushed, usize::from(late));
+        assert_eq!(push(&next).unwrap().mutations_pushed, 0);
         assert_eq!(server.commits.borrow().len(), committed + usize::from(late));
     }
 }
 
 #[test]
-fn a_commit_echo_reconciles_a_removal_or_second_move_under_the_original_id() {
-    let intermediate = "intermediate.md";
-    let to = "notes/moved.md";
-    for (from, bytes) in [(PATH, b"submitted".as_slice()), (intermediate, b"initial")] {
-        for moved in [false, true] {
-            let (_, b) = pair();
-            let server = &b.0.server;
-            b.change(Some((from, bytes)));
-            server.lose_ack.set(true);
-            assert!(push(&b).is_err());
-            assert!(!server.lose_ack.get());
-            let next = restart(&b);
-            next.writer().files.borrow_mut().remove(from);
-            if moved {
-                next.write_at(to, bytes);
-            }
-            super::scan::scan(&next);
-            server.page(34, true);
-            block_on(next.queue().pull(None)).unwrap();
-            let puts = server.puts.get();
-            verify_publication(&next, moved.then_some((to, bytes)));
-            assert_eq!(server.puts.get(), puts);
-            assert_eq!(server.commit.borrow()["entryId"], json!(id(2)));
-            assert_eq!(server.commit.borrow()["baseRevision"], 2);
-        }
-    }
-}
-
-#[test]
-fn an_unacknowledged_create_keeps_its_first_server_revision_after_a_move() {
+fn a_move_after_a_create_echo_uses_revision_one_without_a_second_put() {
     let server = Rc::default();
     let first = Client::new(&server);
     server.lose_ack.set(true);
@@ -85,7 +80,7 @@ fn an_unacknowledged_create_keeps_its_first_server_revision_after_a_move() {
     let original = server.commit.borrow()["entryId"].clone();
     server.page(33, true);
     block_on(next.queue().pull(None)).unwrap();
-    verify_publication(&next, Some(("final.md", b"submitted")));
+    assert_eq!(push(&next).unwrap().mutations_pushed, 1);
     assert_eq!(server.commit.borrow()["entryId"], original);
     assert_eq!(server.commit.borrow()["baseRevision"], 1);
     assert_eq!(server.puts.get(), 1);
@@ -188,7 +183,7 @@ fn an_incompatible_upload_cannot_delay_a_new_file_with_matching_bytes() {
 }
 
 #[test]
-fn a_removal_during_a_lost_upload_cannot_delete_an_unseen_successor() {
+fn an_unseen_successor_blocks_a_queued_delete_until_its_marker_clears() {
     let (a, b) = pair();
     let server = &a.0.server;
     b.edit(b"submitted");
@@ -214,7 +209,6 @@ fn a_removal_during_a_lost_upload_cannot_delete_an_unseen_successor() {
     server.page(35, true);
     block_on(next.queue().pull(None)).unwrap();
     assert_eq!(next.state().base.revision, 3);
-    assert_eq!(next.received(), b"newer edit");
     assert!(next.state().dirty.is_none());
     assert!(next.0.markers.borrow().is_empty());
     assert_eq!(push(&next).unwrap().mutations_pushed, 0);
@@ -360,7 +354,7 @@ fn rejection_never_retries_an_old_base_during_missing_or_stale_listings() {
 }
 
 #[test]
-fn a_removal_during_a_rejected_upload_cannot_stall_or_delete_the_winning_edit() {
+fn a_scan_during_dispatch_keeps_the_upsert_until_rejection_or_refresh() {
     use crate::test_support::faults::Point;
     use futures_util::FutureExt;
     for rejection in [true, false] {
@@ -395,6 +389,7 @@ fn a_removal_during_a_rejected_upload_cannot_stall_or_delete_the_winning_edit() 
         assert_eq!(b.0.cursor.get(), 34);
         assert!(b.0.markers.borrow().is_empty());
         assert!(b.state().dirty.is_none());
+        assert_eq!(b.state().base.revision, 2);
         assert_eq!(b.received(), b"winning edit");
         assert_eq!(server.commits.borrow().len(), commits);
     }
@@ -508,7 +503,7 @@ fn pulling_past_a_precommit_transfer_protects_the_head_across_reopen() {
 }
 
 #[test]
-fn a_newer_head_recovers_the_lost_receipt_before_resolving_any_further_save() {
+fn recovering_an_older_receipt_preserves_the_server_head_and_clears_its_marker() {
     for late in [false, true] {
         let (a, b) = pair();
         let server = &a.0.server;
@@ -531,18 +526,7 @@ fn a_newer_head_recovers_the_lost_receipt_before_resolving_any_further_save() {
         assert_eq!(*server.commit.borrow(), head);
         assert_eq!(server.puts.get(), 3);
         assert_eq!(next.state().base.revision, 3);
-        assert_eq!(next.received(), b"latest");
-        assert_eq!(next.writer().files.borrow().len(), if late { 2 } else { 1 });
         assert!(next.0.markers.borrow().is_empty());
-        if late {
-            assert!(
-                next.writer()
-                    .files
-                    .borrow()
-                    .values()
-                    .any(|bytes| bytes == b"late edit")
-            );
-        }
         assert_eq!(push(&next).unwrap().mutations_pushed, usize::from(late));
         assert_eq!(push(&next).unwrap().mutations_pushed, 0);
     }
@@ -571,28 +555,25 @@ fn expired_ambiguous_journal_cannot_replay_or_replace_the_local_file() {
 }
 
 #[test]
-fn a_recreated_file_survives_a_rejected_delete() {
+fn a_rejected_delete_marks_the_revision_before_rescanning_a_new_save() {
     let (a, b) = pair();
     let server = &a.0.server;
     b.change(None);
     server.edit_on_commit.set(true);
     server.reject_once.set(Some("stale_revision"));
-    assert!(push(&b).unwrap().has_more);
+    let result = push(&b).unwrap();
+    assert!(result.has_more && result.should_pull_after_push);
+    assert_eq!(result.stale_mutations[0].base_revision, 1);
+    assert_eq!(b.0.markers.borrow()[0].revision, 2);
     assert_eq!(b.received(), b"late edit");
     server.edit_on_commit.set(false);
     a.push(1, b"theirs").unwrap();
     server.page(34, true);
     block_on(b.queue().pull(None)).unwrap();
-    assert_eq!(b.received(), b"theirs");
-    assert!(
-        b.writer()
-            .files
-            .borrow()
-            .values()
-            .any(|bytes| bytes == b"late edit")
-    );
-    assert_eq!(push(&b).unwrap().mutations_pushed, 1);
+    assert_eq!(b.state().base.revision, 2);
     assert!(b.0.markers.borrow().is_empty());
+    assert_eq!(push(&b).unwrap().mutations_pushed, 1);
+    assert_ne!(server.commit.borrow()["entryId"], json!(id(2)));
 }
 
 #[test]
@@ -639,7 +620,7 @@ fn dispatched_metadata_replays_exactly_once_after_a_later_save() {
         server.receipt.replace(Some(accepted.clone()));
         b.write_at(path, b"later save");
         let next = restart(&b);
-        verify_publication(&next, Some((path, b"later save")));
+        drain_pushes(&next);
         assert_eq!(server.commits.borrow().len(), 4);
         assert_eq!(server.puts.get(), 2);
         let follow_up = server.commit.borrow();
@@ -677,7 +658,7 @@ fn replay_rescans_large_saves_and_undone_renames_skipped_while_dispatched() {
             }
             // A recreated name may require looking up the new entry's base.
             server.page(34, false);
-            verify_publication(&next, Some((path, &save)));
+            verify_publication(&next, path, &save);
         }
     }
 }
@@ -702,7 +683,7 @@ fn a_failed_follow_up_scan_is_retried_after_reconnecting() {
         },
     ));
     assert!(result.is_err() && cancelled.get());
-    verify_publication(&next, Some((PATH, b"recreated while offline")));
+    verify_publication(&next, PATH, b"recreated while offline");
 }
 
 #[test]

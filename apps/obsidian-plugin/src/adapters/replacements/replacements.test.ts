@@ -89,11 +89,11 @@ describe("managed settings replacement", () => {
 });
 
 describe("attachment replacement", () => {
-  it("checks attachment contents twice when only ctime changes", async () => {
+  it.each(["mtime", "ctime"])("checks attachment contents twice when only %s changes", async field => {
     const { storage, expected } = await setup();
-    let clock = 0;
+    let clock = 10;
     vi.spyOn(storage, "stat").mockImplementation(async () => ({
-      type: "file", size: original.length, mtime: 1, ctime: ++clock,
+      type: "file", size: original.length, mtime: 1, ctime: 2, [field]: ++clock,
     }));
     const read = vi.spyOn(storage, "readBinary");
     expect(await digest(storage, path, original.length)).toBe(expected);

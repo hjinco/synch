@@ -85,6 +85,11 @@ extern "C" {
     pub(crate) async fn yield_batch(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = yieldUpload)]
     pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
+    type SnapshotMismatch;
+    #[wasm_bindgen(method, getter)]
+    fn path(this: &SnapshotMismatch) -> String;
+    #[wasm_bindgen(method, getter)]
+    fn check(this: &SnapshotMismatch) -> String;
     #[wasm_bindgen(method, js_name = isSnapshotMismatch)]
     pub(crate) fn is_snapshot_mismatch(this: &VaultFiles, error: &JsValue) -> bool;
     #[wasm_bindgen(method, js_name = deferredSnapshot)]
@@ -151,6 +156,17 @@ pub(crate) fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
 
 pub(crate) fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &key.into())
+}
+
+impl crate::scheduler::Run {
+    pub(crate) fn defer_snapshot(&self, error: &JsValue) {
+        let files: &VaultFiles = self.vault.as_ref();
+        if files.is_snapshot_mismatch(error) {
+            let mismatch: &SnapshotMismatch = error.unchecked_ref();
+            self.engine
+                .defer_snapshot(self, mismatch.path(), mismatch.check());
+        }
+    }
 }
 
 pub(crate) fn hashed(result: JsValue) -> Result<(String, JsBytes), JsValue> {

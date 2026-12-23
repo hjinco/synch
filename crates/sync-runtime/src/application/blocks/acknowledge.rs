@@ -2,7 +2,7 @@
 //! request was in flight. Receipts and exact authenticated echoes use the
 //! same conditional write, including any follow-up edit.
 use super::*;
-use sync_content::v3::{MAX_BLOCK, MAX_FILE};
+use sync_content::v3::MAX_FILE;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Publish the request when the write finishes or is cancelled. An
@@ -157,44 +157,5 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut next = store::Record::empty(entry_id.to_string()).state().into();
         self.draft_edit(&mut next, entry_id, path, file).await?;
         Ok(PushWrite::observed(None, next, false).queue_block())
-    }
-
-    pub(super) async fn draft_edit(
-        &self,
-        next: &mut StateInput,
-        entry_id: Id,
-        path: &str,
-        file: FileDigest,
-    ) -> Result<(), H::Error> {
-        let root = self.host.uuid()?;
-        let target = File {
-            path: path.into(),
-            version: self.version,
-            file,
-            revision: Revision {
-                entry_id,
-                revision: next
-                    .base
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| H::invalid("Invalid draft revision"))?,
-                op: Operation::Upsert,
-                content_ref: Some(if file.length > MAX_BLOCK as u64 {
-                    ContentRef::Manifest(root)
-                } else {
-                    ContentRef::Block(root)
-                }),
-            },
-        };
-        let sealed = self
-            .crypto(
-                self.host
-                    .cipher()
-                    .v3(self.vault, self.version)
-                    .seal_for_commit(target.revision, &target.metadata()),
-            )
-            .await?;
-        self.set_edit(next, &target, self.host.uuid()?, &sealed);
-        Ok(())
     }
 }

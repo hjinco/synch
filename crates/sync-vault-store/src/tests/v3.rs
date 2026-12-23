@@ -774,6 +774,34 @@ fn a_merge_output_is_bound_to_the_queued_move_and_exact_remote_head() {
 }
 
 #[test]
+fn a_displaced_create_can_skip_occupied_names_but_never_restore_a_missing_base() {
+    let memory = Memory::default();
+    block_on(run(
+        &memory,
+        Op::reconcile([local_create(MUTATION)], POLICY),
+    ))
+    .unwrap();
+    let draft = memory.get(ENTRY).unwrap().state();
+    let vault = MUTATION.parse().unwrap();
+    let owner = ID.parse().unwrap();
+    assert!(PushWrite::prepare_displacement(draft.clone(), vault, owner, 0).is_none());
+    let (write, journal) = PushWrite::prepare_displacement(draft, vault, owner, 3).unwrap();
+    assert!(block_on(run(&memory, Op::CommitPush(vec![write]))).unwrap());
+    let reopened = Memory::default();
+    memory.reopen_into(&reopened);
+    let state = reopened.get(ENTRY).unwrap().state();
+    assert_eq!(state, journal);
+    assert_eq!(state.displacement(vault, owner), Some(3));
+    assert_eq!(
+        state.pending_displacement_path(),
+        Some(format!("new (conflict {MUTATION} 3).md"))
+    );
+    assert!(PushWrite::prepare_displacement(state.clone(), vault, owner, 5).is_none());
+    assert!(PushWrite::prepare_displacement(state.clone(), owner, vault, 4).is_none());
+    assert!(PushWrite::prepare_displacement(state, vault, owner, 4).is_some());
+}
+
+#[test]
 fn a_displacement_reopens_only_for_its_vault_owner_and_queued_move() {
     let store = Memory::default();
     apply(&store, json!({"upsert":{"entry":block()}})).unwrap();

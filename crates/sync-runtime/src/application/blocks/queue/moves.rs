@@ -69,33 +69,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
             return Ok(Action::Done);
         }
-        let invalid = || H::invalid("Invalid rename base");
-        let info = row.v3.as_deref().ok_or_else(invalid)?;
-        let target = File {
-            revision: Revision {
-                entry_id: row.entry_id.parse().map_err(H::invalid)?,
-                revision: row.revision.checked_add(1).ok_or_else(invalid)?,
-                op: Operation::Upsert,
-                content_ref: info.content_ref,
-            },
-            file: FileDigest {
-                length: info.length.ok_or_else(invalid)?,
-                sha256: crate::mutation::parse_digest(row.hash.as_deref().ok_or_else(invalid)?)
-                    .map_err(H::invalid)?,
-            },
-            version: info.content_key_version.ok_or_else(invalid)?,
-            path: path.to_owned(),
-        };
-        let sealed = self
-            .crypto(
-                self.host
-                    .cipher()
-                    .v3(self.vault, self.version)
-                    .seal_for_commit(target.revision, &target.metadata()),
-            )
-            .await?;
-        let mut next = installed(row);
-        self.set_edit(&mut next, &target, self.host.uuid()?, &sealed);
+        let next = self.rename_draft(row, path).await?;
         self.admit(path, true).await?;
         self.commit_move(
             PushWrite::observed(Some(state), next, false).queue_block(),
@@ -115,7 +89,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // The captured edit and the rename must become eligible for
         // upload together, even when recovery finishes the publication.
-        let writes = vec![write, copy];
+        self.commit_moves(vec![write, copy]).await
+    }
+
+    pub(super) async fn commit_moves(&self, writes: Vec<PushWrite>) -> Result<(), H::Error> {
         self.check_generation()?;
         if !store::run(self.tables, Op::CommitPush(writes))
             .await

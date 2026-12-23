@@ -49,6 +49,7 @@ impl Schedule {
         self.interrupt_push();
         self.execution = Execution::Idle;
         self.pending = Batch::default();
+        self.claims_pending = false;
         self.running = Batch::default();
         self.priority.clear();
         self.saves.clear();

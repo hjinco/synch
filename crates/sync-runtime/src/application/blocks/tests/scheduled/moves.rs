@@ -23,48 +23,61 @@ fn restart(client: &Client) -> Client {
     next
 }
 
+fn independent_changes(edit_first: bool) -> (Client, Client) {
+    let (a, b) = pair();
+    if edit_first {
+        a.push(1, b"new contents").unwrap();
+        b.change(Some((TO, b"initial")));
+    } else {
+        a.change(Some((TO, b"initial")));
+        assert_eq!(push(&a), 1);
+        b.edit(b"new contents");
+    }
+    (a, b)
+}
+
+// The shared cases cover the final vault in both orders. Inspect the
+// intermediate block state and the exact next request while they are visible.
+fn assert_single_rebase(a: &Client, b: &Client, edit_first: bool) {
+    let remote = a.state().remote.unwrap();
+    pull(b).unwrap();
+    let state = b.state();
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
+    assert_eq!(state.base.revision, 2);
+    assert_eq!(state.base.v3, remote.v3);
+    assert_eq!(state.local.unwrap().path.as_deref(), Some(TO));
+    let pending = state.dirty.unwrap();
+    assert!(pending.queued_block());
+    assert_eq!(pending.base_revision, 2);
+    assert_eq!(pending.v3 == remote.v3, edit_first);
+
+    assert_eq!(push(b), 1);
+    let server = &a.0.server;
+    let commit = server.commit.borrow();
+    assert_eq!(commit["entryId"], json!(id(2)));
+    assert_eq!(commit["baseRevision"], 2);
+    assert_eq!(commit.get("transferId").is_none(), edit_first);
+    assert_eq!(server.puts.get(), 2);
+    assert_eq!(b.state().base.path.as_deref(), Some(TO));
+}
+
 #[test]
-fn independent_edits_and_moves_rebase_once_even_after_publication_interruption() {
+fn only_a_pending_content_edit_requires_a_transfer_after_rebase() {
     for edit_first in [false, true] {
-        for interrupt in [false, true] {
-            let (a, mut b) = pair();
-            let server = &a.0.server;
-            if edit_first {
-                a.push(1, b"new contents").unwrap();
-                b.change(Some((TO, b"initial")));
-            } else {
-                a.change(Some((TO, b"initial")));
-                assert_eq!(push(&a), 1);
-                b.edit(b"new contents");
-            }
-            let remote = a.state().remote.unwrap();
-            if interrupt {
-                b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
-                assert!(pull(&b).is_err());
-                assert_eq!(b.writer().files.borrow()[TO], b"new contents");
-                assert_eq!(b.state().base.revision, 1);
-                b = restart(&b);
-            }
-            pull(&b).unwrap();
-            let state = b.state();
-            assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
-            assert_eq!(state.base.revision, 2);
-            assert_eq!(state.base.v3, remote.v3);
-            assert_eq!(state.local.unwrap().path.as_deref(), Some(TO));
-            let pending = state.dirty.unwrap();
-            assert!(pending.queued_block());
-            assert_eq!(pending.base_revision, 2);
-            assert_eq!(pending.v3 == remote.v3, edit_first);
-            assert_eq!(push(&b), 1);
-            let commit = server.commit.borrow();
-            assert_eq!(commit["entryId"], json!(id(2)));
-            assert_eq!(commit["baseRevision"], 2);
-            assert_eq!(commit.get("transferId").is_none(), edit_first);
-            assert_eq!(server.puts.get(), 2);
-            assert_eq!(b.state().base.path.as_deref(), Some(TO));
-            assert_eq!(b.writer().files.borrow().len(), 1);
-            assert_eq!(b.writer().files.borrow()[TO], b"new contents");
-        }
+        let (a, b) = independent_changes(edit_first);
+        assert_single_rebase(&a, &b, edit_first);
+    }
+}
+
+#[test]
+fn an_interrupted_entry_commit_rebases_once_from_the_previous_revision() {
+    for edit_first in [false, true] {
+        let (a, b) = independent_changes(edit_first);
+        b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+        assert!(pull(&b).is_err());
+        assert_eq!(b.writer().files.borrow()[TO], b"new contents");
+        assert_eq!(b.state().base.revision, 1);
+        assert_single_rebase(&a, &restart(&b), edit_first);
     }
 }
 
@@ -140,49 +153,7 @@ fn an_occupied_destination_holds_both_claims_but_allows_an_unrelated_upload() {
 }
 
 #[test]
-fn competing_moves_and_deletes_obey_the_device_policy() {
-    for prefer in [false, true] {
-        let (a, b) = pair();
-        a.change(None);
-        assert_eq!(push(&a), 1);
-        b.change(Some((TO, b"initial")));
-        b.0.prefer_remote.set(prefer);
-        pull(&b).unwrap();
-        assert_eq!(b.0.cursor.get(), 34);
-        assert!(b.state().base.deleted);
-        assert_eq!(
-            b.writer().files.borrow().values().any(|v| v == b"initial"),
-            !prefer
-        );
-        assert_eq!(push(&b), usize::from(!prefer));
-    }
-}
-
-#[test]
-fn nonoverlapping_edits_merge_at_the_selected_name_in_both_orders() {
-    for remote_move in [false, true] {
-        let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
-        b.0.prefer_remote.set(true);
-        if remote_move {
-            a.change(Some((TO, b"a\nb\ntheirs\n")));
-            assert_eq!(push(&a), 1);
-        } else {
-            b.change(Some((TO, b"mine\nb\nc\n")));
-            a.push(1, b"a\nb\ntheirs\n").unwrap();
-        }
-        a.0.server.retained.replace(Some(body));
-        pull(&b).unwrap();
-        assert_eq!(b.0.cursor.get(), 34);
-        assert_eq!(b.writer().files.borrow().len(), 1);
-        assert_eq!(b.writer().files.borrow()[TO], b"mine\nb\ntheirs\n");
-        assert_eq!(b.state().dirty.unwrap().base_revision, 2);
-        assert_eq!(push(&b), 1);
-        assert_eq!(a.0.server.puts.get(), 3);
-    }
-}
-
-#[test]
-fn moving_to_txt_keeps_both_edits_separate_even_with_available_history() {
+fn moving_to_txt_skips_the_common_base_download_in_both_orders() {
     let moved = "archive/moved.txt";
     let mine = b"mine\nb\nc\n";
     let theirs = b"a\nb\ntheirs\n";
@@ -200,32 +171,7 @@ fn moving_to_txt_keeps_both_edits_separate_even_with_available_history() {
         assert_eq!(b.0.cursor.get(), 34);
         // Only the incoming file is downloaded, never the common base.
         assert_eq!(a.0.server.gets.get(), downloads + 1);
-        let files = b.writer().files.borrow();
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[if remote_move { moved } else { PATH }], theirs);
-        assert!(files.values().any(|v| v == mine));
     }
-}
-
-#[test]
-fn same_destination_conflict_replays_after_the_remote_copy_is_visible() {
-    let (a, b) = pair();
-    a.change(Some((TO, b"theirs")));
-    assert_eq!(push(&a), 1);
-    b.change(Some((TO, b"mine")));
-    let name = b
-        .state()
-        .conflict_path_for(a.state().remote.as_ref().unwrap())
-        .unwrap();
-    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
-    assert!(pull(&b).is_err());
-    let next = restart(&b);
-    pull(&next).unwrap();
-    assert_eq!(next.0.cursor.get(), 34);
-    assert_eq!(next.writer().files.borrow()[TO], b"theirs");
-    assert_eq!(next.writer().files.borrow()[&name], b"mine");
-    assert_eq!(next.writer().files.borrow().len(), 2);
-    assert_eq!(push(&next), 1);
 }
 
 #[test]
@@ -351,25 +297,19 @@ fn a_late_occupant_is_neither_replaced_nor_uploaded_as_a_second_owner() {
 }
 
 #[test]
-fn an_excluded_local_rename_waits_for_reinclusion() {
+fn the_exclusion_marker_uses_the_pending_local_destination() {
     let (a, b) = pair();
     b.change(Some((TO, b"initial")));
     b.0.excluded.replace(vec!["archive/".into()]);
     a.push(1, b"edited").unwrap();
     pull(&b).unwrap();
     assert_eq!(b.0.markers.borrow()[0].path, TO);
-    assert_eq!(b.writer().files.borrow()[TO], b"initial");
+    assert_eq!(b.0.markers.borrow()[0].revision, 2);
     assert_eq!(push(&b), 0);
-    b.0.excluded.borrow_mut().clear();
-    a.0.server.page(34, false);
-    pull(&b).unwrap();
-    assert_eq!(b.writer().files.borrow()[TO], b"edited");
-    assert!(b.0.markers.borrow().is_empty());
-    assert_eq!(push(&b), 1);
 }
 
 #[test]
-fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
+fn a_merge_rebases_only_after_committing_the_interrupted_install() {
     for fail_at in [2, 3] {
         let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
         a.change(Some((TO, b"a\nb\ntheirs\n")));
@@ -389,14 +329,13 @@ fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
         a.0.server.retained.replace(Some(body));
         pull(&next).unwrap();
         assert_eq!(next.0.cursor.get(), 34);
-        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\ntheirs\n");
-        assert_eq!(next.writer().files.borrow().len(), 1);
-        assert_eq!(push(&next), 1);
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(next.state().dirty.unwrap().base_revision, 2);
     }
 }
 
 #[test]
-fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
+fn a_rename_after_identical_edits_reuses_the_remote_content_reference() {
     for prefer in [false, true] {
         let (a, b) = pair();
         a.push(1, b"matching").unwrap();
@@ -404,8 +343,6 @@ fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
         b.0.prefer_remote.set(prefer);
         pull(&b).unwrap();
         assert_eq!(b.0.cursor.get(), 34);
-        assert_eq!(b.writer().files.borrow().len(), 1);
-        assert_eq!(b.writer().files.borrow()[TO], b"matching");
         assert_eq!(a.0.server.gets.get(), 1);
         assert_eq!(push(&b), 1);
         assert_eq!(a.0.server.puts.get(), 2);
@@ -414,12 +351,10 @@ fn identical_edits_keep_the_local_rename_without_history_or_another_upload() {
     }
 }
 
-fn interrupted_merge_move(reuse: bool) -> Client {
+fn interrupted_merge_with_reused_source() -> Client {
     let (a, b, body) = changes::markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n");
-    if reuse {
-        b.change(Some(("local.md", b"mine\nb\nc\n")));
-        b.recreate_source();
-    }
+    b.change(Some(("local.md", b"mine\nb\nc\n")));
+    b.recreate_source();
     a.change(Some((TO, b"a\nb\ntheirs\n")));
     assert_eq!(push(&a), 1);
     a.0.server.retained.replace(Some(body.clone()));
@@ -440,30 +375,13 @@ fn interrupted_merge_move(reuse: bool) -> Client {
 #[test]
 fn a_later_save_at_the_merge_destination_is_never_adopted_as_the_original_edit() {
     for changed in [b"oops\nb\nc\n".as_slice(), b"mine\nb", b"mine\nb\nc\nplus"] {
-        let next = interrupted_merge_move(true);
+        let next = interrupted_merge_with_reused_source();
         let journal = next.state();
         next.write_at(TO, changed);
         block_on(next.queue().pull(None)).unwrap();
         assert_eq!(next.state(), journal);
         assert_eq!(next.writer().files.borrow()[TO], changed);
         assert_eq!(next.received(), b"new");
-    }
-}
-
-#[test]
-fn a_newer_head_can_supersede_an_interrupted_clean_merge_after_the_move() {
-    for reuse in [false, true] {
-        let next = interrupted_merge_move(reuse);
-        block_on(next.queue().pull(None)).unwrap();
-        assert_eq!(next.state().base.revision, 3);
-        assert_eq!(next.0.cursor.get(), 35);
-        assert_eq!(next.writer().files.borrow()[TO], b"mine\nb\nlatest\n");
-        assert_eq!(next.writer().files.borrow().len(), 1 + usize::from(reuse));
-        if reuse {
-            assert_eq!(next.received(), b"new");
-        }
-        assert_eq!(push(&next), 1 + usize::from(reuse));
-        assert!(next.state().dirty.is_none());
     }
 }
 

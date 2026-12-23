@@ -1,7 +1,7 @@
 //! Replace a verified v2 intent with the same editable draft that an offline
 //! v3 save would create. The base and the draft change in one transaction.
 use super::*;
-use crate::mutation::{self, Edit, EditIntent};
+use crate::mutation::{Edit, EditIntent};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn convert(
@@ -34,7 +34,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             base: base.as_ref(),
             edit,
         }
-        .prepare(&Draft(self), None)
+        .prepare(&self.draft_writer(), None)
         .await?;
         // The digest establishes the length, not a reusable mtime.
         draft.local.local_mtime = None;
@@ -50,48 +50,5 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         self.write_block(write).await?;
         Ok(Outcome::Converted(Box::new(queued)))
-    }
-}
-
-struct Draft<'a, 'b, H: Host, T>(&'a Blocks<'b, H, T>);
-
-impl<H: Host, T: Tables<Error: Into<H::Error>>> mutation::Writer for Draft<'_, '_, H, T> {
-    type Error = H::Error;
-
-    fn local_protocol(&self) -> Option<SyncProtocol> {
-        Some(SyncProtocol::V3)
-    }
-
-    fn invalid(message: &str) -> Self::Error {
-        H::invalid(message)
-    }
-
-    fn uuid(&self) -> Result<String, Self::Error> {
-        Ok(self.0.host.uuid()?.to_string())
-    }
-
-    fn now(&self) -> f64 {
-        self.0.host.now()
-    }
-
-    async fn seal_draft(
-        &self,
-        revision: Revision,
-        metadata: &Metadata,
-    ) -> Result<String, Self::Error> {
-        let blocks = self.0;
-        let cipher = blocks.host.cipher().v3(blocks.vault, blocks.version);
-        blocks
-            .crypto(cipher.seal_revision(revision, metadata))
-            .await
-    }
-
-    async fn encrypt(
-        &self,
-        _: &str,
-        _: Option<&str>,
-        _: mutation::Context<'_>,
-    ) -> Result<String, Self::Error> {
-        Err(H::invalid("Cannot convert an edit back to v2"))
     }
 }

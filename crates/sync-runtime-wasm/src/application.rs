@@ -28,6 +28,28 @@ impl ApplicationHost<Socket> for Run {
             .await
             .map(drop)
     }
+    async fn snapshot_failures(&self, files: &[(String, String)]) -> Result<(), JsValue> {
+        // One notice per batch. The local diagnostics include every failed check.
+        let mut message = String::from("Sync could not verify these files after four retries.");
+        for (path, check) in files.iter().take(3) {
+            let reason = match check.as_str() {
+                "missing" => "file unavailable",
+                "read_limit" => "read limit exceeded",
+                "byte_count" | "before_read" => "file size changed",
+                "content" => "contents changed between reads",
+                _ => "file details changed during verification",
+            };
+            message.push_str(&format!("\n{path} ({reason})"));
+        }
+        if files.len() > 3 {
+            message.push_str(&format!(
+                "\nAnd {} more. See sync diagnostics.",
+                files.len() - 3
+            ));
+        }
+        self.failure(js_sys::Error::new(&message).into(), "auto_sync")
+            .await
+    }
     fn clear_storage(&self) -> Result<(), JsValue> {
         self.app.storage_status(JsValue::NULL)
     }

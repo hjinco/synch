@@ -20,9 +20,8 @@ use std::{
     rc::{Rc, Weak},
     task::Waker,
 };
-pub(crate) use timers::Timer;
 use timers::Timers;
-pub use timers::{CancelTimer, Clock, Tick};
+pub use timers::{CancelTimer, Clock, Tick, Timer};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Settled {
@@ -171,6 +170,7 @@ pub(crate) struct Schedule {
     reconnect: Backoff,
     polling: bool,
     rules_pending: bool,
+    pub(crate) claims_pending: bool,
 }
 
 impl Schedule {

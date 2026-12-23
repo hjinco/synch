@@ -14,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 
 mod changes;
 mod config;
+mod cycles;
 mod intent;
 mod merge;
 mod metadata;
@@ -32,19 +33,11 @@ const DESKTOP_LIST: usize = 2_000;
 // claims and completed group indexes stay bounded even on very long runs.
 const MAX_REFILLS: usize = 7;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Page {
-    #[serde(deserialize_with = "crate::safe_integer")]
-    target_cursor: u64,
-    next_after: Option<After>,
-    has_more: bool,
-    entries: Vec<Listed>,
-}
+pub type Page = crate::pull::Page<Listed>;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Listed {
+pub struct Listed {
     #[serde(deserialize_with = "crate::safe_integer")]
     updated_seq: u64,
     pub(super) entry_id: Id,
@@ -59,6 +52,19 @@ pub(super) struct Listed {
 }
 
 impl Listed {
+    pub(super) fn revision(&self) -> Revision {
+        Revision {
+            entry_id: self.entry_id,
+            revision: self.revision,
+            op: if self.deleted {
+                Operation::Delete
+            } else {
+                Operation::Upsert
+            },
+            content_ref: self.content_ref,
+        }
+    }
+
     // Check public bounds even when this client cannot open the metadata.
     // Only a legacy whole root can be waiting for a size from the catalog.
     fn valid_root(&self) -> bool {
@@ -91,7 +97,7 @@ impl Listed {
     }
 }
 
-impl Page {
+impl crate::pull::Page<Listed> {
     pub(super) fn restore_page(
         self,
         request: &mut Request,
@@ -126,9 +132,7 @@ impl Page {
             && matches!(request.limit, LARGE_LIST | DESKTOP_LIST)
             && self.entries.len() == LEGACY_LIST;
         if self.target_cursor < floor
-            || request
-                .target_cursor
-                .is_some_and(|t| t != self.target_cursor)
+            || !self.matches_target(request.target_cursor)
             || self.entries.len() > request.limit
             || self.has_more != self.next_after.is_some()
             || self.has_more && self.entries.len() != request.limit && !legacy_page
@@ -136,19 +140,17 @@ impl Page {
             return Err(invalid);
         }
         let mut seen = HashSet::new();
-        let mut previous = request
-            .after
-            .as_ref()
-            .map(|a| (a.updated_seq, a.entry_id.clone()));
+        let mut previous = request.after.clone();
         for item in &self.entries {
             let id = item.entry_id.to_string();
-            let key = (item.updated_seq, id.clone());
             if !(1..=crate::MAX_SAFE_INTEGER).contains(&item.revision)
                 || !sync_platform::is_safe_size(item.updated_at)
                 || !item.valid_root()
                 || item.updated_seq <= request.since_cursor
                 || item.updated_seq > self.target_cursor
-                || previous.as_ref().is_some_and(|p| *p >= key)
+                || previous
+                    .as_ref()
+                    .is_some_and(|p| !p.precedes(item.updated_seq, &id))
                 || !seen.insert(item.entry_id)
                 || request
                     .entry_ids
@@ -157,10 +159,13 @@ impl Page {
             {
                 return Err(invalid);
             }
-            previous = Some(key);
+            previous = Some(After {
+                updated_seq: item.updated_seq,
+                entry_id: id,
+            });
         }
         if let Some(next) = &self.next_after
-            && previous != Some((next.updated_seq, next.entry_id.clone()))
+            && previous.as_ref() != Some(next)
         {
             return Err(invalid);
         }

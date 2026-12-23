@@ -7,6 +7,16 @@ pub(crate) fn receipt_valid(created_at: f64, now: f64) -> bool {
     (0.0..86_400_000.).contains(&(now - created_at))
 }
 
+pub(crate) fn digest(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(64);
+    for &b in bytes {
+        hex.push(HEX[(b >> 4) as usize] as char);
+        hex.push(HEX[(b & 15) as usize] as char);
+    }
+    hex
+}
+
 pub(crate) fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
     const INVALID: &str = "Invalid SHA-256 digest";
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -85,6 +95,7 @@ impl From<Prepared> for Update {
 }
 
 mod draft;
+pub(crate) use draft::Draft;
 mod v2;
 pub(crate) use v2::ContentPlan;
 
@@ -133,18 +144,7 @@ impl EditIntent<'_> {
                 local_path, stat, ..
             } => (Some(local_path.to_owned()), stat),
         };
-        let local = Row {
-            entry_id: pending.entry_id.clone(),
-            path: local_path,
-            revision: None,
-            deleted: pending.op == Operation::Delete,
-            v3: pending.v3.clone(),
-            blob_id: pending.blob_id.clone(),
-            hash: pending.hash.clone(),
-            updated_at: now,
-            local_mtime: stat.map(|s| s.mtime),
-            local_size: stat.map(|s| s.size),
-        };
+        let local = local_row(&pending, local_path, now, stat);
         let dirty = Dirty {
             pending,
             mutation_id,
@@ -159,6 +159,26 @@ impl EditIntent<'_> {
             dirty,
             require_base_blob,
         })
+    }
+}
+
+pub(crate) fn local_row(
+    pending: &Pending,
+    path: Option<String>,
+    now: f64,
+    stat: Option<Stat>,
+) -> Row {
+    Row {
+        entry_id: pending.entry_id.clone(),
+        path,
+        revision: None,
+        deleted: pending.op == Operation::Delete,
+        v3: pending.v3.clone(),
+        blob_id: pending.blob_id.clone(),
+        hash: pending.hash.clone(),
+        updated_at: now,
+        local_mtime: stat.map(|s| s.mtime),
+        local_size: stat.map(|s| s.size),
     }
 }
 

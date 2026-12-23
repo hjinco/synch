@@ -181,6 +181,11 @@ pub(super) async fn record<E: Events>(
         _ => path,
     };
     let before = coordinator.observed_at(from);
+    if from != path
+        && let Event::Write { hash, .. } = &event
+    {
+        rename::displace_observation(io, coordinator, from, path, hash, check).await?;
+    }
     let protected = io.protect_legacy();
     let recording = plan(io, path, &event, protected, coordinator).await;
     // An unresolved upload deliberately reports an error after recording
@@ -193,14 +198,17 @@ pub(super) async fn record<E: Events>(
     });
     if before != after {
         check()?;
-        journal::save(
-            io,
-            coordinator,
-            before,
-            after,
-            matches!(event, Event::Delete { .. }),
-        )
-        .await?;
+        // A create also ends an observed move if the removal was missed.
+        // Preserve that fact across restart, even with identical contents.
+        let removed = matches!(
+            event,
+            Event::Delete { .. }
+                | Event::Write {
+                    source: Source::Create,
+                    ..
+                }
+        );
+        journal::save(io, coordinator, before, after, removed).await?;
     }
     let mut recording = recording?;
     // Losing the socket cannot discard a delete event. Re-plan once under
@@ -419,6 +427,10 @@ async fn plan<E: Events>(
             // Saving at the old name can follow an ignored reverse rename.
             // A new draft here would block resolution of the first receipt.
             if owners.visible.is_none() && owners.remote.is_some_and(|r| r.v3.is_some()) {
+                if matches!(source, Source::Create) {
+                    // A later save belongs to the newly created file.
+                    coordinator.forget_destination(path);
+                }
                 return Ok(Recording::Rescan);
             }
             owners.visible

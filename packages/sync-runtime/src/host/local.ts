@@ -130,7 +130,9 @@ export function openEvent(
 ) {
   const read: SnapshotRead = { stage: "event", path, diagnostics };
   let retrying = false;
+  let deferred: SnapshotMismatch | undefined;
   return {
+    get deferred() { return deferred; },
     initialSize: file?.stat?.size ?? 0,
     async hashCurrent(reserved: number, snapshot = false) {
       if (!file) throw new Error("Missing local file reader.");
@@ -140,6 +142,7 @@ export function openEvent(
       const current = refresh ? await refresh() : file.stat;
       if (current === null) {
         diagnostics?.record({ type: "file_snapshot_changed", path, stage: "event", check: "missing" });
+        deferred = new SnapshotMismatch(path, "missing");
         return null;
       }
       const before = current && { size: current.size, mtime: current.mtime, ctime: current.ctime };
@@ -162,9 +165,11 @@ export function openEvent(
         return { hash: result.hash, stat };
       } catch (error) {
         if (!(error instanceof SnapshotMismatch)) throw error;
-        // Let the watcher retry once within its reservation. A later save
-        // or scan can pick up the file without stalling the event queue.
-        if (error.defer(retrying)) return null;
+        // After the immediate retry, release the reservation before scheduling a fresh scan.
+        if (error.defer(retrying)) {
+          deferred = error;
+          return null;
+        }
         retrying = true;
         throw error;
       }

@@ -1,3 +1,4 @@
+mod rotation;
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
 use std::collections::HashMap;
@@ -113,24 +114,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await
             .map_err(Into::into)?;
         for transfer in transfers {
-            let _guard = Coordinator::transfer(vault, transfer).await;
-            self.check()?;
-            let request = http::Upload::cancel_transfer(transfer);
-            let host = blocks.host.clone();
-            let generation = blocks.generation;
-            let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
-                Blocks::<'_, H, T>::check_http(&host, generation)?;
-                host.cancellation_session()
-            });
-            match blocks.control(ResourceStage::Http, send).await {
-                Ok(_) => {}
-                Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
-                // Another editor can open this local vault. Keep the ID for
-                // the original uploader without blocking unrelated files.
-                Err(e) if H::transfer_forbidden(&e) => continue,
-                Err(e) => return Err(e),
+            if !self.cancel_transfer(transfer, None).await? {
+                continue;
             }
-            self.check()?;
             store::run(
                 blocks.tables,
                 Op::ConfirmUploadCancellation { vault, transfer },
@@ -139,6 +125,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .map_err(Into::into)?;
         }
         Ok(())
+    }
+
+    // Wait for an in-flight PUT before cancelling it. A path claim must
+    // still own the same attempt, while a retired upload has no row left.
+    pub(super) async fn cancel_transfer(
+        &self,
+        transfer: Id,
+        expected: Option<&StateRow>,
+    ) -> Result<bool, H::Error> {
+        let blocks = &self.blocks;
+        let _guard = Coordinator::transfer(blocks.vault, transfer).await;
+        if let Some(edit) = expected
+            && store::by_id(blocks.tables, &edit.entry_id)
+                .await
+                .map_err(Into::into)?
+                .is_none_or(|record| record.state() != *edit)
+        {
+            return Ok(false);
+        }
+        self.check()?;
+        let request = http::Upload::cancel_transfer(transfer);
+        let host = blocks.host.clone();
+        let generation = blocks.generation;
+        let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
+            Blocks::<'_, H, T>::check_http(&host, generation)?;
+            host.cancellation_session()
+        });
+        match blocks.control(ResourceStage::Http, send).await {
+            Ok(_) => {}
+            Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
+            // A different editor cannot release the original reservation.
+            Err(e) if H::transfer_forbidden(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        self.check()?;
+        Ok(true)
     }
 
     async fn push_inner(
@@ -159,6 +181,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         (self.report)(progress)?;
         let mut skip = HashSet::new();
         let mut claims = None;
+        let mut waiting = rotation::Waiting::new();
         let mut priority = priority.into_iter();
         // Take a bounded snapshot. New saves belong to the next turn so a
         // steady stream of edits cannot starve a paused pull.
@@ -410,10 +433,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         Ok(Publication::Recovered) => {
                             // An old acknowledgement isn't a new write.
                             progress.total_entries -= 1;
-                            result.has_more |= store::by_id(self.blocks.tables, &p.entry_id)
+                            let current = store::by_id(self.blocks.tables, &p.entry_id)
                                 .await
-                                .map_err(Into::into)?
-                                .is_some_and(|r| r.has_pending());
+                                .map_err(Into::into)?;
+                            // A cancelled V2 create can release a restore that
+                            // was waiting on its ID despite an empty disk path.
+                            result.should_pull_after_push |=
+                                current.is_none() && p.deleted_after_v2();
+                            result.has_more |= current.is_some_and(|r| r.has_pending());
+                            return Ok(());
+                        }
+                        Ok(Publication::Waiting(state)) => {
+                            if let Some(source) = state.base.path.clone() {
+                                waiting.insert(source, *state);
+                            }
+                            progress.total_entries -= 1;
                             return Ok(());
                         }
                         Ok(Publication::Deferred) => {
@@ -457,6 +491,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     break 'drain;
                 }
             }
+        }
+        if !waiting.is_empty() && !result.has_more && result.stop_reason.is_none() {
+            self.publish_cycles(&waiting, &mut checkpoint, &mut progress, &mut result)
+                .await?;
         }
         self.checkpoint(cursor, checkpoint.cursor()).await?;
         result.cursor = checkpoint.highest();
@@ -644,7 +682,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut edits = Vec::new();
         for record in rows.into_iter().flatten() {
             let state = record.state();
+            // An interrupted first-pull conflict holds local bytes under
+            // the incoming ID. Only the pull may finish that transfer.
             if skip.insert(state.entry_id.clone())
+                && !(state.base.revision == 0 && record.has_pending_install())
                 && state.dirty.as_ref().is_some_and(upgrade::eligible)
             {
                 edits.push(state);

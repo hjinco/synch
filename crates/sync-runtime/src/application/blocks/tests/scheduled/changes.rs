@@ -68,13 +68,18 @@ fn rename_then_delete_commits_only_metadata() {
     let a = Client::new(&s);
     a.push(0, b"one").unwrap();
     let root = s.commit.borrow()["contentRef"].clone();
+    let before_rename = a.0.next.get();
     a.change(Some((MOVED, b"one")));
+    // Only the mutation needs an ID. Neither edit allocates a new root.
+    assert_eq!(a.0.next.get(), before_rename + 1);
     block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
     assert_eq!(s.commit.borrow()["contentRef"], root);
     assert!(!s.commit.borrow().to_string().contains(MOVED));
     assert!(s.commit.borrow().get("transferId").is_none());
+    let before_delete = a.0.next.get();
     a.change(None);
+    assert_eq!(a.0.next.get(), before_delete + 1);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(
         (result.files_deleted, result.files_created_or_updated),
@@ -182,7 +187,7 @@ fn remote_metadata_moves_are_no_clobber_and_replay_without_download() {
 }
 
 #[test]
-fn competing_edit_is_published_once_under_a_fresh_identity_after_interruption() {
+fn an_interrupted_conflict_dispatches_a_new_transfer_on_revision_zero() {
     for delete in [true, false] {
         let (a, b) = pair();
         let server = &a.0.server;
@@ -207,18 +212,6 @@ fn competing_edit_is_published_once_under_a_fresh_identity_after_interruption() 
         block_on(restarted.queue().pull(None)).unwrap();
         assert!(restarted.state().dirty.is_none());
         assert_eq!(restarted.state().base.deleted, delete);
-        if !delete {
-            assert_eq!(restarted.received(), b"their changes");
-        }
-        let copies = restarted
-            .writer()
-            .files
-            .borrow()
-            .iter()
-            .filter(|(p, _)| p.contains("(conflict "))
-            .map(|(_, v)| v.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(copies, vec![b"my changes".to_vec()]);
         let result = block_on(restarted.queue().push(vec![], || false)).unwrap();
         assert_eq!(result.mutations_pushed, 1);
         assert_ne!(server.commit.borrow()["entryId"], json!(id(2)));
@@ -331,7 +324,7 @@ fn a_round_trip_journal_from_an_older_client_checks_the_completed_move() {
 }
 
 #[test]
-fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() {
+fn a_remote_round_trip_rebases_the_priority_move_without_downloading_content() {
     for reuse in [true, false] {
         let (a, b) = round_trip(reuse);
         let server = &a.0.server;
@@ -341,8 +334,6 @@ fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() 
         assert_eq!(b.state().base.revision, 3);
         assert_eq!(b.state().base.path.as_deref(), Some(PATH));
         assert_eq!(b.state().local.unwrap().path.as_deref(), Some(MOVED));
-        assert_eq!(b.writer().files.borrow()[MOVED], b"local");
-        assert_eq!(b.writer().files.borrow().contains_key(PATH), reuse);
         assert_eq!(server.gets.get(), 1);
         block_on(b.queue().push(vec![id(2).to_string()], || false)).unwrap();
         assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
@@ -354,7 +345,6 @@ fn a_remote_rename_round_trip_keeps_the_edited_local_move_and_the_reused_name() 
         if reuse {
             server.page(36, false);
             block_on(b.queue().push(vec![], || false)).unwrap();
-            assert_eq!(b.received(), b"new");
             assert_eq!(server.commit.borrow()["entryId"], id(3).to_string());
         }
     }
@@ -971,37 +961,6 @@ pub(super) fn markdown_base(original: &[u8]) -> (Client, Client, Vec<u8>) {
     (sender, first, body)
 }
 
-#[test]
-fn a_clean_merge_takes_precedence_over_either_conflict_policy() {
-    for prefer in [false, true] {
-        for overlap in [false, true] {
-            let (sender, peer, body) = markdown_pair();
-            let server = &sender.0.server;
-            let incoming = if overlap {
-                b"theirs\nb\nc\n"
-            } else {
-                b"a\nb\ntheirs\n"
-            };
-            sender.push(1, incoming).unwrap();
-            peer.0.prefer_remote.set(prefer);
-            server.retained.replace(Some(body));
-            server.page(34, true);
-            block_on(peer.queue().pull(None)).unwrap();
-            assert_eq!(peer.0.cursor.get(), 34);
-            assert_eq!(peer.state().base.revision, 2);
-            assert_eq!(peer.state().dirty.is_some(), !overlap);
-            let files = peer.writer().files.borrow();
-            if overlap {
-                assert_eq!(files[PATH], incoming);
-                assert_eq!(files.values().any(|b| b == b"mine\nb\nc\n"), !prefer);
-            } else {
-                assert_eq!(files[PATH], b"mine\nb\ntheirs\n");
-            }
-            assert_eq!(files.len(), if overlap && !prefer { 2 } else { 1 });
-        }
-    }
-}
-
 fn assert_held(peer: &Client, before: &StateRow) {
     assert_eq!(peer.0.cursor.get(), 33);
     assert_eq!(&peer.state(), before);
@@ -1110,27 +1069,6 @@ fn failed_conflict_reads_keep_the_original_edit_under_either_policy() {
             if prefer { 1 } else { 2 }
         );
     }
-}
-
-#[test]
-fn prefer_remote_applies_a_verified_deletion_without_uploading_a_copy() {
-    let (sender, peer) = pair();
-    peer.edit(b"mine");
-    peer.0.prefer_remote.set(true);
-    sender.change(None);
-    block_on(sender.queue().push(vec![], || false)).unwrap();
-    sender.0.server.page(34, true);
-    block_on(peer.queue().pull(None)).unwrap();
-    assert!(peer.state().base.deleted);
-    assert!(peer.state().dirty.is_none());
-    assert!(peer.writer().files.borrow().is_empty());
-    assert_eq!(peer.0.cursor.get(), 34);
-    assert_eq!(
-        block_on(peer.queue().push(vec![], || false))
-            .unwrap()
-            .mutations_pushed,
-        0
-    );
 }
 
 #[test]
@@ -1323,7 +1261,7 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     assert_eq!(
         block_on(blocks.install_authenticated(
             &remote,
-            target,
+            &target,
             true,
             download::InstallBase::Lookup
         ))

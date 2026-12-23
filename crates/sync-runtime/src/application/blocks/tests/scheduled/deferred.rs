@@ -430,8 +430,16 @@ fn a_foreground_save_can_pause_a_scheduled_pull_only_after_a_gap_free_page() {
             );
             assert_eq!(s.begin_batch(generation), Some(Action::Pull));
             drop(s);
+            // A newer lookup finds history for the local ID. It cannot
+            // be retired as an independent, never-published create.
+            let mut history = deletion(&reader, id(130), PATH, KeyVersion::MIN);
+            history["updatedSeq"] = json!(34);
+            server.pages.borrow_mut().push_back(json!({
+                "targetCursor":34, "hasMore":false, "entries":[history],
+            }));
             block_on(queue.pull(None)).unwrap();
             assert_eq!(server.requests.borrow()[1]["sinceCursor"], 30);
+            assert_eq!(server.requests.borrow()[2]["entryIds"], json!([id(130)]));
             assert_eq!(reader.received(), b"local");
             assert!(
                 reader

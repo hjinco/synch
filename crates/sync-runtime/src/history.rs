@@ -1,5 +1,7 @@
 mod transport;
 pub use transport::Transport;
+mod pagination;
+pub(crate) use pagination::find_version;
 mod preview;
 pub use preview::*;
 mod restore;
@@ -12,7 +14,7 @@ use crate::{
 pub use restore::*;
 use serde::{Deserialize, Serialize};
 pub use service::*;
-use sync_content::v3::EncryptedRevision;
+use sync_content::v3::{EncryptedRevision, Id, Revision};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +31,7 @@ pub struct Version {
     pub op: Operation,
     pub blob_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_ref: Option<sync_content::ContentRef<sync_content::v3::Id>>,
+    pub content_ref: Option<sync_content::ContentRef<Id>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_cipher_bytes: Option<u64>,
     pub encrypted_metadata: String,
@@ -50,10 +52,16 @@ fn display_reason<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
 }
 
 impl Version {
-    pub(crate) fn retained(
-        &self,
-        entry_id: sync_content::v3::Id,
-    ) -> Result<crate::transport::v3::Remote, &'static str> {
+    pub(crate) fn revision(&self, entry_id: Id) -> Revision {
+        Revision {
+            entry_id,
+            revision: self.source_revision,
+            op: self.op,
+            content_ref: self.content_ref,
+        }
+    }
+
+    pub fn retained(&self, entry_id: Id) -> Result<crate::transport::v3::Remote, &'static str> {
         Ok(crate::transport::v3::Remote {
             entry_id,
             revision: self.source_revision,
@@ -132,60 +140,6 @@ pub trait Errors {
     type Error;
     fn invalid(message: &str) -> Self::Error;
 }
-impl<E> History<E> {
-    async fn page<I: Transport<Error = E>>(
-        &self,
-        io: &I,
-        id: &str,
-        before: Option<&Cursor>,
-        limit: u32,
-    ) -> Result<Page, E> {
-        let payload = serde_json::json!({"entryId":id,"before":before,"limit":limit});
-        let mut page: Page = self
-            .request(io, Request::Versions, &payload, I::decode)
-            .await?;
-        for version in &mut page.versions {
-            if io.protocol()? == crate::realtime::SyncProtocol::V2 {
-                // A v2 server may also project a whole root. Keep its v2 route.
-                version.content_ref = None;
-            } else if version.op == Operation::Upsert && version.content_ref.is_none() {
-                return Err(I::invalid("Missing retained content reference"));
-            }
-        }
-        if page.entry_id != id {
-            return Err(I::invalid("Version history returned a different entry."));
-        }
-        if let (Some(previous), Some(next)) = (before, page.next_before.as_ref())
-            && next >= previous
-        {
-            return Err(I::invalid(
-                "Version history returned a cursor that did not advance.",
-            ));
-        }
-        Ok(page)
-    }
-
-    async fn latest<I: Transport<Error = E>>(
-        &self,
-        io: &I,
-        id: &str,
-    ) -> Result<Option<Version>, E> {
-        let mut before = None;
-        loop {
-            let page = self.page(io, id, before.as_ref(), 25).await?;
-            if let Some(version) = page.versions.into_iter().find(|v| {
-                v.op == Operation::Upsert && (v.content_ref.is_some() || v.content_blob().is_some())
-            }) {
-                return Ok(Some(version));
-            }
-            let Some(next) = page.next_before else {
-                return Ok(None);
-            };
-            before = Some(next);
-        }
-    }
-}
-
 pub fn image_type(header: &[u8]) -> Option<&'static str> {
     if header.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")

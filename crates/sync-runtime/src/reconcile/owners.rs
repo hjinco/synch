@@ -294,8 +294,20 @@ impl DispatchedMoves {
         };
         if let Some(target) = watch.move_target(&state.entry_id, local, hash)
             && target.observed
-            && (files.contains(&target.path) || dispatch.base.as_ref() == Some(&target.path))
+            && (dispatch.base.as_ref() == Some(&target.path) || files.contains(&target.path))
         {
+            // A move back to the published name is hidden from this scan
+            // while its receipt is outstanding. The hash pass cannot defer
+            // it, so retain the watcher evidence until the receipt rescan.
+            if dispatch.base.as_ref() == Some(&target.path)
+                && files.contains(&target.path)
+                && state
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| !r.deleted && r.path.as_ref() == Some(&target.path))
+            {
+                watch.defer_move(&state.entry_id, &target.path, &target.hash);
+            }
             self.observed.insert(target.path, (target.hash, dispatch));
         } else if !files.contains(local) || watch.is_replaced(&state.entry_id, local) {
             self.inferred

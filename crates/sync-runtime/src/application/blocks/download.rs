@@ -1,7 +1,6 @@
 use super::*;
 mod append;
 pub(super) use append::{interrupted_note, verified_append};
-use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 
 enum Publication {
     Verified,
@@ -59,54 +58,7 @@ impl Target {
     }
 }
 
-pub(super) enum RevisionMetadata {
-    Opened(Metadata),
-    Legacy,
-    Deferred,
-}
-
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    // Only a well-formed selector can signal a missing key. Once we try
-    // the selected key, authentication errors must stop the pull.
-    pub(super) async fn revision_metadata(
-        &self,
-        revision: Revision,
-        wire: &str,
-    ) -> Result<RevisionMetadata, H::Error> {
-        let envelope = match EncryptedRevision::parse(wire) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                #[derive(serde::Deserialize)]
-                struct Selector {
-                    version: f64,
-                }
-                if wire.trim_start().starts_with('{')
-                    && let Ok(selector) = serde_json::from_str::<Selector>(wire)
-                {
-                    if selector.version == 1. {
-                        return Ok(RevisionMetadata::Legacy);
-                    }
-                    if selector.version > 2. && sync_platform::is_safe_size(selector.version) {
-                        return Ok(RevisionMetadata::Deferred);
-                    }
-                }
-                return Err(H::invalid(error));
-            }
-        };
-        if envelope.key_version() != self.version {
-            return Ok(RevisionMetadata::Deferred);
-        }
-        let metadata = self
-            .crypto(
-                self.host
-                    .cipher()
-                    .v3(self.vault, self.version)
-                    .open_revision(revision, &envelope),
-            )
-            .await?;
-        Ok(RevisionMetadata::Opened(metadata))
-    }
-
     pub(super) async fn authenticate(&self, remote: &Remote) -> Result<Target, H::Error> {
         self.try_authenticate(remote)
             .await?
@@ -128,32 +80,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             op: Operation::Upsert,
             content_ref: Some(remote.content_ref),
         };
-        if let ContentRef::WholeV2(root) = remote.content_ref {
-            return self.authenticate_whole(remote, revision, root).await;
-        }
-        let meta = match self
-            .revision_metadata(revision, &remote.encrypted_metadata)
+        let Some(opened) = self
+            .open_metadata(revision, None, &remote.encrypted_metadata)
             .await?
-        {
-            RevisionMetadata::Deferred => return Ok(None),
-            RevisionMetadata::Legacy => {
-                return Err(H::invalid("Expected v3 metadata for block content"));
-            }
-            RevisionMetadata::Opened(meta) => meta,
+        else {
+            return Ok(None);
         };
-        let file = meta
-            .file()
-            .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
-        let valid_size = match remote.content_ref {
-            ContentRef::Block(_) => remote.root_cipher_bytes == file.length + OVERHEAD as u64,
-            ContentRef::Manifest(_) => {
-                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&remote.root_cipher_bytes)
-            }
-            ContentRef::WholeV2(_) => false,
-        };
-        if !valid_size {
-            return Err(H::invalid("Invalid root size"));
+        if let ContentRef::WholeV2(_) = remote.content_ref {
+            return self
+                .authenticate_whole(opened, remote.root_cipher_bytes, remote.updated_at)
+                .await;
         }
+        let file = opened
+            .block_file(remote.root_cipher_bytes)
+            .map_err(H::invalid)?;
+        let meta = opened.meta;
         if meta.content_key_version != Some(self.version) {
             return Ok(None);
         }
@@ -209,11 +150,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let target = self.authenticate(remote).await?;
         match self
-            .install_authenticated(remote, target, false, InstallBase::Lookup)
+            .install_authenticated(remote, &target, false, InstallBase::Lookup)
             .await?
         {
             Installation::Applied => return Ok(()),
-            Installation::Deferred => {}
+            Installation::Deferred | Installation::Collision(_) => {}
             Installation::Recheck(scan) => {
                 self.rescan_source(*scan, false).await?;
             }
@@ -224,7 +165,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn install_authenticated(
         &self,
         remote: &Remote,
-        target: Target,
+        target: &Target,
         read_only: bool,
         base: InstallBase,
     ) -> Result<Installation, H::Error> {
@@ -258,7 +199,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(Installation::Deferred);
         }
-        let Some(mut cost) = self.install_cost(&target, observed.as_ref()).await? else {
+        let Some(mut cost) = self.install_cost(target, observed.as_ref()).await? else {
             return Ok(Installation::Deferred);
         };
         // A save after publication may be larger than either version
@@ -313,7 +254,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn install_reserved(
         &self,
         remote: &Remote,
-        target: Target,
+        target: &Target,
         observed: Option<StateRow>,
         cost: pricing::DownloadCost,
         read_only: bool,
@@ -326,6 +267,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Independent installs can share this lookup before issuing a GET.
         // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
+        if !read_only
+            && observed.is_none()
+            && let Some(draft) = owner.local_draft()
+            && draft.local.as_ref().and_then(Row::live_path) == Some(path)
+            && self.host.config_path(path)? == rules::ConfigPath::Ordinary
+        {
+            // Release this download's grant and lock before pricing a conflict.
+            return Ok(Installation::Collision(Box::new(draft.clone())));
+        }
         if !owner.exclusive() || owner.state != observed {
             return Ok(Installation::Deferred);
         }
@@ -383,7 +333,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // An interrupted copy can leave a short prefix or an unrelated edit.
         // Only a verified revision can finish the journal.
-        let previous = old.as_ref().and_then(|state| state.local.as_ref());
+        let previous = old.as_ref().and_then(installed_file);
         if cost.snapshot != matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) {
             return Ok(Installation::Deferred);
         }
@@ -444,7 +394,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             _ => {
                 return self
-                    .install_staged(&target, remote, old, prior_length, replay, guard)
+                    .install_staged(target, remote, old, prior_length, replay, guard)
                     .await;
             }
         };
@@ -497,13 +447,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         (content, hold): (crate::blob::VerifiedContent<H::Bytes>, Hold),
     ) -> Result<Installation, H::Error> {
         let writer = self.host.writer();
-        let expected = old.as_ref().and_then(|s| s.local.as_ref());
+        let expected = old.as_ref().and_then(installed_file);
         if !self.can_install(&row, prior_length) {
             return Ok(Installation::Deferred);
         }
-        let mut intent = old
-            .clone()
-            .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
+        let mut intent = install_intent(old.as_ref(), &row.entry_id);
         intent.remote = Some(row.clone());
         let mut already_installed = false;
         let mut previous = None;

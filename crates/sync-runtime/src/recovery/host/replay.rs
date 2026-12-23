@@ -58,13 +58,7 @@ async fn read_verified<H: Host>(
         cipher: H::cipher,
         invalid: H::invalid,
     };
-    let request = blob::ReadRequest {
-        reference: sync_content::ContentRef::WholeV2(blob_id),
-        expected_hash: Some(hash),
-        retain_ciphertext: drop,
-    };
-    let result = reader.read(request, load, || H::invalid(mismatch)).await?;
-    Ok(result.content.into_bytes())
+    reader.read_verified(blob_id, hash, load, mismatch).await
 }
 
 async fn read_staged<H: Host>(

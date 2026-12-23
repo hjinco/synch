@@ -177,6 +177,31 @@ impl Recovery for Host {
 }
 
 #[test]
+fn legacy_history_keeps_the_blob_route_when_the_server_projects_a_whole_root() {
+    let host = Host::default();
+    let root = "00000000-0000-4000-8000-000000000003";
+    let projected = Version {
+        blob_id: Some(root.into()),
+        content_ref: Some(sync_content::ContentRef::WholeV2(root.parse().unwrap())),
+        root_cipher_bytes: Some(120),
+        ..version()
+    };
+    host.pages.borrow_mut().push_back(Page {
+        versions: vec![projected],
+        ..history("a", None)
+    });
+    let found = scope()
+        .latest(&host, "a")
+        .now_or_never()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.content_blob(), Some(root));
+    assert_eq!(found.root_cipher_bytes, Some(120));
+    assert!(found.content_ref.is_none());
+}
+
+#[test]
 fn rejects_wrong_entry_and_nonadvancing_cursor() {
     let host = Host::default();
     for bad in [

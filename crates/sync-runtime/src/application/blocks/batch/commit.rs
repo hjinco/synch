@@ -27,6 +27,56 @@ struct Ready {
 }
 
 impl Ready {
+    fn prepare(
+        id: Id,
+        sealed: SealedRevision,
+        journal: &StateRow,
+    ) -> Result<(Self, usize), &'static str> {
+        let revision = sealed.revision();
+        let invalid = || "Invalid commit journal";
+        let pending = journal.dirty.as_ref().ok_or_else(invalid)?;
+        let metadata = pending
+            .v3
+            .as_deref()
+            .is_some_and(|v| dispatch::metadata_only(journal, v));
+        let dispatched = if metadata {
+            !pending.queued_block() && pending.upload_attempt().is_none()
+        } else {
+            journal.committing()
+        };
+        if !dispatched
+            || journal.upload_id() != Ok(id)
+            || journal.entry_id != revision.entry_id.to_string()
+            || journal.base.revision + 1 != revision.revision
+            || pending.encrypted_metadata != sealed.wire()
+        {
+            return Err(invalid());
+        }
+        let source = if metadata {
+            Some(journal.base.path.clone().ok_or_else(invalid)?)
+        } else {
+            None
+        };
+        let item = Ready {
+            mutation: id,
+            sealed,
+            created_at: pending.created_at,
+            path: journal
+                .local
+                .as_ref()
+                .and_then(|l| l.path.as_ref())
+                .or(source.as_ref())
+                .ok_or_else(invalid)?
+                .clone(),
+            source,
+        };
+        let bytes = serde_json::to_vec(&item.request()?)
+            .map_err(|_| "Invalid commit item")?
+            .len()
+            + 1;
+        Ok((item, bytes))
+    }
+
     fn request(&self) -> Result<V3Mutation<'_>, &'static str> {
         V3Mutation::new(
             self.mutation,
@@ -73,48 +123,8 @@ impl<E: Clone> Commits<E> {
         sealed: SealedRevision,
         journal: &StateRow,
     ) -> Result<Decision, E> {
-        let revision = sealed.revision();
-        let invalid = || H::invalid("Invalid commit journal");
-        let pending = journal.dirty.as_ref().ok_or_else(invalid)?;
-        let metadata = pending
-            .v3
-            .as_deref()
-            .is_some_and(|v| dispatch::metadata_only(journal, v));
-        let dispatched = if metadata {
-            !pending.queued_block() && pending.upload_attempt().is_none()
-        } else {
-            journal.committing()
-        };
-        if !dispatched
-            || journal.upload_id() != Ok(id)
-            || journal.entry_id != revision.entry_id.to_string()
-            || journal.base.revision + 1 != revision.revision
-            || pending.encrypted_metadata != sealed.wire()
-        {
-            return Err(invalid());
-        }
-        let source = if metadata {
-            Some(journal.base.path.clone().ok_or_else(invalid)?)
-        } else {
-            None
-        };
-        let item = Ready {
-            mutation: id,
-            sealed,
-            created_at: pending.created_at,
-            path: journal
-                .local
-                .as_ref()
-                .and_then(|l| l.path.as_ref())
-                .or(source.as_ref())
-                .ok_or_else(invalid)?
-                .clone(),
-            source,
-        };
-        let bytes = serde_json::to_vec(&item.request().map_err(H::invalid)?)
-            .map_err(|_| H::invalid("Invalid commit item"))?
-            .len()
-            + 1;
+        let (item, bytes) = Ready::prepare(id, sealed, journal).map_err(H::invalid)?;
+        let metadata = item.source.is_some();
         // Wide pipelines can fill a commit while earlier groups are on the
         // wire. A metadata-only group never needs a payload reservation.
         let wide = blocks.wide_batches();
@@ -172,6 +182,71 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(limits
             .cost(target.file.length as usize + OVERHEAD)
             .map(|_| &lane.commits))
+    }
+
+    // The path locks and dispatch journals are shared by the rotation.
+    // The wire still has independent receipts and per-request size limits.
+    pub(in crate::application::blocks) async fn commit_rotation(
+        &self,
+        entries: &[StateRow],
+    ) -> Result<Vec<Decision>, H::Error> {
+        let invalid = || H::invalid("Invalid rotation dispatch");
+        let mut group = Vec::new();
+        let mut bytes = 0;
+        let mut results = Vec::new();
+        for state in entries {
+            let p = state.dirty.as_ref().ok_or_else(invalid)?;
+            let info = p.v3.as_ref().ok_or_else(invalid)?;
+            let source = state.base.path.as_deref().ok_or_else(invalid)?;
+            let path = state
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .ok_or_else(invalid)?;
+            let revision = Revision {
+                entry_id: state.entry_id.parse().map_err(H::invalid)?,
+                revision: state.base.revision.checked_add(1).ok_or_else(invalid)?,
+                op: Operation::Upsert,
+                content_ref: info.content_ref,
+            };
+            let (sealed, metadata) = self
+                .crypto(
+                    self.host
+                        .cipher()
+                        .v3(self.vault, self.version)
+                        .reopen_for_commit(revision, &p.encrypted_metadata),
+                )
+                .await?;
+            if metadata.path != path
+                || metadata.sha256.as_ref().map(digest) != p.hash
+                || metadata.length != info.length
+                || metadata.content_key_version != info.content_key_version
+                || p.queued_block()
+                || !dispatch::metadata_only(state, info)
+            {
+                return Err(invalid());
+            }
+            let (item, size) =
+                Ready::prepare(p.mutation_id.parse().map_err(H::invalid)?, sealed, state)
+                    .map_err(H::invalid)?;
+            if size > LIMIT.bytes {
+                return Err(invalid());
+            }
+            if group.len() == LIMIT.items || bytes + size > LIMIT.bytes {
+                for reply in self.commit_group(std::mem::take(&mut group)).await? {
+                    results.push(reply?);
+                }
+                bytes = 0;
+            }
+            self.admit(source, true).await?;
+            self.admit(path, true).await?;
+            group.push(item);
+            bytes += size;
+        }
+        for reply in self.commit_group(group).await? {
+            results.push(reply?);
+        }
+        Ok(results)
     }
 
     async fn commit_group(

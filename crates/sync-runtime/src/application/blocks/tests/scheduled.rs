@@ -1,5 +1,6 @@
 use super::*;
 mod attempts;
+mod collisions;
 mod conversion;
 mod deferred;
 mod keys;
@@ -165,34 +166,6 @@ impl Client {
     }
     pub(crate) fn received(&self) -> Vec<u8> {
         self.writer().files.borrow()[PATH].clone()
-    }
-}
-
-// Drain ordinary sync requests, then verify the published contents using a
-// client with no local files, cached blocks or knowledge of pending edits.
-pub(super) fn verify_publication(client: &Client, expected: Option<(&str, &[u8])>) {
-    let server = &client.0.server;
-    let more = || {
-        block_on(client.queue().push(vec![], || false))
-            .unwrap()
-            .has_more
-    };
-    assert!((0..8).any(|_| !more()), "edits did not settle");
-    let committed = server.commits.borrow().len();
-    assert!(!more());
-    assert_eq!(server.commits.borrow().len(), committed);
-    let fresh = Client::new(server);
-    // Start a separate listing for the new reader, independent of any
-    // unused lookup responses from the previous session.
-    server.pages.borrow_mut().clear();
-    server.page(100, true);
-    block_on(fresh.queue().pull(None)).unwrap();
-    for replica in [client, &fresh] {
-        let files = replica.writer().files.borrow();
-        assert_eq!(files.len(), usize::from(expected.is_some()));
-        if let Some((path, bytes)) = expected {
-            assert_eq!(files[path], bytes);
-        }
     }
 }
 

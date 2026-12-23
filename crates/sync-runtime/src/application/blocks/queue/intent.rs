@@ -7,6 +7,7 @@ pub(super) enum Publication {
     Recovered,
     Stale,
     Deferred,
+    Waiting(Box<StateRow>),
     Sent(u64, Operation),
 }
 
@@ -32,6 +33,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             };
             (&*converted, converted.dirty.as_ref().unwrap())
         };
+        if !pending.displacing()
+            && (pending.queued_block()
+                || pending
+                    .v3
+                    .as_deref()
+                    .is_some_and(|v| dispatch::metadata_only(state, v)))
+            && self.blocks.waits_for_destination(state).await?
+        {
+            return Ok(Publication::Waiting(Box::new(state.clone())));
+        }
         let result = self.publish_v3(state, pending, interactive).await?;
         if result.is_some()
             && let Some(path) = state
@@ -63,9 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Err(invalid());
         }
         let info = pending.v3.as_ref().ok_or_else(invalid)?;
-        if pending.displacing()
-            || pending.queued_block() && blocks.waits_for_destination(state).await?
-        {
+        if pending.displacing() {
             return Ok(None);
         }
         if dispatch::metadata_only(state, info) {
@@ -92,7 +101,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         .await
     }
 
-    async fn pending_digest(
+    pub(super) async fn pending_digest(
         &self,
         entry: Id,
         path: &str,

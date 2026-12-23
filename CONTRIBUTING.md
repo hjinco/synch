@@ -11,7 +11,7 @@ in examples and logs. Remove credentials and tokens before sharing them.
 
 - Follow [AGENTS.md](https://github.com/hjinco/synch/blob/main/AGENTS.md) for testing and plugin release notes.
 - Install the Bun version in `.bun-version` globally. Use pnpm for dependencies and workspace commands.
-- See [Testing sync across devices](https://github.com/hjinco/synch/blob/main/simulation/README.md) for shared scenarios, fault injection and replay.
+- See [Sync tests](.agents/skills/sync-tests/SKILL.md) for shared scenarios, fault injection and replay.
 - After changing API dependencies, run `pnpm sync:api-lockfile` from the root to update the standalone template.
 - Regenerate `apps/api/web/vendor` on Linux x64 or let API CI update it on a writable branch.
 

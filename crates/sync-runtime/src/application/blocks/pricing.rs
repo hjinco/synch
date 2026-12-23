@@ -97,7 +97,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
             && length <= sync_content::v3::MIN_BLOCK as u64;
         let new_direct = direct
             && observed.is_none_or(|state| state.base.revision == 0 && state.local.is_none());
-        let previous = if let Some(row) = observed.and_then(|s| s.local.as_ref()) {
+        let previous = if let Some(row) = observed.and_then(installed_file) {
             // A pre-upgrade row can lack a length. Both snapshot admission and
             // native selection of direct versus staged writes need its real size.
             match previous_length(row) {

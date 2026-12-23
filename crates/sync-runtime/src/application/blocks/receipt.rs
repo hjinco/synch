@@ -6,6 +6,7 @@ use futures_util::future::LocalBoxFuture;
 
 pub(super) enum Receipt {
     Accepted,
+    Moved,
     Rejected,
     Deferred,
 }
@@ -147,7 +148,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         .acknowledge(state.clone(), row, entry, false)
                         .await?;
                 }
-                Ok(Receipt::Accepted)
+                let moved = p.hash.as_deref().is_some_and(|hash| {
+                    attempt.coordinator.moved_from(&state.entry_id, path, hash)
+                });
+                Ok(if moved {
+                    Receipt::Moved
+                } else {
+                    Receipt::Accepted
+                })
+            }
+            Err(e) if state.committing() && attempt.rejected_upload(state, &e) => {
+                Ok(Receipt::Rejected)
             }
             Err(e) if e.code == "stale_revision" => Ok(if attempt.receipt_valid(p.created_at) {
                 Receipt::Rejected

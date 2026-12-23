@@ -22,6 +22,7 @@ it("uses a stable vault snapshot for metadata when the adapter has no block read
   const { hash, bytes } = await files.readAndHash(path, 3);
   expect(hash).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   expect(bytes).toHaveLength(3);
+  expect(vault.readBytes).toHaveBeenCalledOnce();
   expect(vault.statFile).toHaveBeenCalledTimes(2);
   expect(record).not.toHaveBeenCalled();
 });
@@ -54,13 +55,12 @@ it("reports an invalid adapter size without allocating a snapshot", async () => 
   });
 });
 
-it("rejects saves during the read or while the worker hashes the file", async () => {
+it("rejects a changed byte count without rereading", async () => {
   const vault = fixture();
   const files = fileReads(vault, createTestContentRuntime());
   vault.readBytes.mockResolvedValueOnce(new Uint8Array(4));
   await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
-  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, mtime: 4 });
-  await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+  expect(vault.readBytes).toHaveBeenCalledOnce();
 });
 
 it("reports every mismatched field and keeps unrelated errors out of the deferral path", async () => {
@@ -100,13 +100,15 @@ it("accepts a missing ctime on a watcher only after two matching reads", async (
   });
 });
 
-it.each(["hash", "raw"] as const)("reads twice when only ctime keeps changing (%s)", async mode => {
+it.each([
+  ["hash", "mtime"], ["raw", "mtime"], ["hash", "ctime"], ["raw", "ctime"],
+] as const)("reads twice for %s when only %s keeps changing", async (mode, field) => {
   const vault = fixture();
   const runtime = createTestContentRuntime();
   const record = vi.fn();
   const files = fileReads(vault, runtime, undefined, undefined, { record });
   let clock = 10;
-  vault.statFile.mockImplementation(async () => ({ ...stat, ctime: clock++ }));
+  vault.statFile.mockImplementation(async () => ({ ...stat, [field]: clock++ }));
   const hash = runtime.hashAndReturnBytes.bind(runtime);
   const calls = vi.spyOn(runtime, "hashAndReturnBytes").mockImplementation(async bytes => {
     // Like a worker, detach the input and return a new view.
@@ -119,22 +121,43 @@ it.each(["hash", "raw"] as const)("reads twice when only ctime keeps changing (%
   expect(record).toHaveBeenCalledTimes(1);
   expect(record).toHaveBeenCalledWith({
     type: "file_snapshot_reverified", path, stage: mode === "hash" ? "verify" : "upload",
-    expectedCtime: 10, actualCtime: 11, hashMatched: true,
+    ...(field === "mtime" ? { expectedMtime: 10, actualMtime: 11 } : { expectedCtime: 10, actualCtime: 11 }),
+    hashMatched: true,
   });
 });
 
-it("reports changed content when ctime alone indicated a replacement", async () => {
+it.each(["mtime", "ctime"] as const)("reports changed content when only %s changed", async field => {
   const vault = fixture();
   const record = vi.fn();
   const files = fileReads(vault, createTestContentRuntime(), undefined, undefined, { record });
-  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, ctime: 3 });
+  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, [field]: 3 });
   vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
   await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
   expect(vault.readBytes).toHaveBeenCalledTimes(2);
   expect(record).toHaveBeenCalledTimes(1);
   expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_changed", path, stage: "verify", check: "content", expectedCtime: 2, actualCtime: 3,
+    type: "file_snapshot_changed", path, stage: "verify", check: "content",
+    ...(field === "mtime" ? { expectedMtime: 1, actualMtime: 3 } : { expectedCtime: 2, actualCtime: 3 }),
   });
+});
+
+it.each([{ mtime: 3, ctime: 4 }, { mtime: NaN }, { mtime: Infinity }])(
+  "refuses mixed or invalid timestamp changes without rereading (%j)", async change => {
+    const vault = fixture();
+    vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, ...change });
+    const files = fileReads(vault, createTestContentRuntime());
+    await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    expect(vault.readBytes).toHaveBeenCalledOnce();
+  },
+);
+
+it("rejects a ctime change during an mtime recheck even if mtime returns to its original value", async () => {
+  const vault = fixture();
+  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, mtime: 3 })
+    .mockResolvedValue({ ...stat, ctime: 4 });
+  const files = fileReads(vault, createTestContentRuntime());
+  await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+  expect(vault.readBytes).toHaveBeenCalledTimes(2);
 });
 
 it("stops before rereading if the file grew while hashing the first snapshot", async () => {

@@ -54,6 +54,31 @@ fn occupying(previous: &StateRow, path: &str, owners: &read::PathOwners) -> bool
             .is_none_or(|r| previous.remote.as_ref() == Some(r))
 }
 
+// A different file can arrive after a missed removal. End the earlier
+// move before recording the incoming one, even if its bytes match. A
+// delayed rename without a matching live source proves no displacement.
+pub(super) async fn displace_observation<E: Events>(
+    io: &E,
+    coordinator: &Coordinator,
+    from: &str,
+    path: &str,
+    hash: &str,
+    check: &dyn Fn() -> Result<(), E::Error>,
+) -> Result<(), E::Error> {
+    if let Some(earlier) = coordinator.observed_at(path)
+        && earlier.source != from
+        && let Some(incoming) = io.local_at(from).await?
+        && incoming.entry_id != earlier.entry
+        && incoming.live_hash(from) == Some(hash)
+        && !coordinator.moved_from(&incoming.entry_id, from, hash)
+    {
+        check()?;
+        journal::save(io, coordinator, Some(earlier), None, true).await?;
+        coordinator.forget_destination(path);
+    }
+    Ok(())
+}
+
 // The incoming file may move several times before any scan. Confirm
 // the last occupant independently at each destination.
 pub(super) async fn occupant<E: Events>(
@@ -90,7 +115,14 @@ pub(super) async fn over_claim<E: Events>(
     else {
         return Ok(Recording::Rescan);
     };
+    let Some(before) = source.live_hash(from) else {
+        return Ok(Recording::Rescan);
+    };
     let id = match (&owners.visible, &owners.remote) {
+        // A live occupant or independent draft still requires a content
+        // match. If only a remote claim remains, validate its pending
+        // deletion below. An edit before rename replay can change the hash.
+        (Some(_), _) if before != hash => return Ok(Recording::Rescan),
         (Some(id), None) => id,
         (Some(id), Some(remote)) if id == &remote.entry_id => id,
         (None, Some(remote)) => &remote.entry_id,
@@ -98,7 +130,6 @@ pub(super) async fn over_claim<E: Events>(
     };
     if id == &source.entry_id
         || io.local_protocol() != Some(SyncProtocol::V3)
-        || source.live_hash(from) != Some(hash)
         || coordinator.recovery_pending(&source.entry_id)
         || coordinator.recovery_pending(id)
     {
@@ -117,9 +148,40 @@ pub(super) async fn over_claim<E: Events>(
     // A missed removal (or another missed rename) can leave a published
     // occupant here. Let the scan find it at another name or queue its
     // deletion. Never retire an in-flight edit on the watcher's word.
-    if occupying(previous, path, &owners) {
+    // A move awaiting its receipt may only retain the remote claim here.
+    let pending_move = owners.visible.is_none()
+        && before == hash
+        && previous.remote == owners.remote
+        && previous.dirty.is_some()
+        && previous.local.as_ref().is_some_and(|local| {
+            matches!((local.live_path(), local.hash.as_deref()), (Some(old), Some(digest))
+                if old != path && coordinator.moved_from(id, old, digest))
+        });
+    if occupying(previous, path, &owners) || pending_move {
         coordinator.rescan_move(&source.entry_id, from, path, hash, Some(id));
         return Ok(Recording::Rescan);
+    }
+    // A queued rename already vacated this local name. Record the
+    // following move while both identities are known. A later save can
+    // change the digest before a scan has a chance to infer the move.
+    if owners.visible.is_none()
+        && previous.remote == owners.remote
+        && previous.remote_matches_live_v3_base()
+        && previous
+            .local
+            .as_ref()
+            .and_then(Row::live_path)
+            .is_some_and(|p| p != path)
+        && previous
+            .dirty
+            .as_ref()
+            .is_some_and(|p| p.queued_block() && p.upload_attempt().is_none() && !p.displacing())
+        && previous.merge_output().is_none()
+        && previous.editable_v3(VAULT_KEY_VERSION)
+    {
+        let keep = PushWrite::observed(Some(previous.clone()), previous.clone().into(), false)
+            .queue_block();
+        return transfer(io, published, path, event, keep).await;
     }
     let destination = if owners.remote.is_some() {
         if previous.remote != owners.remote || !previous.deleting_v3_path(path, VAULT_KEY_VERSION) {

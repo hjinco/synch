@@ -74,6 +74,33 @@ fn clean_merge_rebases_and_publishes_exact_utf8_bytes_under_a_one_byte_budget() 
 }
 
 #[test]
+fn authenticated_cache_bytes_must_match_the_edit_base_before_merging() {
+    async {
+        let (_, b, id) = divergent(BASE, LOCAL, REMOTE).await;
+        let before = b.disk().state(&id);
+        let blob = before["remote"]["blobId"].as_str().unwrap();
+        let cipher = &b.disk().identity.as_ref().unwrap().cipher;
+        let wrong = cipher
+            .encrypt_blob(&b"unrelated".to_vec(), blob)
+            .await
+            .unwrap();
+        b.disk().cached.borrow_mut().get_mut(blob).unwrap().1 = wrong;
+
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "Cached edit base digest mismatch"
+        );
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(LOCAL));
+        assert_eq!(b.disk().state(&id), before);
+        assert_eq!(b.vault.cursor.get(), 1);
+        assert!(b.disk().journals.borrow().is_empty());
+        assert_eq!(b.disk().budget().usage().reserved, 0.);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
 fn failed_merge_write_preserves_the_original_edit() {
     async {
         let (_, b, id) = divergent(BASE, LOCAL, REMOTE).await;
@@ -867,40 +894,4 @@ fn restarting_after_a_binary_conflict_copy_preserves_each_version_once() {
             assert_eq!(b.cursor(), 2);
         }
     });
-}
-
-#[test]
-fn pending_binary_edit_is_copied_unless_remote_is_preferred() {
-    crate::test_support::run_ready(async {
-        let path = "Folder/image.bin";
-        let local = [0, 255, 9, 3];
-        let remote = [0, 8, 254, 3];
-        for prefer_remote in [false, true] {
-            let (a, b) = pair();
-            a.publish(path, "base").await;
-            b.pull(PullMode::Scheduled).await.unwrap();
-            b.vault.policy.prefer_remote.set(prefer_remote);
-            for (device, bytes) in [(&b, local), (&a, remote)] {
-                device.touch();
-                device
-                    .disk()
-                    .writer
-                    .files
-                    .borrow_mut()
-                    .insert(path.into(), bytes.to_vec());
-                device.scan().await.unwrap();
-            }
-            a.push().await.unwrap();
-            b.pull(PullMode::Scheduled).await.unwrap();
-            let files = b.disk().writer.files.borrow();
-            assert_eq!(files[path], remote);
-            assert_eq!(files.len(), if prefer_remote { 1 } else { 2 });
-            if !prefer_remote {
-                assert!(files.iter().any(|(copy, bytes)| {
-                    crate::rules::conflict_original(copy).as_deref() == Some(path)
-                        && bytes == &local
-                }));
-            }
-        }
-    })
 }

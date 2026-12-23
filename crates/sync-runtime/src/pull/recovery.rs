@@ -10,18 +10,6 @@ struct RecoverySnapshot {
     manifest: Vec<Entry>,
 }
 
-fn advances(after: &Option<After>, next: &Option<After>) -> bool {
-    next.as_ref().is_some_and(|n| {
-        after.as_ref().is_none_or(|a| {
-            n.updated_seq > a.updated_seq
-                || (n.updated_seq == a.updated_seq
-                    && n.entry_id
-                        .encode_utf16()
-                        .cmp(a.entry_id.encode_utf16())
-                        .is_gt())
-        })
-    })
-}
 impl<I: Listing + Planning> PullService<'_, I> {
     pub(super) async fn include(
         &self,
@@ -139,13 +127,13 @@ impl<I: Listing + Planning> PullService<'_, I> {
             if page.target_cursor < snapshot.cursor {
                 return Err(self.io.behind());
             }
-            if snapshot.target.is_some_and(|t| t != page.target_cursor) {
+            if !page.matches_target(snapshot.target) {
                 return Err(I::invalid(
                     "Entry-state pagination changed its target cursor.",
                 ));
             }
             snapshot.target = Some(page.target_cursor);
-            if page.has_more && !advances(&after, &page.next_after) {
+            if page.has_more && !page.advances(after.as_ref()) {
                 return Err(I::invalid("Entry-state pagination did not advance."));
             }
             // Older servers may ignore the requested IDs. Never decrypt unrelated rows.

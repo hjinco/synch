@@ -53,7 +53,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 0
             };
             // A replay may find either side of the publication on disk.
-            let check = if paths.moved()
+            let check = if change.may_have_published(state)
                 && state
                     .remote
                     .as_ref()
