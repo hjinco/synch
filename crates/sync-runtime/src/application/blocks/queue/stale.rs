@@ -62,6 +62,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
+        // A single echo cannot take the remote path of another
+        // dispatched rename. Replay their receipts together on push.
+        if state
+            .dirty
+            .as_ref()
+            .is_some_and(|p| dispatch::matches_echo(p, row, envelope))
+            && self.blocks.waits_for_destination(&state).await?
+        {
+            return Ok(false);
+        }
         let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
             replay.marked(id)
         })

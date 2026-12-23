@@ -338,3 +338,139 @@ fn a_deletion_before_capture_is_not_an_interrupted_rotation() -> Result<()> {
     }
     Ok(())
 }
+
+fn offline_rotation(world: &World, paths: &[&str]) -> Result<()> {
+    world.rename(0, paths[0], "temp.md")?;
+    for pair in paths.windows(2) {
+        world.rename(0, pair[1], pair[0])?;
+    }
+    world.rename(0, "temp.md", paths.last().unwrap())
+}
+
+#[test]
+fn offline_rotation_publishes_all_names_together() -> Result<()> {
+    for count in [2, 3, 4, 10, 101] {
+        let mut world = World::pair()?;
+        let names: Vec<_> = (0..count).map(|i| format!("{i:03}.md")).collect();
+        let paths: Vec<_> = names.iter().map(String::as_str).collect();
+        let files: Vec<_> = paths.iter().map(|&p| (p, p.as_bytes())).collect();
+        let ids = world.seed(&files)?;
+        let before = world.writes();
+        offline_rotation(&world, &paths)?;
+        world.reopen(0)?;
+        if count > 100 {
+            // The first wire batch committed. The last name is still pending.
+            world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+            assert!(world.cursor() > before.0 && world.cursor() < before.0 + count as u64);
+        }
+        world.sync_in_order(0, 1)?;
+        let expected: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, &path)| {
+                let from = paths[(i + 1) % count];
+                (path, from.as_bytes(), ids[from].as_str())
+            })
+            .collect();
+        world.expect_histories(&expected)?;
+        assert_eq!(world.writes().1, before.1);
+        assert_eq!(world.cursor(), before.0 + count as u64);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_watcher_propagates_without_manual_sync() -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+    world.start_watching()?;
+    offline_rotation(&world, &["a.md", "b.md"])?;
+    world.run_until_idle()?;
+    world.expect_histories(&[("a.md", b"B", &ids["b.md"]), ("b.md", b"A", &ids["a.md"])])?;
+    world.stop_watching(0)?;
+    world.stop_watching(1)?;
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_survives_a_lost_commit_reply() -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+    offline_rotation(&world, &["a.md", "b.md"])?;
+    world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+    assert_eq!(world.cursor(), 4);
+    assert_eq!(world.files(0)["a.md"], b"B");
+    world.sync_in_order(0, 1)?;
+    world.expect_histories(&[("a.md", b"B", &ids["b.md"]), ("b.md", b"A", &ids["a.md"])])?;
+    assert_eq!(world.cursor(), 4);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn edited_rotation_applies_the_latest_bytes_with_each_identity() -> Result<()> {
+    for both in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        let a = if both { b"edited A".as_slice() } else { b"A" };
+        if both {
+            world.write(0, "b.md", a)?;
+        }
+        world.push(0)?;
+        let before = world.writes();
+        world.sync_once(1)?;
+        world.expect_histories(&[
+            ("a.md", b"edited B", &ids["b.md"]),
+            ("b.md", a, &ids["a.md"]),
+        ])?;
+        assert_eq!(world.writes(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_carries_a_queued_edit_through_restart() -> Result<()> {
+    for interrupt in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        offline_rotation(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        world.reopen(0)?;
+        if interrupt {
+            world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+        }
+        world.sync_in_order(0, 1)?;
+        world.expect_histories(&[
+            ("a.md", b"edited B", &ids["b.md"]),
+            ("b.md", b"A", &ids["a.md"]),
+        ])?;
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn edited_rotation_resumes_after_each_write_and_a_newer_revision() -> Result<()> {
+    for skip in 0..4 {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        world.push(0)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        world.write(0, "a.md", b"newest B")?;
+        world.push(0)?;
+        world.sync_once(1)?;
+        world.expect_histories(&[
+            ("a.md", b"newest B", &ids["b.md"]),
+            ("b.md", b"A", &ids["a.md"]),
+        ])?;
+        world.expect_stable()?;
+    }
+    Ok(())
+}

@@ -14,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 
 mod changes;
 mod config;
+mod cycles;
 mod intent;
 mod merge;
 mod metadata;

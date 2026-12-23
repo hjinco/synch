@@ -69,6 +69,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
             return Ok(Action::Done);
         }
+        let next = self.rename_draft(row, path).await?;
+        self.admit(path, true).await?;
+        self.commit_move(
+            PushWrite::observed(Some(state), next, false).queue_block(),
+            copy,
+        )
+        .await?;
+        Ok(Action::Done)
+    }
+
+    pub(super) async fn rename_draft(
+        &self,
+        row: RemoteRow,
+        path: &str,
+    ) -> Result<StateInput, H::Error> {
         let invalid = || H::invalid("Invalid rename base");
         let info = row.v3.as_deref().ok_or_else(invalid)?;
         let target = File {
@@ -96,13 +111,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         let mut next = installed(row);
         self.set_edit(&mut next, &target, self.host.uuid()?, &sealed);
-        self.admit(path, true).await?;
-        self.commit_move(
-            PushWrite::observed(Some(state), next, false).queue_block(),
-            copy,
-        )
-        .await?;
-        Ok(Action::Done)
+        Ok(next)
     }
 
     pub(super) async fn commit_move(

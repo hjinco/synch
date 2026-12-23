@@ -407,7 +407,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(false);
         }
-        if owner.published_source() {
+        if owner.published_source() || ownership::rotated_payload(&state) {
             // Restoring the old remote index would collide with the new
             // file. The unchanged local edit can instead stay journaled
             // against the authenticated head, without changing its base.

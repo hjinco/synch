@@ -57,6 +57,37 @@ describe("native + plugin", () => {
     await quiet(native, "sync", before + 2);
   });
 
+  it("keeps both histories across an offline CLI swap and a later plugin save", async () => {
+    const initial = [{ path: "a.md", content: "left" }, { path: "b.md", content: "right" }];
+    const { plugin, before, originals, freshPeer, baseUrl, bearer, remote } = await setupPluginVault(initial);
+    const native = await cli(baseUrl, bearer, remote.id, false, { shared: true });
+    await quiet(native, "pull", before);
+    const reader = await freshPeer("offline");
+    await reader.connect();
+    await reader.waitForSync(before);
+    reader.disconnect();
+    await reader.expectOffline();
+
+    const offline = nativeDevice(native, initial, before);
+    await offline.rename("a.md", "temp.md");
+    await offline.rename("b.md", "a.md");
+    await offline.rename("temp.md", "b.md");
+    await offline.reopen();
+    await native.sync();
+    await plugin.waitForSync(before + 2);
+    await plugin.vault.save("a.md", Buffer.from("edited right"));
+    const cursor = before + 3;
+    await plugin.waitForSync(cursor);
+    await reader.reconnect();
+    await reader.waitForSync(cursor);
+    await quiet(native, "pull", cursor);
+    const files = fixtureFiles([{ path: "a.md", content: "edited right" }, { path: "b.md", content: "left" }]);
+    const ids = expectReplicas([await observeNative(native), await observePlugin(plugin), await observePlugin(reader)], files, cursor);
+    expect(ids.get("a.md")).toBe(originals.get("b.md"));
+    expect(ids.get("b.md")).toBe(originals.get("a.md"));
+    await quiet(native, "sync", cursor);
+  });
+
   it("preserves file identities when offline clients miss a three-file rename cycle", async () => {
     const { plugin, before, originals, freshPeer, baseUrl, bearer, remote } = await setupPluginVault([
       { path: "a.md", content: "left" }, { path: "b.md", content: "right" }, { path: "c.md", content: "third" },

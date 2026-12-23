@@ -1,5 +1,4 @@
 mod claims;
-mod cycles;
 mod pipeline;
 mod prepare;
 mod rotation;
@@ -18,6 +17,7 @@ struct Pull {
     install_gap: Option<u64>,
     // A blocked rename may close a cycle on a later page.
     moves: rotation::Moves,
+    replacements: BTreeMap<Id, (Remote, Target)>,
     blocked: Vec<String>,
     checkpoint: u64,
     paused: bool,
@@ -128,6 +128,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             },
             install_gap: None,
             moves: BTreeMap::new(),
+            replacements: BTreeMap::new(),
             blocked: Vec::new(),
             checkpoint: cursor,
             paused: false,
@@ -209,7 +210,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     && let (Some(source), Some(head)) = (&row.base_path, row.remote())
                     && !head.deleted
                     && head.path.as_ref().is_some_and(|p| p != source)
-                    && revision::same_content(&row.base(), &head)
+                    && row.local_path == row.base_path
                 {
                     moves.insert(source.clone(), (0, head));
                 }
@@ -585,11 +586,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 && source != target.path
                 && self.blocks.host.supports_capture_restore()
                 && record.base_v3.is_some()
-                && revision::same_content(&record.base(), &target.row)
+                && record.local_path.as_deref() == Some(source)
             {
                 self.install_batch(&mut batch, None, deferred, run).await?;
                 paths = Paths::default();
-                Box::pin(self.apply_rename(remote, target, source, seq, deferred, run)).await?;
+                Box::pin(self.apply_rename(remote, target, record, seq, deferred, run)).await?;
                 continue;
             }
             let independent = width > 1

@@ -1,10 +1,12 @@
 //! A path is private to the vault. The server can order revisions, but
 //! only a client can tell that two different entries claim the same name.
+mod decision;
 use super::*;
 use crate::{
     pull::{Marker, PathFilter},
     realtime::V3Proof,
 };
+use decision::{Occupant, Plan};
 
 #[derive(Default)]
 pub(super) struct Claims {
@@ -156,23 +158,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(incoming) = incoming else {
             return Ok(false);
         };
-        if let Some(other) = existing {
-            let installed =
-                revision::same_revision(&occupant.base, &other.row).map_err(H::invalid)?;
-            if other.path == path {
-                // Stable across devices even if their listing order differs.
-                let loser = if other.row.entry_id > incoming.row.entry_id {
-                    other
-                } else {
-                    incoming
-                };
-                return self.rename_duplicate(loser).await;
-            }
-            if !installed || !self.ordinary(&other.path).await? {
-                return Ok(false);
+        let owner = match existing.as_ref() {
+            Some(other) => Occupant::Published {
+                id: &other.row.entry_id,
+                path: &other.path,
+                installed: revision::same_revision(&occupant.base, &other.row)
+                    .map_err(H::invalid)?,
+            },
+            None if draft => Occupant::Draft,
+            None => return Ok(false),
+        };
+        match decision::decide(&incoming.row.entry_id, path, owner) {
+            Plan::Defer => Ok(false),
+            Plan::RenameIncoming => self.rename_duplicate(incoming).await,
+            Plan::RenameOccupant => self.rename_duplicate(existing.unwrap()).await,
+            Plan::FreeLocal => {
+                if let Some(other) = existing
+                    && !self.ordinary(&other.path).await?
+                {
+                    return Ok(false);
+                }
+                self.free_local_name(entry, &occupant, path).await
             }
         }
-        self.free_local_name(entry, &occupant, path).await
     }
 
     async fn free_local_name(

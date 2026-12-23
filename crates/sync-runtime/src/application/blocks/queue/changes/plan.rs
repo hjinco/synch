@@ -40,6 +40,9 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Install));
     }
+    if replay && row.path.as_deref() == Some(path) && super::ownership::rotated_payload(state) {
+        return Ok(Plan::Finish(Action::Install));
+    }
     // A first-pull conflict has a verified local create but no common base.
     // Only replay the exact journaled head and its original source.
     if replay

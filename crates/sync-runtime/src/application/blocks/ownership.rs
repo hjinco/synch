@@ -3,6 +3,29 @@
 use super::*;
 use sync_vault_store::Record;
 
+// A completed name rotation releases the old path while the verified
+// base bytes are still waiting for a newer payload at the new path.
+pub(super) fn rotated_payload(state: &StateRow) -> bool {
+    let (Some(head), Some(local)) = (&state.remote, &state.local) else {
+        return false;
+    };
+    let base = &state.base;
+    !base.deleted
+        && base.revision > 0
+        && base.v3.is_some()
+        && base.path.is_some()
+        && !head.deleted
+        && head.revision > base.revision
+        && head.v3.is_some()
+        && head.path != base.path
+        && head.path.is_some()
+        && state.dirty.is_none()
+        && local.live_path() == head.path.as_deref()
+        && local.hash.is_some()
+        && local.hash == base.hash
+        && local.v3 == base.v3
+}
+
 enum Overlap {
     None,
     RecreatedSource(Box<Record>),
@@ -227,7 +250,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         Ok(rows.into_iter().flatten().any(|r| {
             let previous = r.state();
-            self.moves_onto_delete(moved, &previous) || self.shares_source(&previous, moved)
+            // A reciprocal move is not a recreated source. Both entries
+            // must wait for a closed group, including on receipt replay.
+            let moving = previous.entry_id != moved.entry_id
+                && previous.remote_matches_live_v3_base()
+                && previous.base.path.as_deref() == Some(path)
+                && previous
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.op == Operation::Upsert)
+                && previous
+                    .local
+                    .as_ref()
+                    .and_then(Row::live_path)
+                    .is_some_and(|dest| dest != path);
+            moving
+                || self.moves_onto_delete(moved, &previous)
+                || self.shares_source(&previous, moved)
         }))
     }
 
@@ -318,7 +357,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     // Once a move has durably detached the source, a
                     // pending create owns only the remote destination.
                     r.base_path.as_deref().filter(|_| {
-                        r.local_known
+                        (r.local_known && !(r.has_pending_install() && rotated_payload(&r.state())))
                             || r.dirty
                             || r.remote_v3.is_none()
                             || r.remote_revision <= r.base_revision

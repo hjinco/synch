@@ -115,6 +115,24 @@ impl World {
         self.expect_snapshot(&expected_files(files)?)
     }
 
+    /// A shared wrong result can still look converged. Check every replica
+    /// against the user's original identities and expected edits, before
+    /// a fresh peer or a recovery sync can hide a missed publication.
+    pub fn expect_histories(&self, expected: &[(&str, &[u8], &str)]) -> Result<()> {
+        let files: Vec<_> = expected
+            .iter()
+            .map(|&(path, bytes, _)| (path, bytes))
+            .collect();
+        let actual = self.expect_files(&files)?;
+        let mut seen = std::collections::HashSet::new();
+        for &(path, _, id) in expected {
+            if !seen.insert(id) || actual.get(path).map(String::as_str) != Some(id) {
+                return Err(format!("wrong or duplicated history at {path}, expected {id}").into());
+            }
+        }
+        Ok(())
+    }
+
     /// The map form of `expect_files` for generated vaults.
     pub fn expect_snapshot(&self, files: &BTreeMap<String, Vec<u8>>) -> Result<Identities> {
         let ids = self.check_files(0, files)?;
@@ -238,6 +256,27 @@ mod tests {
         assert_eq!(world.expect_files(&[("note.md", b"after")])?, ids);
         assert_eq!(world.cursor(), before.0 + 1);
         world.expect_stable()?;
+        Ok(())
+    }
+
+    #[test]
+    fn matching_bytes_cannot_hide_a_history_change() -> Result<()> {
+        let world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"x"), ("b.md", b"x")])?;
+        let before = world.writes();
+        let (a, b) = (ids["a.md"].as_str(), ids["b.md"].as_str());
+        assert!(
+            world
+                .expect_histories(&[("a.md", b"x", b), ("b.md", b"x", a)])
+                .is_err()
+        );
+        assert!(
+            world
+                .expect_histories(&[("a.md", b"x", a), ("b.md", b"x", a)])
+                .is_err()
+        );
+        world.expect_histories(&[("a.md", b"x", a), ("b.md", b"x", b)])?;
+        assert_eq!(world.writes(), before);
         Ok(())
     }
 

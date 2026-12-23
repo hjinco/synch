@@ -1,3 +1,4 @@
+mod rotation;
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
 use std::collections::HashMap;
@@ -159,6 +160,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         (self.report)(progress)?;
         let mut skip = HashSet::new();
         let mut claims = None;
+        let mut waiting = rotation::Waiting::new();
         let mut priority = priority.into_iter();
         // Take a bounded snapshot. New saves belong to the next turn so a
         // steady stream of edits cannot starve a paused pull.
@@ -416,6 +418,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 .is_some_and(|r| r.has_pending());
                             return Ok(());
                         }
+                        Ok(Publication::Waiting(state)) => {
+                            if let Some(source) = state.base.path.clone() {
+                                waiting.insert(source, *state);
+                            }
+                            progress.total_entries -= 1;
+                            return Ok(());
+                        }
                         Ok(Publication::Deferred) => {
                             progress.total_entries -= 1;
                             return Ok(());
@@ -457,6 +466,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     break 'drain;
                 }
             }
+        }
+        if !waiting.is_empty() && !result.has_more && result.stop_reason.is_none() {
+            self.publish_cycles(&waiting, &mut checkpoint, &mut progress, &mut result)
+                .await?;
         }
         self.checkpoint(cursor, checkpoint.cursor()).await?;
         result.cursor = checkpoint.highest();

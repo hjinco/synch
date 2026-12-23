@@ -2,6 +2,7 @@
 //! installation records before pulling newer revisions.
 use super::*;
 use crate::pull::{Marker, PathFilter};
+use cycles::Position;
 
 pub(super) type Moves = BTreeMap<String, (u64, RemoteRow)>;
 
@@ -46,13 +47,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // Keep the earliest unresolved sequence, including open chains.
         for (path, (seq, head)) in &moves {
             let id = head.entry_id.parse().map_err(H::invalid)?;
-            self.applied(
-                id,
-                *seq,
-                Ok(completed.contains(path.as_str())),
-                deferred,
-                run,
-            )?;
+            let done = completed.contains(path.as_str());
+            let result = if done && let Some((remote, target)) = run.replacements.remove(&id) {
+                Box::pin(self.apply_file(remote, target, None)).await
+            } else {
+                Ok(done)
+            };
+            self.applied(id, *seq, result, deferred, run)?;
         }
         self.finish_page(&mut run.replay).await
     }
@@ -61,16 +62,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         remote: Remote,
         target: Target,
-        source: &str,
+        record: &store::Record,
         seq: u64,
         deferred: &mut Option<u64>,
         run: &mut Pull,
     ) -> Result<(), H::Error> {
+        let source = record.base_path.as_deref().unwrap();
         let id = remote.entry_id;
         let row = target.row.clone();
-        let result = self.apply_file(remote, target, None).await;
+        let changed = !revision::same_content(&record.base(), &row);
+        let result = if changed
+            && store::local_at(self.blocks.tables, &target.path)
+                .await
+                .map_err(Into::into)?
+                .is_some_and(|r| r.entry_id != row.entry_id)
+        {
+            // Defer expensive content downloads until all owners have moved.
+            self.protect_uninstalled_path(target.revision, target.path.clone())
+                .await?;
+            run.replacements.insert(id, (remote, target));
+            Ok(false)
+        } else {
+            self.apply_file(remote, target, None).await
+        };
         self.check()?;
-        if matches!(result, Ok(false)) && !run.moves.contains_key(source) {
+        if matches!(result, Ok(false))
+            && (!changed || run.replacements.contains_key(&id))
+            && !run.moves.contains_key(source)
+        {
             // The ordinary installer may have protected the occupied path.
             // Clear its marker only after all identities are durable.
             if !self.read_only && self.store.deferred() {
@@ -129,16 +148,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        // Follow the vacancy against the arrows. Start where the first
-        // move changes the bytes on disk, so an unrelated deletion cannot
-        // look like a completed prefix. IDs break ties across replays.
-        sides.reverse();
-        let pivot = (0..sides.len())
-            .filter(|&i| sides[i].hash != sides[(i + 1) % sides.len()].hash)
-            .min_by_key(|&i| &sides[i].head.entry_id);
-        if let Some(i) = pivot {
-            sides.rotate_left(i);
-        }
+        cycles::order(&mut sides, |s| (&s.head.entry_id, &s.hash));
         let limit = sides.iter().map(|s| s.length).max().unwrap();
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
@@ -199,7 +209,7 @@ impl<'r> Side<'r> {
             || state.base.revision == 0
             || state.base.revision >= head.revision
             || state.base.v3.is_none()
-            || !revision::same_content(&state.base, head)
+            || (!revision::same_content(&state.base, head) && state.dirty.is_some())
             || local.live_path() != Some(source)
             || !state.keys_available(version)
             || !(state.remote_matches_live_v3_base() || state.remote.as_ref() == Some(head))
@@ -266,6 +276,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     async fn finish_side(&self, side: Side<'_>) -> Result<PushWrite, H::Error> {
+        // The rotation moved verified old bytes, not the newer payload.
+        // Keep the authenticated head ahead of its base until the normal
+        // installer verifies the replacement at the new local name.
+        if !revision::same_content(&side.state.base, side.head) {
+            let mut next: StateInput = side.state.clone().into();
+            let local = next.local.as_mut().unwrap();
+            local.path.clone_from(&side.head.path);
+            local.local_mtime = None;
+            return Ok(PushWrite::observed(Some(side.state), next, false));
+        }
         let mut next = installed(side.head.clone());
         if Some(&side.hash) != side.head.hash.as_ref() {
             self.draft_edit(
@@ -295,26 +315,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // separates completed destinations from untouched sources. A staged
     // adapter can also have captured the file immediately after the gap.
     async fn position(&self, sides: &[Side<'_>]) -> Result<Option<Position>, H::Error> {
-        let mut original = true;
-        let mut finished = true;
-        let mut vacancy = None;
-        let mut staged = false;
-        for (i, side) in sides.iter().enumerate() {
+        let mut observed = Vec::with_capacity(sides.len());
+        for side in sides {
             if !self.host.writer().exists(side.source).await? {
-                // Equal-content cycles rotate only metadata, never files.
-                if !side.journaled() || sides[0].hash == sides[1].hash {
-                    return Ok(None);
-                }
-                if let Some(gap) = vacancy {
-                    if i != gap + 1 {
-                        return Ok(None);
-                    }
-                    staged = true;
-                } else if finished {
-                    vacancy = Some(i);
-                } else {
-                    return Ok(None);
-                }
+                observed.push(None);
                 continue;
             }
             if !self.host.fits_verification(side.source).await? {
@@ -326,24 +330,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     self.host.local_hash(side.source),
                 )
                 .await?;
-            if vacancy.is_some() {
-                if hash != side.hash {
-                    return Ok(None);
-                }
-            } else {
-                original &= hash == side.hash;
-                finished &= hash == sides[(i + 1) % sides.len()].hash;
-            }
+            observed.push(Some(hash));
         }
-        Ok(if let Some(gap) = vacancy {
-            Some(Position::Vacant { gap, staged })
-        } else if finished && (original || sides[0].journaled()) {
-            Some(Position::Installed)
-        } else if original {
-            Some(Position::Original)
-        } else {
-            None
-        })
+        let hashes: Vec<_> = sides.iter().map(|side| side.hash.as_str()).collect();
+        Ok(cycles::position(&hashes, &observed, sides[0].journaled()))
     }
 
     async fn exchange(&self, mut sides: Vec<Side<'_>>) -> Result<bool, H::Error> {
@@ -424,10 +414,4 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         Ok(true)
     }
-}
-
-enum Position {
-    Original,
-    Vacant { gap: usize, staged: bool },
-    Installed,
 }
