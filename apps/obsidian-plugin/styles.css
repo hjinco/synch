@@ -34,6 +34,100 @@
   padding-inline: 0;
 }
 
+.synch-sync-server-paused .setting-item-description {
+  color: var(--text-warning);
+}
+
+.synch-storage-approaching,
+.synch-storage-warning,
+.synch-storage-needs-more {
+  align-items: stretch;
+  border-radius: var(--radius-m);
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0.5rem;
+  padding: 1rem;
+}
+
+.synch-storage-approaching {
+  background: rgba(var(--color-yellow-rgb), 0.08);
+  border: 1px solid rgba(var(--color-yellow-rgb), 0.25);
+}
+
+.synch-storage-warning {
+  background: rgba(var(--color-orange-rgb), 0.12);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.35);
+}
+
+.synch-storage-needs-more {
+  background: rgba(var(--color-red-rgb), 0.12);
+  border: 1px solid rgba(var(--color-red-rgb), 0.35);
+}
+
+.synch-storage-approaching .setting-item-info,
+.synch-storage-warning .setting-item-info,
+.synch-storage-needs-more .setting-item-info {
+  margin-inline-end: 0;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control,
+.synch-storage-warning .setting-item-control,
+.synch-storage-needs-more .setting-item-control {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress,
+.synch-storage-warning .setting-item-control progress,
+.synch-storage-needs-more .setting-item-control progress {
+  appearance: none;
+  flex: 1 0 100%;
+  height: 0.5rem;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-warning .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-bar {
+  background: var(--background-modifier-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.synch-storage-approaching .setting-item-control progress {
+  accent-color: var(--color-yellow);
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-value {
+  background: var(--color-yellow);
+  border-radius: 999px;
+}
+
+.synch-storage-warning .setting-item-control progress {
+  accent-color: var(--text-warning);
+}
+
+.synch-storage-warning .setting-item-control progress::-webkit-progress-value {
+  background: var(--text-warning);
+  border-radius: 999px;
+}
+
+.synch-storage-needs-more .setting-item-control progress {
+  accent-color: var(--text-error);
+}
+
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-value {
+  background: var(--text-error);
+  border-radius: 999px;
+}
+
+.synch-storage-approaching .setting-item-description {
+  color: var(--text-warning);
+}
+
 .synch-storage-warning .setting-item-description {
   color: var(--text-warning);
 }
@@ -46,6 +140,24 @@
   align-items: center;
   display: inline-flex;
   justify-content: center;
+}
+
+.synch-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.synch-notice-action {
+  font-size: var(--font-ui-small);
+  height: auto;
+  padding: 0.3rem 0.65rem;
+}
+
+.synch-status-bar.synch-status-server-paused,
+.synch-mobile-status-indicator.synch-status-server-paused {
+  color: var(--text-warning);
 }
 
 .synch-status-bar {
@@ -96,6 +208,7 @@ button.synch-status-bar-button:focus-visible {
   color: var(--text-error);
 }
 
+.synch-status-bar.synch-status-storage-approaching,
 .synch-status-bar.synch-status-storage-warning {
   color: var(--text-warning);
 }
@@ -152,6 +265,7 @@ button.synch-status-bar-button:focus-visible {
   color: var(--text-error);
 }
 
+.synch-mobile-status-indicator.synch-status-storage-approaching,
 .synch-mobile-status-indicator.synch-status-storage-warning {
   color: var(--text-warning);
 }
@@ -288,6 +402,83 @@ button.synch-status-bar-button:focus-visible {
   font-size: var(--font-ui-small);
   margin: -0.25rem 0 0.75rem;
   min-height: 1.2em;
+}
+
+.synch-password-rules {
+  display: grid;
+  gap: 0.35rem 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  list-style: none;
+  margin: 0.25rem 0 0.85rem;
+  padding: 0;
+}
+
+@media (max-width: 480px) {
+  .synch-password-rules {
+    grid-template-columns: 1fr;
+  }
+}
+
+.synch-password-rule {
+  align-items: flex-start;
+  color: var(--text-muted);
+  display: flex;
+  font-size: var(--font-ui-smaller);
+  gap: 0.35rem;
+  line-height: 1.35;
+}
+
+.synch-password-rule.is-passed {
+  color: var(--text-normal);
+}
+
+.synch-password-rule-icon {
+  color: var(--text-faint);
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 14px;
+  margin-top: 1px;
+  width: 14px;
+}
+
+.synch-password-rule.is-passed .synch-password-rule-icon {
+  color: var(--text-success);
+}
+
+.synch-password-rule-icon svg {
+  height: 14px;
+  width: 14px;
+}
+
+.synch-password-warning {
+  align-items: flex-start;
+  background: rgba(var(--color-orange-rgb), 0.12);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.3);
+  border-radius: var(--radius-m);
+  color: var(--text-warning);
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+  padding: 0.65rem 0.75rem;
+}
+
+.synch-password-warning-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 16px;
+  margin-top: 1px;
+  width: 16px;
+}
+
+.synch-password-warning-icon svg {
+  height: 16px;
+  width: 16px;
+}
+
+.synch-password-warning-text {
+  font-size: var(--font-ui-small);
+  line-height: 1.4;
+  margin: 0;
 }
 
 .synch-deleted-files-modal {

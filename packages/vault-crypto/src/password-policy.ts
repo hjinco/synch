@@ -36,78 +36,86 @@ const WEAK_PASSWORD_TOKENS = [
   "obsidian",
 ];
 
+export type VaultPasswordRuleCode =
+  | "required"
+  | "outer_spaces"
+  | "min_length"
+  | "max_length"
+  | "too_weak"
+  | "repeated_character"
+  | "simple_sequence";
+
+export interface VaultPasswordRuleCheck {
+  code: VaultPasswordRuleCode;
+  passed: boolean;
+  count?: number;
+  message: string;
+}
+
 export type VaultPasswordValidation =
   | { ok: true }
   | {
       ok: false;
-      code:
-        | "required"
-        | "outer_spaces"
-        | "min_length"
-        | "max_length"
-        | "too_weak"
-        | "repeated_character"
-        | "simple_sequence";
+      code: VaultPasswordRuleCode;
       count?: number;
       message: string;
     };
 
-export function validateVaultPassword(password: string): VaultPasswordValidation {
-  if (!password) {
-    return { ok: false, code: "required", message: "Password is required." };
-  }
-
-  if (password !== password.trim()) {
-    return {
-      ok: false,
+export function evaluateVaultPasswordRules(password: string): VaultPasswordRuleCheck[] {
+  const nonEmpty = password.length > 0;
+  return [
+    {
+      code: "required",
+      passed: nonEmpty,
+      message: "Password is required.",
+    },
+    {
       code: "outer_spaces",
+      passed: nonEmpty && password === password.trim(),
       message: "Password cannot start or end with spaces.",
-    };
-  }
-
-  if (password.length < MIN_VAULT_PASSWORD_LENGTH) {
-    return {
-      ok: false,
+    },
+    {
       code: "min_length",
+      passed: password.length >= MIN_VAULT_PASSWORD_LENGTH,
       count: MIN_VAULT_PASSWORD_LENGTH,
       message: `Password must be at least ${MIN_VAULT_PASSWORD_LENGTH} characters.`,
-    };
-  }
-
-  if (password.length > MAX_VAULT_PASSWORD_LENGTH) {
-    return {
-      ok: false,
+    },
+    {
       code: "max_length",
+      passed: nonEmpty && password.length <= MAX_VAULT_PASSWORD_LENGTH,
       count: MAX_VAULT_PASSWORD_LENGTH,
       message: `Password must be ${MAX_VAULT_PASSWORD_LENGTH} characters or fewer.`,
-    };
-  }
-
-  if (isCommonWeakPassword(password)) {
-    return {
-      ok: false,
+    },
+    {
       code: "too_weak",
+      passed: nonEmpty && !isCommonWeakPassword(password),
       message: "Password is too easy to guess. Use a longer passphrase.",
-    };
-  }
-
-  if (isSingleCharacterRepeated(password)) {
-    return {
-      ok: false,
+    },
+    {
       code: "repeated_character",
+      passed: nonEmpty && !isSingleCharacterRepeated(password),
       message: "Password cannot be one repeated character.",
-    };
-  }
-
-  if (isSimpleSequence(password)) {
-    return {
-      ok: false,
+    },
+    {
       code: "simple_sequence",
+      passed: nonEmpty && !isSimpleSequence(password),
       message: "Password cannot be a simple sequence.",
-    };
+    },
+  ];
+}
+
+export function validateVaultPassword(password: string): VaultPasswordValidation {
+  const failed = evaluateVaultPasswordRules(password).find((rule) => !rule.passed);
+  if (!failed) {
+    return { ok: true };
   }
 
-  return { ok: true };
+  return {
+    ok: false,
+    code: failed.code,
+    ...(failed.count !== undefined ? { count: failed.count } : {}),
+    message: failed.message,
+  };
 }
 
 function isSingleCharacterRepeated(value: string): boolean {

@@ -1,3 +1,4 @@
+import { localizeBackendErrorCode } from "./error-messages";
 import { getLocale } from "./i18n";
 import { signIn } from "./navigation";
 
@@ -28,11 +29,13 @@ async function readJson(response: Response): Promise<unknown> {
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
-export function responseError(
-  value: unknown,
-  fallback: string,
-  status: number,
-): ApiError {
+function extractResponseErrorCode(value: Record<string, unknown>): string | undefined {
+  const candidates = [value.code, record(value.error) ? value.error.code : value.error];
+  const match = candidates.find((item) => typeof item === "string" && item.trim());
+  return typeof match === "string" ? match.trim() : undefined;
+}
+
+export function responseError(value: unknown, fallback: string, status: number): ApiError {
   if (!record(value)) return new ApiError(fallback, status);
   const candidates = [
     value.message,
@@ -43,10 +46,32 @@ export function responseError(
   return new ApiError(
     typeof message === "string" ? message : fallback,
     status,
-    typeof value.code === "string" ? value.code : undefined,
+    extractResponseErrorCode(value),
   );
 }
-export function errorMessage(error: unknown, fallback: string): string {
+
+function readErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) {
+    return undefined;
+  }
+  const { code } = error as { code?: unknown };
+  return typeof code === "string" && code.trim() ? code.trim() : undefined;
+}
+
+function currentLocale(locale?: string): string {
+  if (locale) return locale;
+  try {
+    return getLocale();
+  } catch {
+    return "en";
+  }
+}
+
+export function errorMessage(error: unknown, fallback: string, locale?: string): string {
+  const code = readErrorCode(error);
+  if (code) {
+    return localizeBackendErrorCode(code, currentLocale(locale));
+  }
   return error instanceof Error ? error.message : fallback;
 }
 export async function request<T>(
@@ -73,17 +98,16 @@ export async function request<T>(
   });
   const value = await readJson(response);
   options.signal?.throwIfAborted();
-  if (!response.ok || (options.expectedStatus !== undefined && response.status !== options.expectedStatus)) {
-    if (response.status === 401 && options.redirectUnauthorized !== false)
-      signIn(getLocale());
+  if (
+    !response.ok ||
+    (options.expectedStatus !== undefined && response.status !== options.expectedStatus)
+  ) {
+    if (response.status === 401 && options.redirectUnauthorized !== false) signIn(getLocale());
     throw responseError(value, options.fallback, response.status);
   }
   return value as T;
 }
-export async function getSession(
-  fallback: string,
-  signal?: AbortSignal,
-): Promise<Session | null> {
+export async function getSession(fallback: string, signal?: AbortSignal): Promise<Session | null> {
   try {
     return await request<Session | null>("/v1/auth/get-session", {
       fallback,
@@ -91,8 +115,7 @@ export async function getSession(
       redirectUnauthorized: false,
     });
   } catch (error) {
-    if (error instanceof ApiError && [401, 403].includes(error.status))
-      return null;
+    if (error instanceof ApiError && [401, 403].includes(error.status)) return null;
     throw error;
   }
 }

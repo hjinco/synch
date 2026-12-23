@@ -16,12 +16,16 @@ export interface ConnectableVault {
   vault: SharingVault;
   organizationName: string;
   sharingEnabled: boolean;
+  hasOtherAdmin: boolean;
 }
 
 export interface ConnectVaultFlowDeps extends VaultAccessContext {
   listLegacyVaults(): Promise<RemoteVaultRecord[]>;
   hasExistingFiles(): Promise<boolean>;
-  bootstrap(input: BootstrapRemoteVaultInput, beforeActivate: () => Promise<void>): Promise<unknown>;
+  bootstrap(
+    input: BootstrapRemoteVaultInput,
+    beforeActivate: () => Promise<void>,
+  ): Promise<unknown>;
 }
 
 /** One connection attempt is bound to the account that opened the picker. */
@@ -43,11 +47,19 @@ export class ConnectVaultFlow {
       const vaults = await this.deps.listLegacyVaults();
       this.assertCurrentAccount();
       // Older servers lack sharing information, so hide enrollment controls.
-      return vaults.map(vault => ({
-        vault: { id: vault.id, name: vault.name, personal: true, shared: false,
-          canManage: false, status: "active", members: [] },
+      return vaults.map((vault) => ({
+        vault: {
+          id: vault.id,
+          name: vault.name,
+          personal: true,
+          shared: false,
+          canManage: false,
+          status: "active",
+          members: [],
+        },
         organizationName: "",
         sharingEnabled: false,
+        hasOtherAdmin: false,
       }));
     }
     this.assertCurrentAccount();
@@ -58,6 +70,12 @@ export class ConnectVaultFlow {
           vault,
           organizationName: organization.role === "owner" ? "" : organization.name,
           sharingEnabled: organization.sharing.enabled,
+          hasOtherAdmin: (vault.members ?? []).some(
+            (member) =>
+              member.userId !== this.deps.manager.userId &&
+              member.canManage &&
+              member.status === "active",
+          ),
         })),
     );
   }
@@ -66,7 +84,7 @@ export class ConnectVaultFlow {
     if (item.vault.shared && !item.sharingEnabled) return t("sharing.suspended");
     // A vault creator owns its grant, including in an organization they joined.
     // Invited admins and members must both start with an empty local vault.
-    if (!item.vault.personal && await this.deps.hasExistingFiles()) {
+    if (!item.vault.personal && (await this.deps.hasExistingFiles())) {
       return t("vault.invitedNeedsEmpty");
     }
     return null;

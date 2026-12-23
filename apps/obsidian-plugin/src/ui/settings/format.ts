@@ -1,11 +1,7 @@
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
-import type {
-  SynchStorageDisplayState,
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageDisplayState, SynchStorageStatus, SynchSyncState } from "../contracts";
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 
 export function shouldShowSyncSpinner(state: SynchSyncState): boolean {
@@ -18,9 +14,13 @@ export function formatSyncDescription(
   syncProgress: UserVisibleSyncProgress,
 ): string {
   const label = formatSyncStatusLabel(state, percent, syncProgress);
-  if (state === "reconciling") return label;
+  if (state === "reconciling" || state === "server_paused") return label;
   if (syncProgress.direction) return label;
   return `${label} - ${syncProgress.completedEntries} / ${syncProgress.totalEntries}`;
+}
+
+export function isBillingManagerRole(role: string | null): boolean {
+  return role === "owner" || role === "admin";
 }
 
 export function formatStorageDescription(
@@ -28,7 +28,12 @@ export function formatStorageDescription(
   storageDisplayState: SynchStorageDisplayState = resolveStorageDisplayState(storageStatus),
 ): string {
   if (storageDisplayState === "needs_more_storage") {
-    return t("storage.needsMore");
+    if (!storageStatus) {
+      return t("storage.needsMore");
+    }
+    return t("storage.needsMoreWithUsage", {
+      usage: formatStorageUsage(storageStatus),
+    });
   }
 
   if (!storageStatus) {
@@ -40,12 +45,14 @@ export function formatStorageDescription(
     return t("storage.warning", { usage });
   }
 
+  if (storageDisplayState === "approaching_limit") {
+    return t("storage.approaching", { usage });
+  }
+
   return usage;
 }
 
-function formatStorageUsage(
-  storageStatus: SynchStorageStatus,
-): string {
+function formatStorageUsage(storageStatus: SynchStorageStatus): string {
   if (storageStatus.storageLimitBytes <= 0) {
     return formatBytes(storageStatus.storageUsedBytes);
   }
@@ -56,9 +63,7 @@ function formatStorageUsage(
   ].join(" ");
 }
 
-export function getStoragePercent(
-  storageStatus: SynchStorageStatus,
-): number {
+export function getStoragePercent(storageStatus: SynchStorageStatus): number {
   if (storageStatus.storageLimitBytes <= 0) {
     return 0;
   }

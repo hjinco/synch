@@ -22,7 +22,12 @@ import {
 } from "../../test-stubs/obsidian";
 import type { AppWithSettings } from "../contracts";
 
-import { createSettingsTab, openSettingsTab, openConnectedSettingsTab, createConnectedSettingsTab } from "./__tests__/settings-tab-helpers";
+import {
+  createSettingsTab,
+  openSettingsTab,
+  openConnectedSettingsTab,
+  createConnectedSettingsTab,
+} from "./__tests__/settings-tab-helpers";
 
 describe("SynchSettingTab", () => {
   beforeEach(resetObsidianMocks);
@@ -34,11 +39,7 @@ describe("SynchSettingTab", () => {
     });
     openSettingsTab({ isDeviceLoginInProgress: () => isDeviceLoginInProgress, cancelDeviceLogin });
 
-    expect(buttonTexts()).toEqual([
-      t("auth.openSignInAgain"),
-      t("cancel"),
-      t("diagnostics.open"),
-    ]);
+    expect(buttonTexts()).toEqual([t("auth.openSignInAgain"), t("cancel"), t("diagnostics.open")]);
 
     await getButtonComponents()[1]?.click();
 
@@ -71,7 +72,9 @@ describe("SynchSettingTab", () => {
 
   it("shows offline retry, server recovery, and diagnostics when stored sign-in needs online verification", async () => {
     const retryDeferred = Promise.withResolvers<void>();
-    let readiness: { state: "pending_network"; token: string } | { state: "verified"; token: string } = {
+    let readiness:
+      | { state: "pending_network"; token: string }
+      | { state: "verified"; token: string } = {
       state: "pending_network",
       token: "stored-token",
     };
@@ -246,12 +249,18 @@ describe("SynchSettingTab", () => {
   ])("links to the server guide for %s without disabling sync", async (locale, path) => {
     setLanguage(locale);
     const open = vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
-    onTestFinished(() => { open.mockRestore(); });
+    onTestFinished(() => {
+      open.mockRestore();
+    });
     const deadline = "2027-01-15";
     const message = t("plugin.serverUpdateRecommended", { deadline });
     openConnectedSettingsTab({
       getApiBaseUrl: () => "https://sync.example.org",
-      getServerCompatibilityStatus: () => ({ state: "server_update_recommended", currentVersion: "1.0.0", message }),
+      getServerCompatibilityStatus: () => ({
+        state: "server_update_recommended",
+        currentVersion: "1.0.0",
+        message,
+      }),
     });
     expect(getSettingDescriptions()).toContain(message);
     expect(message).toContain(deadline);
@@ -272,7 +281,9 @@ describe("SynchSettingTab", () => {
       syncNow,
       getApiBaseUrl: () => "https://api.synch.run",
       getServerCompatibilityStatus: () => ({
-        state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable"),
+        state: "sync_unavailable",
+        currentVersion: "1.0.0",
+        message: t("sync.unavailable"),
       }),
     });
     expect(getSettingNames()).toContain(t("sync.paused"));
@@ -290,7 +301,11 @@ describe("SynchSettingTab", () => {
     openConnectedSettingsTab({
       syncNow,
       getApiBaseUrl: () => "https://sync.example.org",
-      getServerCompatibilityStatus: () => ({ state: "server_update_required", currentVersion: "0.7.0", message }),
+      getServerCompatibilityStatus: () => ({
+        state: "server_update_required",
+        currentVersion: "0.7.0",
+        message,
+      }),
     });
     expect(getSettingDescriptions()).toContain(message);
     expect(getSettingDescriptions()).toContain(t("sync.localEditsPreserved"));
@@ -337,8 +352,12 @@ describe("SynchSettingTab", () => {
     const serverUrlSetting = getSettings().find((s) => s.nameEl.text === t("server.url"))!;
     expect(apiBaseUrlInput?.value).toBe("https://api.synch.test");
     expect(apiBaseUrlInput?.disabled).toBe(false);
-    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-labelledby")).toBe(serverUrlSetting.nameEl.id);
-    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-describedby")).toBe(serverUrlSetting.descEl.id);
+    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-labelledby")).toBe(
+      serverUrlSetting.nameEl.id,
+    );
+    expect(apiBaseUrlInput?.inputEl.getAttribute("aria-describedby")).toBe(
+      serverUrlSetting.descEl.id,
+    );
 
     const saveButton = getButtonComponents()[1];
     expect(saveButton?.text).toBe(t("save"));
@@ -396,30 +415,39 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("loads the organization only when connected settings render (blocked=%s)", (blocked) => {
-    const ensureVaultSettings = vi.fn(async () => {});
-    const tab = createConnectedSettingsTab({
-      ensureVaultSettings,
-      getOrganizationRole: () => null,
-      getServerCompatibilityStatus: () => blocked
-        ? { state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable") }
-        : { state: "idle" },
-    });
-    tab.getSettingDefinitions();
-    expect(ensureVaultSettings).not.toHaveBeenCalled();
-    tab.open();
-    expect(ensureVaultSettings).toHaveBeenCalledTimes(1);
-  });
+  it.each([true, false])(
+    "loads the organization only when connected settings render (blocked=%s)",
+    (blocked) => {
+      const ensureVaultSettings = vi.fn(async () => {});
+      const tab = createConnectedSettingsTab({
+        ensureVaultSettings,
+        getOrganizationRole: () => null,
+        getServerCompatibilityStatus: () =>
+          blocked
+            ? { state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable") }
+            : { state: "idle" },
+      });
+      tab.getSettingDefinitions();
+      expect(ensureVaultSettings).not.toHaveBeenCalled();
+      tab.open();
+      expect(ensureVaultSettings).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("skips the organization lookup until a vault is connected", () => {
     const ensureVaultSettings = vi.fn(async () => {});
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false, ensureVaultSettings });
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+      ensureVaultSettings,
+    });
     expect(ensureVaultSettings).not.toHaveBeenCalled();
   });
 
   it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {
     const health = { ok: true, service: "synch-api" };
-    const request = vi.fn()
+    const request = vi
+      .fn()
       .mockResolvedValueOnce({ status: 200, json: { ...health, version: "2026.12.13.1" } })
       .mockResolvedValueOnce({ status: 200, json: health })
       .mockRejectedValueOnce(new Error("offline"));
@@ -427,12 +455,17 @@ describe("SynchSettingTab", () => {
     const loaded = Promise.withResolvers<void>();
     const offline = Promise.withResolvers<void>();
     const setDesc = Setting.prototype.setDesc;
-    const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (this: Setting, value) {
+    const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (
+      this: Setting,
+      value,
+    ) {
       if (value === "https://custom.test/api/ (2026.12.13.1)") loaded.resolve();
       if (value === `https://custom.test/api/ (${t("server.versionUnknown")})`) offline.resolve();
       return setDesc.call(this, value);
     });
-    onTestFinished(() => { spy.mockRestore(); });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
     const tab = createConnectedSettingsTab({ getApiBaseUrl: () => "https://custom.test/api/" });
     tab.getSettingDefinitions();
     expect(request).not.toHaveBeenCalled();
@@ -440,7 +473,9 @@ describe("SynchSettingTab", () => {
     expect(getSettingNames()).toContain(t("server.heading"));
     await loaded.promise;
     expect(getSettingDescriptions()).toContain("https://custom.test/api/ (2026.12.13.1)");
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "https://custom.test/api/health" }),
+    );
     tab.refresh();
     expect(request).toHaveBeenCalledTimes(1);
     expect(findButton(t("refresh"))).toBeFalsy();
@@ -448,7 +483,9 @@ describe("SynchSettingTab", () => {
     tab.open();
     expect(request).toHaveBeenCalledTimes(2);
     await offline.promise;
-    expect(getSettingDescriptions()).toContain(`https://custom.test/api/ (${t("server.versionUnknown")})`);
+    expect(getSettingDescriptions()).toContain(
+      `https://custom.test/api/ (${t("server.versionUnknown")})`,
+    );
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(3);
@@ -515,33 +552,39 @@ describe("SynchSettingTab", () => {
 
   it.each([
     ["owner", true, true],
-    ["admin", false, true],
+    ["admin", true, true],
     ["member", false, false],
     [null, false, false],
-  ] as const)("limits management settings for organization role %s", (role, subscription, management) => {
-    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    openConnectedSettingsTab({ getOrganizationRole: () => role, ensureSubscriptionStatusCheck });
+  ] as const)(
+    "limits management settings for organization role %s",
+    (role, subscription, management) => {
+      const ensureSubscriptionStatusCheck = vi.fn(async () => {});
+      openConnectedSettingsTab({ getOrganizationRole: () => role, ensureSubscriptionStatusCheck });
 
-    expect(getSettingNames().includes(t("subscription.label"))).toBe(subscription);
-    expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
-    expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(management ? 1 : 0);
-    expect(getSettingNames()).toContain(t("sync.label"));
-  });
+      expect(getSettingNames().includes(t("subscription.label"))).toBe(subscription);
+      expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
+      expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(management ? 1 : 0);
+      expect(getSettingNames()).toContain(t("sync.label"));
+    },
+  );
 
   it.each([
     ["https://server.example", true, true],
     ["https://server.example", false, false],
     ["https://api.synch.run", true, false],
-  ] as const)("preserves legacy management for %s only when the API is unavailable (%s)", (url, unavailable, management) => {
-    openConnectedSettingsTab({
-      getApiBaseUrl: () => url,
-      getOrganizationRole: () => null,
-      isOrganizationRoleApiUnavailable: () => unavailable,
-    });
+  ] as const)(
+    "preserves legacy management for %s only when the API is unavailable (%s)",
+    (url, unavailable, management) => {
+      openConnectedSettingsTab({
+        getApiBaseUrl: () => url,
+        getOrganizationRole: () => null,
+        isOrganizationRoleApiUnavailable: () => unavailable,
+      });
 
-    expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
-  });
+      expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
+      expect(getSettingNames()).not.toContain(t("subscription.label"));
+    },
+  );
 
   it("shows subscription status after vault connection", () => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
@@ -574,7 +617,9 @@ describe("SynchSettingTab", () => {
 
     expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
     expect(getSettingNames()).toContain(t("subscription.label"));
-    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.freePlan"), limit: "30 MB" }),
+    );
     await findButton(t("subscription.upgrade"))?.click();
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
@@ -620,16 +665,20 @@ describe("SynchSettingTab", () => {
       openUpgradePage,
     });
 
-    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.freePlan"), limit: "30 MB" }),
+    );
     const upgradeButton = findButton(t("subscription.upgrade"));
     await upgradeButton?.click();
 
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
-  it("opens billing management from paid subscription settings", async () => {
+  it("shows Starter limit with Upgrade to Plus and Manage subscription buttons", async () => {
+    const openUpgradePage = vi.fn();
     const openBillingManagementPage = vi.fn();
     openConnectedSettingsTab({
+      getOrganizationRole: () => "admin",
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "starter",
@@ -639,13 +688,44 @@ describe("SynchSettingTab", () => {
         cancelAtPeriodEnd: false,
         periodEnd: "2026-05-09T00:00:00.000Z",
       }),
+      openUpgradePage,
       openBillingManagementPage,
     });
 
-    expect(getSettingDescriptions()).toContain(t("subscription.starterPlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.starterPlan"), limit: "1 GB" }),
+    );
+    const upgradeToPlusButton = findButton(t("subscription.upgradeToPlus"));
+    expect(upgradeToPlusButton?.cta).toBe(true);
+    await upgradeToPlusButton?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+
     const manageButton = findButton(t("subscription.manage"));
     await manageButton?.click();
+    expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
+  });
 
+  it("shows Plus limit with Manage subscription only", async () => {
+    const openBillingManagementPage = vi.fn();
+    openConnectedSettingsTab({
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "plus",
+        billingInterval: "monthly",
+        active: true,
+        status: "active",
+        cancelAtPeriodEnd: false,
+        periodEnd: "2026-05-09T00:00:00.000Z",
+      }),
+      openBillingManagementPage,
+    });
+
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.plusPlan"), limit: "5 GB" }),
+    );
+    expect(findButton(t("subscription.upgradeToPlus"))).toBeUndefined();
+    const manageButton = findButton(t("subscription.manage"));
+    await manageButton?.click();
     expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
   });
 
@@ -664,7 +744,10 @@ describe("SynchSettingTab", () => {
 
     expect(getSettingDescriptions()).toContain(
       t("subscription.canceling", {
-        plan: t("subscription.starterPlan"),
+        plan: t("subscription.planWithLimit", {
+          plan: t("subscription.starterPlan"),
+          limit: "1 GB",
+        }),
         periodEnd: "May 9, 2026",
       }),
     );
@@ -792,8 +875,9 @@ describe("SynchSettingTab", () => {
 
     for (const overrides of scenarios) {
       const tab = createSettingsTab(overrides);
-      const renderDefinitions = flattenDefinitions(tab.getSettingDefinitions())
-        .flatMap((definition) => "render" in definition && definition.render ? [definition.render] : []);
+      const renderDefinitions = flattenDefinitions(tab.getSettingDefinitions()).flatMap(
+        (definition) => ("render" in definition && definition.render ? [definition.render] : []),
+      );
       expect(renderDefinitions.length).toBeGreaterThan(0);
 
       for (const render of renderDefinitions) {
@@ -818,7 +902,9 @@ describe("SynchSettingTab", () => {
     const tab = createConnectedSettingsTab();
 
     const definitions = tab.getSettingDefinitions();
-    const names = flattenDefinitions(definitions).map((item) => "name" in item ? item.name : item.heading);
+    const names = flattenDefinitions(definitions).map((item) =>
+      "name" in item ? item.name : item.heading,
+    );
 
     expect(definitions.length).toBeGreaterThan(0);
     expect(names).toEqual(
@@ -833,5 +919,8 @@ describe("SynchSettingTab", () => {
 });
 
 function flattenDefinitions(items: SettingDefinitionItem[]): SettingDefinitionItem[] {
-  return items.flatMap((item) => [item, ...("items" in item ? flattenDefinitions(item.items ?? []) : [])]);
+  return items.flatMap((item) => [
+    item,
+    ...("items" in item ? flattenDefinitions(item.items ?? []) : []),
+  ]);
 }
