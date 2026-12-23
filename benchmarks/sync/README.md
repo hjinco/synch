@@ -158,6 +158,10 @@ Both options use virtual client disk and network I/O. The API option opens a loc
 
 The report records `environment.remote` and each plan’s `remote`. Older simulation reports used memory. API scenario IDs include `-api` before any fault suffix. Compare only runs on the same remote. Use file counts, transferred bytes and convergence to cross-check the two paths. API processing and IPC affect real duration. Response sizes can also change virtual duration. Neither clock predicts production server latency.
 
+For standalone `--remote api` runs, add `--memory-sqlite` to use a fresh in-memory database
+without WAL or file locking. The report records `environment.apiSqlite` as `memory`.
+Comparisons and replays use the default file-backed SQLite.
+
 ### Layer 2 · Integration
 
 The integration runner uses a real temporary filesystem and local API with `--server self-host` (default) or `--server cloudflare` (local Wrangler). `--backend wasm` runs Node with test Wasm and an in-memory store. Shaping delays apply to list, commit and content operations. `--backend native` uses Rust and SQLite for local-network initial pushes and pulls. Wasm transfer workloads accept `--memory-mib` (32–1024, default 512) as a host cap. Older clients can impose a lower ceiling. The OS page cache is uncontrolled. Neither client measures renderer responsiveness.

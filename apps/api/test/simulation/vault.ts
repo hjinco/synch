@@ -72,7 +72,8 @@ function loadSnapshot(sqlite: Awaited<ReturnType<typeof createSqliteCoordinator>
 }
 
 export async function createVault(snapshot: LegacySnapshot = []) {
-	const sqlite = await createSqliteCoordinator();
+	const storage = process.env.SYNCH_SIMULATION_MEMORY_SQLITE === "1" ? "memory" : "file";
+	const sqlite = await createSqliteCoordinator(undefined, undefined, storage);
 	const objects = loadSnapshot(sqlite, snapshot);
 	const runtime = createTestRuntime(0);
 	let alarm: number | null = null;

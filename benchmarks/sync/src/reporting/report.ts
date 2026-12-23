@@ -460,7 +460,7 @@ export function renderReport(input: Report | Comparison): string {
   const reconcile = reports[0].options.isolation === "fresh-process/local-store";
   const simulation = reports[0].runtime === "simulation";
   const remote = reports[0].environment.remote === "api"
-    ? "The Bun API engine uses temporary SQLite and in-memory ciphertext. API calls and IPC contribute to real time."
+    ? `The Bun API engine uses ${reports[0].environment.apiSqlite === "memory" ? "in-memory" : "file-backed"} SQLite and in-memory ciphertext. API calls and IPC contribute to real time.`
     : "Each sample uses an isolated in-memory Rust remote.";
   text += simulation ? `Virtual time models shared disk and network I/O. CPU work runs on the host and appears in measured real time. ${remote}\n\n`
     : reconcile ? "Offline reconcile on filesystem vaults using Node/Wasm and a fresh in-memory store per sample.\n\n"

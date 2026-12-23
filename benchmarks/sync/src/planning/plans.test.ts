@@ -210,3 +210,12 @@ it("separates replay from new runs and names each fault recording independently"
   expect(new Set(paths).size).toBe(9);
   expect(artifacts("output", options(["--workload", "single-pull"]).groups[0].scenario, 0)).toEqual({ trace: undefined, replay: undefined });
 });
+
+it("limits memory SQLite to standalone API simulations", () => {
+  const args = ["--workload", "initial-push", "--dataset", "notes-10"];
+  const api = [...args, "--remote", "api"];
+  expect(() => options([...args, "--memory-sqlite"])).toThrow("--remote api");
+  expect(() => options([...api, "--memory-sqlite"], true)).toThrow("standalone");
+  expect(options(api).memorySqlite).toBeFalsy();
+  expect(options([...api, "--memory-sqlite"]).memorySqlite).toBe(true);
+});

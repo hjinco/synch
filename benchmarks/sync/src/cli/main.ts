@@ -24,6 +24,7 @@ interface BenchmarkOptions {
   candidate: string | undefined;
   snapshots: boolean;
   trace?: boolean;
+  memorySqlite?: boolean;
 }
 type Selection = PlanArgs & { backend?: string; client?: string; server?: string; runtime?: string };
 
@@ -54,6 +55,7 @@ export function options(args: string[], compare = false): BenchmarkOptions {
   const { values } = parseArgs({ args, options: {
     runtime: { type: "string" }, server: { type: "string" }, client: { type: "string" }, suite: { type: "string" },
     fault: { type: "string" }, "fault-at": { type: "string" },
+    "memory-sqlite": { type: "boolean" },
     trace: { type: "boolean" }, seed: { type: "string" }, env: { type: "string" }, backend: { type: "string" }, workload: { type: "string" }, dataset: { type: "string" }, network: { type: "string" },
     remote: { type: "string" }, disk: { type: "string" }, concurrency: { type: "string" }, readers: { type: "string" }, "batch-size": { type: "string" },
     "memory-mib": { type: "string" }, sweep: { type: "string" },
@@ -62,13 +64,16 @@ export function options(args: string[], compare = false): BenchmarkOptions {
     ...(compare ? { base: { type: "string" as const, default: "origin/main" }, candidate: { type: "string" as const, default: "working-tree" } } : {}),
   } });
   const { runtime, groups } = selection(values);
+  if (values["memory-sqlite"] && (compare || !groups.every(g => g.scenario.plan?.remote === "api"))) {
+    throw new Error("--memory-sqlite requires a standalone --remote api simulation run");
+  }
   if (values.trace && runtime !== "simulation") throw new Error("--trace requires --backend simulation");
   const iterations = Number(values.iterations), warmup = Number(values.warmup);
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > 100 || !Number.isInteger(warmup) || warmup < 0 || warmup > 10) throw new Error("iterations must be 1..100; warmup must be 0..10");
   const pulls = groups.filter(g => g.scenario.operation === "pull" && g.scenario.plan?.workload !== "initial-edit").map(g => g.scenario.fixture);
   const repeated = iterations + warmup > 1 || new Set(pulls).size < pulls.length;
   const snapshots = runtime !== "simulation" && !values["no-snapshot"] && repeated && pulls.length > 0;
-  return { runtime, groups, iterations, warmup, snapshots, ...(values.trace ? { trace: true } : {}), output: resolve(values.output),
+  return { runtime, groups, memorySqlite: values["memory-sqlite"], iterations, warmup, snapshots, ...(values.trace ? { trace: true } : {}), output: resolve(values.output),
     base: typeof values.base === "string" ? values.base : undefined, candidate: typeof values.candidate === "string" ? values.candidate : undefined };
 }
 
@@ -146,6 +151,7 @@ export async function createReport(config: BenchmarkOptions, checkout = root, so
       platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), ...(simulation
         ? { vault: "memory", store: "memory", clock: "discrete-event", remote: usesApiRemote(config) ? "api" : "memory" }
         : { vault: "filesystem", hashBackend: "client-selected", nativeFileAccess: "available", cache: "OS-uncontrolled", rssSampleIntervalMs: 20 }),
+      ...(config.memorySqlite ? { apiSqlite: "memory" } : {}),
       ...(local && !simulation ? { store: "memory" } : {}),
       ...(config.runtime === "cloudflare"
         ? { wrangler: await version("apps/api/node_modules/wrangler"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) }
@@ -230,6 +236,7 @@ async function main() {
   } else if (config.groups.some(g => g.client === "rust-native")) {
     execFileSync("cargo", nativeBuildArgs(root), { cwd: root, stdio: "inherit" });
   }
+  if (config.memorySqlite) process.env.SYNCH_SIMULATION_MEMORY_SQLITE = "1";
   const buildMs = performance.now() - buildStart;
   await runReport(await createReport(config), config.output, undefined, started, buildMs);
 }

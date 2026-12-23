@@ -22,33 +22,32 @@ export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
 	versionHistoryRetentionDays: 1,
 };
 
-const openConnections: Array<{ sqlite: Database; dir: string }> = [];
+const openConnections: Array<{ sqlite: Database; dir?: string }> = [];
 let migratedSchema: Buffer | undefined;
 
 /**
- * Backed by a real file with the same `journal_mode = WAL` +
- * `locking_mode = EXCLUSIVE` pragmas the production connection uses (see
- * `openExclusiveSqliteConnection`), not `:memory:` — an in-memory DB can't
- * run WAL at all, so it would never exercise the configuration this backend
- * actually ships with. Call `closeAllTestSqliteCoordinators()` in an
- * `afterEach` to release the file handle and temp directory.
+ * Defaults to a real file with the same `journal_mode = WAL` +
+ * `locking_mode = EXCLUSIVE` pragmas the production connection uses.
+ * Only simulations opt into memory, which cannot exercise WAL.
+ * Call `closeAllTestSqliteCoordinators()` in an `afterEach` to release the file handle and temp directory.
  */
 export async function createSqliteCoordinator(
 	vaultId = testId("vault-1"),
 	limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
+	storage: "file" | "memory" = "file",
 ) {
-	const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
-	const filePath = path.join(dir, "vault.sqlite");
-	// Copy only the empty, migrated database. Every fixture still opens its
+	const dir = storage === "memory" ? undefined : mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
+	const filePath = dir ? path.join(dir, "vault.sqlite") : ":memory:";
+	// Copy only the empty, migrated database. Each file fixture opens its
 	// own file, acquires the production lock and seeds its own vault state.
-	if (migratedSchema) writeFileSync(filePath, migratedSchema);
+	if (dir && migratedSchema) writeFileSync(filePath, migratedSchema);
 	const sqlite = openExclusiveSqliteConnection(filePath);
 	openConnections.push({ sqlite, dir });
 
 	const lifecycle = new SqliteCoordinatorStorage(sqlite);
-	if (!migratedSchema) {
+	if (!dir || !migratedSchema) {
 		await lifecycle.migrate();
-		migratedSchema = sqlite.serialize();
+		if (dir) migratedSchema = sqlite.serialize();
 	}
 
 	const handle = new SqliteCoordinatorStorageHandle(sqlite);
@@ -103,7 +102,7 @@ export function closeAllTestSqliteCoordinators(): void {
 		} catch {
 			// already closed by the test itself; ignore
 		}
-		rmSync(connection.dir, { recursive: true, force: true });
+		if (connection.dir) rmSync(connection.dir, { recursive: true, force: true });
 	}
 }
 

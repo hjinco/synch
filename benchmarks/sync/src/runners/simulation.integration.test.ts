@@ -343,3 +343,23 @@ it("retains a failed recovery and shrinks it to the file with the original edit"
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("recovers a lost commit reply with in-memory SQLite", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "synch-memory-sqlite-"));
+  try {
+    const output = join(directory, "run.json");
+    const result = spawnSync(process.execPath, [
+      "--no-env-file", "benchmarks/sync/src/cli/main.ts", "--remote", "api", "--memory-sqlite",
+      "--workload", "single-push", "--dataset", "notes-10", "--fault", "lost-commit-reply", "--output", output,
+    ], { cwd: root, encoding: "utf8", timeout: 110_000 });
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(await readFile(output, "utf8"));
+    validateReport(report);
+    if (report.kind !== "run") throw new Error("Expected a standalone simulation report");
+    expect(report.environment).toMatchObject({ apiSqlite: "memory" });
+    expect(successful(report)).toBe(true);
+    expect(renderReport(report)).toContain("Bun API engine uses in-memory SQLite");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
