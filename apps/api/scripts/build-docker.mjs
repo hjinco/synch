@@ -6,8 +6,8 @@ await Bun.build({
 	entrypoints: ["dist/server.mjs"],
 	target: "bun",
 	format: "esm",
-	bytecode: true,
 	compile: {
+		aot: true,
 		outfile: "dist/synch",
 		autoloadDotenv: false,
 		autoloadBunfig: false,
