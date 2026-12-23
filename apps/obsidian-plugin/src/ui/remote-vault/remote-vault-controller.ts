@@ -63,7 +63,8 @@ export class SynchRemoteVaultController {
         });
 
         if (creatableOrganizations.length === 0) {
-          const primaryOrg = organizations.find((org) => Boolean(org.billingUrl)) ?? organizations[0];
+          const primaryOrg =
+            organizations.find((org) => Boolean(org.billingUrl)) ?? organizations[0];
           const billingUrl = primaryOrg?.billingUrl
             ? localizeBillingUrl(primaryOrg.billingUrl, getSynchLocale())
             : null;
@@ -83,12 +84,14 @@ export class SynchRemoteVaultController {
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
         creatableOrganizations,
+        async (submitted) => {
+          await this.deps.remoteVaultManager.createRemoteVault(submitted);
+        },
       );
       if (!input) {
         return;
       }
 
-      await this.deps.remoteVaultManager.createRemoteVault(input);
       await this.deps.pauseSyncForInitialSetup();
       await this.deps.initializeSyncStoreForActiveRemoteVault();
     } catch (error) {
@@ -114,12 +117,13 @@ export class SynchRemoteVaultController {
           ...context,
           listLegacyVaults: () => this.deps.remoteVaultManager.listRemoteVaults(),
           hasExistingFiles: () => hasExistingVaultFiles(this.deps.plugin.app),
-          bootstrap: (input, beforeActivate) => this.deps.remoteVaultManager.bootstrapRemoteVault(input, async () => {
-            if (this.deps.hasConnectedRemoteVault()) {
-              throw new Error("Disconnect the current vault before connecting another one.");
-            }
-            await beforeActivate();
-          }),
+          bootstrap: (input, beforeActivate) =>
+            this.deps.remoteVaultManager.bootstrapRemoteVault(input, async () => {
+              if (this.deps.hasConnectedRemoteVault()) {
+                throw new Error("Disconnect the current vault before connecting another one.");
+              }
+              await beforeActivate();
+            }),
         }),
         this.deps.getStoredRemoteVaultId(),
         () => {

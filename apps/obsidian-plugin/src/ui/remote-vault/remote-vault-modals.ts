@@ -1,4 +1,4 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, Modal, Setting, type ButtonComponent } from "obsidian";
 
 import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
@@ -9,9 +9,8 @@ import {
 } from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
 import { addPasswordRevealToggle } from "./password-field";
-import type {
-  CreateRemoteVaultInput,
-} from "@synch/sync-client/remote";
+import { createPasswordRulesChecklist, createSoloPasswordWarning } from "./password-ui";
+import type { CreateRemoteVaultInput } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
 export async function openVaultLimitModal(
@@ -26,8 +25,9 @@ export async function openCreateRemoteVaultModal(
   app: App,
   initialVaultName: string,
   organizations: { id: string; name: string }[] = [],
+  onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
 ): Promise<CreateRemoteVaultInput | null> {
-  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations);
+  const modal = new CreateRemoteVaultModal(app, initialVaultName, organizations, onSubmit);
   return await modal.openAndWait();
 }
 
@@ -38,9 +38,15 @@ class CreateRemoteVaultModal extends Modal {
   private organizationId: string | undefined;
   private password = "";
   private confirmPassword = "";
+  private backupConfirmed = false;
   private submitting = false;
 
-  constructor(app: App, initialVaultName: string, private readonly organizations: { id: string; name: string }[]) {
+  constructor(
+    app: App,
+    initialVaultName: string,
+    private readonly organizations: { id: string; name: string }[],
+    private readonly onSubmit?: (input: CreateRemoteVaultInput) => Promise<void>,
+  ) {
     super(app);
     this.vaultName = initialVaultName;
     this.organizationId = organizations[0]?.id;
@@ -53,13 +59,23 @@ class CreateRemoteVaultModal extends Modal {
     });
   }
 
+  close(): void {
+    if (!this.submitting) {
+      super.close();
+    }
+  }
+
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    let createButton: { setDisabled(value: boolean): unknown } | null = null;
+    let createButton: ButtonComponent | null = null;
+    let cancelButton: ButtonComponent | null = null;
     const updateCreateButtonState = (): void => {
       const validationError = this.getValidationError();
-      createButton?.setDisabled(this.submitting || validationError !== null);
+      createButton?.setDisabled(
+        this.submitting || validationError !== null || !this.backupConfirmed,
+      );
+      cancelButton?.setDisabled(this.submitting);
     };
     let passwordError: FormErrorRegion | null = null;
     const updatePasswordError = (): void => {
@@ -70,28 +86,34 @@ class CreateRemoteVaultModal extends Modal {
         return;
       }
 
-      if (this.getValidationError() !== null) {
+      if (this.getValidationError() !== null || !this.backupConfirmed) {
         updatePasswordError();
         updateCreateButtonState();
         return;
       }
 
-      this.submitting = true;
-      updateCreateButtonState();
-      const confirmed = await new ConfirmCreateRemoteVaultBackupModal(this.app).openAndWait();
-      if (!confirmed) {
-        this.submitting = false;
-        updateCreateButtonState();
-        return;
-      }
-
-      this.result = {
+      const input: CreateRemoteVaultInput = {
         name: this.vaultName,
         ...(this.organizationId ? { organizationId: this.organizationId } : {}),
         password: this.password,
         confirmPassword: this.confirmPassword,
       };
-      this.close();
+
+      this.submitting = true;
+      passwordError?.setError(null);
+      updateCreateButtonState();
+      try {
+        if (this.onSubmit) {
+          await this.onSubmit(input);
+        }
+        this.result = input;
+        this.submitting = false;
+        this.close();
+      } catch (error) {
+        this.submitting = false;
+        passwordError?.setError(error instanceof Error ? error.message : String(error));
+        updateCreateButtonState();
+      }
     };
 
     new Setting(contentEl).setName(t("vault.createHeader")).setHeading();
@@ -128,6 +150,7 @@ class CreateRemoteVaultModal extends Modal {
 
     const passwordControls: HTMLInputElement[] = [];
     let passwordInputEl!: HTMLInputElement;
+    let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
     const passwordSetting = new Setting(contentEl)
       .setName(t("vault.password"))
       .setDesc(t("vault.passwordDescCreate"));
@@ -139,12 +162,15 @@ class CreateRemoteVaultModal extends Modal {
       labelSettingControl(passwordSetting, text.inputEl);
       text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
         this.password = value;
+        checklist?.update(value);
         updatePasswordError();
         updateCreateButtonState();
       });
       submitOnEnter(text.inputEl, submitCreate);
     });
     addPasswordRevealToggle(passwordSetting, passwordInputEl);
+
+    checklist = createPasswordRulesChecklist(contentEl);
 
     let confirmPasswordInputEl!: HTMLInputElement;
     const confirmPasswordSetting = new Setting(contentEl)
@@ -156,16 +182,26 @@ class CreateRemoteVaultModal extends Modal {
       text.inputEl.type = "password";
       text.inputEl.autocomplete = "new-password";
       labelSettingControl(confirmPasswordSetting, text.inputEl);
-      text
-        .setPlaceholder(t("vault.passwordConfirmPlaceholder"))
-        .onChange((value) => {
-          this.confirmPassword = value;
-          updatePasswordError();
-          updateCreateButtonState();
-        });
+      text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => {
+        this.confirmPassword = value;
+        updatePasswordError();
+        updateCreateButtonState();
+      });
       submitOnEnter(text.inputEl, submitCreate);
     });
     addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
+
+    createSoloPasswordWarning(contentEl);
+
+    new Setting(contentEl)
+      .setName(t("vault.backupAcknowledge"))
+      .setDesc(t("vault.backupRisk"))
+      .addToggle((toggle) => {
+        toggle.setValue(this.backupConfirmed).onChange((value) => {
+          this.backupConfirmed = value;
+          updateCreateButtonState();
+        });
+      });
 
     passwordError = createFormErrorRegion(contentEl, {
       cls: "synch-modal-error",
@@ -175,6 +211,7 @@ class CreateRemoteVaultModal extends Modal {
 
     new Setting(contentEl)
       .addButton((button) => {
+        cancelButton = button;
         button.setButtonText(t("cancel")).onClick(() => {
           this.close();
         });
@@ -226,53 +263,6 @@ class CreateRemoteVaultModal extends Modal {
     return null;
   }
 }
-
-class ConfirmCreateRemoteVaultBackupModal extends Modal {
-  private resolver: ((value: boolean) => void) | null = null;
-  private confirmed = false;
-
-  async openAndWait(): Promise<boolean> {
-    return await new Promise<boolean>((resolve) => {
-      this.resolver = resolve;
-      this.open();
-    });
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-
-    new Setting(contentEl).setName(t("vault.backupHeader")).setHeading();
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.backupRisk"),
-    });
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.backupHint"),
-    });
-
-    new Setting(contentEl)
-      .addButton((button) => {
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        });
-      })
-      .addButton((button) => {
-        button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
-          this.confirmed = true;
-          this.close();
-        });
-      });
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-    this.resolver?.(this.confirmed);
-    this.resolver = null;
-  }
-}
-
 class VaultLimitModal extends Modal {
   private resolver: (() => void) | null = null;
 

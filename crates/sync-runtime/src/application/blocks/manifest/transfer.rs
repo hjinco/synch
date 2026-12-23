@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use http::{Child, Intent, MemberKind, ObjectKind};
 use journal::{Journal, Parent, Plan, Sent};
 use serde_json::Value;
@@ -240,60 +241,23 @@ impl<
 
     /// Inspect only this object's parent. A pending storage write or an
     /// incomplete status response is never evidence that a PUT can be retried.
+    async fn object_status(&self, sent: &Sent) -> Result<(bool, usize), H::Error> {
+        object_status(self.engine, &self.target.path, self.upload, self.size, sent).await
+    }
+
     async fn confirmed(&self, sent: &Sent) -> Result<bool, H::Error> {
-        let id = sent.id;
-        let (parent, kind) = match sent.kind {
-            ObjectKind::Block { page } => (page, "block"),
-            ObjectKind::Page => (None, "page"),
-            ObjectKind::Manifest => (None, "manifest"),
-        };
-        let mut after = None;
-        let key = id.to_string();
-        for batch in 0..PAGE_SIZE.div_ceil(BATCH_SIZE) {
-            let request = self
-                .upload
-                .status(parent, after.as_deref())
-                .map_err(H::invalid)?;
-            let status = self.control(request).await?;
-            let parent_id = parent.unwrap_or(self.upload.root);
-            if !self.valid(&status)
-                || status["phase"] != "open"
-                || status["parentId"] != parent_id.to_string()
-            {
-                break;
-            }
-            let object = if id == self.upload.root {
-                Some(&status["root"])
-            } else {
-                status["children"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|c| c["blobId"] == key))
-            };
-            if let Some(object) = object {
-                if object["sizeBytes"] != sent.size || object["kind"] != kind {
-                    break;
-                }
-                let live = match object["state"].as_str() {
-                    Some("live") => true,
-                    Some("missing") => false,
-                    _ => return Err(H::invalid("Unresolved manifest object write")),
-                };
-                // Detect a rolled-back cursor before sealing another body
-                // for an ID that the server may already have accepted.
-                if self.journal.remaining() > sync_content::v3::MAX_BLOCKS + MAX_PAGES
-                    || status["missingCount"] != self.journal.remaining() + usize::from(!live)
-                {
-                    return Err(H::invalid("Manifest progress disagrees with journal"));
-                }
-                return Ok(live);
-            }
-            let cursor = format!("{}.{parent_id}.{batch}", self.upload.transfer);
-            if status["after"] != cursor {
-                break;
-            }
-            after = Some(cursor);
+        let (live, missing_count) = self.object_status(sent).await?;
+        let remaining = self.journal.remaining();
+        let in_flight = self.journal.in_flight().len().max(1);
+        // Detect a rolled-back cursor before sealing another body
+        // for an ID that the server may already have accepted.
+        if remaining > sync_content::v3::MAX_BLOCKS + MAX_PAGES
+            || missing_count < remaining + usize::from(!live)
+            || missing_count > remaining + in_flight
+        {
+            return Err(H::invalid("Manifest progress disagrees with journal"));
         }
-        Err(H::invalid("Missing manifest object status"))
+        Ok(live)
     }
 
     async fn put(&mut self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
@@ -304,22 +268,18 @@ impl<
                 Ok(FileDigest::from_buffer(&*bytes).sha256)
             })
             .await?;
-        self.journal
-            .sending(Sent {
-                id,
-                kind,
-                size: bytes.len(),
-                checksum,
-            })
-            .await?;
-        self.send_body(bytes).await
+        let sent = Sent {
+            id,
+            kind,
+            size: bytes.len(),
+            checksum,
+        };
+        self.journal.sending(sent.clone(), 1).await?;
+        self.send_body_for(&sent, bytes).await?;
+        self.journal.confirm(sent.id).await
     }
 
-    async fn send_body(&self, bytes: Charged<H::Bytes>) -> Result<(), H::Error> {
-        let sent = self
-            .journal
-            .last()
-            .ok_or_else(|| H::invalid("Missing object cursor"))?;
+    async fn send_body_for(&self, sent: &Sent, bytes: Charged<H::Bytes>) -> Result<(), H::Error> {
         let request = self
             .upload
             .put(sent.id, sent.kind, sent.size, sent.checksum)
@@ -368,6 +328,15 @@ impl<
         if origins.len() != records.len() {
             return Err(H::invalid("Invalid manifest origins"));
         }
+        let window = self.engine.http_window();
+        let cache_scope = self.journal.cache_scope();
+        let engine = self.engine;
+        let path = &self.target.path;
+        let upload = self.upload;
+        let root_size = self.size;
+        let mut in_flight = FuturesUnordered::new();
+        let mut slot1_in_use = false;
+
         for (&block, origin) in records.iter().zip(origins) {
             if skip.is_some() {
                 if *origin == Origin::Fresh && *skip == Some(block.id) {
@@ -380,13 +349,13 @@ impl<
                 self.engine.boundary(&self.target.path, true).await?;
             }
             self.engine.check(&self.target.path, true)?;
-            let bytes = self.engine.grant()?.track(
-                self.engine
-                    .stage(ResourceStage::Disk, self.source.read(offset, block.length))
-                    .await?,
-            )?;
-            offset += u64::from(block.length);
             if *origin == Origin::Fresh {
+                let bytes = self.engine.grant()?.track(
+                    self.engine
+                        .stage(ResourceStage::Disk, self.source.read(offset, block.length))
+                        .await?,
+                )?;
+                offset += u64::from(block.length);
                 let cipher = self
                     .engine
                     .host
@@ -395,18 +364,94 @@ impl<
                 // seal_block checks the planned length and SHA-256 before encryption.
                 let sealed = self.engine.crypto(cipher.seal_block(block, &bytes)).await?;
                 drop(bytes);
-                self.put(block.id, ObjectKind::Block { page }, sealed)
+                let checksum = self
+                    .engine
+                    .stage(ResourceStage::Cpu, async {
+                        Ok(FileDigest::from_buffer(&sealed).sha256)
+                    })
                     .await?;
-            } else if self
-                .engine
-                .stage(ResourceStage::Cpu, async {
-                    Ok(FileDigest::from_buffer(&*bytes))
-                })
-                .await?
-                != block.file()
-            {
-                return Err(H::invalid("Reused block changed during upload"));
+                let extra_bytes = sealed.capacity_bytes() + sealed.len() as u64;
+                let (uses_slot1, tracked_bytes, transport_hold) = loop {
+                    if !slot1_in_use {
+                        let tracked = self.engine.grant()?.track(sealed)?;
+                        slot1_in_use = true;
+                        break (true, tracked, None);
+                    }
+                    if let Some(slot_grant) =
+                        self.engine.host.budget().try_request_bulk(extra_bytes)?
+                    {
+                        let tracked = slot_grant.track(sealed)?;
+                        let hold = slot_grant.hold(tracked.len() as u64)?;
+                        break (false, tracked, Some(hold));
+                    }
+                    // Budget cannot grant an extra block buffer: dynamically
+                    // fall back by draining an in-flight PUT.
+                    let Some(result) = in_flight.next().await else {
+                        unreachable!("slot1_in_use implies at least one in-flight PUT");
+                    };
+                    let (confirmed_id, was_slot1) = result?;
+                    if was_slot1 {
+                        slot1_in_use = false;
+                    }
+                    self.journal.confirm(confirmed_id).await?;
+                };
+                let sent = Sent {
+                    id: block.id,
+                    kind: ObjectKind::Block { page },
+                    size: tracked_bytes.len(),
+                    checksum,
+                };
+                self.journal.sending(sent.clone(), window).await?;
+                let remaining_at_send = self.journal.remaining();
+                let scope = cache_scope.as_str();
+                in_flight.push(async move {
+                    send_block_body(
+                        engine,
+                        path,
+                        upload,
+                        root_size,
+                        &sent,
+                        scope,
+                        tracked_bytes,
+                        transport_hold,
+                        window,
+                        remaining_at_send,
+                    )
+                    .await?;
+                    Ok::<_, H::Error>((sent.id, uses_slot1))
+                });
+                while in_flight.len() >= window {
+                    let Some(result) = in_flight.next().await else {
+                        break;
+                    };
+                    let (confirmed_id, was_slot1) = result?;
+                    if was_slot1 {
+                        slot1_in_use = false;
+                    }
+                    self.journal.confirm(confirmed_id).await?;
+                }
+            } else {
+                let bytes = self.engine.grant()?.track(
+                    self.engine
+                        .stage(ResourceStage::Disk, self.source.read(offset, block.length))
+                        .await?,
+                )?;
+                offset += u64::from(block.length);
+                if self
+                    .engine
+                    .stage(ResourceStage::Cpu, async {
+                        Ok(FileDigest::from_buffer(&*bytes))
+                    })
+                    .await?
+                    != block.file()
+                {
+                    return Err(H::invalid("Reused block changed during upload"));
+                }
             }
+        }
+        while let Some(result) = in_flight.next().await {
+            let (confirmed_id, _) = result?;
+            self.journal.confirm(confirmed_id).await?;
         }
         Ok(())
     }
@@ -417,23 +462,58 @@ impl<
         self.objects(&plan, None).await
     }
 
-    /// A cursor is written before each PUT. All earlier objects have been
-    /// acknowledged. Only this object may need an identical ciphertext retry.
+    /// Every in-flight object is written to the cursor before its PUT.
+    /// Reconcile every entry in `in_flight` (or legacy `last`) against server
+    /// status before retrying only exact cached ciphertexts.
     pub(super) async fn resume(mut self, status: &Value, plan: &Plan) -> Result<bool, H::Error> {
         if !self.valid(status) || status["expectedMembers"] != plan.root.children.len() {
             return Err(H::invalid("Wrong manifest reservation"));
         }
-        let skip = if let Some(sent) = self.journal.last() {
+        let pending = self.journal.pending_reconcile();
+        let skip = if !pending.is_empty() {
+            let mut statuses = Vec::with_capacity(pending.len());
+            let mut expected_missing = None;
+            for sent in &pending {
+                let (live, missing_count) = self.object_status(sent).await?;
+                if let Some(prev) = expected_missing
+                    && prev != missing_count
+                {
+                    return Err(H::invalid("Manifest progress disagrees with journal"));
+                }
+                expected_missing = Some(missing_count);
+                statuses.push((sent.clone(), live));
+            }
+            let unconfirmed_in_flight = statuses.iter().filter(|(_, live)| !live).count();
+            let missing_count = expected_missing.unwrap();
+            if self.journal.remaining() > sync_content::v3::MAX_BLOCKS + MAX_PAGES
+                || missing_count != self.journal.remaining() + unconfirmed_in_flight
+            {
+                return Err(H::invalid("Manifest progress disagrees with journal"));
+            }
             let cache = self.engine.host.cache()?;
-            let id = sent.id.to_string();
-            if self.confirmed(sent).await? {
-                cache.forget(&id);
-            } else {
-                let Some(bytes) = cache.take(
-                    &self.engine.vault.to_string(),
-                    &id,
-                    &self.journal.cache_scope(),
-                ) else {
+            let vault = self.engine.vault.to_string();
+            let scope = self.journal.cache_scope();
+            for (sent, live) in &statuses {
+                if *live {
+                    cache.forget(&sent.id.to_string());
+                    self.journal.confirm(sent.id).await?;
+                }
+            }
+            // Cancel the transfer if any unconfirmed ciphertext was evicted.
+            if statuses.iter().any(|(sent, live)| {
+                !*live && cache.get(&vault, &sent.id.to_string(), &scope).is_none()
+            }) {
+                for (sent, _) in &statuses {
+                    cache.forget(&sent.id.to_string());
+                }
+                return Ok(false);
+            }
+            for (sent, live) in &statuses {
+                if *live {
+                    continue;
+                }
+                let id = sent.id.to_string();
+                let Some(bytes) = cache.take(&vault, &id, &scope) else {
                     return Ok(false);
                 };
                 let bytes = self.engine.grant()?.track(bytes)?;
@@ -448,9 +528,10 @@ impl<
                 {
                     return Err(H::invalid("Wrong retry ciphertext"));
                 }
-                self.send_body(bytes).await?;
+                self.send_body_for(sent, bytes).await?;
+                self.journal.confirm(sent.id).await?;
             }
-            Some(sent.id)
+            self.journal.last().map(|s| s.id)
         } else {
             // Declaration responses may have been lost before the first PUT.
             self.declarations(plan).await?;
@@ -536,4 +617,145 @@ impl<
         }
         Ok(())
     }
+}
+
+async fn object_status<H: Host, T: Tables<Error: Into<H::Error>>>(
+    engine: &Blocks<'_, H, T>,
+    path: &str,
+    upload: http::Upload,
+    root_size: usize,
+    sent: &Sent,
+) -> Result<(bool, usize), H::Error> {
+    let id = sent.id;
+    let (parent, kind) = match sent.kind {
+        ObjectKind::Block { page } => (page, "block"),
+        ObjectKind::Page => (None, "page"),
+        ObjectKind::Manifest => (None, "manifest"),
+    };
+    let mut after = None;
+    let key = id.to_string();
+    for batch in 0..PAGE_SIZE.div_ceil(BATCH_SIZE) {
+        let request = upload
+            .status(parent, after.as_deref())
+            .map_err(H::invalid)?;
+        let reply = engine
+            .control(
+                ResourceStage::Http,
+                engine.execute(path, true, &request, None),
+            )
+            .await?;
+        let Reply::Json(status) = reply else {
+            return Err(H::invalid("Missing manifest transfer response"));
+        };
+        let parent_id = parent.unwrap_or(upload.root);
+        if !matches_root(&status, upload)
+            || status["root"]["sizeBytes"] != root_size
+            || status["phase"] != "open"
+            || status["parentId"] != parent_id.to_string()
+        {
+            break;
+        }
+        let object = if id == upload.root {
+            Some(&status["root"])
+        } else {
+            status["children"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|c| c["blobId"] == key))
+        };
+        if let Some(object) = object {
+            if object["sizeBytes"] != sent.size || object["kind"] != kind {
+                break;
+            }
+            let live = match object["state"].as_str() {
+                Some("live") => true,
+                Some("missing") => false,
+                _ => return Err(H::invalid("Unresolved manifest object write")),
+            };
+            let missing_count = status["missingCount"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| H::invalid("Manifest progress disagrees with journal"))?;
+            return Ok((live, missing_count));
+        }
+        let cursor = format!("{}.{parent_id}.{batch}", upload.transfer);
+        if status["after"] != cursor {
+            break;
+        }
+        after = Some(cursor);
+    }
+    Err(H::invalid("Missing manifest object status"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_block_body<H: Host, T: Tables<Error: Into<H::Error>>>(
+    engine: &Blocks<'_, H, T>,
+    path: &str,
+    upload: http::Upload,
+    root_size: usize,
+    sent: &Sent,
+    cache_scope: &str,
+    bytes: Charged<H::Bytes>,
+    transport_hold: Option<Hold>,
+    window: usize,
+    remaining_at_send: usize,
+) -> Result<(), H::Error> {
+    let request = upload
+        .put(sent.id, sent.kind, sent.size, sent.checksum)
+        .map_err(H::invalid)?;
+    let cache = engine.host.cache()?;
+    let mut retry = upload::RetryBody {
+        cache,
+        vault: engine.vault.to_string(),
+        root: sent.id.to_string(),
+        metadata: cache_scope.to_owned(),
+        bytes: Some(bytes),
+    };
+    for attempt in 0..2 {
+        let result = engine
+            .http_stage(window, async {
+                let body = retry.bytes.as_deref();
+                match &transport_hold {
+                    Some(hold) => {
+                        let hold = Hold::group(vec![Hold::current(), hold.clone()]);
+                        engine.execute_held(path, true, &request, body, hold).await
+                    }
+                    None => engine.execute(path, true, &request, body).await,
+                }
+            })
+            .await;
+        match result {
+            Ok(Reply::Json(v))
+                if matches_root(&v, upload)
+                    && v["root"]["sizeBytes"] == root_size
+                    && v["phase"] == "open"
+                    && v["objectState"] == "live" =>
+            {
+                retry.bytes = None;
+                return Ok(());
+            }
+            Err(e) if attempt == 1 => return Err(e),
+            Err(e) => {
+                // Propagate generation/session cancellation immediately without
+                // issuing a status check.
+                engine.check(path, true)?;
+                let (live, missing_count) =
+                    object_status(engine, path, upload, root_size, sent).await?;
+                if remaining_at_send > sync_content::v3::MAX_BLOCKS + MAX_PAGES
+                    || missing_count > remaining_at_send + window
+                {
+                    return Err(H::invalid("Manifest progress disagrees with journal"));
+                }
+                if window == 1 && missing_count != remaining_at_send + usize::from(!live) {
+                    return Err(H::invalid("Manifest progress disagrees with journal"));
+                }
+                if live {
+                    retry.bytes = None;
+                    return Ok(());
+                }
+                let _ = e;
+            }
+            _ => return Err(H::invalid("Unconfirmed manifest object")),
+        }
+    }
+    unreachable!()
 }

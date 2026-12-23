@@ -83,4 +83,49 @@ describe("Synch i18n", () => {
     expect(getSynchLocale()).toBe("de");
     expect(t("sync.label")).toBe("Synchronisierung");
   });
+
+  it.each([
+    ["en", "en"],
+    ["ko", "ko-KR"],
+    ["ja", "ja-JP"],
+    ["de", "de-DE"],
+    ["zh-tw", "zh-TW"],
+    ["zh-cn", "zh-CN"],
+  ] as const)(
+    "maps all 6 documented backend error codes in %s without exposing raw server strings",
+    (_locale, language) => {
+      setLanguage(language);
+      const codes = [
+        "sync_paused",
+        "sharing_suspended",
+        "quota_exceeded",
+        "vault_limit_exceeded",
+        "vault_access_denied",
+        "cursor_ahead_of_server",
+      ] as const;
+
+      for (const code of codes) {
+        const result = formatErrorNotice(
+          Object.assign(new Error("raw english server message"), { code }),
+          "error.autoSync",
+        );
+        expect(result).not.toContain("raw english server message");
+        expect(result.length).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  it("falls back to a localized generic message with the error code for unknown error codes", () => {
+    setLanguage("ko-KR");
+
+    const result = formatErrorNotice(
+      Object.assign(new Error("raw english server message"), { code: "unknown_future_code" }),
+      "error.autoSync",
+    );
+    expect(result).toBe(
+      t("error.unknownCode", { context: t("error.autoSync"), code: "unknown_future_code" }),
+    );
+    expect(result).toContain("unknown_future_code");
+    expect(result).not.toContain("raw english server message");
+  });
 });

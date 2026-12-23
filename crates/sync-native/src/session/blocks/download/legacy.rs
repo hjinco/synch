@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn single_tag_authenticates_every_window_before_installation() {
         let cipher = Cipher::new(
-            MappedCrypto(|e| Error::Local(e.to_string())),
+            AsyncCrypto(|e| Error::Local(e.to_string())),
             Zeroizing::new(vec![5; 32]),
         );
         let root = Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();

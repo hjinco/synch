@@ -172,8 +172,12 @@ impl blocks::Host for Direct {
     }
     async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
         let decision = self.policy.excluded(path).await?;
-        if !decision.excluded() && self.writer().excluded(path)? {
-            return Ok(sync_runtime::rules::Exclusion::Storage(true));
+        if !decision.excluded() {
+            let vault = self.writer().clone();
+            let path = path.to_owned();
+            if blocking(move || vault.excluded(&path)).await? {
+                return Ok(sync_runtime::rules::Exclusion::Storage(true));
+            }
         }
         Ok(decision)
     }
@@ -201,7 +205,11 @@ impl blocks::Host for Direct {
         .await
     }
     async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
-        Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        Ok(blocking(move || vault.file_stat(&path))
+            .await?
+            .map(|stat| stat.size as u64))
     }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();

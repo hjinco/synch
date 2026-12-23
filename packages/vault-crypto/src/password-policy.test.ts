@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { validateVaultPassword } from "./password-policy";
+import { evaluateVaultPasswordRules, validateVaultPassword } from "./password-policy";
 
 describe("vault password policy", () => {
   it("accepts long passphrases", () => {
@@ -48,6 +48,57 @@ describe("vault password policy", () => {
     expect(validateVaultPassword("abcdefghijkl")).toMatchObject({
       ok: false,
       code: "simple_sequence",
+    });
+  });
+
+  it("evaluates all seven rules individually for live checklists", () => {
+    const emptyRules = evaluateVaultPasswordRules("");
+    expect(emptyRules.map((rule) => rule.code)).toEqual([
+      "required",
+      "outer_spaces",
+      "min_length",
+      "max_length",
+      "too_weak",
+      "repeated_character",
+      "simple_sequence",
+    ]);
+    expect(emptyRules.every((rule) => !rule.passed)).toBe(true);
+
+    const validRules = evaluateVaultPasswordRules("cedar-river-49-lamp");
+    expect(validRules.every((rule) => rule.passed)).toBe(true);
+
+    const byCode = (password: string) =>
+      Object.fromEntries(
+        evaluateVaultPasswordRules(password).map((rule) => [rule.code, rule.passed]),
+      );
+
+    expect(byCode(" cedar-river-49-lamp")).toMatchObject({
+      required: true,
+      outer_spaces: false,
+      min_length: true,
+    });
+    expect(byCode("short")).toMatchObject({
+      required: true,
+      outer_spaces: true,
+      min_length: false,
+      max_length: true,
+    });
+    expect(byCode("a".repeat(257))).toMatchObject({
+      min_length: true,
+      max_length: false,
+      repeated_character: false,
+    });
+    expect(byCode("obsidian-vault-password")).toMatchObject({
+      min_length: true,
+      too_weak: false,
+      repeated_character: true,
+      simple_sequence: true,
+    });
+    expect(byCode("abcdefghijkl")).toMatchObject({
+      min_length: true,
+      too_weak: true,
+      repeated_character: true,
+      simple_sequence: false,
     });
   });
 });

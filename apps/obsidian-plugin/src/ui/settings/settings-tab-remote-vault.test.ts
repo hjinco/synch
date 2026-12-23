@@ -20,7 +20,11 @@ import type { SynchDeletedFile, SynchVersionPreview } from "../contracts";
 
 import type { SynchSettingsController } from "./controller";
 
-import { openSettingsTab, openConnectedSettingsTab, nextTask } from "./__tests__/settings-tab-helpers";
+import {
+  openSettingsTab,
+  openConnectedSettingsTab,
+  nextTask,
+} from "./__tests__/settings-tab-helpers";
 
 function textPreview(path: string): SynchVersionPreview {
   return { status: "text", path, reason: "before_delete", capturedAt: 1, text: "previous content" };
@@ -47,7 +51,10 @@ async function clickModalButton(label: string) {
   await nextTask();
 }
 
-async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<SynchSettingsController> = {}) {
+async function openDeletedFiles(
+  files: SynchDeletedFile[],
+  overrides: Partial<SynchSettingsController> = {},
+) {
   openConnectedSettingsTab({
     listDeletedFiles: async () => ({ files, hasMore: false, nextBefore: null }),
     ...overrides,
@@ -79,7 +86,9 @@ describe("SynchSettingTab remote vault settings", () => {
     const tab = openSettingsTab({
       hasAuthenticatedSession: () => true,
       hasConnectedRemoteVault: () => connected,
-      disconnectRemoteVault: async () => { connected = false; },
+      disconnectRemoteVault: async () => {
+        connected = false;
+      },
     });
     const disconnectClick = findLatestButton(t("sync.disconnect"))?.click();
     expect(getOpenModals()).toHaveLength(1);
@@ -208,9 +217,11 @@ describe("SynchSettingTab remote vault settings", () => {
     openConnectedSettingsTab();
 
     expect(getSettingNames()).toContain(t("vault.manage"));
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(buttonTexts()).toContain(t("sharing.title"));
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
+    expect(buttonTexts()).toContain(t("vault.changePassword"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
@@ -221,26 +232,41 @@ describe("SynchSettingTab remote vault settings", () => {
     ["starter", "https://api.synch.run", true],
     ["plus", "https://api.synch.run", true],
     ["free", "https://self-hosted.example", false],
-  ] as const)("always shows Vault sharing for %s plan on %s", async (planId, apiBaseUrl, active) => {
-    const openVaultSharing = vi.fn(async () => {});
+  ] as const)(
+    "always shows Vault sharing for %s plan on %s",
+    async (planId, apiBaseUrl, active) => {
+      const openVaultSharing = vi.fn(async () => {});
+      openConnectedSettingsTab({
+        getApiBaseUrl: () => apiBaseUrl,
+        getSubscriptionStatus: () => ({
+          state: "loaded",
+          planId,
+          billingInterval: active ? "monthly" : null,
+          active,
+          status: active ? "active" : "none",
+          cancelAtPeriodEnd: false,
+          periodEnd: null,
+        }),
+        openVaultSharing,
+      });
+
+      const sharingButton = findButton(t("sharing.title"));
+      expect(sharingButton).toBeDefined();
+      await sharingButton!.click();
+      expect(openVaultSharing).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("opens vault password rotation from settings for connected vaults", async () => {
+    const changeVaultPassword = vi.fn(async () => {});
     openConnectedSettingsTab({
-      getApiBaseUrl: () => apiBaseUrl,
-      getSubscriptionStatus: () => ({
-        state: "loaded",
-        planId,
-        billingInterval: active ? "monthly" : null,
-        active,
-        status: active ? "active" : "none",
-        cancelAtPeriodEnd: false,
-        periodEnd: null,
-      }),
-      openVaultSharing,
+      getOrganizationRole: () => "member",
+      changeVaultPassword,
     });
 
-    const sharingButton = findButton(t("sharing.title"));
-    expect(sharingButton).toBeDefined();
-    await sharingButton!.click();
-    expect(openVaultSharing).toHaveBeenCalledTimes(1);
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
+    await findButton(t("vault.changePassword"))?.click();
+    expect(changeVaultPassword).toHaveBeenCalledOnce();
   });
 
   it("shows an empty deleted files modal", async () => {
@@ -267,7 +293,8 @@ describe("SynchSettingTab remote vault settings", () => {
   });
 
   it("identifies failed files and clears the errors after a successful retry", async () => {
-    const restoreDeletedFiles = vi.fn<SynchSettingsController["restoreDeletedFiles"]>()
+    const restoreDeletedFiles = vi
+      .fn<SynchSettingsController["restoreDeletedFiles"]>()
       .mockResolvedValueOnce({
         restored: 1,
         failures: [{ entryId: otherFile().entryId, message: "Path occupied" }],
@@ -342,7 +369,9 @@ describe("SynchSettingTab remote vault settings", () => {
 
     await getToggleComponents().slice(-102)[0]?.change(true);
 
-    expect(findLatestButton(t("deleted.restoreSelectedCount", { count: 100 }))?.disabled).toBe(false);
+    expect(findLatestButton(t("deleted.restoreSelectedCount", { count: 100 }))?.disabled).toBe(
+      false,
+    );
     expect(getNotices()).toContainEqual({
       message: t("deleted.restoreLimit", { count: 100 }),
       timeout: undefined,
@@ -361,9 +390,7 @@ describe("SynchSettingTab remote vault settings", () => {
 
     await getToggleComponents().slice(-2)[0]?.change(true);
     await findLatestButton(t("deleted.purgeSelectedCount", { count: 1 }))?.click();
-    expect(getCreatedElementTexts()).toContain(
-      t("deleted.purgeConfirm", { count: 1 }),
-    );
+    expect(getCreatedElementTexts()).toContain(t("deleted.purgeConfirm", { count: 1 }));
     await findLatestButton(t("deleted.purgeSelected"))?.click();
     await nextTask();
 
@@ -390,7 +417,8 @@ describe("SynchSettingTab remote vault settings", () => {
 
   it("keeps pagination available when no deletion on the first page can be opened", async () => {
     const nextBefore = { deletedAt: 10, entryId: "unavailable" };
-    const listDeletedFiles = vi.fn()
+    const listDeletedFiles = vi
+      .fn()
       .mockResolvedValueOnce({ files: [], hasMore: true, nextBefore })
       .mockResolvedValueOnce({ files: [readyFile()], hasMore: false, nextBefore: null });
     openConnectedSettingsTab({ listDeletedFiles });
@@ -419,17 +447,19 @@ describe("SynchSettingTab remote vault settings", () => {
     await clickModalButton(t("vault.viewDeletedFiles"));
 
     expect(getSettingNames()).toContain("Notes/first.md");
-    expect(getSettingClasses()).toContainEqual([
-      "synch-deleted-files-load-more",
-    ]);
+    expect(getSettingClasses()).toContainEqual(["synch-deleted-files-load-more"]);
     await findLatestButton(t("loadMore"))?.click();
     await nextTask();
 
     expect(listDeletedFiles).toHaveBeenNthCalledWith(1, null, 25);
-    expect(listDeletedFiles).toHaveBeenNthCalledWith(2, {
-      deletedAt: 10,
-      entryId: "entry-first",
-    }, 25);
+    expect(listDeletedFiles).toHaveBeenNthCalledWith(
+      2,
+      {
+        deletedAt: 10,
+        entryId: "entry-first",
+      },
+      25,
+    );
     expect(getSettingNames()).toContain("Notes/first.md");
     expect(getSettingNames()).toContain("Notes/second.md");
   });
@@ -441,10 +471,7 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(getButtonComponents().some((button) => button.text === t("preview"))).toBe(true);
     await clickModalButton(t("preview"));
 
-    expect(previewDeletedFile).toHaveBeenCalledWith(
-      "entry-ready",
-      "Notes/ready.md",
-    );
+    expect(previewDeletedFile).toHaveBeenCalledWith("entry-ready", "Notes/ready.md");
     expect(getMarkdownRenderCalls()).toEqual([
       expect.objectContaining({
         markdown: "previous content",
@@ -454,7 +481,8 @@ describe("SynchSettingTab remote vault settings", () => {
   });
 
   it("shows a loading state while previewing a deleted file", async () => {
-    const { promise: previewPromise, resolve: resolvePreview } = Promise.withResolvers<SynchVersionPreview>();
+    const { promise: previewPromise, resolve: resolvePreview } =
+      Promise.withResolvers<SynchVersionPreview>();
     const previewDeletedFile = vi.fn(() => previewPromise);
     await openDeletedFiles([readyFile()], { previewDeletedFile });
     await clickModalButton(t("preview"));

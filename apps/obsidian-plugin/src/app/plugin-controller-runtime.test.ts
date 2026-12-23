@@ -6,21 +6,33 @@ import { t } from "../i18n";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import { createPeer } from "../../test/sync-peer";
 import { createTestPlugin } from "../test-support/test-plugin";
-import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
-import { createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
+import {
+  getCreatedElements,
+  getNotices,
+  resetObsidianMocks,
+  setRequestUrlMock,
+} from "../test-stubs/obsidian";
+import {
+  createConnectedPlugin,
+  sessionResponse,
+  startPluginController,
+  storedConnection,
+} from "./__tests__/readiness-helpers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   resetObsidianMocks();
 });
 
-async function openVault(options: {
-  note?: string;
-  notePath?: string;
-  failPauseSave?: boolean;
-  tokenFailure?: { status: number; json: { error: string } };
-  upload?: () => { status: number; json?: { error: string } };
-} = {}) {
+async function openVault(
+  options: {
+    note?: string;
+    notePath?: string;
+    failPauseSave?: boolean;
+    tokenFailure?: { status: number; json: { error: string } };
+    upload?: () => { status: number; json?: { error: string } };
+  } = {},
+) {
   const plugin = await createConnectedPlugin({ syncEnabled: true });
   const vault = createTestPlugin().app.vault;
   const files: TFile[] = [];
@@ -29,9 +41,14 @@ async function openVault(options: {
     await vault.adapter.write(path, options.note);
     files.push(Object.assign(new TFile(), { path, stat: await vault.adapter.stat(path) }));
   }
-  Object.assign(plugin.app, { vault: Object.assign(vault, {
-    getFiles: () => files, readBinary: (file: TFile) => vault.adapter.readBinary(file.path), on: vi.fn(),
-  }), workspace: { getLeavesOfType: () => [], getActiveFile: () => files[0] ?? null } });
+  Object.assign(plugin.app, {
+    vault: Object.assign(vault, {
+      getFiles: () => files,
+      readBinary: (file: TFile) => vault.adapter.readBinary(file.path),
+      on: vi.fn(),
+    }),
+    workspace: { getLeavesOfType: () => [], getActiveFile: () => files[0] ?? null },
+  });
   const store = await createDexieSyncStore(plugin);
   let localVaultId: string;
   try {
@@ -41,84 +58,110 @@ async function openVault(options: {
     await store.close();
   }
 
-  const tokenRequests = vi.fn(() => options.tokenFailure ?? {
-    status: 200, json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
-  });
-  setRequestUrlMock(async input => {
+  const tokenRequests = vi.fn(
+    () =>
+      options.tokenFailure ?? {
+        status: 200,
+        json: {
+          token: "test-token",
+          expiresAt: Math.floor(Date.now() / 1000) + 120,
+          vaultId: "vault-1",
+          localVaultId,
+        },
+      },
+  );
+  setRequestUrlMock(async (input) => {
     const { url, method } = input as { url: string; method: string };
     const path = new URL(url).pathname;
     switch (path) {
-      case "/v1/auth/get-session": return sessionResponse();
-      case "/v1/sync/token": return tokenRequests();
+      case "/v1/auth/get-session":
+        return sessionResponse();
+      case "/v1/sync/token":
+        return tokenRequests();
     }
-    if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
+    if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload)
+      return options.upload();
     throw new Error(`Unexpected request ${method} ${path}`);
   });
   const peer = createPeer();
   const refreshUi = vi.fn();
   const emitUiEvent = vi.fn();
-  if (options.failPauseSave) vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+  if (options.failPauseSave)
+    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
   const controller = await startPluginController(plugin, { refreshUi, emitUiEvent });
   return { plugin, controller, peer, tokenRequests, refreshUi, emitUiEvent };
 }
 
-it.each([403, 404])("disconnects on HTTP %s at first sync without opening a socket or changing the note", async status => {
-  const { controller, plugin, peer, tokenRequests } = await openVault({
-    note: "local edit",
-    tokenFailure: { status, json: { error: status === 403 ? "forbidden" : "not_found" } },
-  });
-  try {
-    await controller.ensureAutoSyncState();
-    expect(tokenRequests).toHaveBeenCalledOnce();
-    expect(peer.sockets).toHaveLength(0);
-    expect(controller.hasConnectedRemoteVault()).toBe(false);
-    expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
-    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
-    expect(getNotices().map(n => n.message)).toContain(
-      t(status === 403 ? "vault.remoteAccessUnavailable" : "vault.remoteRemoved"),
-    );
-  } finally { await controller.stop(); }
-});
+it.each([403, 404])(
+  "disconnects on HTTP %s at first sync without opening a socket or changing the note",
+  async (status) => {
+    const { controller, plugin, peer, tokenRequests } = await openVault({
+      note: "local edit",
+      tokenFailure: { status, json: { error: status === 403 ? "forbidden" : "not_found" } },
+    });
+    try {
+      await controller.ensureAutoSyncState();
+      expect(tokenRequests).toHaveBeenCalledOnce();
+      expect(peer.sockets).toHaveLength(0);
+      expect(controller.hasConnectedRemoteVault()).toBe(false);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
+      expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+      expect(getNotices().map((n) => n.message)).toContain(
+        t(status === 403 ? "vault.remoteAccessUnavailable" : "vault.remoteRemoved"),
+      );
+    } finally {
+      await controller.stop();
+    }
+  },
+);
 
-it.each([403, 404])("keeps the key and local store on a proxy HTTP %s at startup and runtime", async status => {
-  const { controller, plugin, peer, tokenRequests } = await openVault({
-    note: "local edit", tokenFailure: { status, json: { error: "proxy_error" } },
-  });
-  try {
-    const connection = await readDexieSyncStoreConnection(plugin);
-    expect(connection?.remoteVaultId).toBe("vault-1");
-    expect(tokenRequests).toHaveBeenCalledOnce();
-    tokenRequests.mockClear();
-    await controller.ensureAutoSyncState();
-    expect(tokenRequests).toHaveBeenCalled();
-    expect(peer.sockets).toHaveLength(0);
-    expect(controller.hasConnectedRemoteVault()).toBe(true);
-    expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
-    expect(await readDexieSyncStoreConnection(plugin)).toEqual(connection);
-    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
-  } finally {
-    await controller.stop();
-  }
-});
+it.each([403, 404])(
+  "keeps the key and local store on a proxy HTTP %s at startup and runtime",
+  async (status) => {
+    const { controller, plugin, peer, tokenRequests } = await openVault({
+      note: "local edit",
+      tokenFailure: { status, json: { error: "proxy_error" } },
+    });
+    try {
+      const connection = await readDexieSyncStoreConnection(plugin);
+      expect(connection?.remoteVaultId).toBe("vault-1");
+      expect(tokenRequests).toHaveBeenCalledOnce();
+      tokenRequests.mockClear();
+      await controller.ensureAutoSyncState();
+      expect(tokenRequests).toHaveBeenCalled();
+      expect(peer.sockets).toHaveLength(0);
+      expect(controller.hasConnectedRemoteVault()).toBe(true);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+      expect(await readDexieSyncStoreConnection(plugin)).toEqual(connection);
+      expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+    } finally {
+      await controller.stop();
+    }
+  },
+);
 
-it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
+it("persists disabled sync, reports server_paused state, and notifies once after the server pauses sync", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
     tokenFailure: { status: 503, json: { error: "sync_paused" } },
   });
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
     expect(key).toBeTruthy();
-    expect(getNotices()).toEqual([]);
+    expect(controller.getSyncState()).toBe("server_paused");
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
     await controller.ensureAutoSyncState();
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
+    expect(controller.getSyncState()).toBe("server_paused");
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
     tokenRequests.mockClear();
     await controller.ensureAutoSyncState();
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
-    expect(getNotices()).toEqual([]);
-  } finally { await controller.stop(); }
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
+  } finally {
+    await controller.stop();
+  }
 });
 
 it("stays paused after a server pause fails to save and allows retrying the write", async () => {
@@ -137,12 +180,15 @@ it("stays paused after a server pause fails to save and allows retrying the writ
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
-  } finally { await controller.stop(); }
+  } finally {
+    await controller.stop();
+  }
 });
 
 it("stops without reconnecting when a live socket closes with 4406", async () => {
   const { controller, plugin, peer, tokenRequests } = await openVault({
-    note: "synced note", upload: () => ({ status: 201 }),
+    note: "synced note",
+    upload: () => ({ status: 201 }),
   });
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
@@ -155,12 +201,15 @@ it("stops without reconnecting when a live socket closes with 4406", async () =>
     socket.emit("close", { code: 4406, reason: "update_required" });
     expect(controller.getSyncState()).toBe("update_required");
     await controller.ensureAutoSyncState();
-    await expect(controller.listActiveFileVersions(null, 25, "automatic"))
-      .rejects.toThrow(t("plugin.latestAvailable"));
+    await expect(controller.listActiveFileVersions(null, 25, "automatic")).rejects.toThrow(
+      t("plugin.latestAvailable"),
+    );
     expect(peer.sockets).toHaveLength(1);
     expect(tokenRequests).toHaveBeenCalledOnce();
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
-    expect(getNotices().filter(({ message }) => message === t("plugin.latestAvailable"))).toHaveLength(1);
+    expect(
+      getNotices().filter(({ message }) => message === t("plugin.latestAvailable")),
+    ).toHaveLength(1);
   } finally {
     await controller.stop();
   }
@@ -182,7 +231,9 @@ it("records 4406 during paused history and blocks subsequent manual requests", a
     expect(controller.isSyncEnabled()).toBe(false);
     await expect(controller.listDeletedFiles(null, 25)).rejects.toThrow(message);
     expect(peer.sockets).toHaveLength(1);
-    expect(getNotices().filter(notice => notice.message === message)).toEqual([{ message, timeout: 0 }]);
+    expect(getNotices().filter((notice) => notice.message === message)).toEqual([
+      { message, timeout: 0 },
+    ]);
   } finally {
     await controller.stop();
   }
@@ -190,15 +241,37 @@ it("records 4406 during paused history and blocks subsequent manual requests", a
 
 it("pauses on an upload quota rejection and clears the warning after a successful retry", async () => {
   let quotaExceeded = true;
-  const upload = vi.fn(() => quotaExceeded ? { status: 413, json: { error: "quota_exceeded" } } : { status: 201 });
+  const upload = vi.fn(() =>
+    quotaExceeded ? { status: 413, json: { error: "quota_exceeded" } } : { status: 201 },
+  );
   const { controller, plugin, peer, refreshUi } = await openVault({ note: "offline edit", upload });
   const visibleSyncSettings: boolean[] = [];
-  refreshUi.mockImplementation(() => { visibleSyncSettings.push(controller.isSyncEnabled()); });
+  refreshUi.mockImplementation(() => {
+    visibleSyncSettings.push(controller.isSyncEnabled());
+  });
   peer.hello.resolve();
   peer.page.resolve();
   try {
+    const openedSettings: string[] = [];
+    (
+      plugin.app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }
+    ).setting = {
+      open: () => openedSettings.push("open"),
+      openTabById: (id) => openedSettings.push(id),
+    };
     await controller.ensureAutoSyncState();
-    expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded"));
+    expect(getNotices().map((notice) => notice.message)).toContain(t("storage.quotaExceeded"));
+    const openSettingsAction = getCreatedElements().find(
+      (element) => element.tag === "button" && element.text === t("storage.openSettings"),
+    );
+    expect(openSettingsAction).toBeDefined();
+    expect(
+      getCreatedElements().find(
+        (element) => element.tag === "button" && element.text === t("subscription.upgrade"),
+      ),
+    ).toBeUndefined();
+    openSettingsAction?.click();
+    expect(openedSettings).toEqual(["open", plugin.manifest.id]);
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
     expect(visibleSyncSettings).toContain(false);
     expect(upload).toHaveBeenCalledOnce();
@@ -211,11 +284,44 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
     expect(controller.getSyncState()).toBe("up_to_date");
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
-  } finally { await controller.stop(); }
+  } finally {
+    await controller.stop();
+  }
+});
+
+it("includes an Upgrade button in the over-quota notice for official cloud billing managers", async () => {
+  let switchToOfficialCloud = () => {};
+  const upload = vi.fn(() => {
+    switchToOfficialCloud();
+    return { status: 413, json: { error: "quota_exceeded" } };
+  });
+  const { controller, peer } = await openVault({ note: "offline edit", upload });
+  const openUpgradePage = vi.spyOn(controller, "openUpgradePage").mockImplementation(() => {});
+  switchToOfficialCloud = () => {
+    vi.spyOn(controller, "getApiBaseUrl").mockReturnValue("https://api.synch.run");
+  };
+  vi.spyOn(controller, "getOrganizationRole").mockReturnValue("admin");
+  peer.hello.resolve();
+  peer.page.resolve();
+  try {
+    await controller.ensureAutoSyncState();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("storage.quotaExceeded"));
+    const upgradeAction = getCreatedElements().find(
+      (element) => element.tag === "button" && element.text === t("subscription.upgrade"),
+    );
+    expect(upgradeAction).toBeDefined();
+    upgradeAction?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+  } finally {
+    await controller.stop();
+  }
 });
 
 it("publishes granular UI events for a sync that discovers an incompatible path", async () => {
-  const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "note", notePath: "a:b.md" });
+  const { controller, peer, emitUiEvent, refreshUi } = await openVault({
+    note: "note",
+    notePath: "a:b.md",
+  });
   const started = controller.ensureAutoSyncState();
   try {
     await peer.helloSent;
