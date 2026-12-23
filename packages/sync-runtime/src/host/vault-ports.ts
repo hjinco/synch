@@ -59,6 +59,8 @@ export interface SyncVaultAccess
     readonly replaceBinary?: boolean;
     readonly rename?: boolean;
     readonly remove?: boolean;
+    /** Verified removals survive restart and can be restored at another vacant path. */
+    readonly restoreCapture?: boolean;
   };
   /** Required if a rename can leave an unpublished file outside the vault listing. */
   hasMoveCapture?(operation: string): Promise<boolean>;

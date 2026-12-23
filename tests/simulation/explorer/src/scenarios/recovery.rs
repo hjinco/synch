@@ -1,6 +1,6 @@
 use super::{NOTE, ORIGINAL, Result, Scenario, World};
 
-use sync_simulation_host::harness::Fault;
+use sync_simulation_harness::Fault;
 
 pub(super) fn publish_base(world: &mut World, s: &Scenario) -> Result<String> {
     // The server skips history on creation. The first update captures the

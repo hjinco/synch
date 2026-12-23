@@ -179,6 +179,30 @@ pub(super) fn restore_deleted(a: &Client) -> (crate::history::Restored, Vec<Revi
 }
 
 #[test]
+fn invalid_history_cannot_authorize_a_deleted_restore_even_with_a_matching_first_version() {
+    for fault in ["entry", "continuation", "limit", "size"] {
+        let a = deleted_file();
+        let before = a.state();
+        let server = &a.0.server;
+        let mut page = server.history.take().unwrap();
+        match fault {
+            "entry" => page["entryId"] = json!(id(3)),
+            "continuation" => page["hasMore"] = json!(true),
+            "limit" => page["versions"] = json!(vec![page["versions"][0].clone(); 26]),
+            "size" => page["versions"][0]["rootCipherBytes"] = json!(1),
+            _ => unreachable!(),
+        }
+        server.history.replace(Some(page));
+        let (report, accepted) = restore_deleted(&a);
+        assert!(accepted.is_empty(), "{fault}");
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(server.commits.borrow().len(), 2);
+        assert_eq!(server.gets.get(), 0);
+        assert_eq!(a.state(), before);
+    }
+}
+
+#[test]
 fn lost_batch_ack_is_resolved_only_by_the_exact_sealed_head() {
     for accepted in [true, false] {
         let a = deleted_file();

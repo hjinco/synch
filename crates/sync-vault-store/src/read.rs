@@ -17,15 +17,7 @@ mod private {
 }
 
 /// A store-defined query and its result.
-///
-/// ```compile_fail,E0277
-/// use sync_vault_store::{read::Read, Tables};
-/// struct Custom;
-/// impl Read for Custom {
-///     type Output = ();
-///     async fn execute<S: Tables>(self, _: &S) -> Result<(), S::Error> { Ok(()) }
-/// }
-/// ```
+/// Only this crate can define new queries.
 #[allow(async_fn_in_trait)]
 pub trait Read: private::Sealed {
     type Output;

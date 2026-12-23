@@ -161,6 +161,28 @@ pub(super) async fn over_claim<E: Events>(
         coordinator.rescan_move(&source.entry_id, from, path, hash, Some(id));
         return Ok(Recording::Rescan);
     }
+    // A queued rename already vacated this local name. Record the
+    // following move while both identities are known. A later save can
+    // change the digest before a scan has a chance to infer the move.
+    if owners.visible.is_none()
+        && previous.remote == owners.remote
+        && previous.remote_matches_live_v3_base()
+        && previous
+            .local
+            .as_ref()
+            .and_then(Row::live_path)
+            .is_some_and(|p| p != path)
+        && previous
+            .dirty
+            .as_ref()
+            .is_some_and(|p| p.queued_block() && p.upload_attempt().is_none() && !p.displacing())
+        && previous.merge_output().is_none()
+        && previous.editable_v3(VAULT_KEY_VERSION)
+    {
+        let keep = PushWrite::observed(Some(previous.clone()), previous.clone().into(), false)
+            .queue_block();
+        return transfer(io, published, path, event, keep).await;
+    }
     let destination = if owners.remote.is_some() {
         if previous.remote != owners.remote || !previous.deleting_v3_path(path, VAULT_KEY_VERSION) {
             return Ok(Recording::Rescan);

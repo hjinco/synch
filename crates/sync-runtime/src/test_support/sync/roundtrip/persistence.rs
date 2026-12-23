@@ -170,6 +170,53 @@ fn lost_commit_reply_survives_cold_retry_without_a_duplicate_revision() {
     });
 }
 
+// V2 has separate server and local receipt boundaries. Its conflict
+// copies stay on the authoring device across later pages and reopens.
+#[test]
+fn v2_conflicts_survive_both_sides_of_a_batch_receipt() {
+    use Point::*;
+    for send in [ServerCommitted, PushStored] {
+        for receive in [JournalSaved, FileWritten, BeforeCheckpoint] {
+            crate::test_support::run_ready(async {
+                let [mut a, mut b, c] = convergence::three();
+                a.publish(PATH, "base").await;
+                for d in [&b, &c] {
+                    d.pull(PullMode::Scheduled).await.unwrap();
+                }
+                let mut expected = std::collections::BTreeMap::new();
+                let mut copies = std::collections::BTreeMap::new();
+                for (shared, local) in [("first", "edit 1"), ("second", "edit 2")] {
+                    a.edit(PATH, shared).await;
+                    a.edit("other.md", shared).await;
+                    b.edit(PATH, local).await;
+                    a.crash_at(send, 1, async |d| d.push().await.map(drop));
+                    a.push().await.unwrap();
+                    b.crash_at(receive, 1, async |d| d.pull(PullMode::Scheduled).await);
+                    expected.insert(PATH.into(), shared.into());
+                    expected.insert("other.md".into(), shared.into());
+                    convergence::converge([&b, &a, &c], &expected).await;
+                    // Only the new copy's name is generated. Earlier edits must
+                    // remain under their original names after another crash.
+                    let files = b.disk().writer.files.borrow();
+                    let name = files
+                        .keys()
+                        .find(|path| {
+                            crate::rules::conflict_original(path).as_deref() == Some(PATH)
+                                && !copies.contains_key(*path)
+                        })
+                        .expect("missing new V2 conflict copy");
+                    copies.insert(name.clone(), local.as_bytes());
+                    assert_eq!(files.len(), expected.len() + copies.len());
+                    for (path, bytes) in &copies {
+                        assert_eq!(files[path].as_slice(), *bytes, "{path}");
+                    }
+                    assert!(a.copies().is_empty() && c.copies().is_empty());
+                }
+            });
+        }
+    }
+}
+
 #[test]
 fn second_checkpoint_failure_resumes_from_the_first_committed_page() {
     crate::test_support::run_ready(async {

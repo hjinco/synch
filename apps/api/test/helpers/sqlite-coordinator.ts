@@ -1,22 +1,15 @@
-import { Buffer } from "node:buffer";
-import { envelope } from "./metadata-envelope";
 import { testId } from "./uuid";
+import { BlobOperationLocks } from "../../src/server/engine/application/blobs/operation-locks";
+import { systemRuntime } from "../../src/server/engine/adapters/runtime";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/adapters/sqlite/unit-of-work";
-import {
-  confirmObject,
-  reserveObjectRoot,
-} from "../../src/server/engine/application/blobs/v3-objects";
-import { createV3Commit } from "../../src/server/engine/application/entries/commit-v3";
-import { PendingPublications } from "../../src/server/engine/application/transfers/publications";
-import { VaultActivity } from "../../src/server/engine/application/vault/activity";
-import { systemRuntime } from "../../src/server/engine/adapters/runtime";
-import { V3_UPLOAD_IDLE_MS } from "../../src/server/engine/domain/blobs/v3-objects";
 
-import type { SocketSession, V3Mutation, VaultStateLimits } from "../../src/server/engine";
+import type { SocketSession, VaultStateLimits } from "../../src/server/engine";
+import { createCommit } from "../../src/server/engine/application/entries/commit";
+import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";
 import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/health-store";
 import {
   openExclusiveSqliteConnection,
@@ -29,33 +22,33 @@ export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
   versionHistoryRetentionDays: 1,
 };
 
-const openConnections: Array<{ sqlite: Database; dir: string }> = [];
+const openConnections: Array<{ sqlite: Database; dir?: string }> = [];
 let migratedSchema: Buffer | undefined;
 
 /**
- * Backed by a real file with the same `journal_mode = WAL` +
- * `locking_mode = EXCLUSIVE` pragmas the production connection uses (see
- * `openExclusiveSqliteConnection`), not `:memory:` — an in-memory DB can't
- * run WAL at all, so it would never exercise the configuration this backend
- * actually ships with. Call `closeAllTestSqliteCoordinators()` in an
- * `afterEach` to release the file handle and temp directory.
+ * Defaults to a real file with the same `journal_mode = WAL` +
+ * `locking_mode = EXCLUSIVE` pragmas the production connection uses.
+ * Only simulations opt into memory, which cannot exercise WAL.
+ * Call `closeAllTestSqliteCoordinators()` in an `afterEach` to release the file handle and temp directory.
  */
 export async function createSqliteCoordinator(
   vaultId = testId("vault-1"),
   limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
+  storage: "file" | "memory" = "file",
 ) {
-  const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
-  const filePath = path.join(dir, "vault.sqlite");
-  // Copy only the empty, migrated database. Every fixture still opens its
+  const dir =
+    storage === "memory" ? undefined : mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
+  const filePath = dir ? path.join(dir, "vault.sqlite") : ":memory:";
+  // Copy only the empty, migrated database. Each file fixture opens its
   // own file, acquires the production lock and seeds its own vault state.
-  if (migratedSchema) writeFileSync(filePath, migratedSchema);
+  if (dir && migratedSchema) writeFileSync(filePath, migratedSchema);
   const sqlite = openExclusiveSqliteConnection(filePath);
   openConnections.push({ sqlite, dir });
 
   const lifecycle = new SqliteCoordinatorStorage(sqlite);
-  if (!migratedSchema) {
+  if (!dir || !migratedSchema) {
     await lifecycle.migrate();
-    migratedSchema = sqlite.serialize();
+    if (dir) migratedSchema = sqlite.serialize();
   }
 
   const handle = new SqliteCoordinatorStorageHandle(sqlite);
@@ -69,80 +62,18 @@ export async function createSqliteCoordinator(
     connections,
   } = unitOfWork.stores;
   cursorStore.ensureVaultState(vaultId, limits);
-  const { commitV3 } = createV3Commit({
-    publications: new PendingPublications(),
+  const commit = createCommit({
+    blobLocks: new BlobOperationLocks(),
     unitOfWork,
-    activity: new VaultActivity(systemRuntime.now),
-    runtime: systemRuntime,
-    requireSessionAccess: () => {},
-    wake: async () => {},
-  });
-
-  function sealBlock(
-    session: Pick<SocketSession, "userId" | "localVaultId">,
-    {
-      entryId,
-      mutationId,
-      baseRevision,
-      metadata = "sealed",
-      rootId = crypto.randomUUID(),
-      transferId = crypto.randomUUID(),
-    }: {
-      entryId: string;
-      mutationId: string;
-      baseRevision: number;
-      metadata?: string;
-      rootId?: string;
-      transferId?: string;
+    requireSessionAccess: () => {
+      if (cursorStore.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
     },
-  ): V3Mutation {
-    const now = systemRuntime.now();
-    unitOfWork.run((stores) => {
-      const rootGeneration = reserveObjectRoot(
-        { stores, quota: stores.state.readSessionState()! },
-        {
-          transferId,
-          entryId,
-          rootId,
-          memberKind: null,
-          expectedMembers: 0,
-          expiresAt: now + V3_UPLOAD_IDLE_MS,
-          userId: session.userId,
-          localVaultId: session.localVaultId,
-          mutationId,
-          requestHash: Buffer.alloc(32),
-          baseRevision,
-        },
-        { blobId: rootId, kind: "block", sizeBytes: 64 },
-        "new",
-        now,
-        () => crypto.randomUUID(),
-      );
-      confirmObject(
-        stores,
-        {
-          transferId,
-          blobId: rootId,
-          generation: rootGeneration,
-          rootGeneration,
-          sizeBytes: 64,
-          checksum: Buffer.alloc(32),
-          ioUntil: null,
-        },
-        now,
-        { row: stores.objects.read(rootId), upload: stores.uploads.read(transferId) },
-      );
-    });
-    return {
-      mutationId,
-      entryId,
-      transferId,
-      baseRevision,
-      op: "upsert",
-      contentRef: { rootKind: "block", rootId },
-      encryptedMetadata: envelope(metadata),
-    };
-  }
+    blobExists: async () => true,
+    now: systemRuntime.now,
+    newId: systemRuntime.newId,
+    reportError: systemRuntime.reportError,
+    ensureMaintenanceArmed: async () => {},
+  });
 
   return {
     vaultId,
@@ -155,9 +86,8 @@ export async function createSqliteCoordinator(
     connections,
     entryStore,
     historyStore,
+    commitEntries: commit,
     unitOfWork,
-    commitV3,
-    sealBlock,
     healthStore: new CoordinatorHealthStore(handle, { count: () => 0 }),
   };
 }
@@ -173,7 +103,7 @@ export function closeAllTestSqliteCoordinators(): void {
     } catch {
       // already closed by the test itself; ignore
     }
-    rmSync(connection.dir, { recursive: true, force: true });
+    if (connection.dir) rmSync(connection.dir, { recursive: true, force: true });
   }
 }
 

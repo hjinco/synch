@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, World},
-};
+use sync_simulation_harness::{Fault, Request, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn edited_move_keeps_history_at_a_deleted_name_after_restart() -> Result<()> {
@@ -53,6 +51,425 @@ fn an_interrupted_pull_combines_an_offline_edit_and_a_move_after_restart() -> Re
         world.sync_in_order(second, first)?;
         let ids = world.expect_files(&[(moved, b"offline edit")])?;
         assert_eq!(ids[moved], original["note.md"], "edit first={edit_first}");
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+fn rotate_names(world: &World, names: &[&str]) -> Result<()> {
+    world.rename(0, names[0], "temp.md")?;
+    world.push(0)?;
+    for pair in names.windows(2) {
+        world.rename(0, pair[1], pair[0])?;
+        world.push(0)?;
+    }
+    world.rename(0, "temp.md", names.last().unwrap())?;
+    world.push(0)
+}
+
+#[test]
+fn a_swap_preserves_both_identities_even_when_the_temporary_name_is_never_seen() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+    rotate_names(&world, &["a.md", "b.md"])?;
+    let before = world.writes();
+    let fresh = world.join()?;
+    world.sync_sequence(&[0, 1, fresh])?;
+    let ids = world.expect_files(&[("a.md", b"right"), ("b.md", b"left")])?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    assert_eq!(world.writes(), before);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_swap_resumes_after_each_file_operation() -> Result<()> {
+    for skip in 0..3 {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        let before = world.cursor();
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        let files = world.files(1);
+        assert_eq!(files.len(), if skip == 2 { 2 } else { 1 });
+        assert!(!world.cursors_aligned());
+        world.sync_once(1)?;
+        let ids = world.expect_files(&[("a.md", b"right"), ("b.md", b"left")])?;
+        assert_eq!(ids["a.md"], original["b.md"]);
+        assert_eq!(ids["b.md"], original["a.md"]);
+        assert_eq!(world.cursor(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_offline_edit_follows_its_history_through_a_swap() -> Result<()> {
+    for path in ["a.md", "b.md"] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+        world.write(1, path, b"offline")?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        world.sync_in_order(1, 0)?;
+        let expected: &[(&str, &[u8])] = if path == "a.md" {
+            &[("a.md", b"right"), ("b.md", b"offline")]
+        } else {
+            &[("a.md", b"offline"), ("b.md", b"left")]
+        };
+        let ids = world.expect_files(expected)?;
+        assert_eq!(ids["a.md"], original["b.md"]);
+        assert_eq!(ids["b.md"], original["a.md"]);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn identical_bytes_still_swap_history() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"same"), ("b.md", b"same")])?;
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.pull(1)?;
+    let ids = world.expect_files(&[("a.md", b"same"), ("b.md", b"same")])?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_swap_cannot_overwrite_a_missed_save() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.write_unnoticed(1, "a.md", b"unsaved");
+    world.pull(1)?;
+    assert_eq!(world.files(1)["a.md"], b"unsaved");
+    assert_eq!(world.files(1)["b.md"], b"right");
+    world.sync_in_order(1, 0)?;
+    let ids = world.expect_files(&[("a.md", b"right"), ("b.md", b"unsaved")])?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_swap_finishes_before_a_later_remote_edit() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.interrupt(1, Fault::AfterWrite)?;
+    assert_eq!(world.files(1).len(), 1);
+    world.write(0, "a.md", b"newer")?;
+    world.push(0)?;
+    world.sync_once(1)?;
+    let ids = world.expect_files(&[("a.md", b"newer"), ("b.md", b"left")])?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_swap_can_span_two_listing_pages() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+    world.rename(0, "a.md", "temp.md")?;
+    world.push(0)?;
+    world.rename(0, "b.md", "a.md")?;
+    world.push(0)?;
+    let mut expected = std::collections::BTreeMap::from([
+        ("a.md".to_owned(), b"right".to_vec()),
+        ("b.md".to_owned(), b"left".to_vec()),
+    ]);
+    for i in 0..100 {
+        let path = format!("notes/{i}.md");
+        world.write(0, &path, b"note")?;
+        expected.insert(path, b"note".to_vec());
+    }
+    world.push(0)?;
+    world.rename(0, "temp.md", "b.md")?;
+    world.push(0)?;
+    world.pull(1)?;
+    let ids = world.expect_snapshot(&expected)?;
+    assert_eq!(ids["a.md"], original["b.md"]);
+    assert_eq!(ids["b.md"], original["a.md"]);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn rename_cycles_preserve_every_history_without_republishing() -> Result<()> {
+    for n in [3, 4, 10, 101] {
+        let mut world = World::pair()?;
+        let names: Vec<_> = (0..n).map(|i| format!("{i}.md")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let files: Vec<_> = names.iter().map(|&p| (p, p.as_bytes())).collect();
+        let original = world.seed(&files)?;
+        rotate_names(&world, &names)?;
+        let before = world.writes();
+        world.sync_once(1)?;
+        let expected: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| (p, files[(i + 1) % n].1))
+            .collect();
+        let ids = world.expect_files(&expected)?;
+        for (i, &p) in names.iter().enumerate() {
+            assert_eq!(ids[p], original[names[(i + 1) % n]]);
+        }
+        assert_eq!(world.writes(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn rename_cycles_resume_after_every_file_operation() -> Result<()> {
+    for skip in 0..=4 {
+        let mut world = World::pair()?;
+        let original = world.seed(&[
+            ("a.md", b"A"),
+            ("b.md", b"B"),
+            ("c.md", b"B"),
+            ("d.md", b"D"),
+        ])?;
+        rotate_names(&world, &["a.md", "b.md", "c.md", "d.md"])?;
+        let before = world.cursor();
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        assert_eq!(world.files(1).len(), if skip == 4 { 4 } else { 3 });
+        assert!(!world.cursors_aligned());
+        world.sync_once(1)?;
+        let ids = world.expect_files(&[
+            ("a.md", b"B"),
+            ("b.md", b"B"),
+            ("c.md", b"D"),
+            ("d.md", b"A"),
+        ])?;
+        for (to, from) in [
+            ("a.md", "b.md"),
+            ("b.md", "c.md"),
+            ("c.md", "d.md"),
+            ("d.md", "a.md"),
+        ] {
+            assert_eq!(ids[to], original[from]);
+        }
+        assert_eq!(world.cursor(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn disjoint_cycles_carry_offline_edits_to_their_new_names() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[
+        ("a.md", b"A"),
+        ("b.md", b"B"),
+        ("c.md", b"C"),
+        ("d.md", b"D"),
+        ("e.md", b"E"),
+    ])?;
+    world.write(1, "a.md", b"offline A")?;
+    world.write(1, "b.md", b"offline B")?;
+    rotate_names(&world, &["a.md", "c.md", "e.md"])?;
+    rotate_names(&world, &["b.md", "d.md"])?;
+    world.sync_in_order(1, 0)?;
+    let ids = world.expect_files(&[
+        ("a.md", b"C"),
+        ("b.md", b"D"),
+        ("c.md", b"E"),
+        ("d.md", b"offline B"),
+        ("e.md", b"offline A"),
+    ])?;
+    for (to, from) in [
+        ("a.md", "c.md"),
+        ("c.md", "e.md"),
+        ("e.md", "a.md"),
+        ("b.md", "d.md"),
+        ("d.md", "b.md"),
+    ] {
+        assert_eq!(ids[to], original[from]);
+    }
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_cycle_never_overwrites_a_save_in_the_vacancy() -> Result<()> {
+    for skip in 0..3 {
+        let mut world = World::pair()?;
+        world.seed(&[("a.md", b"A"), ("b.md", b"B"), ("c.md", b"C")])?;
+        let names = ["a.md", "b.md", "c.md"];
+        rotate_names(&world, &names)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        let files = world.files(1);
+        assert_eq!(files.len(), 2);
+        let gap = names.into_iter().find(|p| !files.contains_key(*p)).unwrap();
+        world.write_unnoticed(1, gap, b"new save");
+        world.pull(1)?;
+        assert_eq!(world.files(1)[gap], b"new save");
+        assert_eq!(world.sync_once(1), Err("Incomplete one-shot sync".into()));
+        assert_eq!(world.files(1)[gap], b"new save");
+        assert!(!world.cursors_aligned());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_deletion_before_capture_is_not_an_interrupted_rotation() -> Result<()> {
+    let names = ["a.md", "b.md", "c.md"];
+    for i in 0..names.len() {
+        let mut world = World::pair()?;
+        // The two equal files could imitate the first completed move.
+        let mut files = names.map(|name| (name, b"Y".as_slice()));
+        files[i].1 = b"X";
+        world.seed(&files)?;
+        rotate_names(&world, &names)?;
+        world.interrupt(1, Fault::WriteError)?;
+        assert_eq!(world.files(1).len(), 3);
+        world.delete_unnoticed(1, names[(i + 2) % 3])?;
+        let before = world.files(1);
+        world.pull(1)?;
+        assert_eq!(world.files(1), before);
+        assert!(!world.cursors_aligned());
+    }
+    Ok(())
+}
+
+fn offline_rotation(world: &World, paths: &[&str]) -> Result<()> {
+    world.rename(0, paths[0], "temp.md")?;
+    for pair in paths.windows(2) {
+        world.rename(0, pair[1], pair[0])?;
+    }
+    world.rename(0, "temp.md", paths.last().unwrap())
+}
+
+#[test]
+fn offline_rotation_publishes_all_names_together() -> Result<()> {
+    for count in [2, 3, 4, 10, 101] {
+        let mut world = World::pair()?;
+        let names: Vec<_> = (0..count).map(|i| format!("{i:03}.md")).collect();
+        let paths: Vec<_> = names.iter().map(String::as_str).collect();
+        let files: Vec<_> = paths.iter().map(|&p| (p, p.as_bytes())).collect();
+        let ids = world.seed(&files)?;
+        let before = world.writes();
+        offline_rotation(&world, &paths)?;
+        world.reopen(0)?;
+        if count > 100 {
+            // The first wire batch committed. The last name is still pending.
+            world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+            assert!(world.cursor() > before.0 && world.cursor() < before.0 + count as u64);
+        }
+        world.sync_in_order(0, 1)?;
+        let expected: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, &path)| {
+                let from = paths[(i + 1) % count];
+                (path, from.as_bytes(), ids[from].as_str())
+            })
+            .collect();
+        world.expect_histories(&expected)?;
+        assert_eq!(world.writes().1, before.1);
+        assert_eq!(world.cursor(), before.0 + count as u64);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_watcher_propagates_without_manual_sync() -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+    world.start_watching()?;
+    offline_rotation(&world, &["a.md", "b.md"])?;
+    world.run_until_idle()?;
+    world.expect_histories(&[("a.md", b"B", &ids["b.md"]), ("b.md", b"A", &ids["a.md"])])?;
+    world.stop_watching(0)?;
+    world.stop_watching(1)?;
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_survives_a_lost_commit_reply() -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+    offline_rotation(&world, &["a.md", "b.md"])?;
+    world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+    assert_eq!(world.cursor(), 4);
+    assert_eq!(world.files(0)["a.md"], b"B");
+    world.sync_in_order(0, 1)?;
+    world.expect_histories(&[("a.md", b"B", &ids["b.md"]), ("b.md", b"A", &ids["a.md"])])?;
+    assert_eq!(world.cursor(), 4);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn edited_rotation_applies_the_latest_bytes_with_each_identity() -> Result<()> {
+    for both in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        let a = if both { b"edited A".as_slice() } else { b"A" };
+        if both {
+            world.write(0, "b.md", a)?;
+        }
+        world.push(0)?;
+        let before = world.writes();
+        world.sync_once(1)?;
+        world.expect_histories(&[
+            ("a.md", b"edited B", &ids["b.md"]),
+            ("b.md", a, &ids["a.md"]),
+        ])?;
+        assert_eq!(world.writes(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_rotation_carries_a_queued_edit_through_restart() -> Result<()> {
+    for interrupt in [false, true] {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        offline_rotation(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        world.reopen(0)?;
+        if interrupt {
+            world.interrupt_on(0, Request::Push, Fault::AfterCommit, 0)?;
+        }
+        world.sync_in_order(0, 1)?;
+        world.expect_histories(&[
+            ("a.md", b"edited B", &ids["b.md"]),
+            ("b.md", b"A", &ids["a.md"]),
+        ])?;
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn edited_rotation_resumes_after_each_write_and_a_newer_revision() -> Result<()> {
+    for skip in 0..4 {
+        let mut world = World::pair()?;
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+        rotate_names(&world, &["a.md", "b.md"])?;
+        world.write(0, "a.md", b"edited B")?;
+        world.push(0)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        world.write(0, "a.md", b"newest B")?;
+        world.push(0)?;
+        world.sync_once(1)?;
+        world.expect_histories(&[
+            ("a.md", b"newest B", &ids["b.md"]),
+            ("b.md", b"A", &ids["a.md"]),
+        ])?;
         world.expect_stable()?;
     }
     Ok(())

@@ -437,6 +437,9 @@ impl blocks::Host for Direct {
             crate::platform::wait(files.has_move_capture(&format!("{mutation}-0"))).await?,
         )
     }
+    fn supports_capture_restore(&self) -> bool {
+        self.supports("restoreCapture")
+    }
     async fn move_checked(
         &self,
         from: &str,

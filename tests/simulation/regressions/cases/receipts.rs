@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, UploadStage, World},
-};
+use sync_simulation_harness::{Fault, UploadStage, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn a_late_rename_over_an_abandoned_create_also_publishes_the_new_source() -> Result<()> {

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "seed": 7,
+  "network": {
+    "rttMs": 20,
+    "jitterMs": 12,
+    "links": [
+      { "afterMs": 0, "uploadMiBps": 20, "downloadMiBps": 100 },
+      { "afterMs": 50, "offline": true },
+      { "afterMs": 220, "rttMs": 120, "uploadMiBps": 2, "downloadMiBps": 10 }
+    ]
+  },
+  "disk": "fast"
+}

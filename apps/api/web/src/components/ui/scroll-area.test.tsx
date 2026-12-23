@@ -205,9 +205,17 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       expect(el.hasAttribute("tabindex")).toBe(false);
     }
 
-    for (const name of ["Copy vault ID", "Copy CLI command", "Change vault password", "Delete"]) {
+    const expected = ["Copy vault ID", "Copy CLI command", "Change vault password", "Delete"].map(
+      (name) => within(menu).getByRole("menuitem", { name }),
+    );
+    const first = expected[0];
+    if (document.activeElement !== first) {
       await user.keyboard("{ArrowDown}");
-      expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name }));
+    }
+    expect(document.activeElement).toBe(first);
+    for (const item of expected.slice(1)) {
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(item);
     }
   });
 

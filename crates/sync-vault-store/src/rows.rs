@@ -231,7 +231,11 @@ impl StateRow {
         if slot == 0 {
             self.base.path.clone()
         } else {
-            self.numbered_conflict(self.remote.as_ref()?, slot)
+            let path = match &self.remote {
+                Some(remote) => remote.path.as_deref()?,
+                None => self.local.as_ref()?.live_path()?,
+            };
+            self.conflict_at(path, slot)
         }
     }
 
@@ -246,20 +250,29 @@ impl StateRow {
         } else {
             remote.path.as_deref()?
         };
+        self.conflict_at(path, slot)
+    }
+
+    fn conflict_at(&self, path: &str, slot: u32) -> Option<String> {
         let mutation = self
             .dirty
             .as_ref()?
             .mutation_id
             .parse::<sync_content::v3::Id>()
             .ok()?;
+        Some(Self::conflict_name(path, mutation, slot))
+    }
+
+    /// Published duplicates use the stable entry ID instead of a device's mutation ID.
+    pub fn conflict_name(path: &str, mutation: sync_content::v3::Id, slot: u32) -> String {
         let (stem, ext) = path
             .rsplit_once('.')
             .filter(|(_, e)| !e.contains('/'))
             .map_or((path, String::new()), |(s, e)| (s, format!(".{e}")));
         if slot == 1 {
-            Some(format!("{stem} (conflict {mutation}){ext}"))
+            format!("{stem} (conflict {mutation}){ext}")
         } else {
-            Some(format!("{stem} (conflict {mutation} {slot}){ext}"))
+            format!("{stem} (conflict {mutation} {slot}){ext}")
         }
     }
 }

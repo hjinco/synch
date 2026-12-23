@@ -14,7 +14,6 @@ mod replication;
 mod retry;
 mod scan;
 mod selection;
-mod simulation;
 mod upload;
 mod watcher;
 use super::*;

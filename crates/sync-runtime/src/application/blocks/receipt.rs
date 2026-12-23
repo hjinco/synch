@@ -157,6 +157,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     Receipt::Accepted
                 })
             }
+            Err(e) if state.committing() && attempt.rejected_upload(state, &e) => {
+                Ok(Receipt::Rejected)
+            }
             Err(e) if e.code == "stale_revision" => Ok(if attempt.receipt_valid(p.created_at) {
                 Receipt::Rejected
             } else {

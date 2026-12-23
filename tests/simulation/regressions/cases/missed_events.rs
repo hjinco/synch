@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, World},
-};
+use sync_simulation_harness::{Fault, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn a_chain_of_moves_can_cross_a_missed_intermediate_rename() -> Result<()> {

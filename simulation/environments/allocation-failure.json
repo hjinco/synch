@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "network": "mobile",
+  "disk": "memory",
+  "memory": { "capacityMiB": 1, "failAt": 1 }
+}

@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use sync_simulation_host::harness::Activity;
+use sync_simulation_harness::Activity;
 
 // The caller may start the next batch only if this one finished.
 const COMPLETED_WITH_FAILURES: u8 = 3;
@@ -119,6 +119,7 @@ pub fn run(
     race_edits: bool,
     keep_going: bool,
     output: Option<&Path>,
+    config: Option<sync_simulation_host::Config>,
 ) -> Result<ExitCode, String> {
     let root = env::var_os("SYNCH_SIMULATION_OUTPUT")
         .map(PathBuf::from)
@@ -138,11 +139,12 @@ pub fn run(
     };
     explore(seeds, keep_going, |seed, failures| {
         mark("started", seed)?;
-        let scenario = if race_edits {
+        let mut scenario = if race_edits {
             Scenario::generate_with_edits(seed, true)
         } else {
             Scenario::generate(seed)
         };
+        scenario.config = config.clone();
         let attempt = check(scenario, output, &root, failures)?;
         match &attempt {
             Attempt::Passed(_) => mark("passed", seed)?,
@@ -159,6 +161,7 @@ fn explore(
 ) -> Result<ExitCode, String> {
     println!("V3 seeds {seeds:?} with Bun and SQLite");
     let (mut events, mut concurrent, mut offline, mut cancelled, mut faults) = (0, 0, 0, 0, 0);
+    let (mut scans, mut notifications) = (0, 0);
     let mut last_passed = None;
     let mut failures = Vec::new();
     let mut retry_worker = keep_going;
@@ -176,6 +179,10 @@ fn explore(
                     offline += activity.offline_edits;
                     cancelled += activity.cancelled;
                     faults += activity.faults.len();
+                    for hit in activity.scans {
+                        scans += usize::from(hit.reached.is_some());
+                        notifications += hit.notifications;
+                    }
                     last_passed = Some(seed);
                     break;
                 }
@@ -202,6 +209,11 @@ fn explore(
     println!(
         "Timeline: {events} events, {concurrent} edits during sync, {offline} offline edits, {cancelled} cancellations, {faults} injected faults"
     );
+    if scans > 0 {
+        println!(
+            "Reconcile: {scans} scan boundaries reached, {notifications} watcher notifications delivered"
+        );
+    }
     let last = last_passed.map_or_else(|| "none".to_owned(), |seed| seed.to_string());
     println!("Last passing seed: {last}");
     for Group { error, seeds } in &failures {

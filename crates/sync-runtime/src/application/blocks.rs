@@ -5,8 +5,10 @@ mod attempt;
 mod batch;
 mod dispatch;
 mod download;
+mod draft;
 mod legacy;
-pub use legacy::{WholeStage, WholeUse, WholeWork};
+mod metadata;
+pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod ownership;
 mod pricing;
 mod rescan;
@@ -31,6 +33,7 @@ use crate::{
         ByteBudget, Charged, ContentReservation, Hold, Priority, Purpose, Stage as ResourceStage,
         StageQueue, Work,
     },
+    mutation::digest,
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
     realtime::{NegotiatedSession, SyncProtocol, V3Mutation},
@@ -247,6 +250,11 @@ pub trait Host: Clone + 'static {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
     }
+    /// A verified removal retains its original across restarts and
+    /// restore_capture can publish it at a different, vacant path.
+    fn supports_capture_restore(&self) -> bool {
+        false
+    }
     /// Atomic renames never hide a source between capture and publication.
     /// Adapters that stage a move must report an unconsumed capture even
     /// if a different file has appeared at either name.
@@ -380,12 +388,14 @@ pub trait Host: Clone + 'static {
         // WebCrypto completion retains CPU and the payload reservation.
         hold.scope(work.run_stage(ResourceStage::Cpu, async {
             let plain = grant.hold(object.length())?;
-            let data = self
-                .cipher()
-                .decrypt_blob(&bytes, &object.root().to_string())
-                .await
-                .map_err(|e| e.into_host(Self::invalid))?;
-            let file = FileDigest::from_buffer(&data);
+            let (file, data) = crate::blob::read_retained_whole(
+                self.cipher(),
+                &bytes,
+                object.root(),
+                |file| object.verifies(file),
+                Self::invalid,
+            )
+            .await?;
             Ok((manifest::BufferedDownload::complete(data, plain), file))
         }))
         .await
@@ -450,16 +460,6 @@ impl<S: crate::application::pull::PullStore> Attachment<S> {
     }
 }
 
-fn digest(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(64);
-    for &b in bytes {
-        hex.push(HEX[(b >> 4) as usize] as char);
-        hex.push(HEX[(b & 15) as usize] as char);
-    }
-    hex
-}
-
 struct File {
     revision: Revision,
     file: FileDigest,
@@ -513,6 +513,32 @@ impl File {
             paths: vec![self.path.clone()],
         }
     }
+}
+
+// V2 can retain a deleted local row. V3 usually omits it. Keep the
+// original row for conditional writes, but neither represents a file to
+// size, read or replace when installing a later restore.
+fn clean_tombstone(state: &StateRow) -> bool {
+    state.base.deleted
+        && state.base.revision > 0
+        && state.dirty.is_none()
+        && state.local.as_ref().is_none_or(|local| local.deleted)
+}
+
+fn installed_file(state: &StateRow) -> Option<&Row> {
+    state.local.as_ref().filter(|_| !clean_tombstone(state))
+}
+
+// Keep the actual pre-install row as the compare-and-set condition. The
+// journal must not reserve a deleted name that another file can now own.
+fn install_intent(old: Option<&StateRow>, entry: &str) -> StateRow {
+    let mut intent = old
+        .cloned()
+        .unwrap_or_else(|| store::Record::empty(entry.to_owned()).state());
+    if clean_tombstone(&intent) {
+        intent.local = None;
+    }
+    intent
 }
 
 fn installed(row: RemoteRow) -> StateInput {

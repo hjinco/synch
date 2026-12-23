@@ -281,6 +281,45 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(device.errors).toEqual([]);
   });
 
+  for (const watcher of ["immediate", "delayed"]) {
+    it.runIf(protocol === "v3")(
+      `syncs a save during upload with ${watcher} watcher delivery`,
+      async () => {
+        const { vault, runtime, device, remote, store } = await setup();
+        const name = "note.md";
+        await vault.save(name, encode("draft"));
+        const currentStat = () => vault.adapter.statFile(name);
+        await device.network.controls.during(
+          "upload",
+          async () => {
+            await runtime.startScheduledSync();
+            await runtime.drain();
+          },
+          async () => {
+            // The adapter can replace the contents without changing size or mtime.
+            await vault.adapter.writeBinary(name, encode("final"));
+            if (watcher === "delayed") return;
+            await device.change({
+              operation: "modify",
+              path: name,
+              file: {
+                stat: await currentStat(),
+                currentStat,
+                readBytes: () => vault.adapter.readBytes(name),
+              },
+            });
+          },
+        );
+        await waitForAutomaticSync([device], 1, 5000);
+        expect(await store.getCursor()).toBe(1);
+        expect(device.errors).toEqual([]);
+        const peer = await setup(undefined, { remote });
+        await peer.runtime.pullOnlyOnce();
+        expect(await peer.vault.adapter.readBytes(name)).toEqual(encode("final"));
+      },
+    );
+  }
+
   it("retries an unstable upload using the latest local bytes without another watcher event", async () => {
     const { vault, runtime, device, remote, store } = await setup();
     await vault.save(path, encode("kept"));

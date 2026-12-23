@@ -1,10 +1,8 @@
 //! Moving into a deleted name while the other device edits or reuses it.
 use super::conflict_path;
 use std::collections::BTreeMap;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, World},
-};
+use sync_simulation_harness::{Fault, Request, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn a_move_onto_a_pending_deletion_preserves_the_moved_history() -> Result<()> {

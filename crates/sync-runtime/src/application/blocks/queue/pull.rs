@@ -1,5 +1,7 @@
+mod claims;
 mod pipeline;
 mod prepare;
+mod rotation;
 use super::{selection::Replay, *};
 use crate::{application::pull::PullStore, coordinator::Watch, pull::SelectionStore};
 use pipeline::{Ahead, WindowPlan};
@@ -13,6 +15,10 @@ struct Pull {
     // Only IDs and lower bounds survive the bounded local lookup.
     installs: BTreeMap<String, u64>,
     install_gap: Option<u64>,
+    // A blocked rename may close a cycle on a later page.
+    moves: rotation::Moves,
+    replacements: BTreeMap<Id, (Remote, Target)>,
+    blocked: Vec<String>,
     checkpoint: u64,
     paused: bool,
 }
@@ -21,6 +27,7 @@ impl Pull {
     fn can_checkpoint(&self, deferred: Option<u64>) -> bool {
         deferred.is_none()
             && self.install_gap.is_none()
+            && self.moves.is_empty()
             && self.installs.is_empty()
             && self.replay.missing.is_empty()
             && !self.replay.pending()
@@ -95,12 +102,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
     pub(in crate::application::blocks) async fn pull_without_scan(
         &self,
-        ids: Option<Vec<String>>,
+        mut ids: Option<Vec<String>>,
     ) -> Result<(), H::Error> {
-        self.blocks.guarded(self.pull_inner(ids)).await
+        // A repaired head needs a new snapshot. A previously occupied
+        // name can then require one more pass after its owner moves.
+        // Release the guarded listing before allocating its successor.
+        for _ in 0..3 {
+            if !self.blocks.guarded(self.pull_inner(ids.take())).await? {
+                break;
+            }
+        }
+        Ok(())
     }
 
-    async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<(), H::Error> {
+    async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<bool, H::Error> {
+        let mut retry = false;
         self.check()?;
         let cursor = self.store.cursor().await?;
         let mut run = Pull {
@@ -111,6 +127,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 BTreeMap::new()
             },
             install_gap: None,
+            moves: BTreeMap::new(),
+            replacements: BTreeMap::new(),
+            blocked: Vec::new(),
             checkpoint: cursor,
             paused: false,
             replay: Replay::load(self, ids.is_none()).await?,
@@ -128,12 +147,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             for batch in ids.chunks(PAGE) {
                 self.pages(cursor, Some(batch.to_vec()), &mut run).await?;
             }
+            self.finish_cycles(&mut run, &mut None).await?;
         } else {
-            let deferred = self.pages(cursor, None, &mut run).await?;
+            let mut deferred = self.pages(cursor, None, &mut run).await?;
             if run.paused {
-                return Ok(());
+                return Ok(false);
             }
             self.replay_installs(cursor, &mut run).await?;
+            self.finish_cycles(&mut run, &mut deferred).await?;
             let deferred = deferred.into_iter().chain(run.install_gap).min();
             if !run.replay.missing.is_empty() {
                 return Err(H::invalid("Missing deferred file in v3 snapshot"));
@@ -143,7 +164,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 crate::checkpoint::pull(run.checkpoint, None, deferred, run.target),
             )
             .await?;
-            self.remember(run.replay.pending());
+            let mut pending = run.replay.pending();
+            if let Some(schedule) = self.schedule {
+                // A concurrent local edit can defer a download until push.
+                // Only durable path claims need a separate completion gate.
+                let claims = self.resolve_claims(&run.blocked).await?;
+                self.check()?;
+                pending |= claims.pending;
+                retry = claims.retry;
+                schedule.borrow_mut().claims_pending = claims.pending;
+            }
+            self.remember(pending);
             if self.read_only && (deferred.is_some() || run.replay.pending()) {
                 return Err(H::invalid(
                     "Pull incomplete. Some files could not be applied.",
@@ -151,11 +182,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         }
         run.progress.total_known = true;
-        (self.report)(run.progress)
+        (self.report)(run.progress)?;
+        Ok(retry)
     }
 
     async fn pending_installs(&self) -> Result<BTreeMap<String, u64>, H::Error> {
         let mut installs = BTreeMap::new();
+        let mut moves = BTreeMap::new();
         let mut after = String::new();
         loop {
             self.check()?;
@@ -173,10 +206,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 if count > PAGE || row.entry_id <= after || !row.has_pending_install() {
                     return Err(H::invalid("Invalid installation index"));
                 }
+                if self.blocks.host.supports_capture_restore()
+                    && let (Some(source), Some(head)) = (&row.base_path, row.remote())
+                    && !head.deleted
+                    && head.path.as_ref().is_some_and(|p| p != source)
+                    && row.local_path == row.base_path
+                {
+                    moves.insert(source.clone(), (0, head));
+                }
                 after.clone_from(&row.entry_id);
                 installs.insert(row.entry_id, row.remote_revision);
             }
             if count < PAGE {
+                // A newer head can hide a member of an interrupted cycle.
+                // Finish the journaled moves before resolving any successors.
+                self.resume_cycles(&moves).await?;
                 return Ok(installs);
             }
         }
@@ -227,6 +271,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.install_gap = Some(run.install_gap.map_or(seq, |first| first.min(seq)));
         }
         if !applied {
+            run.blocked.push(entry.to_string());
             // Completions can arrive out of order. Keep the earliest gap.
             *deferred = Some(deferred.map_or(seq, |first| first.min(seq)));
             return Ok(());
@@ -422,6 +467,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 self.applied(entry, seq, Ok(false), deferred, run)?;
                 continue;
             }
+            // A newer head (even a deletion) must not retire the path
+            // marker while an adapter still holds the displaced edit.
+            if self.schedule.is_some()
+                && let Some(marker) = run.replay.marker(entry)
+                && !self.resume_claim(entry, &marker.path).await?
+            {
+                self.applied(entry, seq, Ok(false), deferred, run)?;
+                continue;
+            }
             // Resolve path changes in listing order. Only independent
             // content installs can pass an unfinished download.
             if item.deleted {
@@ -434,26 +488,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // Legacy roots can predate the size catalog. Retry the listing
             // without issuing an unpriced GET or skipping this sequence.
             if item.root_cipher_bytes.is_none()
-                && let Some(ContentRef::WholeV2(root)) = item.content_ref
+                && let Some(ContentRef::WholeV2(_)) = item.content_ref
             {
-                let meta = self
+                let revision = item.revision();
+                let opened = self
                     .blocks
-                    .whole_metadata(entry, item.revision, root, &item.encrypted_metadata)
+                    .open_metadata(revision, None, &item.encrypted_metadata)
                     .await?;
-                let skipped = if let Some(meta) = meta
-                    && meta.content_key_version == Some(self.blocks.version)
+                let skipped = if let Some(opened) = opened
+                    && opened.meta.content_key_version == Some(self.blocks.version)
                 {
                     let record = store::by_id(self.blocks.tables, entry.to_string())
                         .await
                         .map_err(Into::into)?;
-                    let revision = Revision {
-                        entry_id: entry,
-                        revision: item.revision,
-                        op: Operation::Upsert,
-                        content_ref: item.content_ref,
-                    };
-                    self.skip_excluded(&mut run.replay, revision, &meta.path, record.as_ref())
-                        .await?
+                    self.skip_excluded(
+                        &mut run.replay,
+                        revision,
+                        &opened.meta.path,
+                        record.as_ref(),
+                    )
+                    .await?
                 } else {
                     false
                 };
@@ -525,6 +579,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 run.replay.missing.insert(entry.to_string());
                 delayed.push((seq, entry.to_string()));
+                continue;
+            }
+            if let Some(record) = &record
+                && let Some(source) = record.base_path.as_deref()
+                && source != target.path
+                && self.blocks.host.supports_capture_restore()
+                && record.base_v3.is_some()
+                && record.local_path.as_deref() == Some(source)
+            {
+                self.install_batch(&mut batch, None, deferred, run).await?;
+                paths = Paths::default();
+                Box::pin(self.apply_rename(remote, target, record, seq, deferred, run)).await?;
                 continue;
             }
             let independent = width > 1

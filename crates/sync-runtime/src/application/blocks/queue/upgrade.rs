@@ -87,16 +87,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if !competing && (p.op != Operation::Delete || p.blob_id != item.blob_id) {
                 return Ok(Outcome::Deferred);
             }
-            let revision = Revision {
-                entry_id: item.entry_id,
-                revision: item.revision,
-                op: Operation::Delete,
-                content_ref: None,
-            };
             let Some((row, _)) = self
                 .blocks
                 .authenticate_tombstone(
-                    revision,
+                    item.revision(),
                     item.blob_id.as_deref(),
                     &item.encrypted_metadata,
                     item.updated_at,
@@ -250,15 +244,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         for name in &paths {
             attempt.admit(name, upload).await?;
         }
-        // An accepted rename releases the old name. A new file there
-        // belongs to the next scan and must never be moved or deleted here.
-        if !attempt.still_owned(state, &paths).await? {
+        // Conversion only reads the destination. An independent draft at
+        // the old name must wait until the move has been published.
+        let owner = attempt.ownership(entry, &paths).await?;
+        attempt.check_generation()?;
+        if owner.state.as_ref() != Some(state) || !owner.permits(&[path]) {
             return Ok(Outcome::Deferred);
         }
         let writer = attempt.host.writer();
         let exists = writer.exists(path).await?;
         if let Decision::Unsent(head) = decision {
             if let Some(old) = base.path.as_deref().filter(|old| *old != path)
+                && !owner.recreated_source()
                 && writer.exists(old).await?
             {
                 return Ok(Outcome::Deferred);

@@ -72,6 +72,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn scan_pending(&self) -> bool {
         !self.core.scanned()
     }
+    /// A queued watcher can defer a possible move without allocating an ID.
+    #[cfg(feature = "test-support")]
+    pub fn awaiting_scan(&self, path: &str, hash: &str) -> bool {
+        self.coordinator()
+            .is_some_and(|state| state.awaiting_scan(path, hash))
+    }
     pub fn event_gate(&self) -> &EventGate {
         &self.core.event_gate
     }

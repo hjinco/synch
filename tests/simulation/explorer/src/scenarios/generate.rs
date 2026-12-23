@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sync_simulation_host::harness::Fault;
+use sync_simulation_harness::Fault;
 
 // xorshift32 is only used for synthetic inputs and scheduling, never encryption.
 pub struct Random(pub u32);
@@ -39,7 +39,13 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<sync_simulation_host::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Vec<super::timeline::Timed>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scans: Vec<super::scans::Trial>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<super::rounds::Round>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub race_edits: bool,
     pub seed: u32,
@@ -56,6 +62,7 @@ impl Scenario {
     }
 
     pub fn generate_with_edits(seed: u32, race_edits: bool) -> Self {
+        use super::rounds::{Workload, generate};
         use Action::*;
         use Race::*;
         let mut rng = Random(seed);
@@ -104,7 +111,20 @@ impl Scenario {
             actions.push((i, action));
         }
         Self {
+            config: None,
             timeline: Some(super::timeline::generate(peers, &mut rng, race_edits)),
+            scans: if race_edits {
+                super::scans::generate(peers, &mut rng)
+            } else {
+                vec![]
+            },
+            // Extend these races with repeated reconnects in a separate
+            // vault, leaving the original schedule and peer count intact.
+            rounds: match race {
+                Overlap => generate(seed, Workload::BinaryConflict),
+                RenameFirst => generate(seed, Workload::RotatingWriters),
+                _ => vec![],
+            },
             race_edits,
             seed,
             peers,
@@ -118,7 +138,10 @@ impl Scenario {
     pub fn valid(&self) -> bool {
         if self.seed == 0
             || (self.race_edits && self.timeline.is_none())
+            || (!self.race_edits && !self.scans.is_empty())
             || !(2..=4).contains(&self.peers)
+            || !super::rounds::valid(&self.rounds)
+            || !super::scans::valid(self.peers, &self.scans)
             || self
                 .timeline
                 .as_ref()

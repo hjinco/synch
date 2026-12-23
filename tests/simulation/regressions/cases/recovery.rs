@@ -1,10 +1,8 @@
 //! Recovery contracts expressed as edits, I/O interruptions and replica state.
 //! These run without the random scenario generator or a recorded poll order.
 use std::collections::BTreeMap;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, UploadStage, World},
-};
+use sync_simulation_harness::{Fault, Request, Transfer, TransferEdit, UploadStage, World};
+use sync_simulation_host::Result;
 
 const NOTE: &str = "note.md";
 const MOVED: &str = "archive/note.md";
@@ -347,5 +345,65 @@ fn a_shorter_remote_note_cannot_claim_an_ambiguous_append_after_interruption() -
         assert_eq!(world.files(0)[NOTE], b"ini");
         assert_eq!(world.writes(), before);
     }
+    Ok(())
+}
+
+#[test]
+fn lost_ack_and_interrupted_download_preserve_three_offline_versions() -> Result<()> {
+    let mut world = World::replicas(3)?;
+    let original = world.seed(&[(NOTE, b"base")])?;
+    world.write(0, NOTE, b"first")?;
+    world.interrupt(0, Fault::AfterCommit)?;
+    world.during_transfer(1, Transfer::Download, TransferEdit::Reopen)?;
+    assert_eq!(world.files(1)[NOTE], b"base");
+    world.write_unnoticed(1, NOTE, b"second");
+    world.reopen(1)?;
+    world.write(2, NOTE, b"third")?;
+    world.interrupt_on(2, Request::Push, Fault::NetworkError, 0)?;
+    assert_eq!(world.files(1)[NOTE], b"second");
+    assert_eq!(world.files(2)[NOTE], b"third");
+    assert_eq!(world.cursor(), 2);
+
+    // Capture each author's copy before the other editor reconnects.
+    let mut expected = BTreeMap::from([(NOTE.to_owned(), b"first".to_vec())]);
+    let mut copies = Vec::new();
+    for (peer, bytes, name) in [
+        (2, b"third".as_slice(), "third.md"),
+        (1, b"second", "second.md"),
+    ] {
+        world.sync_once(peer)?;
+        let files = world.files(peer);
+        let copy = files
+            .keys()
+            .find(|p| {
+                p.starts_with("note (conflict ")
+                    && p.ends_with(").md")
+                    && !expected.contains_key(*p)
+            })
+            .ok_or("missing new conflict copy")?
+            .clone();
+        expected.insert(copy.clone(), bytes.to_vec());
+        assert_eq!(files, expected);
+        copies.push((peer, copy, name));
+    }
+    world.sync_once(0)?;
+    world.pull_all()?;
+    let ids = world.expect_snapshot(&expected)?;
+    assert_eq!(ids[NOTE], original[NOTE]);
+    assert_eq!(world.cursor(), 4);
+    for (peer, copy, name) in &copies {
+        world.rename(*peer, copy, name)?;
+    }
+    world.sync_in_order(1, 2)?;
+    let renamed = world.expect_files(&[
+        (NOTE, b"first"),
+        ("second.md", b"second"),
+        ("third.md", b"third"),
+    ])?;
+    for (_, copy, name) in copies {
+        assert_eq!(renamed[name], ids[&copy]);
+    }
+    assert_eq!(renamed[NOTE], original[NOTE]);
+    world.expect_stable()?;
     Ok(())
 }

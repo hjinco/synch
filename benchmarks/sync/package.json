@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "bench": "bun --no-env-file src/cli.ts",
-    "compare": "bun --no-env-file src/compare.ts",
+    "bench": "bun --no-env-file src/cli/main.ts",
+    "explore": "bun --no-env-file ../../tests/simulation/explore.ts",
+    "compare": "bun --no-env-file src/cli/compare.ts",
     "test": "bun test --preload ../../scripts/test-setup.mjs --isolate --path-ignore-patterns '**/*.integration.test.ts' ./src",
     "typecheck": "bun check --noEmit",
-    "test:simulation": "cargo build --locked --profile simulation --target-dir ../../target -p sync-simulation && bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/simulation.integration.test.ts",
-    "test:native": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/native.integration.test.ts",
-    "test:lifecycle": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/lifecycle.integration.test.ts"
+    "test:simulation": "cargo build --locked --profile simulation --target-dir ../../target -p sync-simulation && bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/runners/simulation.integration.test.ts",
+    "test:native": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/runners/native.integration.test.ts",
+    "test:lifecycle": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/runners/lifecycle.integration.test.ts"
   },
   "devDependencies": {
     "@synch/sync-runtime": "workspace:*",

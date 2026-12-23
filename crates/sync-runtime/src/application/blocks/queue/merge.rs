@@ -75,13 +75,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         if base.op == Operation::Upsert
             && base.root_cipher_bytes.is_none()
-            && let Some(ContentRef::WholeV2(root)) = base.content_ref
+            && let Some(ContentRef::WholeV2(_)) = base.content_ref
         {
             blocks
-                .whole_metadata(
-                    remote.entry_id,
-                    base.source_revision,
-                    root,
+                .open_metadata(
+                    base.revision(remote.entry_id),
+                    None,
                     &base.encrypted_metadata,
                 )
                 .await?;

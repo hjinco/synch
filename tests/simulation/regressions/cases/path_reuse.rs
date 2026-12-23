@@ -1,8 +1,6 @@
 use super::conflict_path;
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, World},
-};
+use sync_simulation_harness::{Fault, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn reusing_the_old_name_before_dispatch_keeps_both_files_and_the_moved_identity() -> Result<()> {
@@ -425,6 +423,68 @@ fn moving_a_different_note_onto_an_undone_rename_keeps_its_own_history() -> Resu
                 world.expect_stable()?;
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_rename_and_path_reuse_reach_a_device_that_missed_the_move() -> Result<()> {
+    let mut world = World::pair_with_other_files()?;
+    let offline = world.join()?;
+    let path = "private-note.bin";
+    let original = world.seed(&[(path, b"original")])?;
+    world.rename(0, path, "archive.bin")?;
+    world.push(0)?;
+    world.pull(1)?;
+    world.write(1, path, b"replacement")?;
+    world.push(1)?;
+    world.write(offline, "offline.md", b"offline")?;
+    world.sync_sequence(&[offline, 0, 1])?;
+
+    let ids = world.expect_files(&[
+        (path, b"replacement"),
+        ("archive.bin", b"original"),
+        ("offline.md", b"offline"),
+    ])?;
+    assert_eq!(ids["archive.bin"], original[path]);
+    assert_ne!(ids[path], original[path]);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn a_replacement_arrives_before_the_move_that_freed_its_name() -> Result<()> {
+    for across_pages in [false, true] {
+        let mut world = World::pair_with_other_files()?;
+        let path = "original.bin";
+        let moved = "archive.bin";
+        let original = world.seed(&[(path, b"original")])?;
+        world.rename(0, path, moved)?;
+        world.push(0)?;
+        world.write(0, path, b"replacement")?;
+        world.push(0)?;
+        let mut expected = std::collections::BTreeMap::from([
+            (path.to_owned(), b"replacement".to_vec()),
+            (moved.to_owned(), b"edited after rename".to_vec()),
+        ]);
+        if across_pages {
+            for i in 0..100 {
+                let name = format!("notes/{i}.md");
+                world.write(0, &name, b"note")?;
+                expected.insert(name, b"note".to_vec());
+            }
+            world.push(0)?;
+        }
+        // The latest-state listing now omits the intermediate rename.
+        world.write(0, moved, b"edited after rename")?;
+        world.push(0)?;
+        let before = world.writes();
+        world.pull(1)?;
+        let ids = world.expect_snapshot(&expected)?;
+        assert_eq!(ids[moved], original[path]);
+        assert_ne!(ids[path], original[path]);
+        assert_eq!(world.writes(), before);
+        world.expect_stable()?;
     }
     Ok(())
 }

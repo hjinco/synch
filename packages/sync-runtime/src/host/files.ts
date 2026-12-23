@@ -219,6 +219,13 @@ export function vaultFiles(vault: SyncVaultAccess) {
           );
         case "rename":
           return writes?.rename === true && typeof vault.moveVerifiedFile === "function";
+        case "restoreCapture":
+          return (
+            writes?.restoreCapture === true &&
+            writes.rename === true &&
+            writes.remove === true &&
+            typeof vault.moveVerifiedFile === "function"
+          );
         case "remove":
           return writes?.remove === true && typeof vault.moveVerifiedFile === "function";
         default:

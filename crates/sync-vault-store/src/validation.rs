@@ -119,13 +119,25 @@ impl StateRow {
     ) -> Option<serde_json::Value> {
         let p = self.dirty.as_ref()?;
         let local = self.local.as_ref()?;
+        let source = local.live_path()?;
+        let valid_source = if self.base.revision == 0 {
+            // An unsent create has no original name to restore.
+            slot > 0
+                && self.remote.is_none()
+                && self.base.path.is_none()
+                && self.base.v3.is_none()
+                && self.base.hash.is_none()
+                && self.base.blob_id.is_none()
+                && p.base_blob_id.is_none()
+        } else {
+            self.remote_matches_live_v3_base() && source != self.base.path.as_deref()?
+        };
         if !p.queued_block
             || p.upload_attempt.is_some()
             || p.merge_output.is_some()
             || p.blocked.is_some()
             || !p.matches_v3_edit(local, &self.base)
-            || !self.remote_matches_live_v3_base()
-            || local.live_path()? == self.base.path.as_deref()?
+            || !valid_source
             || self.entry_id == owner.to_string()
         {
             return None;

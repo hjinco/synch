@@ -1,0 +1,4 @@
+interface:
+  display_name: "Synch Sync Benchmarks"
+  short_description: "Design, run and interpret Synch sync benchmarks"
+  default_prompt: "Use $sync-benchmarks to compare sync performance against a baseline and explain the measured differences."

@@ -1,10 +1,6 @@
-use crate::scenarios::{self, Outcome, Random, Scenario};
+use crate::scenarios::{self, Outcome, Phase, Random, Scenario};
 use serde::{Deserialize, Serialize};
-use std::{
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -18,7 +14,7 @@ struct Decision {
 pub struct Trace {
     pub scenario: Scenario,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<sync_simulation_host::harness::Activity>,
+    pub activity: Option<sync_simulation_harness::Activity>,
     decisions: Vec<Decision>,
 }
 
@@ -44,7 +40,7 @@ impl Run {
 // two unrelated errors happen to have the same display text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
-    timeline: bool,
+    phase: Phase,
     cause: sync_simulation_host::Error,
 }
 
@@ -52,7 +48,7 @@ impl Failure {
     #[cfg(test)]
     pub fn worker_error() -> Self {
         Self {
-            timeline: false,
+            phase: Phase::Conflict,
             cause: sync_simulation_host::Error::Worker("closed".into()),
         }
     }
@@ -64,8 +60,12 @@ impl Failure {
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.timeline {
-            f.write_str("timeline: ")?;
+        match self.phase {
+            Phase::Conflict => (),
+            Phase::Offline(workload, tag) => write!(f, "{workload:?} round {tag}: ")?,
+            Phase::Timeline => f.write_str("timeline: ")?,
+            Phase::ScanSetup => f.write_str("scan setup: ")?,
+            Phase::Scan(trial) => write!(f, "scan {trial:?}: ")?,
         }
         write!(f, "{}", self.cause)
     }
@@ -94,15 +94,11 @@ impl Trace {
         })
         .require_worker()
         .map_err(|error| error.to_string())?;
-        if run.trace.decisions != self.decisions {
-            let step = self
-                .decisions
-                .iter()
-                .zip(&run.trace.decisions)
-                .take_while(|(expected, actual)| expected == actual)
-                .count();
-            return Err(format!("replay diverged at I/O choice {step}"));
-        }
+        sync_simulation_host::replay::verify_steps(
+            "I/O choice",
+            &self.decisions,
+            &run.trace.decisions,
+        )?;
         if self.activity != run.trace.activity {
             return Err("replay diverged in device activity".into());
         }
@@ -122,25 +118,15 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
         selected
     };
     let mut activity = None;
+    let mut phase = Phase::Conflict;
     let result = if s.valid() {
-        catch_unwind(AssertUnwindSafe(|| {
-            scenarios::execute(&s, &mut activity, choose)
-        }))
-        .unwrap_or_else(|payload| {
-            let msg = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("unknown panic");
-            Err(format!("simulation panic: {msg}").into())
+        sync_simulation_host::replay::capture(|| {
+            scenarios::execute(&s, &mut activity, &mut phase, choose)
         })
     } else {
         Err("invalid scenario".into())
     };
-    let result = result.map_err(|cause| Failure {
-        timeline: activity.is_some(),
-        cause,
-    });
+    let result = result.map_err(|cause| Failure { phase, cause });
     Run {
         trace: Trace {
             scenario: s,
@@ -155,7 +141,7 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
 mod tests {
     use super::*;
     use crate::scenarios::Race::*;
-    use sync_simulation_host::harness::Fault::*;
+    use sync_simulation_harness::Fault::*;
 
     #[test]
     fn all_faults_and_races_converge_and_replay_with_fresh_keys() {
@@ -207,14 +193,27 @@ mod tests {
 
     #[test]
     fn reduction_distinguishes_phases_and_worker_failures_from_identical_messages() {
-        let failure = |timeline, cause| Failure { timeline, cause };
-        let worker = failure(true, sync_simulation_host::Error::Worker("closed".into()));
-        let diagnostic = failure(true, "Bun IPC: closed".into());
+        let failure = |phase, cause| Failure { phase, cause };
+        let worker = failure(
+            Phase::Timeline,
+            sync_simulation_host::Error::Worker("closed".into()),
+        );
+        let diagnostic = failure(Phase::Timeline, "Bun IPC: closed".into());
         assert_eq!(worker.to_string(), diagnostic.to_string());
         assert_ne!(worker, diagnostic);
         assert!(worker.worker_failed());
         assert!(!diagnostic.worker_failed());
-        assert_ne!(diagnostic, failure(false, "Bun IPC: closed".into()));
+        assert_ne!(
+            diagnostic,
+            failure(Phase::Conflict, "Bun IPC: closed".into())
+        );
+        let scan = |trial| failure(Phase::Scan(trial), "Bun IPC: closed".into());
+        let trials = (1..)
+            .map(|seed| Scenario::generate_with_edits(seed, true).scans)
+            .find(|trials| trials.len() >= 2)
+            .unwrap();
+        assert_ne!(diagnostic, scan(trials[0]));
+        assert_ne!(scan(trials[0]), scan(trials[1]));
     }
 
     #[test]
@@ -226,7 +225,7 @@ mod tests {
                 decisions: vec![],
             },
             result: Err(Failure {
-                timeline: false,
+                phase: Phase::Conflict,
                 cause,
             }),
         };
@@ -236,6 +235,32 @@ mod tests {
             interrupted("Bun IPC: closed".into())
                 .require_worker()
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn recorded_config_survives_replay_and_invalid_rates_are_rejected() {
+        let mut s = Scenario::generate(7);
+        let mut config: sync_simulation_host::Config = serde_json::from_value(serde_json::json!({
+            "environment": {
+                "rttMs": 120, "statMs": 0.5, "readMs": 4, "writeMs": 8,
+                "diskBytesPerSecond": 41943040,
+                "links": [{"afterMs": 0, "upload": 2097152, "download": 10485760}]
+            },
+            "concurrency": 2, "readers": 2, "batchSize": 4, "memoryMiB": 64
+        }))
+        .unwrap();
+        s.config = Some(config.clone());
+        let run = record(s.clone());
+        let bytes = serde_json::to_vec(&run.trace).unwrap();
+        let trace: Trace = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(trace.scenario.config.as_ref().unwrap().memory_mib, 64);
+        assert_eq!(trace.replay().unwrap(), run.result.unwrap());
+        config.environment.links[0].upload = 0;
+        s.config = Some(config);
+        assert_eq!(
+            record(s).result.unwrap_err().to_string(),
+            "Invalid simulation environment"
         );
     }
 
@@ -250,10 +275,42 @@ mod tests {
     }
 
     #[test]
+    fn scan_replay_checks_actual_hits_and_accepts_older_race_traces() {
+        let mut scenario = Scenario::generate_with_edits(7, true);
+        let mut run = record(scenario.clone());
+        let outcome = run.result.unwrap();
+        let hits = &run.trace.activity.as_ref().unwrap().scans;
+        assert_eq!(hits.len(), scenario.scans.len());
+        assert!(hits.iter().all(|s| s.reached.is_some()));
+        let bytes = serde_json::to_vec(&run.trace).unwrap();
+        let saved: Trace = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.replay().unwrap(), outcome);
+        run.trace.activity.as_mut().unwrap().scans[0].reached = None;
+        assert_eq!(
+            run.trace.replay().unwrap_err(),
+            "replay diverged in device activity"
+        );
+
+        scenario.scans.clear();
+        scenario.rounds.clear();
+        let legacy = record(scenario);
+        let json = serde_json::to_value(&legacy.trace).unwrap();
+        assert!(json["scenario"].get("rounds").is_none());
+        for key in ["scenario", "activity"] {
+            assert!(json[key].get("scans").is_none());
+        }
+        let saved: Trace = serde_json::from_value(json).unwrap();
+        assert_eq!(saved.replay().unwrap(), legacy.result.unwrap());
+    }
+
+    #[test]
     fn same_seed_repeats_choices_and_opposite_schedules_preserve_both_edits() {
         let s = Scenario {
+            config: None,
             seed: 1,
             timeline: None,
+            scans: Vec::new(),
+            rounds: Vec::new(),
             race_edits: false,
             peers: 2,
             fault: AfterCommit,

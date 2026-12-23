@@ -1,7 +1,5 @@
-use sync_simulation_host::{
-    Result,
-    harness::{Fault, Request, World},
-};
+use sync_simulation_harness::{Fault, Request, UploadStage, World};
+use sync_simulation_host::Result;
 
 #[test]
 fn reconnect_catches_up_on_a_save_missed_while_disconnected() -> Result<()> {
@@ -199,6 +197,59 @@ fn a_failed_second_write_retries_without_losing_the_first_download() -> Result<(
     world.retry(0)?;
     world.expect_files(&[("one.md", b"first"), ("two.md", b"second")])?;
     assert_eq!(world.writes(), before);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn autosaves_during_upload_only_publish_the_latest_save() -> Result<()> {
+    autosaves_during_push(UploadStage::Upload, b"latest save", 1)?;
+    autosaves_during_push(UploadStage::Upload, b"final", 1)
+}
+
+#[test]
+fn autosaves_during_commit_follow_the_accepted_save() -> Result<()> {
+    autosaves_during_push(UploadStage::Commit, b"latest save", 2)?;
+    autosaves_during_push(UploadStage::Commit, b"final", 2)
+}
+
+fn autosaves_during_push(stage: UploadStage, latest: &[u8], commits: u64) -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("note.md", b"before")])?;
+    world.start_watching()?;
+    let before = world.cursor();
+    world.write(0, "note.md", b"draft")?;
+    world.save_during_push(0, stage, "note.md", &[b"draft 2", latest])?;
+    world.run_until_idle()?;
+    assert_eq!(world.expect_files(&[("note.md", latest)])?, ids);
+    assert_eq!(world.cursor(), before + commits);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn autosaves_during_a_new_files_first_upload_keep_one_history() -> Result<()> {
+    let mut world = World::pair()?;
+    world.start_watching()?;
+    world.write(0, "new.md", b"draft")?;
+    world.save_during_push(0, UploadStage::Upload, "new.md", &[b"new text"])?;
+    world.run_until_idle()?;
+    world.expect_files(&[("new.md", b"new text")])?;
+    assert_eq!(world.cursor(), 1);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn undo_during_upload_keeps_the_original_transfer() -> Result<()> {
+    let mut world = World::pair()?;
+    world.start_watching()?;
+    world.write(0, "new.md", b"draft")?;
+    world.save_during_push(0, UploadStage::Upload, "new.md", &[b"changed", b"draft"])?;
+    world.run_until_idle()?;
+    world.expect_files(&[("new.md", b"draft")])?;
+    assert_eq!(world.cursor(), 1);
+    assert_eq!(world.writes(), (1, 1, 1));
     world.expect_stable()?;
     Ok(())
 }

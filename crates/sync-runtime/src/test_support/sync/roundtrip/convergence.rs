@@ -1,5 +1,5 @@
-//! Compare independent replicas with the user's intended files, including
-//! after a further scan and sync that must leave the server unchanged.
+//! Check V2 blob references, checkpoints and local-only conflict files.
+//! Generated device sequences and V3 convergence live in the simulator.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -22,6 +22,12 @@ pub(super) async fn converge<'a>(devices: impl AsRef<[&'a Device]>, expected: &F
             d.sync().await.unwrap();
         }
     }
+    expect_stable(devices, expected).await;
+}
+
+// Already-pulled replicas must have the right bindings before the first
+// rescan, and the rescan must leave every path and server revision intact.
+async fn expect_stable(devices: &[&Device], expected: &Files) {
     let remote = &devices[0].remote;
     let commits = remote.commit_order.borrow().len();
     let cursor = remote.cursor.get();
@@ -82,7 +88,7 @@ pub(super) async fn converge<'a>(devices: impl AsRef<[&'a Device]>, expected: &F
 }
 
 #[test]
-fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
+fn v2_write_failure_keeps_conflicts_local_until_explicit_rename() {
     crate::test_support::run_ready(async {
         let [mut a, mut b, c] = three();
         a.publish(PATH, "base").await;
@@ -110,6 +116,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         assert!(a.copies().is_empty());
         assert_eq!(b.copies(), ["second"]);
         assert_eq!(c.copies(), ["third"]);
+        // V2 publishes these local copies only after an explicit rename.
         for (d, path) in [(&b, "second.bin"), (&c, "third.bin")] {
             let copy = d.disk().trace.conflicts.borrow()[0]
                 .conflict_path
@@ -129,133 +136,10 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
     });
 }
 
+// A V2 page can end while the previous owner still occupies a name.
+// Check the row bindings immediately after pull, without a repair scan.
 #[test]
-fn offline_rename_and_path_reuse_reach_a_device_that_missed_the_move() {
-    crate::test_support::run_ready(async {
-        let [a, b, c] = three();
-        a.publish(PATH, "original").await;
-        let id = a.entry_id(PATH).await;
-        for d in [&b, &c] {
-            d.pull(PullMode::Scheduled).await.unwrap();
-        }
-        a.rename(PATH, "archive.bin").await;
-        a.push().await.unwrap();
-        b.pull(PullMode::Scheduled).await.unwrap();
-        b.publish(PATH, "replacement").await;
-        c.edit("offline.md", "offline").await;
-        converge(
-            [&c, &a, &b],
-            &Files::from([
-                (PATH.into(), "replacement".into()),
-                ("archive.bin".into(), "original".into()),
-                ("offline.md".into(), "offline".into()),
-            ]),
-        )
-        .await;
-        for d in [&a, &b, &c] {
-            assert_eq!(d.entry_id("archive.bin").await, id);
-            assert_ne!(d.entry_id(PATH).await, id);
-            assert!(d.copies().is_empty());
-        }
-    });
-}
-
-// Fixed xorshift32 sequence so a failing schedule replays across platforms.
-pub(super) fn pick(seed: &mut u32, count: usize) -> usize {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 17;
-    *seed ^= *seed << 5;
-    *seed as usize % count
-}
-
-#[test]
-fn seeded_offline_edits_survive_rotating_writers_and_reconnects() {
-    for seed in [1, 17, 42, 2026] {
-        crate::test_support::run_ready(async {
-            let devices = three();
-            let mut expected = Files::new();
-            let mut rng = seed;
-            // Each folder has one offline writer per round. Rotating ownership
-            // lets us predict exact bytes independently of conflict resolution.
-            for round in 0..4 {
-                for step in 0..12 {
-                    let folder = pick(&mut rng, 3);
-                    let writer = (folder + round) % 3;
-                    let d = &devices[writer];
-                    let slot = pick(&mut rng, 2);
-                    let path = format!("{folder}/{slot}.md");
-                    let other = format!("{folder}/{}.md", 1 - slot);
-                    let op = pick(&mut rng, 4);
-                    let trace = format!("seed={seed} round={round} step={step} writer={writer}");
-                    match op {
-                        0 if expected.contains_key(&path) => {
-                            eprintln!("{trace} delete {path}");
-                            d.remove(&path).await;
-                            expected.remove(&path);
-                        }
-                        1 if expected.contains_key(&path) && !expected.contains_key(&other) => {
-                            eprintln!("{trace} rename {path} to {other}");
-                            d.rename(&path, &other).await;
-                            let body = expected.remove(&path).unwrap();
-                            expected.insert(other, body);
-                        }
-                        _ => {
-                            let body = format!("내용 {round}/{step}");
-                            eprintln!("{trace} write {path}");
-                            d.edit(&path, &body).await;
-                            expected.insert(path, body);
-                        }
-                    }
-                    if pick(&mut rng, 4) == 0 {
-                        eprintln!("{trace} sync");
-                        d.sync().await.unwrap();
-                    }
-                }
-                let first = pick(&mut rng, 3);
-                eprintln!("sync all starting with {first}");
-                converge(
-                    std::array::from_fn::<_, 3, _>(|i| &devices[(first + i) % 3]),
-                    &expected,
-                )
-                .await;
-                for d in &devices {
-                    assert!(d.copies().is_empty());
-                }
-            }
-        });
-    }
-}
-
-#[test]
-fn independent_markdown_edits_merge_in_every_reconnect_order() {
-    const NOTE: &str = "shared.md";
-    for first in 0..3 {
-        for next in [1, 2] {
-            crate::test_support::run_ready(async {
-                let devices = three();
-                devices[0].publish(NOTE, "one\n-\ntwo\n-\nthree\n").await;
-                for d in &devices[1..] {
-                    d.pull(PullMode::Scheduled).await.unwrap();
-                }
-                devices[0].edit(NOTE, "첫째\n-\ntwo\n-\nthree\n").await;
-                devices[1].edit(NOTE, "one\n-\n둘째\n-\nthree\n").await;
-                devices[2].edit(NOTE, "one\n-\ntwo\n-\n셋째\n").await;
-                let order = std::array::from_fn::<_, 3, _>(|i| &devices[(first + i * next) % 3]);
-                converge(
-                    order,
-                    &Files::from([(NOTE.into(), "첫째\n-\n둘째\n-\n셋째\n".into())]),
-                )
-                .await;
-                for d in &devices {
-                    assert!(d.copies().is_empty());
-                }
-            });
-        }
-    }
-}
-
-#[test]
-fn a_replacement_can_arrive_before_the_revision_that_releases_its_path() {
+fn v2_listing_rebinds_a_reused_path_across_page_boundaries() {
     crate::test_support::run_ready(async {
         let [a, b, c] = three();
         a.publish(PATH, "original").await;
@@ -266,52 +150,54 @@ fn a_replacement_can_arrive_before_the_revision_that_releases_its_path() {
         a.rename(PATH, "archive.bin").await;
         a.push().await.unwrap();
         a.publish(PATH, "replacement").await;
-        // The latest-state listing no longer contains the intermediate rename.
+        let replacement = a.entry_id(PATH).await;
+        assert_ne!(replacement, original);
         a.publish("archive.bin", "edited after rename").await;
-        b.pull(PullMode::Scheduled).await.unwrap();
-        a.remote.page_limit.set(None);
-        c.pull(PullMode::Scheduled).await.unwrap();
-        converge(
-            [&a, &b, &c],
+        for (reader, limit) in [(&b, Some(1)), (&c, None)] {
+            a.remote.page_limit.set(limit);
+            reader.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(reader.cursor(), a.cursor());
+            assert_eq!(reader.entry_id("archive.bin").await, original);
+            assert_eq!(reader.entry_id(PATH).await, replacement);
+            assert!(reader.copies().is_empty());
+        }
+        expect_stable(
+            &[&a, &b, &c],
             &Files::from([
                 (PATH.into(), "replacement".into()),
                 ("archive.bin".into(), "edited after rename".into()),
             ]),
         )
         .await;
-        for d in [&b, &c] {
-            assert_eq!(d.entry_id("archive.bin").await, original);
-            assert_ne!(d.entry_id(PATH).await, original);
-            assert!(d.copies().is_empty());
-        }
     });
 }
 
 #[test]
-fn a_swap_preserves_both_identities_even_when_the_temporary_name_is_never_seen() {
+fn v2_single_entry_pages_preserve_both_blob_bindings_across_a_swap() {
     crate::test_support::run_ready(async {
         let [a, b, c] = three();
         a.publish("a.md", "left").await;
         a.publish("b.md", "right").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
         let left = a.entry_id("a.md").await;
         let right = a.entry_id("b.md").await;
-        b.pull(PullMode::Scheduled).await.unwrap();
         for (from, to) in [("a.md", "temp.md"), ("b.md", "a.md"), ("temp.md", "b.md")] {
             a.rename(from, to).await;
             a.push().await.unwrap();
         }
-        converge(
-            [&a, &b, &c],
+        for reader in [&a, &b, &c] {
+            reader.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(reader.entry_id("a.md").await, right);
+            assert_eq!(reader.entry_id("b.md").await, left);
+            assert!(reader.copies().is_empty());
+        }
+        expect_stable(
+            &[&a, &b, &c],
             &Files::from([
                 ("a.md".into(), "right".into()),
                 ("b.md".into(), "left".into()),
             ]),
         )
         .await;
-        for d in [&a, &b, &c] {
-            assert_eq!(d.entry_id("a.md").await, right);
-            assert_eq!(d.entry_id("b.md").await, left);
-            assert!(d.copies().is_empty());
-        }
     });
 }

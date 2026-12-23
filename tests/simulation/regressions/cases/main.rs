@@ -2,16 +2,21 @@
 mod conflicts;
 mod connectivity;
 mod exclusions;
+mod history;
 mod interrupted_moves;
+mod legacy;
 mod missed_events;
 mod moves;
 mod occupied_move;
+mod path_claims;
 mod path_reuse;
 mod receipts;
 mod recovery;
 mod replacement;
+mod scan_races;
 
-use sync_simulation_host::{Result, harness::World};
+use sync_simulation_harness::World;
+use sync_simulation_host::Result;
 
 // Only the generated conflict name comes from disk. Each test supplies
 // the expected bytes and every other path independently.

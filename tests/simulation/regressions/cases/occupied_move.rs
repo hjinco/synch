@@ -1,13 +1,11 @@
 //! A confirmed file moves to a path whose last owner did not receive a
 //! deletion notification. The move is the only observation pairing them.
-use sync_simulation_host::{
-    Result,
-    harness::{
-        Fault,
-        UploadStage::{Commit, Upload},
-        World,
-    },
+use sync_simulation_harness::{
+    Fault,
+    UploadStage::{Commit, Upload},
+    World,
 };
+use sync_simulation_host::Result;
 
 fn published() -> Result<(World, String, String)> {
     let world = World::pair()?;

@@ -54,11 +54,6 @@
 
 ## Fixed
 
-- Real-time sync now retries files that changed while Synch was reading them, even if you don’t edit them again.
-- Fixed a sync interruption when a file's modification time changed during verification but its contents stayed the same.
-- Fixed a sync stall when connecting a vault that already contains files at the same paths as the remote vault. Identical files now keep their remote history. Different versions follow your conflict settings.
-- Fixed a sync failure when you excluded a folder containing a new note before its first upload. Other notes now sync while the draft stays local.
-- Fixed a loss of note history when you deleted a note, moved another note to its path, and edited it before sync finished starting. The moved note now keeps its own history after a reload.
 - Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.
 - Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds when remote presence has not changed.
 - Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.
@@ -71,5 +66,4 @@
 - Keep loaded rows and scroll position intact when paginating, toggling items, or previewing in Deleted files and folder selection modals.
 - Show clipboard confirmation or manual copy fallback notice when copying a vault verification code.
 - Keyboard accessibility (`Enter` and `Space`) for the refresh, file link, and dismiss controls in the Sync conflicts view.
-- A note now keeps its history if you rename it back and edit it before sync confirms the first rename. A note you create or move into its place keeps its own history.
-- Fixed a case where undoing a rename while another device edited the note required a second sync.
+- Fixed an `Unresolved v3 revision` error when you kept typing during an upload. Synch now syncs the latest save automatically.

@@ -115,28 +115,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Err(H::invalid(STALE));
         }
-        let deletion = Revision {
-            entry_id: id,
-            revision: base,
-            op: Operation::Delete,
-            content_ref: None,
-        };
-        let path = match self
-            .revision_metadata(deletion, &head.encrypted_metadata)
+        let path = self
+            .open_metadata(
+                head.revision(),
+                head.blob_id.as_deref(),
+                &head.encrypted_metadata,
+            )
             .await?
-        {
-            RevisionMetadata::Opened(meta) => meta.path,
-            RevisionMetadata::Legacy => {
-                self.legacy_deletion(
-                    &entry.entry_id,
-                    base,
-                    head.blob_id.as_deref(),
-                    &head.encrypted_metadata,
-                )
-                .await?
-            }
-            RevisionMetadata::Deferred => return Err(H::invalid("Deletion key is unavailable")),
-        };
+            .ok_or_else(|| H::invalid("Deletion key is unavailable"))?
+            .meta
+            .path;
         self.admit(&path, true).await?;
         let target = |content_ref| Revision {
             entry_id: id,
@@ -230,35 +218,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .map_err(H::invalid)?;
             for head in page.into_iter().filter(|h| !h.deleted) {
                 let unknown = || H::invalid("Sync changes before restoring deleted files.");
-                let path = match head.content_ref {
-                    Some(ContentRef::WholeV2(root)) => {
-                        self.whole_metadata(
-                            head.entry_id,
-                            head.revision,
-                            root,
-                            &head.encrypted_metadata,
-                        )
-                        .await?
-                        .ok_or_else(unknown)?
-                        .path
-                    }
-                    Some(_) => {
-                        let revision = Revision {
-                            entry_id: head.entry_id,
-                            revision: head.revision,
-                            op: Operation::Upsert,
-                            content_ref: head.content_ref,
-                        };
-                        let RevisionMetadata::Opened(meta) = self
-                            .revision_metadata(revision, &head.encrypted_metadata)
-                            .await?
-                        else {
-                            return Err(unknown());
-                        };
-                        meta.path
-                    }
-                    None => return Err(unknown()),
-                };
+                let path = self
+                    .open_metadata(head.revision(), None, &head.encrypted_metadata)
+                    .await?
+                    .ok_or_else(unknown)?
+                    .meta
+                    .path;
                 let key = rules::path_alias_key(&path);
                 for item in pending {
                     if queue::Paths::overlap(&item.key, &key) {

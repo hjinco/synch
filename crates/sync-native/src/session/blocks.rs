@@ -236,6 +236,9 @@ impl blocks::Host for Direct {
             remove: true,
         }
     }
+    fn supports_capture_restore(&self) -> bool {
+        true
+    }
     async fn move_checked(
         &self,
         from: &str,

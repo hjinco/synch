@@ -62,6 +62,8 @@ struct State {
     // A scan may have skipped the old and new names of an unconfirmed edit.
     // Keep the obligation across socket changes and cancelled scans.
     rescan: Option<Rc<()>>,
+    // A watcher may supersede a PUT, never a commit awaiting its receipt.
+    superseded_uploads: HashSet<Id>,
     // Keep the destination attached to its owner through the receipt
     // rescan, even when the published name has been reused.
     deferred_moves: HashMap<String, moves::DeferredMove>,
@@ -135,6 +137,19 @@ impl Coordinator {
         self.0.borrow().deferred_recovery.contains(id)
     }
 
+    pub(crate) fn observe_upload_save(&self, upload: Id, changed: bool) {
+        let mut state = self.0.borrow_mut();
+        if changed {
+            state.superseded_uploads.insert(upload);
+        } else {
+            state.superseded_uploads.remove(&upload);
+        }
+    }
+
+    pub(crate) fn upload_superseded(&self, upload: Id) -> bool {
+        self.0.borrow().superseded_uploads.contains(&upload)
+    }
+
     pub(crate) fn request_rescan(&self) {
         self.0.borrow_mut().rescan = Some(Rc::new(()));
     }
@@ -173,6 +188,7 @@ impl Coordinator {
         {
             state.rescan = None;
             state.unclaimed.clear();
+            state.superseded_uploads.clear();
             state.deferred_moves.retain(|_, m| m.waiting);
         }
         Ok(true)

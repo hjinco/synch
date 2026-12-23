@@ -3,6 +3,29 @@
 use super::*;
 use sync_vault_store::Record;
 
+// A completed name rotation releases the old path while the verified
+// base bytes are still waiting for a newer payload at the new path.
+pub(super) fn rotated_payload(state: &StateRow) -> bool {
+    let (Some(head), Some(local)) = (&state.remote, &state.local) else {
+        return false;
+    };
+    let base = &state.base;
+    !base.deleted
+        && base.revision > 0
+        && base.v3.is_some()
+        && base.path.is_some()
+        && !head.deleted
+        && head.revision > base.revision
+        && head.v3.is_some()
+        && head.path != base.path
+        && head.path.is_some()
+        && state.dirty.is_none()
+        && local.live_path() == head.path.as_deref()
+        && local.hash.is_some()
+        && local.hash == base.hash
+        && local.v3 == base.v3
+}
+
 enum Overlap {
     None,
     RecreatedSource(Box<Record>),
@@ -93,6 +116,27 @@ impl Ownership {
     }
 }
 
+fn unsent_legacy_upsert(state: &StateRow) -> bool {
+    let (Some(local), Some(pending)) = (&state.local, &state.dirty) else {
+        return false;
+    };
+    !state.has_v3()
+        && local.live_path().is_some()
+        && pending.queued_v2()
+        && pending.op == Operation::Upsert
+        && !pending.deleted_after_v2()
+        && pending.blocked.is_none()
+        && pending.matches_source(local, &state.base)
+}
+
+fn unsent_legacy_create(state: &StateRow, path: &str) -> bool {
+    state.base.revision == 0
+        && state.base.path.is_none()
+        && state.remote.is_none()
+        && state.local.as_ref().and_then(Row::live_path) == Some(path)
+        && unsent_legacy_upsert(state)
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // A journaled replacement may already point at the newer authenticated
     // head. The installed base still identifies the source of the move.
@@ -100,8 +144,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(base) = moved.base.path.as_deref() else {
             return false;
         };
-        moved.base.v3.is_some()
-            && !moved.base.deleted
+        if moved.base.deleted
+            || moved
+                .local
+                .as_ref()
+                .and_then(|l| l.path.as_deref())
+                .is_none_or(|path| rules::path_alias_key(path) == rules::path_alias_key(base))
+        {
+            return false;
+        }
+        // Conversion and publication can happen in separate turns. Keep
+        // the new file at the source independent throughout both steps.
+        let create = self.queued_create(draft, base) || unsent_legacy_create(draft, base);
+        if moved.base.v3.is_none() {
+            return create
+                && unsent_legacy_upsert(moved)
+                && moved.remote.as_ref().is_some_and(|r| {
+                    moved.base.matches_live_source(r) && r.path == moved.base.path
+                });
+        }
+        (create || self.following_move(moved, draft, base))
             && (moved.remote_matches_live_v3_base()
                 || moved
                     .remote
@@ -111,12 +173,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .dirty
                 .as_ref()
                 .is_some_and(|p| p.op == Operation::Upsert && p.v3.is_some())
-            && moved
-                .local
-                .as_ref()
-                .and_then(|l| l.path.as_deref())
-                .is_some_and(|path| rules::path_alias_key(path) != rules::path_alias_key(base))
-            && (self.queued_create(draft, base) || self.following_move(moved, draft, base))
     }
 
     // A third published file may have moved into the old name while
@@ -227,7 +283,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         Ok(rows.into_iter().flatten().any(|r| {
             let previous = r.state();
-            self.moves_onto_delete(moved, &previous) || self.shares_source(&previous, moved)
+            // A reciprocal move is not a recreated source. Both entries
+            // must wait for a closed group, including on receipt replay.
+            let moving = previous.entry_id != moved.entry_id
+                && previous.remote_matches_live_v3_base()
+                && previous.base.path.as_deref() == Some(path)
+                && previous
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.op == Operation::Upsert)
+                && previous
+                    .local
+                    .as_ref()
+                    .and_then(Row::live_path)
+                    .is_some_and(|dest| dest != path);
+            moving
+                || self.moves_onto_delete(moved, &previous)
+                || self.shares_source(&previous, moved)
         }))
     }
 
@@ -250,18 +322,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // Never absorb a published owner, a move or a possible dispatch.
             // A validated planning attempt is still queued. Sending and
             // committing attempts cannot pass queued_create.
-            let legacy = competing.base.revision == 0
-                && competing.base.path.is_none()
-                && competing.remote.is_none()
-                && !competing.has_v3()
-                && competing.dirty.as_ref().is_some_and(|p| {
-                    p.queued_v2()
-                        && p.op == Operation::Upsert
-                        && !p.deleted_after_v2()
-                        && p.blocked.is_none()
-                });
             if let Some(path) = competing.local.as_ref().and_then(Row::live_path)
-                && (self.queued_create(&competing, path) || legacy)
+                && (self.queued_create(&competing, path) || unsent_legacy_create(&competing, path))
             {
                 return Overlap::LocalDraft(Box::new(competing));
             }
@@ -310,27 +372,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !matches.is_empty() || record.as_ref().is_some_and(|r| r.entry_id != entry) {
             return Err(H::invalid("Mismatched block owner"));
         }
-        if record.as_ref().is_some_and(|r| {
-            r.dirty && !r.has_pending()
-                || [
-                    r.local_path.as_deref(),
-                    r.remote_path.as_deref().filter(|_| !r.remote_deleted),
-                    // Once a move has durably detached the source, a
-                    // pending create owns only the remote destination.
-                    r.base_path.as_deref().filter(|_| {
-                        r.local_known
-                            || r.dirty
-                            || r.remote_v3.is_none()
-                            || r.remote_revision <= r.base_revision
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|p| !paths.contains(&p))
-        }) {
-            return Err(H::invalidated(TransferChange::PathOwner));
+        let state = record.as_ref().map(Record::state);
+        if let (Some(r), Some(s)) = (&record, &state) {
+            // A confirmed deletion releases its old name. A journaled
+            // restore still owns its live remote destination.
+            let deleted = clean_tombstone(s);
+            // A move can durably release its source before publication.
+            let detached =
+                r.has_pending_install() && !r.dirty && (!r.local_known || rotated_payload(s));
+            let names = [
+                r.local_path.as_deref().filter(|_| !deleted),
+                r.remote_path.as_deref().filter(|_| !r.remote_deleted),
+                r.base_path.as_deref().filter(|_| !deleted && !detached),
+            ];
+            if r.dirty && !r.has_pending()
+                || names.into_iter().flatten().any(|p| !paths.contains(&p))
+            {
+                return Err(H::invalidated(TransferChange::PathOwner));
+            }
         }
-        let state = record.map(|r| r.state());
         let overlap = self.overlap(
             state.as_ref(),
             rows.flatten().filter(|r| r.entry_id != entry),

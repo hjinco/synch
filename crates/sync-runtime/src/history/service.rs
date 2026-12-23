@@ -66,9 +66,9 @@ pub trait Sessions {
 pub struct VersionsPage {
     path: String,
     dirty: bool,
-    versions: Vec<Version>,
+    pub versions: Vec<Version>,
     has_more: bool,
-    next_before: Option<Cursor>,
+    pub next_before: Option<Cursor>,
 }
 
 impl<E> History<E> {

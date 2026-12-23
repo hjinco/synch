@@ -836,7 +836,7 @@ fn second_restart_between_revisions_keeps_an_already_checkpointed_head() {
 }
 
 #[test]
-fn same_destination_conflict_recovers_both_publications_before_a_new_edit() {
+fn omitted_conflict_refresh_queues_one_copy_against_a_fresh_identity() {
     let (a, b) = pair();
     a.change(Some((MOVED, b"theirs")));
     block_on(a.queue().push(vec![], || false)).unwrap();
@@ -850,15 +850,28 @@ fn same_destination_conflict_recovers_both_publications_before_a_new_edit() {
     block_on(a.queue().push(vec![], || false)).unwrap();
     omitted(&b, 35);
     assert_eq!(b.0.cursor.get(), 35);
-    assert_eq!(b.writer().files.borrow()[MOVED], b"latest");
-    assert_eq!(b.writer().files.borrow()[&name], b"mine");
-    assert_eq!(b.writer().files.borrow().len(), 2);
+    assert_eq!(b.state().base.revision, 3);
+    let copy = block_on(store::local_at(&b.0.tables, &name))
+        .unwrap()
+        .unwrap();
+    let record = b.0.tables.get(&copy.entry_id).unwrap();
+    assert_ne!(copy.entry_id, id(2).to_string());
+    assert_eq!(record.pending_base_revision, Some(0));
     assert_eq!(
-        block_on(b.queue().push(vec![], || false))
-            .unwrap()
-            .mutations_pushed,
-        1
+        record.pending_hash,
+        Some(digest(&FileDigest::of(b"mine").sha256))
     );
+    // The incremental page omitted this revision. Check what the targeted
+    // lookup actually installed before an upload can repair the journal.
+    {
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[MOVED], b"latest");
+        assert_eq!(files[&name], b"mine");
+    }
+    let pushed = block_on(b.queue().push(vec![], || false)).unwrap();
+    assert_eq!(pushed.mutations_pushed, 1);
+    assert_eq!(b.0.server.commit.borrow()["entryId"], copy.entry_id);
 }
 
 #[test]

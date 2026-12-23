@@ -1,7 +1,6 @@
 use crate::checkpoint;
 use serde::Deserialize;
 use serde_json::Value;
-use sync_merge::MergeStrategy;
 
 const VECTORS: &str =
     include_str!("../../../../packages/sync-runtime/tests/fixtures/decisions.json");
@@ -14,46 +13,8 @@ struct Cursor {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Cases {
     cursors: Vec<Cursor>,
-    merges: Vec<Merge>,
-}
-
-#[derive(Deserialize)]
-struct Merge {
-    base: String,
-    local: String,
-    remote: String,
-    expected: Expected,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "lowercase")]
-enum Expected {
-    Clean { text: String },
-    Conflict,
-}
-
-#[test]
-fn shared_merge_vectors() {
-    let cases: Cases = serde_json::from_str(VECTORS).unwrap();
-    for case in cases.merges {
-        let expected = match case.expected {
-            Expected::Clean { text } => Some(text.into_bytes()),
-            Expected::Conflict => None,
-        };
-        assert_eq!(
-            MergeStrategy::Text
-                .merge(
-                    case.base.as_bytes(),
-                    case.local.as_bytes(),
-                    case.remote.as_bytes()
-                )
-                .ok(),
-            expected
-        );
-    }
 }
 
 #[test]

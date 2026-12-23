@@ -6,31 +6,26 @@ pub fn minimize(
     mut s: Scenario,
     mut fails: impl FnMut(&Scenario) -> Result<bool, String>,
 ) -> Result<Scenario, String> {
-    fn reduce<T>(
-        s: &mut Scenario,
-        events: impl Fn(&mut Scenario) -> &mut Vec<T>,
-        fails: &mut impl FnMut(&Scenario) -> Result<bool, String>,
-    ) -> Result<(), String> {
-        let mut width = events(s).len();
-        while width > 0 {
-            let mut start = 0;
-            while start + width <= events(s).len() {
-                let mut candidate = s.clone();
-                events(&mut candidate).drain(start..start + width);
-                if candidate.valid() && fails(&candidate)? {
-                    *s = candidate;
-                } else {
-                    start += 1;
-                }
-            }
-            width /= 2;
-        }
-        Ok(())
+    use sync_simulation_host::replay::reduce_chunks;
+    reduce_chunks(&mut s, |s| &mut s.rounds, Scenario::valid, &mut fails)?;
+    for i in 0..s.rounds.len() {
+        reduce_chunks(
+            &mut s,
+            |s| &mut s.rounds[i].edits,
+            Scenario::valid,
+            &mut fails,
+        )?;
     }
+    reduce_chunks(&mut s, |s| &mut s.scans, Scenario::valid, &mut fails)?;
     if s.timeline.is_some() {
-        reduce(&mut s, |s| s.timeline.as_mut().unwrap(), &mut fails)?;
+        reduce_chunks(
+            &mut s,
+            |s| s.timeline.as_mut().unwrap(),
+            Scenario::valid,
+            &mut fails,
+        )?;
     }
-    reduce(&mut s, |s| &mut s.actions, &mut fails)?;
+    reduce_chunks(&mut s, |s| &mut s.actions, Scenario::valid, &mut fails)?;
     Ok(s)
 }
 
@@ -49,6 +44,22 @@ mod tests {
         .unwrap();
         assert!(reduced.timeline.unwrap().is_empty());
         assert!(matches!(&reduced.actions[..], [(1, Save(3)), (1, Delete)]));
+    }
+
+    #[test]
+    fn reduction_preserves_the_exact_scan_trial_without_renumbering() {
+        let scenario = (1..=64)
+            .map(|seed| Scenario::generate_with_edits(seed, true))
+            .find(|s| s.scans.len() == 3)
+            .unwrap();
+        let wanted = scenario.scans[1];
+        let reduced = minimize(scenario, |candidate| {
+            assert!(candidate.valid());
+            Ok(candidate.scans.contains(&wanted))
+        })
+        .unwrap();
+        assert_eq!(reduced.scans, [wanted]);
+        assert!(reduced.actions.is_empty() && reduced.timeline.unwrap().is_empty());
     }
 
     #[test]

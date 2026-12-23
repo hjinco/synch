@@ -4,10 +4,8 @@ mod actions;
 use actions::Action;
 use serde::Deserialize;
 use std::{collections::HashSet, fs::OpenOptions, io::Write};
-use sync_simulation_host::{
-    Error, Result, Unresolved,
-    harness::{Fault, TransferEdit, World},
-};
+use sync_simulation_harness::{Fault, TransferEdit, World};
+use sync_simulation_host::{Error, Result, Unresolved};
 
 const CASES: &str = include_str!(concat!(env!("OUT_DIR"), "/scenarios.json"));
 

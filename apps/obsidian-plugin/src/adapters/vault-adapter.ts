@@ -72,6 +72,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       replaceBinary: capture,
       rename: capture,
       remove: capture,
+      restoreCapture: capture,
     };
   }
 

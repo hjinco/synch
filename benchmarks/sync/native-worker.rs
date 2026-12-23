@@ -118,7 +118,10 @@ enum Command {
     Queue {
         paths: Vec<String>,
     },
-    Measure,
+    Measure {
+        // Historical scenarios do not have a shared action list.
+        actions: Option<Vec<String>>,
+    },
     Verify {
         target_cursor: u64,
     },
@@ -324,7 +327,14 @@ async fn handle(
         .ok_or_else(|| invalid("Worker is not initialized"))?;
     match command {
         Command::Queue { paths } => device.queue(paths).await?,
-        Command::Measure => return device.measure().await,
+        Command::Measure { actions } => {
+            if let Some(actions) = actions
+                && !matches!(actions.as_slice(), [action] if action == "push" || action == "pull")
+            {
+                return Err(invalid("Unsupported native benchmark actions"));
+            }
+            return device.measure().await;
+        }
         Command::Verify { target_cursor } => {
             if device.cursor()? != target_cursor {
                 return Err(invalid("Final state mismatch"));

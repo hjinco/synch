@@ -129,3 +129,127 @@ it("uses the last confirmed v3 on CLI scans across process restarts", async () =
   expect(await receiver.adapter.readBytes("note.md")).toEqual(encode("latest contents"));
   expect(await receiver.adapter.exists("temporary.md")).toBe(false);
 });
+
+it.each([
+  ["desktop", "none"],
+  ["mobile", "none"],
+  ["desktop", "create"],
+  ["mobile", "create"],
+  ["desktop", "rename"],
+  ["mobile", "rename"],
+] as const)(
+  "downloads a v3 restore after a v2 deletion on %s with a pending edit of %s",
+  async (platform, edit) => {
+    const server = await startUpgradeServer();
+    onTestFinished(() => server.close());
+    const cookie = await signUp(server.baseUrl);
+    const remote = await createVault(server.baseUrl, cookie);
+    const author = await offlinePeer(server.baseUrl, cookie, platform === "mobile", remote, true);
+    const path = "old.md";
+    await seedLegacy(
+      server.baseUrl,
+      remote,
+      { [path]: encode("original") },
+      {
+        path,
+        beforeDelete: async () => {},
+      },
+    );
+    await author.runtime.pullOnlyOnce();
+    const [[deleted]] = await author.store.readEntries(["all"]);
+    expect(deleted).toMatchObject({
+      baseDeleted: true,
+      baseRevision: 2,
+      localKnown: true,
+      localDeleted: true,
+    });
+    expect(deleted!.baseV3).toBeFalsy();
+    const other = "other.md";
+    let localId: string | undefined;
+    if (edit !== "none") {
+      if (edit === "rename") {
+        const bytes = encode("private");
+        await seedLegacy(server.baseUrl, remote, { [other]: bytes }, undefined, {
+          async beforeCommit(pending) {
+            await author.vault.save(other, bytes);
+            await author.store.upsertEntry({
+              entryId: pending.entryId,
+              path: other,
+              revision: 1,
+              blobId: pending.blobId,
+              hash: pending.hash,
+              deleted: false,
+              updatedAt: 1,
+              localSize: bytes.length,
+            });
+            await author.store.setCursor(3);
+          },
+        });
+      }
+      await author.disconnect();
+      if (edit === "rename") await author.rename(other, path);
+      else await author.write("create", path, "private");
+      await author.expectOffline();
+      const [before] = await author.store.readEntries(["all"]);
+      const pending = before.find((row) => row.localPath === path)!;
+      expect(pending.pendingMutationId).toBeTruthy();
+      expect(pending).toMatchObject({
+        queuedV2MutationId: pending.pendingMutationId,
+        baseRevision: edit === "rename" ? 1 : 0,
+      });
+      localId = pending.entryId;
+      expect(localId).not.toBe(deleted!.entryId);
+    }
+    await server.upgrade();
+    const next = await author.restart();
+    const restorer = await offlinePeer(
+      server.baseUrl,
+      cookie,
+      platform === "desktop",
+      remote,
+      true,
+    );
+    const { entries } = await restorer.runtime.listDeletedEntries(null, 25);
+    expect(entries).toMatchObject([{ path, entryId: deleted!.entryId, revision: 2 }]);
+    expect(await restorer.runtime.restoreDeletedEntries(entries)).toEqual({
+      restored: 1,
+      failures: [],
+    });
+    expect(await restorer.adapter.readBytes(path)).toEqual(encode("original"));
+    if (edit === "none") {
+      expect(await next.adapter.exists(path)).toBe(false);
+      await next.sync();
+    } else {
+      expect(await next.adapter.readBytes(path)).toEqual(encode("private"));
+      const result = await next.runtime.syncOnce(undefined);
+      expect(next.device.errors).toEqual([]);
+      expect(result.complete).toBe(false);
+      expect(next.device.diagnostics.getSnapshot().text).toContain(
+        'file_snapshot_changed path="old.md" stage="scan"',
+      );
+      const [after] = await next.store.readEntries(["all"]);
+      const copy = after.find((row) => row.entryId === localId)?.localPath;
+      if (!copy) throw new Error("Missing offline file");
+      if (edit === "rename") expect(copy).toBe(other);
+      else expect(copy).toMatch(/^old \(conflict .+\)\.md$/);
+      expect(await next.adapter.readBytes(copy)).toEqual(encode("private"));
+      expect(await next.store.listDirtyEntries()).toEqual([]);
+      expect(await next.store.deferredFiles?.list()).toEqual([]);
+      await author.vault.refreshIndex([path, copy]);
+      await next.sync();
+      await restorer.runtime.pullOnlyOnce();
+      expect(await restorer.adapter.readBytes(copy)).toEqual(encode("private"));
+      expect(await restorer.store.getEntryByPath(copy)).toMatchObject({
+        entryId: localId,
+        revision: 1,
+      });
+    }
+    expect(await next.adapter.readBytes(path)).toEqual(encode("original"));
+    expect(await next.store.getEntryByPath(path)).toMatchObject({
+      entryId: deleted!.entryId,
+      revision: 3,
+    });
+    expect(await next.store.getCursor()).toBe(edit === "none" ? 3 : 4);
+    expect(next.network.uploads).toHaveLength(edit === "create" ? 1 : 0);
+  },
+);

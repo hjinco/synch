@@ -175,6 +175,8 @@ fn first_inclusion_preserves_a_local_namesake_and_invalidates_the_marker_scan() 
     .unwrap()
 }
 
+// V2 releases the remote path on exclusion, retaining the local file and
+// a marker. Its replacement can arrive before the folder is included again.
 async fn archived() -> (Device, Device, String) {
     let (a, b) = pair();
     b.select(DeviceRules::WithoutFolder("Archive"));
@@ -191,7 +193,7 @@ async fn archived() -> (Device, Device, String) {
 }
 
 #[test]
-fn returning_rename_preserves_edits_at_both_ends() {
+fn v2_returning_move_clears_the_marker_and_deduplicates_matching_drafts() {
     async {
         for destination in [None, Some("remote"), Some("independent local file")] {
             let (a, b, id) = archived().await;
@@ -225,7 +227,7 @@ fn returning_rename_preserves_edits_at_both_ends() {
 }
 
 #[test]
-fn including_the_archived_owner_keeps_its_replacement_and_any_local_edit() {
+fn v2_released_path_binds_to_the_replacement_before_reinclusion() {
     async {
         enum Edit {
             Unchanged,
@@ -266,10 +268,11 @@ fn including_the_archived_owner_keeps_its_replacement_and_any_local_edit() {
 }
 
 #[test]
-fn rename_replacing_a_deferred_owner_preserves_both_pending_edits() {
+fn v2_move_onto_a_released_path_preserves_both_local_copies() {
     async {
-        let (a, b, _) = archived().await;
+        let (a, b, archived_id) = archived().await;
         a.publish("b.md", "second").await;
+        let second = a.entry_id("b.md").await;
         b.pull(PullMode::Scheduled).await.unwrap();
         b.edit("a.md", "phone edit A").await;
         b.edit("b.md", "phone edit B").await;
@@ -277,6 +280,8 @@ fn rename_replacing_a_deferred_owner_preserves_both_pending_edits() {
         a.publish("a.md", "replacement").await;
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text("a.md").as_deref(), Some("replacement"));
+        assert_eq!(b.entry_id("a.md").await, second);
+        assert_eq!(b.vault.selection.markers.borrow()[0].entry_id, archived_id);
         assert_eq!(b.copies(), ["phone edit A", "phone edit B"]);
     }
     .now_or_never()
