@@ -20,6 +20,56 @@ advances virtual time according to the selected profile. The memory remote
 keeps simulated data in process. The API remote runs the Bun engine through
 local pipes and uses temporary SQLite files. Both drivers use fresh vault keys.
 
+## Race an edit against reconciliation
+
+Use [World::during_scan](../tests/simulation/harness/src/scan_race.rs) for a
+local scan without simultaneous transfers. The driver fails if the scan
+finishes before reaching the requested stage. It can stop at the first
+listing page, the next page, during the first file read, after that read,
+or immediately before or after the first local transaction. A cached file
+can skip the read. At `Reading` the host detects a change to the immutable
+file being read, even if size and mtime match. At `ReadComplete` the reader
+has accepted the original bytes and no longer checks for changes.
+
+```rust
+let mut world = World::pair()?;
+let ids = world.seed(&[("note.md", b"base")])?;
+world.write_unnoticed(0, "note.md", b"draft");
+let scanned = world.during_scan(
+    0, ScanStage::BeforeCommit, ScanEdit::Save("note.md", b"final"),
+    Watcher::Concurrent, ScanEnd::Complete,
+)?;
+assert_eq!(scanned.expect_files(&[("note.md", b"draft")])?, ids);
+assert_eq!(world.expect_local(0, &[("note.md", b"final")])?, ids);
+```
+
+The returned snapshot captures local paths, content hashes, identities and
+pending changes before any watcher runs. `expect_local` also checks the current
+disk metadata and contents of included paths. Excluded drafts can remain in
+the index. Neither check synchronizes devices. See the
+[fixed regressions](../tests/simulation/regressions/cases/scan_races.rs) for
+publication and recovery checks.
+
+| Watcher | Delivery |
+| --- | --- |
+| `Concurrent` | Submit behind the running scan |
+| `Delayed` | Deliver after the scan stops |
+| `Duplicate` | Both deliveries for one disk edit |
+| `Missed` | No delivery |
+
+`Cancel` drops the scan while keeping the session. `Restart` drops the scan
+and any queued notification, preserves committed transactions, and reopens
+before delayed delivery. Filtered notifications do not count as deliveries.
+Recovery scans are explicit.
+
+The explorer's `--race-edits` mode also generates scan trials. The trace
+stores the planned edits under `scenario.scans` and actual boundary hits,
+pre-watcher pending counts and delivered notifications under `activity.scans`.
+Each trial checks the local index before allowing recovery. A missed save
+after reading can have the same size and mtime as the cached version.
+In that case the trial checks the working copy, then verifies that a later
+rename publishes the saved bytes with the original identity.
+
 ## Reproduce a schedule
 
 Run from the repository root. Use a fresh output path for each recording.

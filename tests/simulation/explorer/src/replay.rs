@@ -1,4 +1,4 @@
-use crate::scenarios::{self, Outcome, Random, Scenario};
+use crate::scenarios::{self, Outcome, Phase, Random, Scenario};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
 
@@ -40,7 +40,7 @@ impl Run {
 // two unrelated errors happen to have the same display text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
-    timeline: bool,
+    phase: Phase,
     cause: sync_simulation_host::Error,
 }
 
@@ -48,7 +48,7 @@ impl Failure {
     #[cfg(test)]
     pub fn worker_error() -> Self {
         Self {
-            timeline: false,
+            phase: Phase::Conflict,
             cause: sync_simulation_host::Error::Worker("closed".into()),
         }
     }
@@ -60,8 +60,11 @@ impl Failure {
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.timeline {
-            f.write_str("timeline: ")?;
+        match self.phase {
+            Phase::Conflict => (),
+            Phase::Timeline => f.write_str("timeline: ")?,
+            Phase::ScanSetup => f.write_str("scan setup: ")?,
+            Phase::Scan(trial) => write!(f, "scan {trial:?}: ")?,
         }
         write!(f, "{}", self.cause)
     }
@@ -114,15 +117,15 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
         selected
     };
     let mut activity = None;
+    let mut phase = Phase::Conflict;
     let result = if s.valid() {
-        sync_simulation_host::replay::capture(|| scenarios::execute(&s, &mut activity, choose))
+        sync_simulation_host::replay::capture(|| {
+            scenarios::execute(&s, &mut activity, &mut phase, choose)
+        })
     } else {
         Err("invalid scenario".into())
     };
-    let result = result.map_err(|cause| Failure {
-        timeline: activity.is_some(),
-        cause,
-    });
+    let result = result.map_err(|cause| Failure { phase, cause });
     Run {
         trace: Trace {
             scenario: s,
@@ -189,14 +192,27 @@ mod tests {
 
     #[test]
     fn reduction_distinguishes_phases_and_worker_failures_from_identical_messages() {
-        let failure = |timeline, cause| Failure { timeline, cause };
-        let worker = failure(true, sync_simulation_host::Error::Worker("closed".into()));
-        let diagnostic = failure(true, "Bun IPC: closed".into());
+        let failure = |phase, cause| Failure { phase, cause };
+        let worker = failure(
+            Phase::Timeline,
+            sync_simulation_host::Error::Worker("closed".into()),
+        );
+        let diagnostic = failure(Phase::Timeline, "Bun IPC: closed".into());
         assert_eq!(worker.to_string(), diagnostic.to_string());
         assert_ne!(worker, diagnostic);
         assert!(worker.worker_failed());
         assert!(!diagnostic.worker_failed());
-        assert_ne!(diagnostic, failure(false, "Bun IPC: closed".into()));
+        assert_ne!(
+            diagnostic,
+            failure(Phase::Conflict, "Bun IPC: closed".into())
+        );
+        let scan = |trial| failure(Phase::Scan(trial), "Bun IPC: closed".into());
+        let trials = (1..)
+            .map(|seed| Scenario::generate_with_edits(seed, true).scans)
+            .find(|trials| trials.len() >= 2)
+            .unwrap();
+        assert_ne!(diagnostic, scan(trials[0]));
+        assert_ne!(scan(trials[0]), scan(trials[1]));
     }
 
     #[test]
@@ -208,7 +224,7 @@ mod tests {
                 decisions: vec![],
             },
             result: Err(Failure {
-                timeline: false,
+                phase: Phase::Conflict,
                 cause,
             }),
         };
@@ -258,11 +274,39 @@ mod tests {
     }
 
     #[test]
+    fn scan_replay_checks_actual_hits_and_accepts_older_race_traces() {
+        let mut scenario = Scenario::generate_with_edits(7, true);
+        let mut run = record(scenario.clone());
+        let outcome = run.result.unwrap();
+        let hits = &run.trace.activity.as_ref().unwrap().scans;
+        assert_eq!(hits.len(), scenario.scans.len());
+        assert!(hits.iter().all(|s| s.reached.is_some()));
+        let bytes = serde_json::to_vec(&run.trace).unwrap();
+        let saved: Trace = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.replay().unwrap(), outcome);
+        run.trace.activity.as_mut().unwrap().scans[0].reached = None;
+        assert_eq!(
+            run.trace.replay().unwrap_err(),
+            "replay diverged in device activity"
+        );
+
+        scenario.scans.clear();
+        let legacy = record(scenario);
+        let json = serde_json::to_value(&legacy.trace).unwrap();
+        for key in ["scenario", "activity"] {
+            assert!(json[key].get("scans").is_none());
+        }
+        let saved: Trace = serde_json::from_value(json).unwrap();
+        assert_eq!(saved.replay().unwrap(), legacy.result.unwrap());
+    }
+
+    #[test]
     fn same_seed_repeats_choices_and_opposite_schedules_preserve_both_edits() {
         let s = Scenario {
             config: None,
             seed: 1,
             timeline: None,
+            scans: Vec::new(),
             race_edits: false,
             peers: 2,
             fault: AfterCommit,

@@ -7,6 +7,7 @@ pub fn minimize(
     mut fails: impl FnMut(&Scenario) -> Result<bool, String>,
 ) -> Result<Scenario, String> {
     use sync_simulation_host::replay::reduce_chunks;
+    reduce_chunks(&mut s, |s| &mut s.scans, Scenario::valid, &mut fails)?;
     if s.timeline.is_some() {
         reduce_chunks(
             &mut s,
@@ -34,6 +35,22 @@ mod tests {
         .unwrap();
         assert!(reduced.timeline.unwrap().is_empty());
         assert!(matches!(&reduced.actions[..], [(1, Save(3)), (1, Delete)]));
+    }
+
+    #[test]
+    fn reduction_preserves_the_exact_scan_trial_without_renumbering() {
+        let scenario = (1..=64)
+            .map(|seed| Scenario::generate_with_edits(seed, true))
+            .find(|s| s.scans.len() == 3)
+            .unwrap();
+        let wanted = scenario.scans[1];
+        let reduced = minimize(scenario, |candidate| {
+            assert!(candidate.valid());
+            Ok(candidate.scans.contains(&wanted))
+        })
+        .unwrap();
+        assert_eq!(reduced.scans, [wanted]);
+        assert!(reduced.actions.is_empty() && reduced.timeline.unwrap().is_empty());
     }
 
     #[test]

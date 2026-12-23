@@ -42,6 +42,8 @@ pub struct Scenario {
     pub config: Option<sync_simulation_host::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Vec<super::timeline::Timed>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scans: Vec<super::scans::Trial>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub race_edits: bool,
     pub seed: u32,
@@ -108,6 +110,11 @@ impl Scenario {
         Self {
             config: None,
             timeline: Some(super::timeline::generate(peers, &mut rng, race_edits)),
+            scans: if race_edits {
+                super::scans::generate(peers, &mut rng)
+            } else {
+                vec![]
+            },
             race_edits,
             seed,
             peers,
@@ -121,7 +128,9 @@ impl Scenario {
     pub fn valid(&self) -> bool {
         if self.seed == 0
             || (self.race_edits && self.timeline.is_none())
+            || (!self.race_edits && !self.scans.is_empty())
             || !(2..=4).contains(&self.peers)
+            || !super::scans::valid(self.peers, &self.scans)
             || self
                 .timeline
                 .as_ref()

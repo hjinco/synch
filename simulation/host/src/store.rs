@@ -246,6 +246,40 @@ impl Store {
         db.entries.get(db.local.get(path)?).map(|r| r.state())
     }
 
+    /// Include pending deletions and unindexed rows. Reading through the
+    /// path index alone could hide a broken ownership transfer.
+    #[cfg(feature = "correctness")]
+    pub fn checked_records(&self) -> Result<Vec<Record>> {
+        let db = self.0.db.borrow();
+        let mut paths = 0;
+        let mut drafts = 0;
+        let mut queued = 0;
+        for (id, row) in &db.entries {
+            if let Some(path) = &row.local_path_key {
+                paths += 1;
+                if db.local.get(path) != Some(id) {
+                    return Err(format!("wrong local ownership at {path}").into());
+                }
+            }
+            if let Some(mutation) = &row.pending_mutation_id {
+                drafts += 1;
+                if db.mutations.get(mutation) != Some(id) {
+                    return Err(format!("wrong mutation owner for {id}").into());
+                }
+            }
+            if let Some(key) = pending(row) {
+                queued += 1;
+                if !db.pending.contains(&key) {
+                    return Err(format!("missing pending queue entry for {id}").into());
+                }
+            }
+        }
+        if db.local.len() != paths || db.mutations.len() != drafts || db.pending.len() != queued {
+            return Err("orphaned local index key".into());
+        }
+        Ok(db.entries.values().cloned().collect())
+    }
+
     #[cfg(feature = "correctness")]
     fn tracked_upload(record: &Record) -> Option<sync_vault_store::PendingRow> {
         let state = record.state();
@@ -629,6 +663,30 @@ impl coordinator::Store for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "correctness")]
+    #[test]
+    fn a_mutation_index_cannot_substitute_for_the_upload_queue() {
+        let store = Store::default();
+        let row = Record {
+            entry_id: "a".into(),
+            pending_mutation_id: Some("edit".into()),
+            pending_status: Some(Status::Pending),
+            pending_created_at: Some(1.),
+            ..Default::default()
+        };
+        let key = pending(&row).unwrap();
+        {
+            let mut db = store.0.db.borrow_mut();
+            db.mutations.insert("edit".into(), "a".into());
+            db.entries.insert("a".into(), row);
+        }
+        assert!(store.checked_records().is_err());
+        store.0.db.borrow_mut().pending.insert(key);
+        assert!(store.checked_records().is_ok());
+        store.0.db.borrow_mut().pending.insert((0, "orphan".into()));
+        assert!(store.checked_records().is_err());
+    }
 
     #[test]
     fn deferred_storage_is_available_before_the_first_marker_and_after_the_last() -> Result<()> {

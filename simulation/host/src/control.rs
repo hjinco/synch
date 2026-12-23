@@ -62,6 +62,14 @@ impl Simulation {
 }
 
 impl Device {
+    pub fn awaiting_scan(&self, path: &str, hash: &str) -> bool {
+        self.session.engine.awaiting_scan(path, hash)
+    }
+
+    pub fn included(&self, path: &str) -> bool {
+        self.session.selection.rules.included(path)
+    }
+
     pub fn faults(&self) -> &Faults {
         &self.clock.1
     }
@@ -118,7 +126,11 @@ pub enum Boundary {
     Download,
     Published(&'static str),
     Listing,
+    NextPage,
     Reading,
+    ReadComplete,
+    BeforeLocalCommit,
+    AfterLocalCommit,
     Upload,
     Uploaded,
     Commit,

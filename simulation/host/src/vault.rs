@@ -64,6 +64,35 @@ impl Vault {
             },
         );
     }
+
+    /// An external save within one tick of a coarse filesystem clock.
+    #[cfg(feature = "correctness")]
+    pub fn save_same_stat(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let mut files = self.files.borrow_mut();
+        let file = files
+            .get_mut(path)
+            .ok_or_else(|| Error::MissingFile(path.into()))?;
+        if file.bytes.len() != bytes.len() {
+            return Err("same-stat save changed the file size".into());
+        }
+        file.bytes = Rc::new(bytes.to_vec());
+        Ok(())
+    }
+
+    /// An editor can rename its temporary file over a destination in one
+    /// step. The sync writer's own rename must still reject occupied paths.
+    #[cfg(feature = "correctness")]
+    pub fn replace_from(&self, temp: &str, path: &str) -> Result<()> {
+        let mut files = self.files.borrow_mut();
+        if temp == path || !files.contains_key(path) {
+            return Err("replacement needs a distinct existing destination".into());
+        }
+        let file = files
+            .remove(temp)
+            .ok_or_else(|| Error::MissingFile(temp.into()))?;
+        files.insert(path.into(), file);
+        Ok(())
+    }
     pub fn file(&self, path: &str) -> Result<File> {
         self.files
             .borrow()

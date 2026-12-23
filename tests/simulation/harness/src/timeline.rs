@@ -38,6 +38,8 @@ pub enum Event {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activity {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scans: Vec<super::ScanActivity>,
     pub events: usize,
     pub deferred_edits: usize,
     pub edits_during_sync: usize,

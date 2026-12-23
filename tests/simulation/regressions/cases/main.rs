@@ -11,6 +11,7 @@ mod path_reuse;
 mod receipts;
 mod recovery;
 mod replacement;
+mod scan_races;
 
 use sync_simulation_harness::World;
 use sync_simulation_host::Result;

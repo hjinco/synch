@@ -101,10 +101,21 @@ impl Events for Local {
         store::query(&self.device.store, query).await
     }
     async fn commit(&self, op: Op) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.device
+            .faults()
+            .pause(crate::control::Boundary::BeforeLocalCommit)
+            .await;
         store::run(&self.device.store, op)
             .await?
             .then_some(())
-            .ok_or_else(|| self.device.store.stale())
+            .ok_or_else(|| self.device.store.stale())?;
+        #[cfg(feature = "correctness")]
+        self.device
+            .faults()
+            .pause(crate::control::Boundary::AfterLocalCommit)
+            .await;
+        Ok(())
     }
 }
 
@@ -391,7 +402,11 @@ impl Scan for Listing {
             .device
             .clock
             .1
-            .pause(crate::control::Boundary::Listing)
+            .pause(if offset == 0 {
+                crate::control::Boundary::Listing
+            } else {
+                crate::control::Boundary::NextPage
+            })
             .await;
         self.local.device.clock.stat().await;
         self.local.device.stats().borrow_mut().list_pages += 1;
@@ -435,6 +450,13 @@ impl Scan for Listing {
             .read_listed(&file.path, file.stat)
             .await?
             .ok_or_else(|| self.stale())?;
+        // The host has accepted this immutable read. A later save can
+        // race hashing without causing a second filesystem check.
+        #[cfg(feature = "correctness")]
+        device
+            .faults()
+            .pause(crate::control::Boundary::ReadComplete)
+            .await;
         let end = device.clock.now();
         device
             .budget

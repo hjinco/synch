@@ -30,13 +30,7 @@ fn replacing() -> Result<(World, BTreeMap<String, String>)> {
 #[test]
 fn an_unobserved_same_stat_edit_survives_a_displaced_move() -> Result<()> {
     let (mut world, before) = replacing()?;
-    world.devices[0]
-        .vault
-        .files
-        .borrow_mut()
-        .get_mut("a.md")
-        .unwrap()
-        .bytes = Rc::new(b"edited".to_vec());
+    world.save_same_stat_unnoticed(0, "a.md", b"edited")?;
     world.write(1, "a.md", b"remote")?;
     world.push(1)?;
     world.reopen(0)?;

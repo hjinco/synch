@@ -161,6 +161,7 @@ fn explore(
 ) -> Result<ExitCode, String> {
     println!("V3 seeds {seeds:?} with Bun and SQLite");
     let (mut events, mut concurrent, mut offline, mut cancelled, mut faults) = (0, 0, 0, 0, 0);
+    let (mut scans, mut notifications) = (0, 0);
     let mut last_passed = None;
     let mut failures = Vec::new();
     let mut retry_worker = keep_going;
@@ -178,6 +179,10 @@ fn explore(
                     offline += activity.offline_edits;
                     cancelled += activity.cancelled;
                     faults += activity.faults.len();
+                    for hit in activity.scans {
+                        scans += usize::from(hit.reached.is_some());
+                        notifications += hit.notifications;
+                    }
                     last_passed = Some(seed);
                     break;
                 }
@@ -204,6 +209,11 @@ fn explore(
     println!(
         "Timeline: {events} events, {concurrent} edits during sync, {offline} offline edits, {cancelled} cancellations, {faults} injected faults"
     );
+    if scans > 0 {
+        println!(
+            "Reconcile: {scans} scan boundaries reached, {notifications} watcher notifications delivered"
+        );
+    }
     let last = last_passed.map_or_else(|| "none".to_owned(), |seed| seed.to_string());
     println!("Last passing seed: {last}");
     for Group { error, seeds } in &failures {

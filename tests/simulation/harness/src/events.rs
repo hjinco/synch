@@ -82,6 +82,12 @@ impl World {
         self.devices[peer].vault.put(path, bytes.to_vec());
     }
 
+    /// Preserve both metadata fields that a scan can use for a cache hit.
+    pub fn save_same_stat_unnoticed(&self, peer: usize, path: &str, bytes: &[u8]) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        device.vault.save_same_stat(path, bytes)
+    }
+
     /// Move on disk without delivering an event. A later scan or delayed
     /// notification is the first chance for the runtime to learn of it.
     pub fn rename_unnoticed(&self, peer: usize, from: &str, to: &str) -> Result<()> {

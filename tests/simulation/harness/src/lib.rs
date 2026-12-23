@@ -9,6 +9,10 @@ mod captures;
 mod delayed_rename;
 mod events;
 mod faults;
+mod local_snapshot;
+pub use local_snapshot::LocalSnapshot;
+mod scan_race;
+pub use scan_race::{ScanActivity, ScanEdit, ScanEnd, ScanStage, Watcher};
 pub use sync_simulation_host::Fault;
 #[cfg(test)]
 mod occupied_move;
