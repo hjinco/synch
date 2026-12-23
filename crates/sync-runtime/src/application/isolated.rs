@@ -1,7 +1,7 @@
 //! History and read-only pulls use distinct cancellation lifetimes. Both
 //! acquire credentials and open sockets through the same platform boundary.
 use super::{
-    LegacyHost, Replica, SessionHost, activity,
+    LegacyHost, Replica, SessionHost, TransferHost, activity,
     blocks::{
         self,
         session::{Drain, drain},
@@ -14,7 +14,7 @@ use crate::{
 use std::{borrow::Borrow, rc::Rc};
 
 #[allow(async_fn_in_trait)]
-pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + LegacyHost<Socket = S> + Clone {
+pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + TransferHost<Socket = S> + Clone {
     type Token;
     async fn token(&self) -> Result<Self::Token, S::Error>;
     async fn open_isolated(
@@ -25,11 +25,13 @@ pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + LegacyHost<Socket = S> + Cl
         events: Rc<Events<S>>,
     ) -> Result<S, S::Error>;
 
+    // History can run on V3-only hosts. The replica entry point also
+    // supports negotiated V2 pulls, which require a whole-file workspace.
     fn pull_only(
         &self,
     ) -> Result<impl Future<Output = Result<(), S::Error>> + use<Self, S>, S::Error>
     where
-        Self: blocks::Session,
+        Self: blocks::Session + LegacyHost,
     {
         self.runtime().pull_only(Session {
             host: self.clone(),
@@ -84,7 +86,9 @@ impl<S: Socket, H: AuxiliaryHost<S>> Isolated for Session<S, H> {
             .await
     }
 }
-impl<S: Socket, H: AuxiliaryHost<S> + blocks::Session> Replica<H::Store> for Session<S, H> {
+impl<S: Socket, H: AuxiliaryHost<S> + blocks::Session + LegacyHost> Replica<H::Store>
+    for Session<S, H>
+{
     type Workspace = H::Workspace;
     async fn pull_v3(
         &self,

@@ -160,10 +160,9 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
   });
 
   it.runIf(protocol === "v3").each(["rename", "create"])(
-    "holds an occupied move destination when the %s arrives first", async first => {
+    "preserves both files at an occupied move destination when the %s arrives first", async first => {
       const source = "source.md";
       const to = "destination.md";
-      const free = "free.md";
       const original = encode("original");
       const unrelated = encode("independent");
       const a = await setup();
@@ -179,30 +178,43 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
       await creating.vault.save(to, unrelated);
       await b.runtime.reconcileOnce();
       expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
-      const local = first === "rename" ? unrelated : original;
-      const remote = first === "rename" ? original : unrelated;
-      await b.runtime.syncOnce(undefined);
-      expect(b.device.errors).toEqual([]);
-      expect(await b.vault.adapter.readBytes(to)).toEqual(local);
-      expect(await b.store.getCursor()).toBe(1);
-      expect(await b.store.deferredFiles.list()).toMatchObject([{ path: to }]);
-      expect(await b.store.listDirtyEntries()).toHaveLength(1);
-      expect(b.device.network.uploads).toHaveLength(0);
-      expect(b.device.network.sent.filter(frame => JSON.parse(frame).type === "commit_mutations")).toHaveLength(0);
+      const [created] = await creating.store.readEntries(["all"]);
+      const independent = created.find(row => row.localPath === to)!;
+      expect(independent.entryId).not.toBe(initial.entryId);
 
-      // Only the user can vacate an unrelated file's name.
-      await moveNote(b, to, free, local);
-      expect((await b.runtime.syncOnce(undefined)).complete, String(b.device.errors)).toBe(true);
+      // The published file keeps the destination. An unsent move can
+      // return to its source, while a new file needs a conflict name.
+      const movedPath = first === "rename" ? to : source;
+      const createdPath = first === "rename" ? `destination (conflict ${independent.pendingMutationId}).md` : to;
+      // The adapter updates the files before Obsidian refreshes its TFiles.
+      // The post-move scan still sees the former destination size.
+      const report = await b.runtime.syncOnce(undefined);
+      expect(report.complete).toBe(false);
+      expect(b.device.diagnostics.getSnapshot().text).toContain(
+        'file_snapshot_changed path="destination.md" stage="scan" check="listing"',
+      );
+      expect(b.device.errors).toEqual([]);
+      expect(b.device.network.uploads).toHaveLength(first === "rename" ? 1 : 0);
+      const commits = b.device.network.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations);
+      expect(commits.map(mutation => mutation.entryId)).toEqual(first === "rename" ? [independent.entryId] : []);
       await a.runtime.pullOnlyOnce();
       for (const replica of [a, b]) {
-        expect(await replica.vault.adapter.readBytes(to)).toEqual(remote);
-        expect(await replica.vault.adapter.readBytes(free)).toEqual(local);
-        expect(await replica.vault.adapter.exists(source)).toBe(false);
+        expect(await replica.vault.adapter.readBytes(movedPath)).toEqual(original);
+        expect(await replica.vault.adapter.readBytes(createdPath)).toEqual(unrelated);
+        if (first === "rename") expect(await replica.vault.adapter.exists(source)).toBe(false);
+        expect(await replica.store.getCursor()).toBe(first === "rename" ? 3 : 2);
         expect(await replica.store.deferredFiles.list()).toEqual([]);
+        expect(await replica.store.listDirtyEntries()).toEqual([]);
         const [rows] = await replica.store.readEntries(["all"]);
         expect(rows).toHaveLength(2);
-        expect(rows.find(r => r.entryId === initial.entryId)?.localPath).toBe(first === "rename" ? to : free);
+        expect(rows.find(r => r.entryId === initial.entryId)?.localPath).toBe(movedPath);
+        expect(rows.find(r => r.entryId === independent.entryId)?.localPath).toBe(createdPath);
       }
+      await b.vault.refreshIndex([source, to, createdPath]);
+      expect((await b.runtime.syncOnce(undefined)).complete, String(b.device.errors)).toBe(true);
+      expect(await b.store.getCursor()).toBe(first === "rename" ? 3 : 2);
+      expect(b.device.network.uploads).toHaveLength(first === "rename" ? 1 : 0);
     },
   );
 

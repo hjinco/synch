@@ -143,3 +143,22 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn freeing_a_restore_path_releases_the_interrupted_upload_reservation() -> Result<()> {
+    let (mut world, [id]) = World::from_legacy([LegacyFile::Deleted("b.md", b"old")])?;
+    world.pull(1)?;
+    assert_eq!(world.restore_deleted(1, &[(&id, 2)])?, (1, 0));
+    world.write(0, "b.md", b"private")?;
+    world.cancel_at(0, Request::Push, Boundary::Uploaded)?;
+    let upload = current_upload(&world.devices[0]).ok_or("missing upload")?;
+    remote(&world, &upload.status(None, None)?)?;
+    world.reopen(0)?;
+    world.pull(0)?;
+    assert_released(&world, upload);
+    assert_eq!(world.files(0)["b.md"], b"old");
+    assert!(world.files(0).values().any(|b| b == b"private"));
+    world.pull(1)?;
+    world.expect_stable()?;
+    Ok(())
+}

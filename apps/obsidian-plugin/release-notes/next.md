@@ -6,6 +6,7 @@
 
 ## Fixed
 
+- Files deleted before a sync upgrade now reappear when another device restores them. If a new file already uses the same name, Synch keeps both files.
 - Fixed a sync stall when devices created or moved different files to the same path. Synch keeps both files and uses a conflict name when needed.
 - Fixed a case where sync reported completion while a file was still waiting for its destination.
 - Fixed sync stalls when files traded names offline or were edited after the swap. Each file keeps its history and latest contents.

@@ -12,6 +12,9 @@ use sync_vault_store::{Lookup, Plan, Record, ScanFields, Status, Tables, Writes}
 
 #[derive(Clone, Default)]
 struct Index {
+    // Only an imported checkpoint may predate V3 content descriptors.
+    #[cfg(feature = "correctness")]
+    legacy: HashMap<String, sync_vault_store::EntryRow>,
     entries: BTreeMap<String, Record>,
     // A rejected stale base must wait for a pull, including after reopening.
     markers: BTreeMap<String, Marker>,
@@ -32,6 +35,31 @@ fn pending(row: &Record) -> Option<(u64, String)> {
 }
 
 impl Index {
+    #[cfg(feature = "correctness")]
+    fn legacy_root(
+        &self,
+        row: &Record,
+        length: usize,
+    ) -> Option<sync_content::ContentRef<sync_content::v3::Id>> {
+        // Only the exact, still untouched checkpoint can lack V3 metadata.
+        // A fresh V3 download of a whole must have the normal descriptor.
+        let blob = row.remote_blob_id.as_ref()?;
+        let saved = self.legacy.get(blob)?;
+        if row.has_v3()
+            || saved.entry_id != row.entry_id
+            || saved.revision != row.remote_revision
+            || saved.path != row.remote_path
+            || saved.hash != row.remote_hash
+            || row.base_blob_id != saved.blob_id
+            || row.local_blob_id != saved.blob_id
+            || saved.local_size != Some(length as f64)
+            || row.local_size != saved.local_size
+        {
+            return None;
+        }
+        Some(sync_content::ContentRef::WholeV2(blob.parse().ok()?))
+    }
+
     fn find(&self, lookup: &Lookup) -> Vec<Record> {
         let single = |id: Option<&String>| {
             id.and_then(|key| self.entries.get(key))
@@ -165,6 +193,13 @@ struct State {
 pub struct Store(Rc<State>);
 
 impl Store {
+    #[cfg(feature = "correctness")]
+    pub(crate) fn cache_legacy(&self, entry: sync_vault_store::EntryRow) {
+        if let Some(blob) = entry.blob_id.clone() {
+            self.0.db.borrow_mut().legacy.insert(blob, entry);
+        }
+    }
+
     pub(crate) fn new(local: String) -> Self {
         Self(Rc::new(State {
             local,
@@ -390,7 +425,7 @@ impl Store {
                 return Err("Server revision mismatch".into());
             }
             if !deleted {
-                Self::verify_content(row, head, files)?;
+                Self::verify_content(&db, row, head, files)?;
             }
         }
         if live != db.entries.values().filter(|r| !r.remote_deleted).count() {
@@ -402,6 +437,7 @@ impl Store {
     // A correct digest alone cannot reveal a stale byte count or an
     // incorrect root that would break the next edit or download.
     fn verify_content(
+        _db: &Index,
         row: &Record,
         head: &serde_json::Value,
         files: &BTreeMap<String, crate::vault::File>,
@@ -411,7 +447,6 @@ impl Store {
             v3::{MAX_INDEX_CIPHER, OVERHEAD},
         };
 
-        let info = row.remote_v3.as_ref().ok_or("Missing V3 metadata")?;
         let file = row
             .local_path
             .as_ref()
@@ -421,25 +456,37 @@ impl Store {
         let size = head["rootCipherBytes"]
             .as_u64()
             .ok_or("Missing root size")?;
-        let valid_size = match info.content_ref {
-            Some(ContentRef::Block(_)) => size == (length + OVERHEAD) as u64,
-            Some(ContentRef::Manifest(_)) => {
+        let root = match row.remote_v3.as_ref() {
+            Some(info)
+                if info.uses_key(sync_runtime::VAULT_KEY_VERSION)
+                    && info.length == Some(length as u64) =>
+            {
+                info.content_ref
+            }
+            #[cfg(feature = "correctness")]
+            None => _db.legacy_root(row, length),
+            _ => None,
+        }
+        .ok_or("Missing or invalid installed content descriptor")?;
+        let valid_size = match root {
+            ContentRef::WholeV2(_) => {
+                size == sync_content::crypto::encrypted_blob_size(length) as u64
+            }
+            ContentRef::Block(_) => size == (length + OVERHEAD) as u64,
+            ContentRef::Manifest(_) => {
                 (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&size)
             }
-            _ => false,
         };
         if !row.local_known
             || row.local_deleted
             || row.base_path != row.remote_path
             || row.local_v3 != row.remote_v3
             || row.base_v3 != row.remote_v3
-            || !info.uses_key(sync_runtime::VAULT_KEY_VERSION)
             || !valid_size
-            || head["contentRef"] != serde_json::json!(info.content_ref)
-            || info.length != Some(length as u64)
+            || head["contentRef"] != serde_json::json!(root)
             || row.local_size.is_some_and(|size| size != length as f64)
         {
-            return Err(format!("Installed V3 content mismatch for {}", row.entry_id).into());
+            return Err(format!("Installed content mismatch for {}", row.entry_id).into());
         }
         Ok(())
     }
@@ -517,7 +564,20 @@ impl Tables for Store {
         let reads = plan.reads();
         let rows = self.read(&reads.entries).await?;
         self.metrics().borrow_mut().store_transactions += 1;
-        let Some(writes) = plan.decide(rows, vec![None; reads.blobs.len()])? else {
+        // A first offline scan can still reference the cached whole file
+        // before the V3 session has authenticated and converted its base.
+        #[cfg(feature = "correctness")]
+        let hashes = {
+            let db = self.0.db.borrow();
+            reads
+                .blobs
+                .iter()
+                .map(|id| db.legacy.get(id).and_then(|r| r.hash.clone()))
+                .collect()
+        };
+        #[cfg(not(feature = "correctness"))]
+        let hashes = vec![None; reads.blobs.len()];
+        let Some(writes) = plan.decide(rows, hashes)? else {
             return Ok(false);
         };
         let count = writes.put.len() + writes.remove.len();

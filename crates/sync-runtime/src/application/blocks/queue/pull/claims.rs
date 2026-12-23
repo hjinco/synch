@@ -1,6 +1,7 @@
 //! A path is private to the vault. The server can order revisions, but
 //! only a client can tell that two different entries claim the same name.
 mod decision;
+use super::receipt::Receipt;
 use super::*;
 use crate::{
     pull::{Marker, PathFilter},
@@ -103,18 +104,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        let occupant = record.state();
+        let mut occupant = record.state();
         let entry = marker.entry_id.parse().map_err(H::invalid)?;
         let draft = occupant.base.revision == 0;
         if draft {
             // New incoming files already use resolve_draft, including its
-            // history and receipt checks. Only an installed file moving
-            // here needs the draft to vacate the name before installation.
+            // history and receipt checks. A move or restore of a known ID
+            // needs the draft to vacate the name before installation.
             let incoming = store::by_id(blocks.tables, &marker.entry_id)
                 .await
                 .map_err(Into::into)?;
-            if !incoming.is_some_and(|row| {
-                !row.base_deleted && row.base_path.as_deref().is_some_and(|p| p != path)
+            // resolve_draft cannot absorb an unconfirmed dispatch on a
+            // first pull. Authenticate both IDs before resolving it here.
+            let unconfirmed = occupant.remote.is_none()
+                && occupant
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| !p.queued_v2() && !p.queued_block());
+            if !incoming.map_or(unconfirmed, |row| {
+                if row.base_deleted {
+                    return row.remote_known
+                        && row.remote_deleted
+                        && row.remote_revision == row.base_revision
+                        && marker.revision > row.base_revision
+                        && !row.dirty
+                        && clean_tombstone(&row.state());
+                }
+                row.base_path.as_deref().is_some_and(|p| p != path)
             }) {
                 return Ok(false);
             }
@@ -150,7 +166,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 incoming = Some(target);
             } else if target.row.entry_id == record.entry_id {
-                existing = Some(target);
+                existing = Some((target, remote.encrypted_metadata));
             } else {
                 return Err(H::invalid("Unexpected path owner"));
             }
@@ -159,7 +175,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(false);
         };
         let owner = match existing.as_ref() {
-            Some(other) => Occupant::Published {
+            Some((other, _)) => Occupant::Published {
                 id: &other.row.entry_id,
                 path: &other.path,
                 installed: revision::same_revision(&occupant.base, &other.row)
@@ -171,12 +187,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         match decision::decide(&incoming.row.entry_id, path, owner) {
             Plan::Defer => Ok(false),
             Plan::RenameIncoming => self.rename_duplicate(incoming).await,
-            Plan::RenameOccupant => self.rename_duplicate(existing.unwrap()).await,
+            Plan::RenameOccupant => self.rename_duplicate(existing.unwrap().0).await,
             Plan::FreeLocal => {
-                if let Some(other) = existing
+                if let Some((other, _)) = &existing
                     && !self.ordinary(&other.path).await?
                 {
                     return Ok(false);
+                }
+                // The claim prevents normal push from upgrading this edit.
+                // The same authenticated snapshot proved an absent draft ID
+                // or supplied the published base of an unsent move.
+                if !occupant.has_v3() {
+                    let head = existing
+                        .as_ref()
+                        .map(|(other, wire)| (&other.row, wire.as_str()));
+                    match self.legacy_outcome(&occupant, head).await? {
+                        upgrade::Outcome::Accepted => return Ok(true),
+                        upgrade::Outcome::Converted(converted) => {
+                            // A delete recorded after an offline move has
+                            // already released its destination.
+                            if converted.local.as_ref().is_some_and(|r| r.deleted) {
+                                return Ok(true);
+                            }
+                            occupant = *converted;
+                        }
+                        upgrade::Outcome::Stale | upgrade::Outcome::Deferred => return Ok(false),
+                    }
                 }
                 self.free_local_name(entry, &occupant, path).await
             }
@@ -193,10 +229,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(pending) = occupant.dirty.as_ref() else {
             return Ok(false);
         };
+        if !pending.queued_block() || pending.upload_attempt().is_some() {
+            return self.recover_claim_dispatch(occupant, path).await;
+        }
         let recovery = occupant.displacement(blocks.vault, entry);
-        if !pending.queued_block()
-            || pending.upload_attempt().is_some()
-            || pending.blocked.is_some()
+        if pending.blocked.is_some()
             || !occupant.keys_available(blocks.version)
             || (recovery.is_none() && !occupant.editable_v3(blocks.version))
         {
@@ -236,6 +273,61 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             slot
         };
         self.displace(entry, None, occupant, path, slot).await
+    }
+
+    // A held name blocks regular push. Resolve only the original request,
+    // never a fresh upload to that name. Re-read the heads after recovery.
+    async fn recover_claim_dispatch(&self, state: &StateRow, path: &str) -> Result<bool, H::Error> {
+        let blocks = &self.blocks;
+        let pending = state.dirty.as_ref().unwrap();
+        if !state.matches_upload(blocks.vault) || pending.displacing() {
+            return Ok(false);
+        }
+        let metadata = pending
+            .v3
+            .as_deref()
+            .is_some_and(|info| dispatch::metadata_only(state, info));
+        let receipt = !pending.queued_block() && !state.sending();
+        if receipt
+            && (!(state.committing() || metadata) || !blocks.receipt_valid(pending.created_at))
+        {
+            return Ok(false);
+        }
+        let mut queued = state.clone();
+        queued.dirty.as_mut().unwrap().reopen();
+        if !queued.editable_v3(blocks.version) {
+            return Ok(false);
+        }
+        self.pending_digest(
+            state.entry_id.parse().map_err(H::invalid)?,
+            path,
+            queued.dirty.as_ref().unwrap(),
+        )
+        .await?;
+        blocks.admit(path, true).await?;
+        if (state.sending() || state.committing())
+            && !self
+                .cancel_transfer(state.upload_id().map_err(H::invalid)?, Some(state))
+                .await?
+        {
+            return Ok(false);
+        }
+        if receipt {
+            let mut resources = Resources {
+                entries: vec![state.entry_id.clone()],
+                paths: vec![path.into()],
+            };
+            if let Some(source) = &state.base.path {
+                resources.paths.push(source.clone());
+            }
+            match blocks.recover_receipt(state, path, &resources).await? {
+                Receipt::Accepted | Receipt::Moved => return Ok(true),
+                Receipt::Deferred => return Ok(false),
+                Receipt::Rejected => {}
+            }
+        }
+        blocks.reopen_dispatch(state).await?;
+        Ok(true)
     }
 
     async fn free_conflict_name(

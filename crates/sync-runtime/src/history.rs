@@ -50,7 +50,7 @@ fn display_reason<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
 }
 
 impl Version {
-    pub(crate) fn retained(
+    pub fn retained(
         &self,
         entry_id: sync_content::v3::Id,
     ) -> Result<crate::transport::v3::Remote, &'static str> {

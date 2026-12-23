@@ -91,6 +91,23 @@ V2 tests in [sync-runtime](../crates/sync-runtime/src/test_support/sync/roundtri
 still exercise local-only conflict copies, single-entry pages, reversed batch
 replies and interruptions at internal storage boundaries.
 
+## Recover V2 data on V3
+
+Use [`World::seed_legacy`](../tests/simulation/harness/src/legacy.rs) for an
+existing server snapshot. Each new V3 replica downloads the encrypted whole
+files and verifies their original identities. `World::from_legacy` also opens
+a matching device checkpoint. Its [records](host/src/control/legacy.rs) can
+contain stored files, retained deletions and unsent creates, saves, renames
+or deletions. Only that device sees unsent changes.
+
+The worker imports ciphertext and metadata when the vault opens. Every
+session and every subsequent write uses V3. `World::writes` reports the server
+cursor, V3 upload requests and V3 commit replies. Only the cursor includes
+the imported revisions. See the [recovery](../tests/simulation/regressions/cases/legacy.rs)
+and [history](../tests/simulation/regressions/cases/history.rs) scenarios.
+Keep V2 writer, dispatch and lost-reply tests in
+[sync-runtime](../crates/sync-runtime/src/application/blocks/tests/scheduled/upgrade.rs).
+
 ## Reproduce a schedule
 
 Run from the repository root. Use a fresh output path for each recording.

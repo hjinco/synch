@@ -9,6 +9,9 @@ mod captures;
 mod delayed_rename;
 mod events;
 mod faults;
+mod history;
+pub use history::Selection;
+mod legacy;
 mod local_snapshot;
 pub use local_snapshot::LocalSnapshot;
 mod scan_race;
@@ -33,7 +36,7 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 use std::rc::Rc;
 use sync_runtime::local::events::Change;
-pub use sync_simulation_host::control::Request;
+pub use sync_simulation_host::control::{LegacyFile, Request};
 use sync_simulation_host::{
     Config, Device, Environment, Error, Link, RemoteKind, Result, Simulation, control::Clock,
 };
@@ -196,6 +199,12 @@ impl World {
         self.clock.run(self.devices[peer].scan()).map(drop)
     }
 
+    pub fn scan_without_lookup(&self, peer: usize) -> Result<()> {
+        self.clock
+            .run(self.devices[peer].scan_with_lookup(false))
+            .map(drop)
+    }
+
     pub fn push(&self, peer: usize) -> Result<()> {
         self.clock.run(self.devices[peer].sync(true))
     }
@@ -247,6 +256,9 @@ impl World {
         self.simulation.stale_rejections()
     }
 
+    /// Server cursor, upload requests and commit replies across V3 devices.
+    /// Legacy fixture commits advance only the cursor. A lost reply is not
+    /// counted, and a rejected commit still produces a reply.
     pub fn writes(&self) -> (u64, usize, usize) {
         let mut uploads = 0;
         let mut commits = 0;

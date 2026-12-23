@@ -4,10 +4,10 @@ import { createInterface } from "node:readline";
 import { createTransferRoutes } from "../../src/server/modules/sync/v3/routes";
 import { mapSyncCoordinatorApplicationError } from "../../src/server/modules/sync/http/error-mapper";
 import { closeAllTestSqliteCoordinators } from "../helpers/sqlite-coordinator";
-import { createVault } from "./vault";
+import { createVault, type LegacySnapshot } from "./vault";
 
-async function connect() {
-	const { engine, session, runtime } = await createVault();
+async function connect(snapshot?: LegacySnapshot) {
+	const { engine, session, runtime } = await createVault(snapshot);
 	const routes = createTransferRoutes(engine);
 	routes.onError(error => {
 		const response = mapSyncCoordinatorApplicationError(error);
@@ -59,7 +59,7 @@ try {
 		const message = JSON.parse(line);
 		if (message.op === "reset") {
 			close();
-			vault = await connect();
+			vault = await connect(message.snapshot);
 			console.log("true");
 		} else {
 			if (!vault) throw new Error("no simulation vault");

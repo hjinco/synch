@@ -1,6 +1,8 @@
 //! In-memory platform for the same vault session as the CLI and Wasm.
 //! Directional drains are reserved for fault injection and benchmarks.
 #[cfg(feature = "correctness")]
+mod history;
+#[cfg(feature = "correctness")]
 pub(crate) mod network;
 mod timers;
 use crate::{Device, Error, Result, device::vault_id, store::Store};
@@ -74,6 +76,20 @@ impl Session {
 }
 
 impl Device {
+    fn link_with_cursor(&self, _auth: Handshake<Store, ()>, cursor: u64) -> Rc<Link> {
+        #[cfg(feature = "correctness")]
+        if let Some(server) = &self.remote.borrow().engine {
+            server.begin_v3();
+        }
+        Rc::new(Link {
+            cursor,
+            policy: self.negotiated(),
+            closed: Default::default(),
+            #[cfg(feature = "correctness")]
+            events: network::Events::new(_auth),
+        })
+    }
+
     pub(crate) fn attach(&self) -> Result<()> {
         // The in-memory binding never performs I/O. Reopen can happen from
         // inside the clock's executor while other devices still hold tickets.
@@ -243,17 +259,12 @@ impl Host for Device {
     async fn open(&self, _auth: Self::Credentials, cursor: u64) -> Result<Socket> {
         // A directional experiment withholds remote notifications until a
         // pull. A normal connection advertises the actual server head.
-        let link = Rc::new(Link {
-            cursor: if self.directional {
-                cursor
-            } else {
-                self.remote.borrow().cursor
-            },
-            policy: self.negotiated(),
-            closed: Default::default(),
-            #[cfg(feature = "correctness")]
-            events: network::Events::new(_auth),
-        });
+        let cursor = if self.directional {
+            cursor
+        } else {
+            self.remote.borrow().cursor
+        };
+        let link = self.link_with_cursor(_auth, cursor);
         #[cfg(feature = "correctness")]
         if self.session.watching.get() {
             self.listen(&link);

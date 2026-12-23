@@ -2,7 +2,7 @@
 //! A check must see a lagging peer before any extra sync can repair it.
 use super::*;
 
-type Identities = BTreeMap<String, String>;
+pub(super) type Identities = BTreeMap<String, String>;
 
 impl World {
     /// Two independent devices. Edits stay local until the test requests sync.
@@ -43,6 +43,62 @@ impl World {
         self.push(0)?;
         self.pull_all()?;
         self.expect_snapshot(&expected)
+    }
+
+    pub fn checkpoint(&self, peer: usize) -> u64 {
+        self.devices[peer].store.cursor_value()
+    }
+
+    pub fn downloads(&self, peer: usize) -> usize {
+        self.devices[peer].stats().borrow().download_requests
+    }
+
+    /// Verify a single acknowledged revision before a regular pull can
+    /// advance the device checkpoint or repair missing local state.
+    pub fn expect_revision(
+        &self,
+        peer: usize,
+        id: &str,
+        revision: u64,
+        path: Option<&str>,
+    ) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        let row = device
+            .store
+            .checked_records()?
+            .into_iter()
+            .find(|r| r.entry_id == id)
+            .ok_or("missing acknowledged entry")?;
+        if !row.remote_known
+            || row.remote_revision != revision
+            || row.base_revision != revision
+            || row.remote_deleted != path.is_none()
+            || row.base_deleted != path.is_none()
+            || row.base_path != row.remote_path
+            || row.base_hash != row.remote_hash
+            || row.dirty
+            || row.has_pending()
+            || row.local_path_key.as_deref() != path
+            || path.is_some_and(|p| row.base_path.as_deref() != Some(p))
+        {
+            return Err(format!("peer {peer} did not apply revision {revision} of {id}").into());
+        }
+        Ok(())
+    }
+
+    /// The file must be a new, editable draft before any push can convert
+    /// an old mutation or repair an interrupted upload.
+    pub fn expect_new_draft(&self, peer: usize, path: &str, id: &str) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        let state = device.store.local_state(path).ok_or("Missing draft")?;
+        if state.entry_id != id
+            || state.base.revision != 0
+            || state.dirty.is_none()
+            || !state.editable_v3(sync_runtime::VAULT_KEY_VERSION)
+        {
+            return Err(format!("Expected a new editable draft at {path}").into());
+        }
+        Ok(())
     }
 
     /// Scan and sync only this device, leaving the others disconnected.
@@ -190,7 +246,7 @@ impl World {
     }
 }
 
-fn expected_files(entries: &[(&str, &[u8])]) -> Result<BTreeMap<String, Vec<u8>>> {
+pub(super) fn expected_files(entries: &[(&str, &[u8])]) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     for &(path, bytes) in entries {
         if files.insert(path.to_owned(), bytes.to_vec()).is_some() {

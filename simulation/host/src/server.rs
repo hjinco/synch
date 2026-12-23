@@ -108,6 +108,8 @@ impl Drop for Worker {
 
 pub(crate) struct Server {
     worker: RefCell<Option<Worker>>,
+    #[cfg(feature = "correctness")]
+    serving: std::cell::Cell<bool>,
     clock: Clock,
 }
 
@@ -129,11 +131,33 @@ impl Server {
         }
         Ok(Self {
             worker: RefCell::new(Some(worker)),
+            #[cfg(feature = "correctness")]
+            serving: Default::default(),
             clock,
         })
     }
 
+    #[cfg(feature = "correctness")]
+    pub fn begin_v3(&self) {
+        self.serving.set(true);
+    }
+
+    #[cfg(feature = "correctness")]
+    pub fn load_snapshot(&self, files: Vec<Value>) -> Result<()> {
+        if self.serving.replace(true) {
+            return Err("Cannot replace an active vault".into());
+        }
+        let worker = self.worker.borrow();
+        let worker = worker.as_ref().ok_or("server unavailable")?;
+        if worker.call(json!({"op":"reset","snapshot":files}))? != true {
+            return Err("Failed to open the legacy snapshot".into());
+        }
+        Ok(())
+    }
+
     pub fn call(&self, peer: u64, mut request: Value) -> Result<Value> {
+        #[cfg(feature = "correctness")]
+        self.begin_v3();
         request["now"] = json!(self.clock.now() as u64 + 1);
         request["peer"] = json!(format!("peer-{peer}"));
         let mut worker = self.worker.borrow_mut();
@@ -146,18 +170,6 @@ impl Server {
             worker.take();
         }
         result
-    }
-
-    #[cfg(feature = "correctness")]
-    pub fn versions(
-        &self,
-        peer: u64,
-        request: &Value,
-    ) -> Result<Option<sync_runtime::history::Page>> {
-        let reply = self.call(peer, json!({"op":"versions","data":request}))?;
-        serde_json::from_value(reply)
-            .map(Some)
-            .map_err(|e| e.to_string().into())
     }
 
     pub fn heads(&self) -> Result<Vec<Value>> {
@@ -225,7 +237,10 @@ impl Server {
         let reply = if status == 204 {
             Reply::Empty
         } else if let Some(bytes) = result["body"].as_str() {
-            Reply::Ciphertext(STANDARD.decode(bytes).map_err(|e| e.to_string())?)
+            // Base64 decoding can leave space for padding. A whole-file
+            // grant covers exactly the ciphertext length, including capacity.
+            let data = STANDARD.decode(bytes).map_err(|e| e.to_string())?;
+            Reply::Ciphertext(data.into_boxed_slice().into_vec())
         } else {
             Reply::Json(result["json"].take())
         };

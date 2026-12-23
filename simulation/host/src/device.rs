@@ -311,13 +311,9 @@ impl Host for Device {
         &self,
         request: &serde_json::Value,
     ) -> Result<Option<sync_runtime::history::Page>> {
-        self.clock.boundary(crate::Fault::NetworkError).await?;
-        self.remote
-            .borrow()
-            .engine
-            .as_ref()
-            .ok_or("missing simulation server")?
-            .versions(self.peer, request)
+        serde_json::from_value(self.version_reply(request).await?)
+            .map(Some)
+            .map_err(|e| e.to_string().into())
     }
     async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
         self.commit_items(items).await

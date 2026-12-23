@@ -42,17 +42,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let resources = target.resources();
         let entry = target.revision.entry_id;
         self.admit(path, false).await?;
-        let mut intent = old
-            .clone()
-            .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
+        let mut intent = install_intent(old.as_ref(), &row.entry_id);
+        let local = intent.local.as_ref();
         let expected = if self.host.writer().exists(path).await? {
-            if !replay && intent.local.is_none() {
+            if !replay && local.is_none() {
                 return Ok(Installation::Deferred);
             }
             let hash = self
                 .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
                 .await?;
-            if !intent.local.as_ref().is_some_and(|local| {
+            if !local.is_some_and(|local| {
                 !local.deleted
                     && local.path == row.path
                     && local.hash.as_ref() == Some(&hash)
@@ -64,7 +63,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             Some(hash)
         } else {
-            if intent.local.is_some() {
+            if local.is_some() {
                 return Ok(Installation::Deferred);
             }
             None

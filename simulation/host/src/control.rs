@@ -1,11 +1,13 @@
 //! Low-level hooks for deterministic scheduling and observation. The
 //! correctness driver owns the scenarios, retry policy and assertions.
+mod legacy;
 use crate::{Device, Result, Simulation};
 pub use crate::{
     clock::{Clock, Lane},
     fault::Faults,
     session::Request,
 };
+pub use legacy::LegacyFile;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},

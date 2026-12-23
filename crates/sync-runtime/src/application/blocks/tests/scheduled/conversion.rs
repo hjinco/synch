@@ -46,10 +46,7 @@ fn block(a: &Client, entry: Id, reason: &str) {
     block_on(a.blocks().persist(Some(old), next)).unwrap();
 }
 
-#[test]
-fn an_explicit_delete_after_an_interrupted_v2_update_counts_as_a_deletion() {
-    let a = v2_replica();
-    a.edit(b"not committed");
+fn delete_after_v2(a: &Client) {
     let pending = a.state().dirty.unwrap();
     a.writer().files.borrow_mut().remove(PATH);
     assert!(
@@ -63,6 +60,31 @@ fn an_explicit_delete_after_an_interrupted_v2_update_counts_as_a_deletion() {
         ))
         .unwrap()
     );
+}
+
+#[test]
+fn cancelling_an_interrupted_v2_create_requests_a_pull_for_the_released_name() {
+    let a = Client::new(&Rc::default());
+    a.edit(b"never committed");
+    legacy::dispatch_v2(&a);
+    delete_after_v2(&a);
+    let a = restart(&a);
+    // The ID has no server history, even though another file may now
+    // be waiting to be restored at the same path.
+    a.0.server.page(0, false);
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert!(result.should_pull_after_push);
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(a.0.tables.get(&id(2).to_string()).is_none());
+    assert!(a.0.server.commits.borrow().is_empty());
+    assert_eq!(a.0.server.puts.get(), 0);
+}
+
+#[test]
+fn an_explicit_delete_after_an_interrupted_v2_update_counts_as_a_deletion() {
+    let a = v2_replica();
+    a.edit(b"not committed");
+    delete_after_v2(&a);
     let a = restart(&a);
     list(&a);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();

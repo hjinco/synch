@@ -392,7 +392,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // An interrupted copy can leave a short prefix or an unrelated edit.
         // Only a verified revision can finish the journal.
-        let previous = old.as_ref().and_then(|state| state.local.as_ref());
+        let previous = old.as_ref().and_then(installed_file);
         if cost.snapshot != matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) {
             return Ok(Installation::Deferred);
         }
@@ -506,13 +506,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         (content, hold): (crate::blob::VerifiedContent<H::Bytes>, Hold),
     ) -> Result<Installation, H::Error> {
         let writer = self.host.writer();
-        let expected = old.as_ref().and_then(|s| s.local.as_ref());
+        let expected = old.as_ref().and_then(installed_file);
         if !self.can_install(&row, prior_length) {
             return Ok(Installation::Deferred);
         }
-        let mut intent = old
-            .clone()
-            .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
+        let mut intent = install_intent(old.as_ref(), &row.entry_id);
         intent.remote = Some(row.clone());
         let mut already_installed = false;
         let mut previous = None;

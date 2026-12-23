@@ -114,24 +114,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await
             .map_err(Into::into)?;
         for transfer in transfers {
-            let _guard = Coordinator::transfer(vault, transfer).await;
-            self.check()?;
-            let request = http::Upload::cancel_transfer(transfer);
-            let host = blocks.host.clone();
-            let generation = blocks.generation;
-            let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
-                Blocks::<'_, H, T>::check_http(&host, generation)?;
-                host.cancellation_session()
-            });
-            match blocks.control(ResourceStage::Http, send).await {
-                Ok(_) => {}
-                Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
-                // Another editor can open this local vault. Keep the ID for
-                // the original uploader without blocking unrelated files.
-                Err(e) if H::transfer_forbidden(&e) => continue,
-                Err(e) => return Err(e),
+            if !self.cancel_transfer(transfer, None).await? {
+                continue;
             }
-            self.check()?;
             store::run(
                 blocks.tables,
                 Op::ConfirmUploadCancellation { vault, transfer },
@@ -140,6 +125,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .map_err(Into::into)?;
         }
         Ok(())
+    }
+
+    // Wait for an in-flight PUT before cancelling it. A path claim must
+    // still own the same attempt, while a retired upload has no row left.
+    pub(super) async fn cancel_transfer(
+        &self,
+        transfer: Id,
+        expected: Option<&StateRow>,
+    ) -> Result<bool, H::Error> {
+        let blocks = &self.blocks;
+        let _guard = Coordinator::transfer(blocks.vault, transfer).await;
+        if let Some(edit) = expected
+            && store::by_id(blocks.tables, &edit.entry_id)
+                .await
+                .map_err(Into::into)?
+                .is_none_or(|record| record.state() != *edit)
+        {
+            return Ok(false);
+        }
+        self.check()?;
+        let request = http::Upload::cancel_transfer(transfer);
+        let host = blocks.host.clone();
+        let generation = blocks.generation;
+        let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
+            Blocks::<'_, H, T>::check_http(&host, generation)?;
+            host.cancellation_session()
+        });
+        match blocks.control(ResourceStage::Http, send).await {
+            Ok(_) => {}
+            Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
+            // A different editor cannot release the original reservation.
+            Err(e) if H::transfer_forbidden(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        self.check()?;
+        Ok(true)
     }
 
     async fn push_inner(
@@ -412,10 +433,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         Ok(Publication::Recovered) => {
                             // An old acknowledgement isn't a new write.
                             progress.total_entries -= 1;
-                            result.has_more |= store::by_id(self.blocks.tables, &p.entry_id)
+                            let current = store::by_id(self.blocks.tables, &p.entry_id)
                                 .await
-                                .map_err(Into::into)?
-                                .is_some_and(|r| r.has_pending());
+                                .map_err(Into::into)?;
+                            // A cancelled V2 create can release a restore that
+                            // was waiting on its ID despite an empty disk path.
+                            result.should_pull_after_push |=
+                                current.is_none() && p.deleted_after_v2();
+                            result.has_more |= current.is_some_and(|r| r.has_pending());
                             return Ok(());
                         }
                         Ok(Publication::Waiting(state)) => {

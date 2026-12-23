@@ -554,3 +554,33 @@ fn an_interrupted_merge_is_published_once_after_a_second_restart() -> Result<()>
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn an_encrypted_whole_is_the_common_base_for_two_offline_editors() -> Result<()> {
+    for incoming in [REMOTE, OVERLAP] {
+        let mut world = World::pair()?;
+        let original = world.seed_legacy(&[(NOTE, BASE)])?;
+        world.write(0, NOTE, LOCAL)?;
+        world.write(1, NOTE, incoming)?;
+        world.push(1)?;
+        world.reopen(0)?;
+        world.pull(0)?;
+        let conflict = if incoming == OVERLAP {
+            Some(conflict_path(&world)?)
+        } else {
+            None
+        };
+        let mut expected = vec![(NOTE, if conflict.is_some() { OVERLAP } else { MERGED })];
+        if let Some(path) = &conflict {
+            expected.push((path, LOCAL));
+        }
+        let local = world.local_snapshot(0)?.expect_files(&expected)?;
+        assert_eq!(local[NOTE], original[NOTE]);
+        world.push(0)?;
+        world.pull_all()?;
+        assert_eq!(world.expect_files(&expected)?, local);
+        assert_eq!(world.cursor(), 3);
+        world.expect_stable()?;
+    }
+    Ok(())
+}

@@ -56,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // A durable vacancy released the source. Keep its exact lookup
         // if either destination could still refer to it on this device.
         if let Some(base) = base
-            && (state.local.is_some() || state.dirty.is_some() || {
+            && (installed_file(state).is_some() || state.dirty.is_some() || {
                 let key = rules::path_alias_key(base);
                 paths.iter().any(|p| rules::path_alias_key(p) == key)
             })

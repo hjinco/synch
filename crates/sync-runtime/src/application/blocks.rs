@@ -520,6 +520,32 @@ impl File {
     }
 }
 
+// V2 can retain a deleted local row. V3 usually omits it. Keep the
+// original row for conditional writes, but neither represents a file to
+// size, read or replace when installing a later restore.
+fn clean_tombstone(state: &StateRow) -> bool {
+    state.base.deleted
+        && state.base.revision > 0
+        && state.dirty.is_none()
+        && state.local.as_ref().is_none_or(|local| local.deleted)
+}
+
+fn installed_file(state: &StateRow) -> Option<&Row> {
+    state.local.as_ref().filter(|_| !clean_tombstone(state))
+}
+
+// Keep the actual pre-install row as the compare-and-set condition. The
+// journal must not reserve a deleted name that another file can now own.
+fn install_intent(old: Option<&StateRow>, entry: &str) -> StateRow {
+    let mut intent = old
+        .cloned()
+        .unwrap_or_else(|| store::Record::empty(entry.to_owned()).state());
+    if clean_tombstone(&intent) {
+        intent.local = None;
+    }
+    intent
+}
+
 fn installed(row: RemoteRow) -> StateInput {
     let mut local = Row::from(row.clone());
     local.revision = None;

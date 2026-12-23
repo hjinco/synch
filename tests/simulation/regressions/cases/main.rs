@@ -2,7 +2,9 @@
 mod conflicts;
 mod connectivity;
 mod exclusions;
+mod history;
 mod interrupted_moves;
+mod legacy;
 mod missed_events;
 mod moves;
 mod occupied_move;
