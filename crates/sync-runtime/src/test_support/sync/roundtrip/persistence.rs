@@ -249,7 +249,7 @@ fn corrupted_reopened_ciphertext_cannot_replace_a_partial_file_or_advance_the_cu
 }
 
 #[test]
-fn retry_after_another_writer_supersedes_a_lost_ack_is_stale() {
+fn retry_after_another_writer_supersedes_a_lost_ack_replays_receipt() {
     crate::test_support::run_ready(async {
         let (mut a, b) = pair();
         a.edit(PATH, "first").await;
@@ -258,6 +258,25 @@ fn retry_after_another_writer_supersedes_a_lost_ack_is_stale() {
         });
         b.pull(PullMode::Scheduled).await.unwrap();
         b.publish(PATH, "second").await;
+        let retry = a.push().await.unwrap();
+        assert!(retry.stale_mutations.is_empty());
+        assert_eq!(a.cursor(), 1);
+        convergence::converge([&a, &b], &[(PATH.into(), "second".into())].into()).await;
+        assert_eq!(a.remote.cursor.get(), 2);
+    });
+}
+
+#[test]
+fn retry_after_another_writer_supersedes_a_lost_ack_is_stale_after_receipt_expiry() {
+    crate::test_support::run_ready(async {
+        let (mut a, b) = pair();
+        a.edit(PATH, "first").await;
+        a.crash_at(Point::ServerCommitted, 1, async |d| {
+            d.push().await.map(drop)
+        });
+        b.pull(PullMode::Scheduled).await.unwrap();
+        b.publish(PATH, "second").await;
+        a.remote.receipts.borrow_mut().clear();
         let retry = a.push().await.unwrap();
         assert_eq!(retry.stale_mutations.len(), 1);
         assert_eq!(a.cursor(), 0);
