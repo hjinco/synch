@@ -1,5 +1,5 @@
 import { type KeyTransferEnvelope } from "./key-transfer-format";
-export { isTransferPublicKey, type KeyTransferEnvelope, } from "./key-transfer-format";
+export { isTransferPublicKey, type KeyTransferEnvelope } from "./key-transfer-format";
 export type KeyTransferContext = {
     requestId: string;
     vaultId: string;
