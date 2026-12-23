@@ -21,14 +21,25 @@ import { openConnectVaultModal } from "./connect-vault-modal";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const button = (label: string) => findLatestButton(label)!;
-const inlineError = (message: string) => getCreatedElements().some((element) =>
-  element.classes.includes("synch-modal-error") && element.text === message,
-);
+const inlineError = (message: string) =>
+  getCreatedElements().some(
+    (element) => element.classes.includes("synch-modal-error") && element.text === message,
+  );
 
-function setup(status: "active" | "pending_key" = "active") {
+function setup(status: "active" | "pending_key" = "active", hasOtherAdmin = true) {
   const item: ConnectableVault = {
-    vault: { id: "vault", name: "Team notes", personal: false, canManage: false, status, shared: true, members: [] },
-    organizationName: "Team", sharingEnabled: true,
+    vault: {
+      id: "vault",
+      name: "Team notes",
+      personal: false,
+      canManage: false,
+      status,
+      shared: true,
+      members: [],
+    },
+    organizationName: "Team",
+    sharingEnabled: true,
+    hasOtherAdmin,
   };
   const flow = {
     assertCurrentAccount: vi.fn(),
@@ -57,30 +68,37 @@ afterEach(() => {
 });
 
 describe("connect vault onboarding", () => {
-  it.each(["click", "Enter"])("shows a spinner during %s submission and clears it after failure", async (method) => {
-    const { selectTeamVault, flow } = setup();
-    let fail!: (error: Error) => void;
-    flow.connect.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
-    await selectTeamVault();
-    const submitButton = button(t("vault.connect"));
-    const submission = method === "click"
-      ? submitButton.click()
-      : getTextComponents().at(-1)!.pressKey("Enter");
-    await tick();
-    expect(submitButton.buttonEl.classes).toContain("mod-loading");
-    expect(submitButton.buttonEl.ariaBusy).toBe("true");
-    expect(submitButton.disabled).toBe(true);
-    fail(new Error("Wrong password"));
-    await submission;
-    await tick();
-    expect(submitButton.buttonEl.classes).not.toContain("mod-loading");
-    expect(submitButton.buttonEl.ariaBusy).toBe("false");
-    expect(submitButton.disabled).toBe(false);
-    expect(inlineError("Wrong password")).toBe(true);
-  });
+  it.each(["click", "Enter"])(
+    "shows a spinner during %s submission and clears it after failure",
+    async (method) => {
+      const { selectTeamVault, flow } = setup();
+      let fail!: (error: Error) => void;
+      flow.connect.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      );
+      await selectTeamVault();
+      const submitButton = button(t("vault.connect"));
+      const submission =
+        method === "click" ? submitButton.click() : getTextComponents().at(-1)!.pressKey("Enter");
+      await tick();
+      expect(submitButton.buttonEl.classes).toContain("mod-loading");
+      expect(submitButton.buttonEl.ariaBusy).toBe("true");
+      expect(submitButton.disabled).toBe(true);
+      fail(new Error("Wrong password"));
+      await submission;
+      await tick();
+      expect(submitButton.buttonEl.classes).not.toContain("mod-loading");
+      expect(submitButton.buttonEl.ariaBusy).toBe("false");
+      expect(submitButton.disabled).toBe(false);
+      expect(inlineError("Wrong password")).toBe(true);
+    },
+  );
 
-  it("offers password connection on older servers", async () => {
-    const { item, selectTeamVault } = setup();
+  it("offers password connection on older servers with truthful plan recovery notice", async () => {
+    const { item, selectTeamVault } = setup("active", false);
     item.sharingEnabled = false;
     item.vault.personal = true;
     item.vault.shared = false;
@@ -88,6 +106,16 @@ describe("connect vault onboarding", () => {
     const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(1);
     expect(buttonTexts().slice(1)).toEqual([t("vault.allVaults"), t("vault.connect")]);
+    expect(getCreatedElementTexts()).toContain(t("vault.recoveryUnavailablePlan"));
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("explains solo recovery limitation without offering recovery buttons when no other admin exists", async () => {
+    const { selectTeamVault } = setup("active", false);
+    const { result } = await selectTeamVault();
+    expect(buttonTexts().slice(1)).toEqual([t("vault.allVaults"), t("vault.connect")]);
+    expect(getCreatedElementTexts()).toContain(t("vault.recoveryUnavailableSolo"));
     getOpenModals().at(-1)?.close();
     await expect(result).resolves.toBe(false);
   });
@@ -131,7 +159,12 @@ describe("connect vault onboarding", () => {
   it("cannot cancel, change the selected vault, or submit twice while connecting", async () => {
     const { selectTeamVault, flow } = setup();
     let finish!: () => void;
-    flow.connect.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    flow.connect.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     const { result } = await selectTeamVault();
     const submit = button(t("vault.connect")).click();
     await tick();
@@ -148,7 +181,9 @@ describe("connect vault onboarding", () => {
   it("guides pending access through request, verified code, approval, and personal password", async () => {
     const { selectTeamVault, flow } = setup("pending_key");
     const request = { status: "pending", expiresAt: Date.now() + 60_000 } as VaultKeyRequest;
-    flow.request.mockImplementation(async () => { flow.localRequest.mockResolvedValue(request); });
+    flow.request.mockImplementation(async () => {
+      flow.localRequest.mockResolvedValue(request);
+    });
     const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(0);
     await button(t("sharing.request")).click();
@@ -158,6 +193,8 @@ describe("connect vault onboarding", () => {
     request.status = "approved";
     await button(t("vault.checkApproval")).click();
     const [password, confirm] = getTextComponents().slice(-2);
+    const rules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+    expect(rules).toHaveLength(7);
     await password?.change("my new password");
     await confirm?.change("my new password");
     await button(t("vault.saveAndConnect")).click();
@@ -167,7 +204,10 @@ describe("connect vault onboarding", () => {
 
   it("resumes an approved request when the picker is reopened", async () => {
     const { selectTeamVault, flow } = setup("pending_key");
-    flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    flow.localRequest.mockResolvedValue({
+      status: "approved",
+      expiresAt: Date.now() + 60_000,
+    } as VaultKeyRequest);
     await selectTeamVault();
     expect(button(t("vault.saveAndConnect"))).toBeDefined();
     expect(flow.verificationCode).not.toHaveBeenCalled();
@@ -231,7 +271,9 @@ describe("connect vault onboarding", () => {
   it("does not reveal request codes or submit after the account changes", async () => {
     const { selectTeamVault, flow } = setup("pending_key");
     await selectTeamVault();
-    flow.assertCurrentAccount.mockImplementation(() => { throw new Error(t("sharing.accountChanged")); });
+    flow.assertCurrentAccount.mockImplementation(() => {
+      throw new Error(t("sharing.accountChanged"));
+    });
     await button(t("sharing.request")).click();
     expect(flow.request).not.toHaveBeenCalled();
     expect(inlineError(t("sharing.accountChanged"))).toBe(true);
@@ -316,7 +358,6 @@ describe("connect vault onboarding", () => {
     await expect(result).resolves.toBe(true);
   });
 
-
   it("toggles password visibility and ARIA state in active and enrollment password forms", async () => {
     const { selectTeamVault, flow } = setup();
     await selectTeamVault();
@@ -342,7 +383,10 @@ describe("connect vault onboarding", () => {
     resetObsidianMocks();
 
     const enrollment = setup("pending_key");
-    enrollment.flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    enrollment.flow.localRequest.mockResolvedValue({
+      status: "approved",
+      expiresAt: Date.now() + 60_000,
+    } as VaultKeyRequest);
     await enrollment.selectTeamVault();
 
     const [passwordInput, confirmInput] = getTextComponents().slice(-2);
@@ -365,7 +409,12 @@ describe("connect vault onboarding", () => {
     flow.list.mockResolvedValue([]);
     const onCreateVault = vi.fn();
 
-    const result = openConnectVaultModal(new App(), flow as unknown as ConnectVaultFlow, null, onCreateVault);
+    const result = openConnectVaultModal(
+      new App(),
+      flow as unknown as ConnectVaultFlow,
+      null,
+      onCreateVault,
+    );
     await tick();
 
     expect(getCreatedElementTexts()).toContain(t("vault.noVaults"));
@@ -379,7 +428,10 @@ describe("connect vault onboarding", () => {
 
   it("links password inputs to their Setting labels and renders an alert error region", async () => {
     const { selectTeamVault, flow } = setup("pending_key");
-    flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    flow.localRequest.mockResolvedValue({
+      status: "approved",
+      expiresAt: Date.now() + 60_000,
+    } as VaultKeyRequest);
     await selectTeamVault();
 
     const [passwordInput, confirmInput] = getTextComponents().slice(-2);

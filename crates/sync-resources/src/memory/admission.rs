@@ -30,6 +30,42 @@ impl<K: PartialEq, V> Budget<K, V> {
         Ok(async move { lease.ready().await.then_some(lease) })
     }
 
+    /// Non-blocking incremental bulk reservation for speculative/pipelined slots.
+    /// Never waits, never jumps ahead of byte or exclusive waiters, and returns
+    /// `Ok(None)` when the budget cannot immediately grant the extra bytes.
+    pub(super) fn try_allocate_bulk(
+        budget: &SharedBudget<K, V>,
+        bytes: u64,
+    ) -> Option<Rc<Lease<K, V>>> {
+        let mut ledger = budget.borrow_mut();
+        let bytes = ledger.validate_request(bytes as f64, Policy::Bulk).ok()?;
+        if ledger.mode == Mode::Exclusive
+            || ledger
+                .waiting
+                .requests()
+                .any(|r| r.bytes > 0. || r.policy == Policy::Exclusive)
+        {
+            return None;
+        }
+        if !ledger.allocate(bytes, Policy::Bulk, Kind::Standalone) {
+            return None;
+        }
+        let slot = Rc::new(RefCell::new(State::Active {
+            size: bytes,
+            retained: 0.,
+        }));
+        drop(ledger);
+        Some(Rc::new(Lease {
+            budget: budget.clone(),
+            slot,
+            policy: Policy::Bulk,
+            payload: false,
+            stage: Cell::new(None),
+            pins: Cell::default(),
+            released: Cell::default(),
+        }))
+    }
+
     fn select(&self, candidate: Option<&Descriptor>) -> Option<usize> {
         self.schedule.as_ref().unwrap().select(
             &self.waiting,

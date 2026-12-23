@@ -267,6 +267,20 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         self.request_for(bytes, Purpose::Other)
     }
 
+    /// Try to reserve additional bulk bytes immediately without queueing.
+    /// Returns `Ok(None)` when the budget lacks immediate bulk headroom or has
+    /// queued byte/exclusive waiters, allowing callers to fall back to a
+    /// smaller concurrency window.
+    pub fn try_request_bulk(&self, bytes: u64) -> Result<Option<ContentReservation<B, E>>, E> {
+        self.check()?;
+        Ok(
+            Budget::try_allocate_bulk(&self.inner, bytes).map(|lease| ContentReservation {
+                lease,
+                budget: self.clone(),
+            }),
+        )
+    }
+
     /// Byte-only admission for an operation that does not acquire stage permits.
     pub fn request_for(
         &self,

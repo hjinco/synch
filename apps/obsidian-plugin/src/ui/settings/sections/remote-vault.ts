@@ -9,9 +9,7 @@ export function populateVaultManageSetting(
   setting: Setting,
   controller: SynchSettingsController,
 ): void {
-  setting
-    .setName(t("vault.manage"))
-    .setDesc(t("vault.manageDesc"));
+  setting.setName(t("vault.manage")).setDesc(t("vault.manageDesc"));
 
   setting.addButton((button) =>
     button.setButtonText(t("sharing.title")).onClick(() => {
@@ -26,15 +24,27 @@ export function populateVaultManageSetting(
   );
 }
 
+export function populateChangeVaultPasswordSetting(
+  setting: Setting,
+  controller: SynchSettingsController,
+): void {
+  setting
+    .setName(t("vault.changePassword"))
+    .setDesc(t("vault.changePasswordDesc"))
+    .addButton((button) =>
+      button.setButtonText(t("vault.changePassword")).onClick(() => {
+        void controller.changeVaultPassword();
+      }),
+    );
+}
+
 export function populateRemoteVaultSetting(
   setting: Setting,
   app: App,
   controller: SynchSettingsController,
   refresh: RefreshSettings,
 ): void {
-  setting
-    .setName(t("vault.remote"))
-    .setDesc(controller.getRemoteVaultStatusLabel());
+  setting.setName(t("vault.remote")).setDesc(controller.getRemoteVaultStatusLabel());
   addVaultDisconnectButton(setting, app, controller, refresh);
 }
 
@@ -44,19 +54,43 @@ export function addVaultDisconnectButton(
   controller: SynchSettingsController,
   refresh: RefreshSettings,
 ): void {
-  setting
-    .addButton((button) =>
-      button
-        .setButtonText(t("sync.disconnect"))
-        .setDestructive()
-        .onClick(async () => {
-          if (!(await confirmDisconnectVault(app))) {
-            return;
-          }
-          await controller.disconnectRemoteVault();
-          refresh();
-        }),
-    );
+  setting.addButton((button) =>
+    button
+      .setButtonText(t("sync.disconnect"))
+      .setDestructive()
+      .onClick(async () => {
+        if (!(await confirmDisconnectVault(app))) {
+          return;
+        }
+        await controller.disconnectRemoteVault();
+        refresh();
+      }),
+  );
+}
+
+export function openDeletedFilesModal(
+  app: App,
+  controller: SynchSettingsController,
+  refresh: RefreshSettings,
+): void {
+  new DeletedFilesModal(app, {
+    listDeletedFiles: async (before, limit) => await controller.listDeletedFiles(before, limit),
+    previewDeletedFile: async (entryId, fallbackPath) =>
+      await controller.previewDeletedFile(entryId, fallbackPath),
+    restoreDeletedFiles: async (files) => {
+      const result = await controller.restoreDeletedFiles(files);
+      refresh();
+      return result;
+    },
+    purgeDeletedFiles: async (files) => {
+      const result = await controller.purgeDeletedFiles(files);
+      if (result.purged > 0) {
+        controller.watchStorageStatus();
+      }
+      refresh();
+      return result;
+    },
+  }).open();
 }
 
 export function populateDeletedFilesSetting(
@@ -70,22 +104,7 @@ export function populateDeletedFilesSetting(
     .setDesc(t("vault.deletedFilesDesc"))
     .addButton((button) =>
       button.setButtonText(t("vault.viewDeletedFiles")).onClick(() => {
-        new DeletedFilesModal(app, {
-          listDeletedFiles: async (before, limit) =>
-            await controller.listDeletedFiles(before, limit),
-          previewDeletedFile: async (entryId, fallbackPath) =>
-            await controller.previewDeletedFile(entryId, fallbackPath),
-          restoreDeletedFiles: async (files) => {
-            const result = await controller.restoreDeletedFiles(files);
-            refresh();
-            return result;
-          },
-          purgeDeletedFiles: async (files) => {
-            const result = await controller.purgeDeletedFiles(files);
-            refresh();
-            return result;
-          },
-        }).open();
+        openDeletedFilesModal(app, controller, refresh);
       }),
     );
 }

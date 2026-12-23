@@ -14,6 +14,7 @@ export interface AppWithSettings {
 export type SynchSyncState =
   | "not_ready"
   | "paused"
+  | "server_paused"
   | "pending"
   | "reconciling"
   | "syncing"
@@ -35,6 +36,7 @@ export interface SynchStorageStatus {
 
 export type SynchStorageDisplayState =
   | "normal"
+  | "approaching_limit"
   | "near_limit"
   | "needs_more_storage";
 
@@ -67,7 +69,11 @@ export type SynchCommunityPluginUpdateStatus =
 export type SynchServerCompatibilityStatus =
   | { state: "idle" }
   | {
-      state: "update_required" | "server_update_required" | "server_update_recommended" | "sync_unavailable";
+      state:
+        | "update_required"
+        | "server_update_required"
+        | "server_update_recommended"
+        | "sync_unavailable";
       currentVersion: string;
       message: string;
     };

@@ -222,7 +222,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .await;
         }
-        let mut lease = lease::Lease::new(
+        let lease = lease::Lease::new(
             self,
             path,
             true,

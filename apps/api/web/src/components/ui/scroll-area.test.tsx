@@ -126,56 +126,61 @@ describe("ScrollArea focusableViewport", () => {
 });
 
 describe("DropdownContent and SelectContent ARIA tree", () => {
-  it.each([false, true])("renders AccountMenu without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {
-    mockTouchPrimary(isTouch);
-    const user = userEvent.setup();
-    render(
-      <AccountMenu
-        t={await translator("vaults", "en")}
-        locale="en"
-        user={session.user}
-        organizations={[
-          { id: "org-1", name: "Design studio", role: "owner" },
-          { id: "org-2", name: "Product team", role: "admin" },
-        ]}
-        selectedId="org-1"
-        onSelect={vi.fn()}
-      />,
-    );
+  it.each([false, true])(
+    "renders AccountMenu without focusable or group scroll wrappers (touch=%s)",
+    async (isTouch) => {
+      mockTouchPrimary(isTouch);
+      const user = userEvent.setup();
+      render(
+        <AccountMenu
+          t={await translator("vaults", "en")}
+          locale="en"
+          user={session.user}
+          organizations={[
+            { id: "org-1", name: "Design studio", role: "owner" },
+            { id: "org-2", name: "Product team", role: "admin" },
+          ]}
+          selectedId="org-1"
+          onSelect={vi.fn()}
+        />,
+      );
 
-    await user.click(screen.getByRole("button", { name: `Account menu for ${session.user.name}` }));
-    const menu = await screen.findByRole("menu");
-    const items = [
-      ...within(menu).getAllByRole("menuitemradio"),
-      ...within(menu).getAllByRole("menuitem"),
-    ];
-    expect(items.length).toBeGreaterThanOrEqual(4);
+      await user.click(
+        screen.getByRole("button", { name: `Account menu for ${session.user.name}` }),
+      );
+      const menu = await screen.findByRole("menu");
+      const items = [
+        ...within(menu).getAllByRole("menuitemradio"),
+        ...within(menu).getAllByRole("menuitem"),
+      ];
+      expect(items.length).toBeGreaterThanOrEqual(4);
 
-    for (const item of items) {
-      const intermediates = ancestorsBetween(item, menu);
-      for (const el of intermediates) {
-        expect(el.hasAttribute("tabindex")).toBe(false);
-        expect(el.getAttribute("aria-roledescription")).toBeNull();
+      for (const item of items) {
+        const intermediates = ancestorsBetween(item, menu);
+        for (const el of intermediates) {
+          expect(el.hasAttribute("tabindex")).toBe(false);
+          expect(el.getAttribute("aria-roledescription")).toBeNull();
+        }
       }
-    }
 
-    const scrollArea = menu.querySelector('[data-slot="scroll-area"]');
-    expect(scrollArea).not.toBeNull();
-    expect(scrollArea?.getAttribute("role")).not.toBe("group");
-    expect(scrollArea?.getAttribute("aria-roledescription")).toBeNull();
-    expect(menu.querySelector('[role="group"][aria-roledescription="scroll area"]')).toBeNull();
+      const scrollArea = menu.querySelector('[data-slot="scroll-area"]');
+      expect(scrollArea).not.toBeNull();
+      expect(scrollArea?.getAttribute("role")).not.toBe("group");
+      expect(scrollArea?.getAttribute("aria-roledescription")).toBeNull();
+      expect(menu.querySelector('[role="group"][aria-roledescription="scroll area"]')).toBeNull();
 
-    // Verify arrow-key navigation moves focus across enabled menu items.
-    await user.keyboard("{ArrowDown}");
-    const firstFocused = document.activeElement;
-    expect(firstFocused).not.toBeNull();
-    expect(items).toContain(firstFocused);
+      // Verify arrow-key navigation moves focus across enabled menu items.
+      await user.keyboard("{ArrowDown}");
+      const firstFocused = document.activeElement;
+      expect(firstFocused).not.toBeNull();
+      expect(items).toContain(firstFocused);
 
-    await user.keyboard("{ArrowDown}");
-    const secondFocused = document.activeElement;
-    expect(secondFocused).not.toBe(firstFocused);
-    expect(items).toContain(secondFocused);
-  });
+      await user.keyboard("{ArrowDown}");
+      const secondFocused = document.activeElement;
+      expect(secondFocused).not.toBe(firstFocused);
+      expect(items).toContain(secondFocused);
+    },
+  );
 
   it("supports arrow-key navigation in VaultActions", async () => {
     mockTouchPrimary(false);
@@ -187,6 +192,7 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
         disabled={false}
         onCopyId={vi.fn()}
         onCopyCliCommand={vi.fn()}
+        onChangePassword={vi.fn()}
         onDelete={vi.fn()}
       />,
     );
@@ -199,37 +205,46 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       expect(el.hasAttribute("tabindex")).toBe(false);
     }
 
-    for (const name of ["Copy vault ID", "Copy CLI command", "Delete"]) {
+    for (const name of ["Copy vault ID", "Copy CLI command", "Change vault password", "Delete"]) {
       await user.keyboard("{ArrowDown}");
       expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name }));
     }
   });
 
-  it.each([false, true])("renders SelectContent without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {
-    mockTouchPrimary(isTouch);
-    const user = userEvent.setup();
-    render(
-      <Select defaultValue="one">
-        <SelectTrigger aria-label="Choose option" />
-        <SelectContent>
-          <SelectItem value="one" index={0}>One</SelectItem>
-          <SelectItem value="two" index={1}>Two</SelectItem>
-        </SelectContent>
-      </Select>,
-    );
+  it.each([false, true])(
+    "renders SelectContent without focusable or group scroll wrappers (touch=%s)",
+    async (isTouch) => {
+      mockTouchPrimary(isTouch);
+      const user = userEvent.setup();
+      render(
+        <Select defaultValue="one">
+          <SelectTrigger aria-label="Choose option" />
+          <SelectContent>
+            <SelectItem value="one" index={0}>
+              One
+            </SelectItem>
+            <SelectItem value="two" index={1}>
+              Two
+            </SelectItem>
+          </SelectContent>
+        </Select>,
+      );
 
-    await user.click(screen.getByRole("combobox", { name: "Choose option" }));
-    const listbox = await screen.findByRole("listbox");
-    const options = within(listbox).getAllByRole("option");
-    expect(options).toHaveLength(2);
+      await user.click(screen.getByRole("combobox", { name: "Choose option" }));
+      const listbox = await screen.findByRole("listbox");
+      const options = within(listbox).getAllByRole("option");
+      expect(options).toHaveLength(2);
 
-    const scrollArea = listbox.closest('[data-slot="scroll-area"]') ?? listbox.querySelector('[data-slot="scroll-area"]');
-    expect(scrollArea).not.toBeNull();
-    expect(scrollArea?.getAttribute("role")).not.toBe("group");
-    expect(scrollArea?.getAttribute("aria-roledescription")).toBeNull();
+      const scrollArea =
+        listbox.closest('[data-slot="scroll-area"]') ??
+        listbox.querySelector('[data-slot="scroll-area"]');
+      expect(scrollArea).not.toBeNull();
+      expect(scrollArea?.getAttribute("role")).not.toBe("group");
+      expect(scrollArea?.getAttribute("aria-roledescription")).toBeNull();
 
-    const viewport = scrollArea?.querySelector('[data-slot="scroll-area-viewport"]');
-    expect(viewport).not.toBeNull();
-    expect(viewport?.hasAttribute("tabindex")).toBe(false);
-  });
+      const viewport = scrollArea?.querySelector('[data-slot="scroll-area-viewport"]');
+      expect(viewport).not.toBeNull();
+      expect(viewport?.hasAttribute("tabindex")).toBe(false);
+    },
+  );
 });

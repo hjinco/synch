@@ -9,9 +9,9 @@ use tempfile::{Builder, NamedTempFile};
 mod recovery;
 const PRIVATE: &str = ".synch/downloads-v1/cli";
 
-struct Staging<'a> {
-    vault: &'a Vault,
-    path: &'a str,
+pub(crate) struct Staging {
+    vault: Vault,
+    path: String,
     directory: String,
     tmp: Option<NamedTempFile>,
     expected: u64,
@@ -19,19 +19,37 @@ struct Staging<'a> {
 }
 
 /// Only a complete, flushed file can be published. No source buffer is kept.
-pub(super) struct Ready<'a> {
-    staging: Staging<'a>,
+pub(crate) struct Ready {
+    staging: Staging,
     snapshot: fs::Metadata,
 }
 
+enum OwnedPublish {
+    Create(String),
+    Overwrite,
+}
+
+impl OwnedPublish {
+    fn as_ref(&self) -> Publish<'_> {
+        match self {
+            Self::Create(operation) => Publish::Create(operation),
+            Self::Overwrite => Publish::Overwrite,
+        }
+    }
+}
+
 impl Vault {
-    pub(super) async fn stage_verified_bytes<'a>(
-        &'a self,
-        path: &'a str,
+    pub(super) async fn stage_verified_bytes(
+        &self,
+        path: &str,
         content: &VerifiedContent<Vec<u8>>,
-    ) -> Result<Ready<'a>> {
+    ) -> Result<Ready> {
         const WINDOW: NonZeroUsize = NonZeroUsize::new(256 * 1024).unwrap();
-        let stage = Staging::begin(self, path, content.bytes().len() as u64)?;
+        let vault = self.clone();
+        let owned_path = path.to_owned();
+        let expected = content.bytes().len() as u64;
+        let stage =
+            crate::run_blocking(move || Staging::begin(&vault, &owned_path, expected)).await?;
         stage_verified_chunks(stage, content, WINDOW).await
     }
 
@@ -77,15 +95,57 @@ impl Vault {
         }
     }
 
-    pub(super) fn stage_bytes<'a>(&'a self, path: &'a str, bytes: &[u8]) -> Result<Ready<'a>> {
+    pub(super) fn stage_bytes(&self, path: &str, bytes: &[u8]) -> Result<Ready> {
         Staging::begin(self, path, bytes.len() as u64)?
             .append(bytes)?
             .finish()
     }
 }
 
-impl<'a> Staging<'a> {
-    fn begin(vault: &'a Vault, path: &'a str, expected: u64) -> Result<Self> {
+fn check_name(
+    vault: &Vault,
+    directory: &str,
+    tmp: &NamedTempFile,
+    open: &fs::Metadata,
+) -> Result<fs::Metadata> {
+    vault.path(directory)?;
+    let current = tmp.path().symlink_metadata()?;
+    if !current.is_file() {
+        return Err(Error::StaleLocal);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open.dev() != current.dev() || open.ino() != current.ino() {
+            return Err(Error::StaleLocal);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = open;
+        let original = same_file::Handle::from_file(tmp.as_file().try_clone()?)?;
+        if original != same_file::Handle::from_path(tmp.path())? {
+            return Err(Error::StaleLocal);
+        }
+    }
+    Ok(current)
+}
+
+fn cleanup_tmp(vault: Vault, directory: String, mut tmp: NamedTempFile) {
+    if tmp
+        .as_file()
+        .metadata()
+        .map_err(Error::from)
+        .and_then(|open| check_name(&vault, &directory, &tmp, &open))
+        .is_err()
+    {
+        tmp.disable_cleanup(true);
+    }
+    drop(tmp);
+}
+
+impl Staging {
+    fn begin(vault: &Vault, path: &str, expected: u64) -> Result<Self> {
         vault.target(path)?;
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         Self::in_directory(vault, path, expected, parent.into())
@@ -94,7 +154,7 @@ impl<'a> Staging<'a> {
     // A crash during the installation copy must not expose a partial file
     // beside a user's notes. Keep this copy under a reserved, never-scanned
     // directory on the same volume, including nested mounts.
-    fn download(vault: &'a Vault, path: &'a str, expected: u64, adjacent: bool) -> Result<Self> {
+    fn download(vault: &Vault, path: &str, expected: u64, adjacent: bool) -> Result<Self> {
         let target = vault.target(path)?;
         let destination = volume(target.parent().ok_or(Error::StaleLocal)?)?;
         if !adjacent && volume(&vault.root)?.id == destination.id {
@@ -112,18 +172,13 @@ impl<'a> Staging<'a> {
         Self::in_directory(vault, path, expected, directory)
     }
 
-    fn in_directory(
-        vault: &'a Vault,
-        path: &'a str,
-        expected: u64,
-        directory: String,
-    ) -> Result<Self> {
+    fn in_directory(vault: &Vault, path: &str, expected: u64, directory: String) -> Result<Self> {
         let tmp = Builder::new()
             .prefix(".synch-write-")
             .tempfile_in(vault.path(&directory)?)?;
         Ok(Self {
-            vault,
-            path,
+            vault: vault.clone(),
+            path: path.to_owned(),
             directory,
             tmp: Some(tmp),
             expected,
@@ -141,7 +196,7 @@ impl<'a> Staging<'a> {
         Ok(self)
     }
 
-    fn finish(self) -> Result<Ready<'a>> {
+    fn finish(self) -> Result<Ready> {
         let file = self.tmp.as_ref().unwrap().as_file();
         let snapshot = file.metadata()?;
         if self.remaining != 0 || snapshot.len() != self.expected {
@@ -157,62 +212,45 @@ impl<'a> Staging<'a> {
     // Publication and cancellation may both follow an asynchronous snapshot
     // check. Never rename or unlink a different file that took the temp name.
     fn check_name(&self, open: &fs::Metadata) -> Result<fs::Metadata> {
-        let tmp = self.tmp.as_ref().unwrap();
-        self.vault.path(&self.directory)?;
-        let current = tmp.path().symlink_metadata()?;
-        if !current.is_file() {
-            return Err(Error::StaleLocal);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if open.dev() != current.dev() || open.ino() != current.ino() {
-                return Err(Error::StaleLocal);
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = open;
-            let original = same_file::Handle::from_file(tmp.as_file().try_clone()?)?;
-            if original != same_file::Handle::from_path(tmp.path())? {
-                return Err(Error::StaleLocal);
-            }
-        }
-        Ok(current)
+        check_name(
+            &self.vault,
+            &self.directory,
+            self.tmp.as_ref().unwrap(),
+            open,
+        )
     }
 }
 
-impl<'a> ChunkStage for Staging<'a> {
+impl ChunkStage for Staging {
     type Error = Error;
     type Bytes = Vec<u8>;
-    type Ready = Ready<'a>;
+    type Ready = Ready;
 
     async fn append(self, chunk: VerifiedChunk<'_, Vec<u8>>) -> Result<Self> {
         let (bytes, range) = chunk.into_parts();
-        Staging::append(self, &bytes[range])
+        let slice = bytes[range].to_vec();
+        crate::run_blocking(move || Staging::append(self, &slice)).await
     }
 
     async fn finish(self) -> Result<Self::Ready> {
-        Staging::finish(self)
+        crate::run_blocking(move || Staging::finish(self)).await
     }
 }
 
-impl Drop for Staging<'_> {
+impl Drop for Staging {
     fn drop(&mut self) {
-        let Some(tmp) = &self.tmp else { return };
-        if tmp
-            .as_file()
-            .metadata()
-            .map_err(Error::from)
-            .and_then(|open| self.check_name(&open))
-            .is_err()
-        {
-            self.tmp.as_mut().unwrap().disable_cleanup(true);
+        let Some(tmp) = self.tmp.take() else { return };
+        let vault = self.vault.clone();
+        let directory = std::mem::take(&mut self.directory);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || cleanup_tmp(vault, directory, tmp));
+        } else {
+            cleanup_tmp(vault, directory, tmp);
         }
     }
 }
 
-impl Ready<'_> {
+impl Ready {
     pub(super) fn install(self, mode: Publish<'_>) -> Result<bool> {
         self.try_install(mode)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::CrossesDevices).into())
@@ -221,7 +259,7 @@ impl Ready<'_> {
     /// None means the private copy must be on a different mount.
     fn try_install(mut self, mode: Publish<'_>) -> Result<Option<bool>> {
         let stage = &mut self.staging;
-        let dest = stage.vault.target(stage.path)?;
+        let dest = stage.vault.target(&stage.path)?;
         let current = stage.check_name(&self.snapshot)?;
         if current.len() != self.snapshot.len()
             || current.modified()? != self.snapshot.modified()?
@@ -256,10 +294,14 @@ impl Ready<'_> {
     }
 }
 
-impl StagedWrite for Ready<'_> {
+impl StagedWrite for Ready {
     type Error = Error;
     async fn publish(self, mode: Publish<'_>) -> Result<bool> {
-        self.install(mode)
+        let mode = match mode {
+            Publish::Create(operation) => OwnedPublish::Create(operation.to_owned()),
+            Publish::Overwrite => OwnedPublish::Overwrite,
+        };
+        crate::run_blocking(move || self.install(mode.as_ref())).await
     }
 }
 

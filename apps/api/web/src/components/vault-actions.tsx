@@ -1,4 +1,4 @@
-import { Copy01, DotsHorizontal, Terminal, Trash01 } from "@untitledui/icons";
+import { Copy01, DotsHorizontal, Key01, Terminal, Trash01 } from "@untitledui/icons";
 import { DropdownMenu, DropdownContent, DropdownTrigger } from "./ui/dropdown";
 import { Button } from "./ui/button";
 import { MenuItem } from "./ui/menu-item";
@@ -10,6 +10,7 @@ export function VaultActions({
   disabled,
   onCopyId,
   onCopyCliCommand,
+  onChangePassword,
   onDelete,
 }: {
   name: string;
@@ -17,6 +18,7 @@ export function VaultActions({
   disabled: boolean;
   onCopyId: () => void;
   onCopyCliCommand: () => void;
+  onChangePassword: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -51,6 +53,13 @@ export function VaultActions({
         />
         <MenuItem
           index={2}
+          icon={Key01}
+          label={t("changePassword")}
+          onSelect={onChangePassword}
+          disabled={disabled}
+        />
+        <MenuItem
+          index={3}
           icon={Trash01}
           label={t("delete")}
           destructive

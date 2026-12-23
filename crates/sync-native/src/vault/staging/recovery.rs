@@ -101,7 +101,7 @@ impl JournalEntry {
         self.path.clear();
     }
 
-    pub(super) fn record(stage: &Staging<'_>, hash: &str) -> Result<Self> {
+    pub(super) fn record(stage: &Staging, hash: &str) -> Result<Self> {
         let dir = &stage.vault.download_journal;
         crate::app_data::private_dir(dir)?;
         let tmp = stage.tmp.as_ref().unwrap();
