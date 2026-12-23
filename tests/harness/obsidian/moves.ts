@@ -18,7 +18,9 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
       const files = peer.vault.adapter;
       const storage = peer.vault.plugin.app.vault.adapter;
       storage.copy = async (from, to) => {
-        if (!to.startsWith(".synch/replacements-v1/probes/")) throw new Error("Unsafe copy");
+        if (!to.startsWith(".synch/replacements-v1/probes/") && (await storage.exists(to))) {
+          throw new Error("Unsafe copy into an occupied path");
+        }
         await storage.writeBinary(to, await storage.readBinary(from));
       };
       // Storage acknowledges the file writes but loses them before readback.
