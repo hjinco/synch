@@ -4,10 +4,7 @@ import { Platform, type Plugin } from "obsidian";
 import { confirmDeployment, readDeployment, type Protocol } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient, type HttpClient } from "./http";
-import {
-  SyncRuntime,
-  type SyncRuntimeDeps,
-} from "@synch/sync-runtime";
+import { SyncRuntime, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 import type { VaultEventReadiness } from "./startup-vault-changes";
@@ -43,22 +40,23 @@ export type ObsidianSyncRuntimeDeps = Omit<
   vaultEvents: VaultEventReadiness;
 };
 
-export function createObsidianSyncRuntime(
-  deps: ObsidianSyncRuntimeDeps,
-): SyncRuntime {
+export function createObsidianSyncRuntime(deps: ObsidianSyncRuntimeDeps): SyncRuntime {
   const {
-    plugin, vaultEvents, onServerConfirmed, invalidateSyncToken, getApiBaseUrl, getSyncToken,
-    transport = defaultSyncTransport, ...runtime
-  } = deps;
-  const vaultConfigSource = new ObsidianVaultConfigSource(
     plugin,
-    deps.getVaultConfigSyncRules,
-  );
+    vaultEvents,
+    onServerConfirmed,
+    invalidateSyncToken,
+    getApiBaseUrl,
+    getSyncToken,
+    transport = defaultSyncTransport,
+    ...runtime
+  } = deps;
+  const vaultConfigSource = new ObsidianVaultConfigSource(plugin, deps.getVaultConfigSyncRules);
   const vaultAdapter = new ObsidianSyncVaultAdapter(
     plugin,
     deps.getSyncFileRules,
     () => vaultEvents.activeConnection,
-    path => vaultConfigSource.isSyncablePath(path),
+    (path) => vaultConfigSource.isSyncablePath(path),
   );
 
   return new SyncRuntime({
@@ -70,7 +68,8 @@ export function createObsidianSyncRuntime(
     },
     readDeployment,
     clientInfo: {
-      type: "obsidian-plugin", version: plugin.manifest.version,
+      type: "obsidian-plugin",
+      version: plugin.manifest.version,
     },
     adaptiveProfile: Platform.isMobile ? "mobile" : "desktop",
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),

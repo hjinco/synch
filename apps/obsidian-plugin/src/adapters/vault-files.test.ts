@@ -5,7 +5,7 @@ import { createTestPlugin } from "../test-support/test-plugin";
 import { DEFAULT_SCAN_CONCURRENCY, scanAdapterFolder, scanAdapterFolders } from "./vault-files";
 
 function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 describe("scanAdapterFolder", () => {
@@ -25,7 +25,7 @@ describe("scanAdapterFolder", () => {
     let inFlight = 0;
     let peakInFlight = 0;
 
-    vi.spyOn(adapter, "list").mockImplementation(async path => {
+    vi.spyOn(adapter, "list").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
@@ -36,7 +36,7 @@ describe("scanAdapterFolder", () => {
       }
     });
 
-    vi.spyOn(adapter, "stat").mockImplementation(async path => {
+    vi.spyOn(adapter, "stat").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
@@ -50,7 +50,7 @@ describe("scanAdapterFolder", () => {
     const found: SyncVaultFile[] = [];
     await scanAdapterFolder(adapter, "root", {
       includeFile: () => true,
-      onFile: file => found.push(file),
+      onFile: (file) => found.push(file),
       concurrency: 4,
     });
 
@@ -77,7 +77,7 @@ describe("scanAdapterFolder", () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      vi.spyOn(adapter, "stat").mockImplementation(async path => {
+      vi.spyOn(adapter, "stat").mockImplementation(async (path) => {
         if (path === "root") return await origStat(path);
         statCalls++;
         await delay(path.endsWith("file-0.md") ? 1 : 10);
@@ -91,7 +91,7 @@ describe("scanAdapterFolder", () => {
       await expect(
         scanAdapterFolder(adapter, "root", {
           includeFile: () => true,
-          onFile: file => found.push(file),
+          onFile: (file) => found.push(file),
           concurrency: 4,
         }),
       ).rejects.toBeInstanceOf(SyncStateChangedError);
@@ -122,7 +122,7 @@ describe("scanAdapterFolder", () => {
     let inFlight = 0;
     let peakInFlight = 0;
 
-    vi.spyOn(adapter, "list").mockImplementation(async path => {
+    vi.spyOn(adapter, "list").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
@@ -133,7 +133,7 @@ describe("scanAdapterFolder", () => {
       }
     });
 
-    vi.spyOn(adapter, "stat").mockImplementation(async path => {
+    vi.spyOn(adapter, "stat").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
@@ -147,7 +147,7 @@ describe("scanAdapterFolder", () => {
     const found: SyncVaultFile[] = [];
     await scanAdapterFolders(adapter, roots, {
       includeFile: () => true,
-      onFile: file => found.push(file),
+      onFile: (file) => found.push(file),
       concurrency: 3,
     });
 

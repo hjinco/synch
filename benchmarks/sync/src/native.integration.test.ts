@@ -15,9 +15,20 @@ it("shares one seed across isolated Wasm and native pull workers", async () => {
   const directory = await mkdtemp(join(tmpdir(), "synch-cross-client-"));
   try {
     const fixture = async (backend: string) => {
-      const report = await createReport(options(["--backend", backend, "--workload", "initial-pull", "--dataset", "notes-10"]));
+      const report = await createReport(
+        options(["--backend", backend, "--workload", "initial-pull", "--dataset", "notes-10"]),
+      );
       const group = report.scenarios[0];
-      const sample = await runSample(root, report.runtime, group.scenario, false, undefined, undefined, group.client, directory);
+      const sample = await runSample(
+        root,
+        report.runtime,
+        group.scenario,
+        false,
+        undefined,
+        undefined,
+        group.client,
+        directory,
+      );
       expect(sample.error).toBeNull();
       expect(sample.status).toBe("passed");
       expect(sample.metrics?.filesApplied).toBe(10);
@@ -38,10 +49,25 @@ it("shares one seed across isolated Wasm and native pull workers", async () => {
 });
 
 it("verifies a native push using an independent Wasm reader", async () => {
-  const config = options(["--backend", "native", "--workload", "initial-push", "--dataset", "notes-10"]);
+  const config = options([
+    "--backend",
+    "native",
+    "--workload",
+    "initial-push",
+    "--dataset",
+    "notes-10",
+  ]);
   const report = await createReport(config);
   const group = report.scenarios[0];
-  const sample = await runSample(root, report.runtime, group.scenario, false, undefined, undefined, group.client);
+  const sample = await runSample(
+    root,
+    report.runtime,
+    group.scenario,
+    false,
+    undefined,
+    undefined,
+    group.client,
+  );
   expect(sample.error).toBeNull();
   expect(sample.metrics?.filesApplied).toBe(10);
   group.samples.push(sample);

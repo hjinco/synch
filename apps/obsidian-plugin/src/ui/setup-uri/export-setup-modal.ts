@@ -1,4 +1,12 @@
-import { App, Modal, Notice, Setting, setIcon, type ButtonComponent, type TextComponent } from "obsidian";
+import {
+  App,
+  Modal,
+  Notice,
+  Setting,
+  setIcon,
+  type ButtonComponent,
+  type TextComponent,
+} from "obsidian";
 
 import { checkServerHealth } from "../../adapters/server-health";
 import { t } from "../../i18n";
@@ -26,7 +34,10 @@ export class ExportSetupModal extends Modal {
   private errorEl!: HTMLElement;
   private serverValueEl!: HTMLElement;
 
-  constructor(app: App, private readonly input: ExportSetupModalInput) {
+  constructor(
+    app: App,
+    private readonly input: ExportSetupModalInput,
+  ) {
     super(app);
   }
 

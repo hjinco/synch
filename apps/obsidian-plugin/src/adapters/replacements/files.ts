@@ -9,7 +9,10 @@ export const PROBES = ".synch/replacements-v1/probes";
 // Attachment recovery can run outside a sync session. Keep its log local to this vault.
 const logs = new WeakMap<DataAdapter, Pick<SyncDiagnostics, "record">>();
 
-export function logAttachmentReads(adapter: DataAdapter, diagnostics: Pick<SyncDiagnostics, "record">) {
+export function logAttachmentReads(
+  adapter: DataAdapter,
+  diagnostics: Pick<SyncDiagnostics, "record">,
+) {
   logs.set(adapter, diagnostics);
   return () => {
     if (logs.get(adapter) === diagnostics) logs.delete(adapter);
@@ -27,16 +30,24 @@ export class StorageCheckError extends Error {
   }
 }
 
-export async function copyIfAbsent(adapter: DataAdapter, source: string, destination: string): Promise<boolean> {
+export async function copyIfAbsent(
+  adapter: DataAdapter,
+  source: string,
+  destination: string,
+): Promise<boolean> {
   try {
     // DataAdapter.copy rejects an existing destination. rename has no such contract.
     await adapter.copy(source, destination);
     return true;
   } catch (error) {
     // An arbitrary I/O error can mean a partial write, even if the path now exists.
-    if (typeof error === "object" && error !== null &&
-        (("code" in error && error.code === "EEXIST") ||
-          ("message" in error && error.message === "Destination file already exists!"))) return false;
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      (("code" in error && error.code === "EEXIST") ||
+        ("message" in error && error.message === "Destination file already exists!"))
+    )
+      return false;
     throw error;
   }
 }
@@ -45,28 +56,50 @@ export async function ensureDirectory(adapter: DataAdapter, root: string): Promi
   let path = "";
   for (const component of root.split("/")) {
     path = path ? path + "/" + component : component;
-    if (!await adapter.exists(path)) await adapter.mkdir(path);
-    if (!await adapter.exists(path, true) || (await adapter.stat(path))?.type !== "folder") {
+    if (!(await adapter.exists(path))) await adapter.mkdir(path);
+    if (!(await adapter.exists(path, true)) || (await adapter.stat(path))?.type !== "folder") {
       throw new StorageCheckError("INVALID_DIRECTORY");
     }
   }
 }
 
-export async function digest(adapter: DataAdapter, path: string, limit = Infinity): Promise<string | null> {
+export async function digest(
+  adapter: DataAdapter,
+  path: string,
+  limit = Infinity,
+): Promise<string | null> {
   const before = await adapter.stat(path);
-  if (!before && !await adapter.exists(path)) return null;
-  if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
+  if (!before && !(await adapter.exists(path))) return null;
+  if (
+    before?.type !== "file" ||
+    !Number.isSafeInteger(before.size) ||
+    before.size < 0 ||
+    before.size > limit
+  )
+    throw new StorageCheckError("FILE_CHANGED");
   const result = await readCheckedFile(adapter, path, before, "hash");
   return result.hash ?? hashBytes(result.bytes);
 }
 
-export async function readCheckedFile(adapter: DataAdapter, path: string, before: Stat, mode: "hash" | "bytes") {
+export async function readCheckedFile(
+  adapter: DataAdapter,
+  path: string,
+  before: Stat,
+  mode: "hash" | "bytes",
+) {
   const diagnostics = path.startsWith(PROBES + "/") ? undefined : logs.get(adapter);
   try {
-    return await verifyFileSnapshot(path, before, async () => {
-      const stat = await adapter.stat(path);
-      return stat?.type === "file" ? stat : null;
-    }, async () => new Uint8Array(await adapter.readBinary(path)), mode, diagnostics);
+    return await verifyFileSnapshot(
+      path,
+      before,
+      async () => {
+        const stat = await adapter.stat(path);
+        return stat?.type === "file" ? stat : null;
+      },
+      async () => new Uint8Array(await adapter.readBinary(path)),
+      mode,
+      diagnostics,
+    );
   } catch (error) {
     if (error instanceof SnapshotMismatch) throw new StorageCheckError("FILE_CHANGED");
     throw error;
@@ -132,7 +165,10 @@ class ProbeFiles {
   }
 }
 
-async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
+async function withProbes<T>(
+  adapter: DataAdapter,
+  run: (files: ProbeFiles) => Promise<T>,
+): Promise<T> {
   const files = new ProbeFiles(adapter);
   await files.prepare();
   try {
@@ -142,28 +178,38 @@ async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => P
   }
 }
 
-export type CopyObservation = "protected" | "unavailable" | "overwritten" | "accepted" | "unexpected";
+export type CopyObservation =
+  | "protected"
+  | "unavailable"
+  | "overwritten"
+  | "accepted"
+  | "unexpected";
 
 export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
-  return withProbes(adapter, async files => {
+  return withProbes(adapter, async (files) => {
     const { live, stage, source } = files;
     const first = await files.write(stage, crypto.getRandomValues(new Uint8Array(32)));
     const second = await files.write(live, crypto.getRandomValues(new Uint8Array(32)));
     // A provider that rejects every copy cannot restore a moved original.
     let copied: boolean;
     try {
-      if (!await copyIfAbsent(adapter, stage, source)) return "unavailable";
-      if (await files.read(source) !== first) return "unexpected";
+      if (!(await copyIfAbsent(adapter, stage, source))) return "unavailable";
+      if ((await files.read(source)) !== first) return "unexpected";
       copied = await copyIfAbsent(adapter, stage, live);
     } catch (error) {
-      if (typeof error === "object" && error !== null && "code" in error
-        && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")
+      )
+        return "unavailable";
       throw error;
     }
     // Only a complete overwrite qualifies for the mobile fallback. Missing
     // or corrupted bytes are a storage failure, not a copy policy.
     const destination = await files.read(live);
-    if (await files.read(stage) !== first) return "unexpected";
+    if ((await files.read(stage)) !== first) return "unexpected";
     if (copied && destination === first) return "overwritten";
     if (destination !== second) return "unexpected";
     return copied ? "accepted" : "protected";

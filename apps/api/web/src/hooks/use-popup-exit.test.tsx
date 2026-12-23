@@ -29,10 +29,9 @@ describe("usePopupExit", () => {
     const unmount = vi.fn();
     const close = vi.fn();
 
-    const { result, rerender } = renderHook(
-      ({ open }) => usePopupExit(open, setOpen),
-      { initialProps: { open: true } }
-    );
+    const { result, rerender } = renderHook(({ open }) => usePopupExit(open, setOpen), {
+      initialProps: { open: true },
+    });
 
     result.current.actionsRef.current = { unmount, close };
 
@@ -55,10 +54,9 @@ describe("usePopupExit", () => {
 
   it("closes rootOpen immediately when programmatic close happens with null actionsRef", () => {
     const setOpen = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ open }) => usePopupExit(open, setOpen),
-      { initialProps: { open: true } }
-    );
+    const { result, rerender } = renderHook(({ open }) => usePopupExit(open, setOpen), {
+      initialProps: { open: true },
+    });
 
     expect(result.current.actionsRef.current).toBeNull();
 
@@ -70,10 +68,9 @@ describe("usePopupExit", () => {
 
   it("re-syncs rootOpen to true when open transitions from false to true", () => {
     const setOpen = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ open }) => usePopupExit(open, setOpen),
-      { initialProps: { open: false } }
-    );
+    const { result, rerender } = renderHook(({ open }) => usePopupExit(open, setOpen), {
+      initialProps: { open: false },
+    });
 
     expect(result.current.rootOpen).toBe(false);
     rerender({ open: true });
@@ -101,10 +98,9 @@ describe("useExitFallback", () => {
         current: { unmount, close: vi.fn() } as PopupExitActions | null,
       };
 
-      const { rerender } = renderHook(
-        ({ open }) => useExitFallback(open, actionsRef, tier),
-        { initialProps: { open: true } }
-      );
+      const { rerender } = renderHook(({ open }) => useExitFallback(open, actionsRef, tier), {
+        initialProps: { open: true },
+      });
 
       vi.advanceTimersByTime(1000);
       expect(unmount).not.toHaveBeenCalled();
@@ -117,7 +113,7 @@ describe("useExitFallback", () => {
 
       vi.advanceTimersByTime(1);
       expect(unmount).toHaveBeenCalledTimes(1);
-    }
+    },
   );
 
   it("cancels the fallback timer if reopened or unmounted before expiry", () => {
@@ -128,7 +124,7 @@ describe("useExitFallback", () => {
 
     const { rerender, unmount: unmountHook } = renderHook(
       ({ open }) => useExitFallback(open, actionsRef, spring.fast),
-      { initialProps: { open: false } }
+      { initialProps: { open: false } },
     );
 
     vi.advanceTimersByTime(exitFallbackMs(spring.fast) - 20);

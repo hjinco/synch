@@ -8,7 +8,12 @@ export async function readAdapterBytes(adapter: DataAdapter, path: string): Prom
 // Unindexed files have only a stored path. Indexed scans also check the live
 // TFile against the listed path to detect renames.
 export function adapterFile(adapter: DataAdapter, path: string, stat: Stat): SyncVaultFile {
-  return { path, mtime: stat.mtime, size: stat.size, readBytes: () => readAdapterBytes(adapter, path) };
+  return {
+    path,
+    mtime: stat.mtime,
+    size: stat.size,
+    readBytes: () => readAdapterBytes(adapter, path),
+  };
 }
 
 export const DEFAULT_SCAN_CONCURRENCY = 8;
@@ -133,7 +138,7 @@ export async function scanAdapterFolders(
     pool.enqueue(async () => {
       const rootStat = await adapter.stat(root);
       if (pool.aborted) return;
-      if (!rootStat && await adapter.exists(root)) throw new SyncStateChangedError();
+      if (!rootStat && (await adapter.exists(root))) throw new SyncStateChangedError();
       if (pool.aborted || rootStat?.type !== "folder") return;
       pool.enqueue(visitFolder(root));
     });

@@ -1,4 +1,8 @@
-import { createPasswordWrappedRemoteVaultKey, unwrapRemoteVaultKeyWithPassword, type RemoteVaultKeyEnvelope } from "@synch/vault-crypto";
+import {
+  createPasswordWrappedRemoteVaultKey,
+  unwrapRemoteVaultKeyWithPassword,
+  type RemoteVaultKeyEnvelope,
+} from "@synch/vault-crypto";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { testEmail } from "./server";
 
@@ -12,8 +16,13 @@ export function signInSession(baseUrl: string) {
 
 async function session(baseUrl: string, action: "sign-up" | "sign-in") {
   const response = await fetch(`${baseUrl}/v1/auth/${action}/email`, {
-    method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
-    body: JSON.stringify({ email: testEmail, password: "sync e2e account password", name: "Sync E2E" }),
+    method: "POST",
+    headers: { "content-type": "application/json", origin: baseUrl },
+    body: JSON.stringify({
+      email: testEmail,
+      password: "sync e2e account password",
+      name: "Sync E2E",
+    }),
   });
   if (!response.ok) throw new Error(`${action}: ${response.status} ${await response.text()}`);
   const cookie = response.headers.get("set-cookie")?.split(";")[0];
@@ -30,11 +39,15 @@ export async function createVault(baseUrl: string, cookie: string) {
   const wrapped = await createPasswordWrappedRemoteVaultKey(password);
   const headers = { "content-type": "application/json", origin: baseUrl, cookie };
   const response = await fetch(`${baseUrl}/v1/vaults`, {
-    method: "POST", headers,
-    body: JSON.stringify({ name: crypto.randomUUID(), initialWrapper: { kind: "password", envelope: wrapped.envelope } }),
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name: crypto.randomUUID(),
+      initialWrapper: { kind: "password", envelope: wrapped.envelope },
+    }),
   });
   if (!response.ok) throw new Error(`Create vault: ${response.status} ${await response.text()}`);
-  const { vault } = await response.json() as { vault: { id: string } };
+  const { vault } = (await response.json()) as { vault: { id: string } };
   return attachVault(baseUrl, cookie, vault.id, wrapped.remoteVaultKey);
 }
 
@@ -42,7 +55,7 @@ async function unlockVault(baseUrl: string, cookie: string, vaultId: string) {
   const headers = { "content-type": "application/json", origin: baseUrl, cookie };
   const response = await fetch(`${baseUrl}/v1/vaults/${vaultId}/bootstrap`, { headers });
   if (!response.ok) throw new Error(`Bootstrap: ${response.status}`);
-  const body = await response.json() as { wrappers: { envelope: RemoteVaultKeyEnvelope }[] };
+  const body = (await response.json()) as { wrappers: { envelope: RemoteVaultKeyEnvelope }[] };
   return unwrapRemoteVaultKeyWithPassword(password, body.wrappers[0].envelope);
 }
 
@@ -54,11 +67,14 @@ export async function openVault(baseUrl: string, cookie: string, vaultId: string
 export function attachVault(baseUrl: string, cookie: string, vaultId: string, key: Uint8Array) {
   const headers = { "content-type": "application/json", origin: baseUrl, cookie };
   return {
-    id: vaultId, key,
+    id: vaultId,
+    key,
     unlock: () => unlockVault(baseUrl, cookie, vaultId),
     async token(localVaultId: string): Promise<SyncTokenResponse> {
       const response = await fetch(`${baseUrl}/v1/sync/token`, {
-        method: "POST", headers, body: JSON.stringify({ vaultId, localVaultId }),
+        method: "POST",
+        headers,
+        body: JSON.stringify({ vaultId, localVaultId }),
       });
       if (!response.ok) throw new Error(`Token: ${response.status} ${await response.text()}`);
       return response.json() as Promise<SyncTokenResponse>;

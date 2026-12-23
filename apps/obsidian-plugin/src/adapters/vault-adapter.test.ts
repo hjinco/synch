@@ -35,7 +35,9 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(adapter.mkdir("File")).rejects.toBe(error);
     expect(await storage.read("File")).toBe("preserve me");
     const folder = await storage.stat("Notes");
-    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) => !sensitive || path.endsWith("/Sub"));
+    vi.spyOn(storage, "exists").mockImplementation(
+      async (path, sensitive) => !sensitive || path.endsWith("/Sub"),
+    );
     vi.spyOn(storage, "stat").mockResolvedValue(folder);
     await expect(adapter.mkdir("notes")).rejects.toBe(error);
     await expect(adapter.mkdir("notes/Sub")).rejects.toBe(error);
@@ -60,8 +62,9 @@ describe("ObsidianSyncVaultAdapter", () => {
     await adapter.writeText("Private/Photo.jpg", "photo");
     const stat = await storage.stat("Private/Photo.jpg");
     vi.spyOn(storage, "stat").mockResolvedValue(stat);
-    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) =>
-      !sensitive || path === "Private" || path === "Private/Photo.jpg");
+    vi.spyOn(storage, "exists").mockImplementation(
+      async (path, sensitive) => !sensitive || path === "Private" || path === "Private/Photo.jpg",
+    );
 
     const file = await adapter.lookupFile("private/photo.jpg");
     expect(file?.path).toBe("Private/Photo.jpg");
@@ -77,14 +80,17 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await adapter.resolvePath(requested)).toBe("Café");
 
     list.mockResolvedValue({ folders: ["Café", "CAFÉ"], files: [] });
-    await expect(adapter.resolvePath(requested)).rejects.toThrow("Cannot resolve vault file spelling");
+    await expect(adapter.resolvePath(requested)).rejects.toThrow(
+      "Cannot resolve vault file spelling",
+    );
   });
 
   it("resolves existing folders before a download creates a new path", async () => {
     const { plugin, adapter } = createAdapter();
     await adapter.mkdir("Private");
-    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(async (path, sensitive) =>
-      path === "Private" || (!sensitive && path === "private"));
+    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(
+      async (path, sensitive) => path === "Private" || (!sensitive && path === "private"),
+    );
     expect(await adapter.resolvePath("private/new/photo.jpg")).toBe("Private/new/photo.jpg");
     expect(await adapter.resolvePath("other/new/photo.jpg")).toBe("other/new/photo.jpg");
   });
@@ -143,8 +149,9 @@ describe("ObsidianSyncVaultAdapter", () => {
     await adapter.mkdir("notes");
     expect(await adapter.areSameFilePaths("Notes/a.md", "notes/a.md")).toBe(false);
 
-    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(async (path, sensitive) =>
-      !sensitive || path !== "notes");
+    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(
+      async (path, sensitive) => !sensitive || path !== "notes",
+    );
     expect(await adapter.areSameFilePaths("Notes/a.md", "notes/a.md")).toBe(true);
   });
 
@@ -201,7 +208,9 @@ describe("ObsidianSyncVaultAdapter", () => {
       await write(path, data.slice(0, 1));
       throw full;
     });
-    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(full);
+    await expect(
+      adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation"),
+    ).rejects.toBe(full);
     expect(copy).not.toHaveBeenCalled();
     expect(await storage.exists("download.bin")).toBe(false);
     expect((await storage.list(plugin.manifest.dir!)).files).toEqual([]);
@@ -228,23 +237,32 @@ describe("ObsidianSyncVaultAdapter", () => {
       await adapter.writeBinary(path, partial);
       throw failure;
     });
-    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(failure);
+    await expect(
+      adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation"),
+    ).rejects.toBe(failure);
     expect(await adapter.readBytes("download.bin")).toEqual(partial);
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
   it("filters indexed snapshots in order and reads live rules after each yield", async () => {
     const plugin = createTestPlugin();
-    const files = Array.from({ length: 1001 }, (_, i) => Object.assign(new TFile(), {
-      path: `Notes/${i}.md`, stat: { size: i, mtime: 1, ctime: 1 },
-    }));
+    const files = Array.from({ length: 1001 }, (_, i) =>
+      Object.assign(new TFile(), {
+        path: `Notes/${i}.md`,
+        stat: { size: i, mtime: 1, ctime: 1 },
+      }),
+    );
     vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue(files);
-    const getRules = vi.fn(() => DEFAULT_SYNC_FILE_RULES)
+    const getRules = vi
+      .fn(() => DEFAULT_SYNC_FILE_RULES)
       .mockReturnValueOnce(DEFAULT_SYNC_FILE_RULES)
       .mockReturnValueOnce({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Notes"] });
     const adapter = new ObsidianSyncVaultAdapter(plugin, getRules);
     const listed = await adapter.listFiles();
-    expect(listed.map(file => file.size)).toEqual([...Array.from({ length: 500 }, (_, i) => i), 1000]);
+    expect(listed.map((file) => file.size)).toEqual([
+      ...Array.from({ length: 500 }, (_, i) => i),
+      1000,
+    ]);
     expect(getRules).toHaveBeenCalledTimes(4); // Three batches and the hidden folder list.
   });
 
@@ -269,27 +287,27 @@ describe("ObsidianSyncVaultAdapter", () => {
     const files = await adapter.listFiles();
 
     expect(files.map((file) => file.path)).toEqual([".assets/nested/file.md"]);
-    await expect(files[0]?.readBytes()).resolves.toEqual(
-      new TextEncoder().encode("hidden"),
-    );
+    await expect(files[0]?.readBytes()).resolves.toEqual(new TextEncoder().encode("hidden"));
   });
 
   it("rejects a moved indexed file even when its hidden path has a replacement", async () => {
     const plugin = createTestPlugin();
     const vault = plugin.app.vault;
     const indexed = Object.assign(new TFile(), {
-      path: ".assets/note.md", stat: { size: 3, mtime: 1, ctime: 1 },
+      path: ".assets/note.md",
+      stat: { size: 3, mtime: 1, ctime: 1 },
     });
     vi.spyOn(vault, "getFiles").mockReturnValue([indexed]);
-    vault.readBinary = file => vault.adapter.readBinary(file.path);
+    vault.readBinary = (file) => vault.adapter.readBinary(file.path);
     const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
-      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"],
+      ...DEFAULT_SYNC_FILE_RULES,
+      includedHiddenFolders: [".assets"],
     }));
     await adapter.mkdir(".assets");
     await adapter.writeText(indexed.path, "one");
 
     const files = await adapter.listFiles();
-    expect(files.map(file => file.path)).toEqual([".assets/note.md"]);
+    expect(files.map((file) => file.path)).toEqual([".assets/note.md"]);
     await adapter.rename(indexed.path, "moved.md");
     indexed.path = "moved.md";
     await adapter.writeText(indexed.path, "new");
@@ -299,21 +317,25 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("invalidates a scan when a file moves during a read (success: %s)", async success => {
-    const { plugin, adapter } = createAdapter();
-    const indexed = Object.assign(new TFile(), {
-      path: "note.md", stat: { size: 3, mtime: 1, ctime: 1 },
-    });
-    vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue([indexed]);
-    plugin.app.vault.readBinary = async () => {
-      await Promise.resolve();
-      indexed.path = "moved.md";
-      if (!success) throw new Error("File moved");
-      return new ArrayBuffer(3);
-    };
-    const [listed] = await adapter.listFiles();
-    await expect(listed.readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
-  });
+  it.each([true, false])(
+    "invalidates a scan when a file moves during a read (success: %s)",
+    async (success) => {
+      const { plugin, adapter } = createAdapter();
+      const indexed = Object.assign(new TFile(), {
+        path: "note.md",
+        stat: { size: 3, mtime: 1, ctime: 1 },
+      });
+      vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue([indexed]);
+      plugin.app.vault.readBinary = async () => {
+        await Promise.resolve();
+        indexed.path = "moved.md";
+        if (!success) throw new Error("File moved");
+        return new ArrayBuffer(3);
+      };
+      const [listed] = await adapter.listFiles();
+      await expect(listed.readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
+    },
+  );
 
   it("scans multiple included hidden folders concurrently under a shared bound while preserving indexed TFile precedence", async () => {
     const plugin = createTestPlugin();
@@ -338,22 +360,22 @@ describe("ObsidianSyncVaultAdapter", () => {
     let inFlight = 0;
     let peakInFlight = 0;
 
-    vi.spyOn(storage, "list").mockImplementation(async path => {
+    vi.spyOn(storage, "list").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
-        await new Promise(resolve => setTimeout(resolve, 5));
+        await new Promise((resolve) => setTimeout(resolve, 5));
         return await origList(path);
       } finally {
         inFlight--;
       }
     });
 
-    vi.spyOn(storage, "stat").mockImplementation(async path => {
+    vi.spyOn(storage, "stat").mockImplementation(async (path) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
-        await new Promise(resolve => setTimeout(resolve, 5));
+        await new Promise((resolve) => setTimeout(resolve, 5));
         return await origStat(path);
       } finally {
         inFlight--;
@@ -371,7 +393,7 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(peakInFlight).toBeLessThanOrEqual(8);
 
     // Indexed TFile entry must win over adapter stat for .assets/file-0.md
-    const winning = files.find(file => file.path === ".assets/file-0.md");
+    const winning = files.find((file) => file.path === ".assets/file-0.md");
     expect(winning?.size).toBe(99);
     expect(winning?.mtime).toBe(42);
   });

@@ -37,7 +37,10 @@ export class ImportSetupModal extends Modal {
   private healthStatusEl: HTMLElement | null = null;
   private submitButton: ButtonComponent | null = null;
 
-  constructor(app: App, private readonly options: ImportSetupModalOptions) {
+  constructor(
+    app: App,
+    private readonly options: ImportSetupModalOptions,
+  ) {
     super(app);
   }
 
@@ -142,7 +145,10 @@ export class ImportSetupModal extends Modal {
     summary.createDiv({ cls: "synch-setup-summary-divider" });
 
     const statusRow = summary.createDiv({ cls: "synch-setup-summary-row" });
-    statusRow.createSpan({ text: this.parsed.serverHost, cls: "synch-setup-summary-label synch-setup-mono" });
+    statusRow.createSpan({
+      text: this.parsed.serverHost,
+      cls: "synch-setup-summary-label synch-setup-mono",
+    });
     this.healthStatusEl = statusRow.createSpan({
       text: t("setupUri.checkingServer"),
       cls: "synch-setup-summary-value",

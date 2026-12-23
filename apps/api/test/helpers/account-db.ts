@@ -10,8 +10,8 @@ export const accountMigrations = fileURLToPath(new URL("../../drizzle", import.m
 
 /** One migrated account database per test, closed even when setup fails. */
 export async function createTestAccountDb() {
-	const client = createClient({ url: ":memory:" });
-	onTestFinished(() => client.close());
-	await migrate(drizzle(client), { migrationsFolder: accountMigrations });
-	return createLibsqlDb(client);
+  const client = createClient({ url: ":memory:" });
+  onTestFinished(() => client.close());
+  await migrate(drizzle(client), { migrationsFolder: accountMigrations });
+  return createLibsqlDb(client);
 }

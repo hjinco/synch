@@ -1,7 +1,15 @@
 export { SyncRealtimeError } from "./transport/realtime/contracts";
-export { ensureInitialized as initializeSyncRuntime, serverUpgradeDeadline } from "./wasm/bindings.js";
+export {
+  ensureInitialized as initializeSyncRuntime,
+  serverUpgradeDeadline,
+} from "./wasm/bindings.js";
 export { isManagedSyncServer } from "./host/deployment";
-export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
+export type {
+  SyncAccess,
+  AuthorizedRequests,
+  SyncRequest,
+  SyncTokenResponse,
+} from "@synch/sync-transport/access";
 export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {
   ChangedFile,
@@ -30,5 +38,10 @@ export type {
   SyncEntryVersionPreview,
 } from "./types";
 export { isSyncPausedError } from "./transport/sync-pause";
-export type { PresencePosition, PresenceSelection, PresenceUpdatedPush, SyncStorageStatus } from "./transport/realtime/contracts";
+export type {
+  PresencePosition,
+  PresenceSelection,
+  PresenceUpdatedPush,
+  SyncStorageStatus,
+} from "./transport/realtime/contracts";
 export type { SyncSocket, SyncSocketEvents, WebSocketFactory } from "./transport/realtime/protocol";

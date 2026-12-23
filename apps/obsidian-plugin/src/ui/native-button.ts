@@ -48,9 +48,7 @@ function buildNativeButton(
   button.setAttribute("aria-label", options.ariaLabel);
   button.disabled = Boolean(options.disabled);
 
-  const iconEl = options.icon
-    ? createButtonIcon(button, options.iconCls, options.icon)
-    : null;
+  const iconEl = options.icon ? createButtonIcon(button, options.iconCls, options.icon) : null;
 
   if (options.tooltip) {
     setTooltip(button, options.tooltip);

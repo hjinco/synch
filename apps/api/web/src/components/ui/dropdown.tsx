@@ -14,7 +14,11 @@ import {
   type ComponentProps,
 } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { DropdownContext, useControllableOpen, type MenuItemRenderOptions } from "@/components/ui/menu-item";
+import {
+  DropdownContext,
+  useControllableOpen,
+  type MenuItemRenderOptions,
+} from "@/components/ui/menu-item";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/springs";
 import { useFluidHover, isOwnEvent } from "@/hooks/use-fluid-hover";
@@ -23,20 +27,11 @@ import {
   useSelectionRuns,
   SelectionBackgrounds,
 } from "@/hooks/use-merge-split";
-import {
-  usePopupExit,
-  useExitFallback,
-  type PopupExitActions,
-} from "@/hooks/use-popup-exit";
+import { usePopupExit, useExitFallback, type PopupExitActions } from "@/hooks/use-popup-exit";
 import { usePopupShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, typeClass, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
-import {
-  PopupShield,
-  popupScrollAreaClass,
-  popupViewportClass,
-  isDisabledRow,
-} from "@/lib/popup";
+import { PopupShield, popupScrollAreaClass, popupViewportClass, isDisabledRow } from "@/lib/popup";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
 import { PopupMotionWrapper, SelectionOverlay } from "@/components/ui/popup-overlays";
@@ -62,10 +57,7 @@ const DropdownMenuContext = createContext<DropdownMenuContextValue | null>(null)
 
 function useDropdownMenuContext() {
   const ctx = useContext(DropdownMenuContext);
-  if (!ctx)
-    throw new Error(
-      "DropdownMenu compound components must be inside <DropdownMenu>"
-    );
+  if (!ctx) throw new Error("DropdownMenu compound components must be inside <DropdownMenu>");
   return ctx;
 }
 
@@ -90,10 +82,7 @@ function DropdownMenu({
   size,
 }: DropdownMenuProps) {
   const [open, setOpen] = useControllableOpen(openProp, defaultOpen, onOpenChange);
-  const { actionsRef, rootOpen, onOpenChange: exitOnOpenChange } = usePopupExit(
-    open,
-    setOpen
-  );
+  const { actionsRef, rootOpen, onOpenChange: exitOnOpenChange } = usePopupExit(open, setOpen);
   // Whether the last open came from hovering an openOnHover trigger: such a
   // menu leaves focus where it was instead of moving it to its first row.
   const openedByHoverRef = useRef(false);
@@ -105,7 +94,7 @@ function DropdownMenu({
   if (!open && openedByHover) setOpenedByHover(false);
   const handleOpenChange = (
     next: boolean,
-    details: { preventUnmountOnClose: () => void; reason?: string }
+    details: { preventUnmountOnClose: () => void; reason?: string },
   ) => {
     if (next) {
       openedByHoverRef.current = details.reason === "trigger-hover";
@@ -116,7 +105,7 @@ function DropdownMenu({
 
   const ctx = useMemo(
     () => ({ open, actionsRef, openedByHoverRef }),
-    [open, actionsRef, openedByHoverRef]
+    [open, actionsRef, openedByHoverRef],
   );
 
   // A size prop pins the whole compound (trigger content + portalled popup —
@@ -157,7 +146,6 @@ const DropdownTrigger = Menu.Trigger;
 
 type MenuPositionerProps = ComponentProps<typeof Menu.Positioner>;
 
-
 interface DropdownContentProps {
   children: ReactNode;
   className?: string;
@@ -194,21 +182,14 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
       collisionBoundary,
       collisionPadding,
     },
-    ref
+    ref,
   ) => {
     const shape = usePopupShape();
     const { open, actionsRef, openedByHoverRef } = useDropdownMenuContext();
     const containerRef = useRef<HTMLDivElement>(null);
 
     const hover = useFluidHover(containerRef, { isItemDisabled: isDisabledRow });
-    const {
-      activeStore,
-      setActiveIndex,
-      itemRects,
-      handlers,
-      registerItem,
-      remeasure,
-    } = hover;
+    const { activeStore, setActiveIndex, itemRects, handlers, registerItem, remeasure } = hover;
 
     // Base UI focuses the popup for pointer opens. Move focus to its first enabled row.
     useEffect(() => {
@@ -218,9 +199,13 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
       const outer = requestAnimationFrame(() => {
         inner = requestAnimationFrame(() => {
           const container = containerRef.current;
-          if (!container || container.contains(document.activeElement) && document.activeElement !== container) return;
+          if (
+            !container ||
+            (container.contains(document.activeElement) && document.activeElement !== container)
+          )
+            return;
           const first = container.querySelector<HTMLElement>(
-            '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"])'
+            '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"])',
           );
           first?.focus();
         });
@@ -246,8 +231,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
     }, [open, remeasure]);
 
     const multiple = checkedIndices != null;
-    const checkedRect =
-      !multiple && checkedIndex != null ? itemRects[checkedIndex] : null;
+    const checkedRect = !multiple && checkedIndex != null ? itemRects[checkedIndex] : null;
     const runs = useSelectionRuns(checkedIndices ?? []);
     const blocks = useMergeSplitBlocks(runs, open ? itemRects : [], shape.bgRadius);
     // Inside the popup, Base UI's Menu.Item / Menu.RadioItem own the role,
@@ -304,7 +288,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
             {children}
           </Menu.Item>
         ),
-      []
+      [],
     );
 
     const contentCtx = useMemo(
@@ -317,14 +301,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
         inMenu: true,
         renderMenuItem,
       }),
-      [
-        registerItem,
-        activeStore,
-        checkedIndex,
-        multiple,
-        checkedIndices,
-        renderMenuItem,
-      ]
+      [registerItem, activeStore, checkedIndex, multiple, checkedIndices, renderMenuItem],
     );
 
     return (
@@ -341,13 +318,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
           <PopupMotionWrapper open={open} actionsRef={actionsRef}>
             <DropdownContext.Provider value={contentCtx}>
               <Menu.Popup
-                render={
-                  <Elevated
-                    offset={2}
-                    shadowLevel={3}
-                    ref={ref}
-                  />
-                }
+                render={<Elevated offset={2} shadowLevel={3} ref={ref} />}
                 onMouseEnter={handlers.onMouseEnter}
                 onMouseMove={handlers.onMouseMove}
                 onMouseLeave={handlers.onMouseLeave}
@@ -381,13 +352,12 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                   if (!isOwnEvent(e)) return;
                   // The popup itself takes focus when the pointer leaves a row; only a
                   // departure from the whole popup ends the hover session.
-                  if (e.currentTarget.contains(e.relatedTarget as Node))
-                    return;
+                  if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                   setActiveIndex(null);
                 }}
                 className={cn(
                   `flex flex-col w-72 min-w-[var(--anchor-width)] max-w-full max-h-[min(480px,var(--available-height))] overflow-hidden ${shape.container} select-none outline-none`,
-                  className
+                  className,
                 )}
               >
                 {/* The list scrolls inside a ScrollArea; this wrapper is the rows'
@@ -397,31 +367,22 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                   viewportClassName={cn(popupViewportClass, "scroll-fade")}
                   focusableViewport={false}
                 >
-                  <div
-                    ref={containerRef}
-                    className="relative flex flex-col gap-0.5 p-1"
-                  >
-                {/* Selected backgrounds — merged runs in multiple mode */}
-                {multiple && <SelectionBackgrounds blocks={blocks} />}
+                  <div ref={containerRef} className="relative flex flex-col gap-0.5 p-1">
+                    {/* Selected backgrounds — merged runs in multiple mode */}
+                    {multiple && <SelectionBackgrounds blocks={blocks} />}
 
-                {/* Selected background */}
-                <SelectionOverlay rect={checkedRect} className={shape.bg} />
+                    {/* Selected background */}
+                    <SelectionOverlay rect={checkedRect} className={shape.bg} />
 
-                {/* Hover background */}
-                <FluidHoverHighlight
-                  hover={hover}
-                  className={shape.bg}
-                />
+                    {/* Hover background */}
+                    <FluidHoverHighlight hover={hover} className={shape.bg} />
 
-                {/* display: contents keeps items direct flex children of the
+                    {/* display: contents keeps items direct flex children of the
                     wrapper so fluid hover measurement and gap layout still work,
                     while the group provides the radio value context. */}
-                <Menu.RadioGroup
-                  value={checkedIndex ?? null}
-                  className="contents"
-                >
-                  {children}
-                </Menu.RadioGroup>
+                    <Menu.RadioGroup value={checkedIndex ?? null} className="contents">
+                      {children}
+                    </Menu.RadioGroup>
                   </div>
                 </ScrollArea>
               </Menu.Popup>
@@ -430,7 +391,7 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
         </Menu.Positioner>
       </Menu.Portal>
     );
-  }
+  },
 );
 
 DropdownContent.displayName = "DropdownContent";
@@ -444,17 +405,17 @@ const DropdownLabel = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>
     // Group labels are the caption role of the type scale — see /docs/sizes.
     const compact = useSize().variant === "compact";
     return (
-    <div
-      ref={ref}
-      className={cn(
-        "px-2 py-1.5 shrink-0 text-muted-foreground",
-        typeClass("caption", compact ? "compact" : "default"),
-        className
-      )}
-      {...props}
-    />
+      <div
+        ref={ref}
+        className={cn(
+          "px-2 py-1.5 shrink-0 text-muted-foreground",
+          typeClass("caption", compact ? "compact" : "default"),
+          className,
+        )}
+        {...props}
+      />
     );
-  }
+  },
 );
 
 DropdownLabel.displayName = "DropdownLabel";

@@ -42,13 +42,20 @@ describe("AuthManager", () => {
 
     expect(getAuthenticatedUser).toHaveBeenCalledWith("http://127.0.0.1:8787", "stored-token");
     expect(manager.hasAuthenticatedSession()).toBe(true);
-    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "user@example.com" });
+    expect(manager.getAuthStatus()).toEqual({
+      state: "signed_in",
+      displayName: "user@example.com",
+    });
   });
 
   it("does not start verification with no stored session or an offline device", async () => {
     const verify = vi.fn(async () => {});
     const getAuthenticatedUser = vi.fn(async () => testUser);
-    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser }, isOffline: () => true });
+    const manager = createManager({
+      sessionTokenStore,
+      authClient: { getAuthenticatedUser },
+      isOffline: () => true,
+    });
     expect(await manager.initialize(verify)).toEqual({ kind: "anonymous" });
     expect(manager.getReadiness().state).toBe("anonymous");
     await sessionTokenStore.write("stored-token");
@@ -58,14 +65,21 @@ describe("AuthManager", () => {
     expect(getAuthenticatedUser).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("ignores whitespace in a blank session token (offline=%s)", async offline => {
-    vi.spyOn(sessionTokenStore, "read").mockResolvedValue("  ");
-    const getAuthenticatedUser = vi.fn(async () => testUser);
-    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser }, isOffline: () => offline });
-    expect(await manager.initialize()).toEqual({ kind: "anonymous" });
-    expect(manager.getAuthSessionToken()).toBe("");
-    expect(getAuthenticatedUser).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "ignores whitespace in a blank session token (offline=%s)",
+    async (offline) => {
+      vi.spyOn(sessionTokenStore, "read").mockResolvedValue("  ");
+      const getAuthenticatedUser = vi.fn(async () => testUser);
+      const manager = createManager({
+        sessionTokenStore,
+        authClient: { getAuthenticatedUser },
+        isOffline: () => offline,
+      });
+      expect(await manager.initialize()).toEqual({ kind: "anonymous" });
+      expect(manager.getAuthSessionToken()).toBe("");
+      expect(getAuthenticatedUser).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not restore the saved session after cancellation during a storage read", async () => {
     const abort = new AbortController();
@@ -81,33 +95,38 @@ describe("AuthManager", () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
-  it.each(["success", "failure"])("ignores a verifier %s after sign-out without checking the old account", async result => {
-    await sessionTokenStore.write("stored-token");
-    const started = Promise.withResolvers<void>();
-    const verifier = Promise.withResolvers<void>();
-    const getAuthenticatedUser = vi.fn(async () => testUser);
-    const manager = createManager({
-      sessionTokenStore, authClient: { getAuthenticatedUser, signOut: async () => {} },
-    });
-    const pending = manager.initialize(() => {
-      started.resolve();
-      return verifier.promise;
-    });
-    await started.promise;
-    await manager.signOutDevice();
-    if (result === "success") verifier.resolve();
-    else verifier.reject(new Error("denied"));
-    expect(await pending).toEqual({ kind: "cancelled" });
-    expect(manager.getReadiness().state).toBe("anonymous");
-    expect(getAuthenticatedUser).not.toHaveBeenCalled();
-  });
+  it.each(["success", "failure"])(
+    "ignores a verifier %s after sign-out without checking the old account",
+    async (result) => {
+      await sessionTokenStore.write("stored-token");
+      const started = Promise.withResolvers<void>();
+      const verifier = Promise.withResolvers<void>();
+      const getAuthenticatedUser = vi.fn(async () => testUser);
+      const manager = createManager({
+        sessionTokenStore,
+        authClient: { getAuthenticatedUser, signOut: async () => {} },
+      });
+      const pending = manager.initialize(() => {
+        started.resolve();
+        return verifier.promise;
+      });
+      await started.promise;
+      await manager.signOutDevice();
+      if (result === "success") verifier.resolve();
+      else verifier.reject(new Error("denied"));
+      expect(await pending).toEqual({ kind: "cancelled" });
+      expect(manager.getReadiness().state).toBe("anonymous");
+      expect(getAuthenticatedUser).not.toHaveBeenCalled();
+    },
+  );
 
   it("verifies once and ignores a delayed display name after sign-out", async () => {
     await sessionTokenStore.write("stored-token");
     const pending = Promise.withResolvers<typeof testUser>();
     const getAuthenticatedUser = vi.fn(() => pending.promise);
     const manager = createManager({
-      sessionTokenStore, authClient: { getAuthenticatedUser, signOut: async () => {} },
+      sessionTokenStore,
+      authClient: { getAuthenticatedUser, signOut: async () => {} },
     });
     const verify = vi.fn(async () => {});
     expect(await manager.initialize(verify)).toEqual({ kind: "verified" });
@@ -125,18 +144,22 @@ describe("AuthManager", () => {
     expect(manager.getAuthStatus()).toEqual({ state: "not_signed_in" });
   });
 
-  it.each(["offline", "missing user"])("keeps a verified session and retries an optional display lookup (%s)", async reason => {
-    await sessionTokenStore.write("stored-token");
-    const getAuthenticatedUser = vi.fn<AuthClient["getAuthenticatedUser"]>(async () => testUser);
-    if (reason === "offline") getAuthenticatedUser.mockRejectedValueOnce(new Error("Failed to fetch"));
-    else getAuthenticatedUser.mockResolvedValueOnce(null);
-    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
-    await manager.initialize(async () => {});
-    await manager.ensureDisplayName();
-    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: null });
-    await manager.ensureDisplayName();
-    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: testUser.email });
-  });
+  it.each(["offline", "missing user"])(
+    "keeps a verified session and retries an optional display lookup (%s)",
+    async (reason) => {
+      await sessionTokenStore.write("stored-token");
+      const getAuthenticatedUser = vi.fn<AuthClient["getAuthenticatedUser"]>(async () => testUser);
+      if (reason === "offline")
+        getAuthenticatedUser.mockRejectedValueOnce(new Error("Failed to fetch"));
+      else getAuthenticatedUser.mockResolvedValueOnce(null);
+      const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
+      await manager.initialize(async () => {});
+      await manager.ensureDisplayName();
+      expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: null });
+      await manager.ensureDisplayName();
+      expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: testUser.email });
+    },
+  );
 
   it("remembers an empty profile without repeating the display lookup", async () => {
     await sessionTokenStore.write("stored-token");
@@ -151,12 +174,20 @@ describe("AuthManager", () => {
 
   it("reports a verifier error only when a separate session lookup confirms the account", async () => {
     await sessionTokenStore.write("stored-token");
-    const getAuthenticatedUser = vi.fn().mockResolvedValueOnce(testUser).mockResolvedValueOnce(null)
+    const getAuthenticatedUser = vi
+      .fn()
+      .mockResolvedValueOnce(testUser)
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error("Failed to fetch"));
     const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
     const verificationError = new Error("access denied");
-    const verify = async () => { throw verificationError; };
-    expect(await manager.initialize(verify)).toEqual({ kind: "fallback_verified", verificationError });
+    const verify = async () => {
+      throw verificationError;
+    };
+    expect(await manager.initialize(verify)).toEqual({
+      kind: "fallback_verified",
+      verificationError,
+    });
     expect(await manager.initialize(verify)).toEqual({ kind: "rejected" });
     expect(await manager.initialize(verify)).toEqual({ kind: "pending_network" });
     expect(getAuthenticatedUser).toHaveBeenCalledTimes(3);
@@ -169,10 +200,18 @@ describe("AuthManager", () => {
     const reply = Promise.withResolvers<typeof testUser>();
     const refreshUi = vi.fn();
     const manager = createManager({
-      sessionTokenStore, refreshUi,
-      authClient: { getAuthenticatedUser: () => { started.resolve(); return reply.promise; } },
+      sessionTokenStore,
+      refreshUi,
+      authClient: {
+        getAuthenticatedUser: () => {
+          started.resolve();
+          return reply.promise;
+        },
+      },
     });
-    const pending = manager.initialize(async () => { throw new Error("denied"); }, abort.signal);
+    const pending = manager.initialize(async () => {
+      throw new Error("denied");
+    }, abort.signal);
     await started.promise;
     abort.abort();
     reply.resolve(testUser);
@@ -187,9 +226,16 @@ describe("AuthManager", () => {
     const reply = Promise.withResolvers<null>();
     const manager = createManager({
       sessionTokenStore,
-      authClient: { getAuthenticatedUser: () => { started.resolve(); return reply.promise; } },
+      authClient: {
+        getAuthenticatedUser: () => {
+          started.resolve();
+          return reply.promise;
+        },
+      },
     });
-    const old = manager.initialize(async () => { throw new Error("denied"); });
+    const old = manager.initialize(async () => {
+      throw new Error("denied");
+    });
     await started.promise;
     expect(await manager.initialize(async () => {})).toEqual({ kind: "verified" });
     reply.resolve(null);
@@ -201,7 +247,11 @@ describe("AuthManager", () => {
     await sessionTokenStore.write("stored-token");
     const getAuthenticatedUser = vi.fn(async () => testUser);
     const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
-    expect(await manager.initialize(async () => { throw new Error("Failed to fetch"); })).toEqual({ kind: "pending_network" });
+    expect(
+      await manager.initialize(async () => {
+        throw new Error("Failed to fetch");
+      }),
+    ).toEqual({ kind: "pending_network" });
     expect(manager.getReadiness().state).toBe("pending_network");
     expect(getAuthenticatedUser).not.toHaveBeenCalled();
   });
@@ -281,9 +331,12 @@ describe("AuthManager", () => {
     const reply = Promise.withResolvers<typeof testUser>();
     const getAuthenticatedUser = vi.fn(() => reply.promise);
     const manager = createManager({
-      sessionTokenStore, authClient: { getAuthenticatedUser, signOut: async () => {} },
+      sessionTokenStore,
+      authClient: { getAuthenticatedUser, signOut: async () => {} },
     });
-    await manager.initialize(async () => { throw new Error("Failed to fetch"); });
+    await manager.initialize(async () => {
+      throw new Error("Failed to fetch");
+    });
     const pending = Promise.all([manager.refreshReadiness(), manager.refreshReadiness()]);
     expect(getAuthenticatedUser).toHaveBeenCalledOnce();
     await manager.signOutDevice();
@@ -301,12 +354,18 @@ describe("AuthManager", () => {
     const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
 
     await manager.initialize();
-    await expect(manager.refreshReadiness()).resolves.toEqual({ state: "verified", token: "recover-token" });
+    await expect(manager.refreshReadiness()).resolves.toEqual({
+      state: "verified",
+      token: "recover-token",
+    });
 
     expect(getAuthenticatedUser).toHaveBeenCalledTimes(2);
     expect(manager.hasAuthenticatedSession()).toBe(true);
     expect(manager.getReadiness()).toEqual({ state: "verified", token: "recover-token" });
-    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "user@example.com" });
+    expect(manager.getAuthStatus()).toEqual({
+      state: "signed_in",
+      displayName: "user@example.com",
+    });
   });
 
   it("reopens the active device authorization instead of starting another one", async () => {
@@ -344,7 +403,10 @@ describe("AuthManager", () => {
     expect(openExternalUrl).toHaveBeenLastCalledWith(
       "https://example.com/device?user_code=USER-CODE&lang=en",
     );
-    expect(notify).toHaveBeenLastCalledWith({ type: "opening_browser", code: authorization.userCode });
+    expect(notify).toHaveBeenLastCalledWith({
+      type: "opening_browser",
+      code: authorization.userCode,
+    });
 
     delay.resolve();
     await login;
@@ -359,7 +421,10 @@ describe("AuthManager", () => {
     const notify = vi.fn();
     const manager = createManager({
       sessionTokenStore,
-      authClient: { startDeviceAuthorization: vi.fn(async () => authorization), pollDeviceAuthorization },
+      authClient: {
+        startDeviceAuthorization: vi.fn(async () => authorization),
+        pollDeviceAuthorization,
+      },
       delay: async () => await delay.promise,
       notify,
     });
@@ -469,7 +534,12 @@ describe("AuthManager", () => {
     await flushPromises();
 
     manager.cancelDeviceLogin();
-    poll.resolve({ status: "approved", accessToken: "approved-token", expiresIn: 3600, scope: "sync" });
+    poll.resolve({
+      status: "approved",
+      accessToken: "approved-token",
+      expiresIn: 3600,
+      scope: "sync",
+    });
     await login;
 
     expect(getAuthenticatedUser).not.toHaveBeenCalled();
@@ -592,7 +662,10 @@ function createManager(
     sessionTokenStore: overrides.sessionTokenStore ?? new MemoryAuthSessionTokenStore(),
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     refreshUi: overrides.refreshUi ?? vi.fn(),
-    authClient: Object.assign(new AuthClient(createUnusedHttpClient(), "synch-test"), overrides.authClient),
+    authClient: Object.assign(
+      new AuthClient(createUnusedHttpClient(), "synch-test"),
+      overrides.authClient,
+    ),
     notify: overrides.notify ?? vi.fn(),
     getLocale: overrides.getLocale ?? (() => "en"),
     deviceLoginReturnUri: overrides.deviceLoginReturnUri,

@@ -1,4 +1,9 @@
-import { InMemoryVaultAdapter, SyncContentRuntime, createBytesInFlightBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
+import {
+  InMemoryVaultAdapter,
+  SyncContentRuntime,
+  createBytesInFlightBudget,
+  createTestSyncStore,
+} from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished } from "bun:test";
@@ -11,7 +16,7 @@ export class SnapshotVault extends InMemoryVaultAdapter {
   readonly blockWrites = { create: true };
   readonly reads: string[] = [];
   async statFile(path: string) {
-    const file = (await this.listFiles()).find(file => file.path === path);
+    const file = (await this.listFiles()).find((file) => file.path === path);
     return file ? { size: file.size, mtime: file.mtime } : null;
   }
   override async readBytes(path: string) {
@@ -25,7 +30,13 @@ export class SnapshotVault extends InMemoryVaultAdapter {
   }
 }
 
-export async function wasm(baseUrl: string, remote: TestVault, vault = new SnapshotVault(), store = createTestSyncStore(undefined, null), limit = 64 * 1024 ** 2) {
+export async function wasm(
+  baseUrl: string,
+  remote: TestVault,
+  vault = new SnapshotVault(),
+  store = createTestSyncStore(undefined, null),
+  limit = 64 * 1024 ** 2,
+) {
   const budget = createBytesInFlightBudget(limit, true);
   const content = new SyncContentRuntime({ byteBudget: budget });
   const device = new Device("snapshot", baseUrl, remote, remote.key, vault, store, content);
@@ -35,11 +46,19 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
     if (closed) return;
     closed = true;
     try {
-      try { await device.close(); } finally { await content.dispose(); }
+      try {
+        await device.close();
+      } finally {
+        await content.dispose();
+      }
       expect(device.runtime.hasInFlightSyncWork()).toBe(false);
       await expect.poll(() => device.network.controls.outstanding).toBe(0);
-      await expect.poll(() => (budget as typeof budget & { isIdle(): boolean }).isIdle()).toBe(true);
-    } finally { budget.dispose(); }
+      await expect
+        .poll(() => (budget as typeof budget & { isIdle(): boolean }).isIdle())
+        .toBe(true);
+    } finally {
+      budget.dispose();
+    }
   }
   onTestFinished(close);
   await device.initialize(remote);

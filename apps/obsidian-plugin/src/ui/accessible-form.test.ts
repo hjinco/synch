@@ -1,16 +1,8 @@
 import { Setting } from "obsidian";
 import { beforeEach, describe, expect, it } from "bun:test";
 
-import {
-  getCreatedElements,
-  getTextComponents,
-  resetObsidianMocks,
-} from "../test-stubs/obsidian";
-import {
-  createFormErrorRegion,
-  labelSettingControl,
-  nextAccessibleId,
-} from "./accessible-form";
+import { getCreatedElements, getTextComponents, resetObsidianMocks } from "../test-stubs/obsidian";
+import { createFormErrorRegion, labelSettingControl, nextAccessibleId } from "./accessible-form";
 
 beforeEach(resetObsidianMocks);
 
@@ -80,8 +72,7 @@ describe("accessible-form helpers", () => {
     const passwordSetting = new Setting(null as unknown as HTMLElement)
       .setName("Password")
       .setDesc("Choose a strong passphrase.");
-    const confirmSetting = new Setting(null as unknown as HTMLElement)
-      .setName("Confirm password");
+    const confirmSetting = new Setting(null as unknown as HTMLElement).setName("Confirm password");
 
     let passwordEl!: HTMLInputElement;
     let confirmEl!: HTMLInputElement;
@@ -99,7 +90,9 @@ describe("accessible-form helpers", () => {
     });
     region.linkControl(confirmEl);
 
-    const createdError = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"));
+    const createdError = getCreatedElements().find((el) =>
+      el.classes.includes("synch-modal-error"),
+    );
     expect(createdError?.attributes.role).toBe("alert");
     expect(createdError?.attributes["aria-atomic"]).toBe("true");
     expect(createdError?.attributes.id).toBe(region.id);
@@ -108,12 +101,16 @@ describe("accessible-form helpers", () => {
     region.setError("Passwords do not match.");
     expect(passwordEl.getAttribute("aria-invalid")).toBe("true");
     expect(confirmEl.getAttribute("aria-invalid")).toBe("true");
-    expect(passwordEl.getAttribute("aria-describedby")).toBe(`${passwordSetting.descEl.id} ${region.id}`);
+    expect(passwordEl.getAttribute("aria-describedby")).toBe(
+      `${passwordSetting.descEl.id} ${region.id}`,
+    );
     expect(confirmEl.getAttribute("aria-describedby")).toBe(region.id);
 
     region.setError("Password is too short.", [passwordEl]);
     expect(passwordEl.getAttribute("aria-invalid")).toBe("true");
-    expect(passwordEl.getAttribute("aria-describedby")).toBe(`${passwordSetting.descEl.id} ${region.id}`);
+    expect(passwordEl.getAttribute("aria-describedby")).toBe(
+      `${passwordSetting.descEl.id} ${region.id}`,
+    );
     expect(confirmEl.getAttribute("aria-invalid")).toBeNull();
     expect(confirmEl.getAttribute("aria-describedby")).toBeNull();
 

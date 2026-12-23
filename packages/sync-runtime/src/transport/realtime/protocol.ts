@@ -9,8 +9,14 @@ export interface SyncSocketEvents {
 
 /** A host socket carries one connection. The scheduler owns reconnects. */
 export interface SyncSocket {
-  addEventListener<K extends keyof SyncSocketEvents>(type: K, listener: (event: SyncSocketEvents[K]) => void): void;
-  removeEventListener<K extends keyof SyncSocketEvents>(type: K, listener: (event: SyncSocketEvents[K]) => void): void;
+  addEventListener<K extends keyof SyncSocketEvents>(
+    type: K,
+    listener: (event: SyncSocketEvents[K]) => void,
+  ): void;
+  removeEventListener<K extends keyof SyncSocketEvents>(
+    type: K,
+    listener: (event: SyncSocketEvents[K]) => void,
+  ): void;
   send(text: string): void;
   close(): void;
 }

@@ -35,11 +35,7 @@ export function VaultIcon({
               : "text-muted-foreground",
       )}
     >
-      <Safe
-        width={compact ? 14 : 17}
-        height={compact ? 14 : 17}
-        strokeWidth={active ? 1.9 : 1.5}
-      />
+      <Safe width={compact ? 14 : 17} height={compact ? 14 : 17} strokeWidth={active ? 1.9 : 1.5} />
     </span>
   );
 }

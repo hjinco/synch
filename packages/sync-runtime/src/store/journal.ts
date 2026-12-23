@@ -22,7 +22,11 @@ export interface StoredJournal {
 export function splitJournal(intent: PullWriteIntent): StoredJournal {
   if (intent.kind !== "download") return { intent };
   return {
-    intent: { ...intent, source: intent.source && bare(intent.source), target: bare(intent.target) },
+    intent: {
+      ...intent,
+      source: intent.source && bare(intent.source),
+      target: bare(intent.target),
+    },
     source: binary(intent.source?.ciphertext),
     target: binary(intent.target.ciphertext),
   };

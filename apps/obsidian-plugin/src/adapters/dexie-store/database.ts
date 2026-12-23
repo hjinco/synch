@@ -17,8 +17,10 @@ export const MIN_PENDING_CREATED_AT = 0;
 export const LEGACY_PROGRESS_SNAPSHOT_VERSION = 1;
 export const PROGRESS_SNAPSHOT_VERSION = 2;
 
-const entriesV4 = "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]";
-const entriesV8 = "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId";
+const entriesV4 =
+  "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]";
+const entriesV8 =
+  "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId";
 
 // A sparse index keeps each incremental pull independent of vault size.
 type IndexedEntry = EntryRecord & { installingId?: string };
@@ -37,18 +39,24 @@ export function indexEntry(row: IndexedEntry): IndexedEntry {
 // counters forces even pre-versioned plugins to rewrite metadata on startup.
 async function enableScanPages(tx: Transaction): Promise<void> {
   const metadata = tx.table<MetadataRecord, string>("metadata");
-  const { progressCompletedEntries, progressTotalEntries, ...saved } =
-    await metadata.get(METADATA_ID) ?? { id: METADATA_ID, remoteVaultId: null, lastPulledCursor: 0 };
+  const { progressCompletedEntries, progressTotalEntries, ...saved } = (await metadata.get(
+    METADATA_ID,
+  )) ?? { id: METADATA_ID, remoteVaultId: null, lastPulledCursor: 0 };
   // Snapshots predating atomic metadata updates need a recount on first use.
-  const progress = saved.progressSnapshotVersion === LEGACY_PROGRESS_SNAPSHOT_VERSION &&
-    progressCompletedEntries !== undefined && progressTotalEntries !== undefined
-    ? { completedEntries: progressCompletedEntries, totalEntries: progressTotalEntries }
-    : undefined;
+  const progress =
+    saved.progressSnapshotVersion === LEGACY_PROGRESS_SNAPSHOT_VERSION &&
+    progressCompletedEntries !== undefined &&
+    progressTotalEntries !== undefined
+      ? { completedEntries: progressCompletedEntries, totalEntries: progressTotalEntries }
+      : undefined;
   await metadata.put({ ...saved, progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION, progress });
 }
 
 export class SyncDexieDatabase extends Dexie {
-  uploadParts!: Table<{ entryId: string; mutation: string; part: string; value: string }, [string, string, string]>;
+  uploadParts!: Table<
+    { entryId: string; mutation: string; part: string; value: string },
+    [string, string, string]
+  >;
   planObjects!: Table<ScratchRow, [string, string]>;
   metadata!: Table<MetadataRecord, string>;
   entries!: Table<EntryRecord, string>;
@@ -66,11 +74,16 @@ export class SyncDexieDatabase extends Dexie {
     this.use({
       stack: "dbcore",
       name: "upload-journal",
-      create: core => ({
+      create: (core) => ({
         ...core,
         transaction(stores, mode, options) {
-          const cursor = mode === "readwrite" && stores.includes("uploadParts") && !stores.includes("metadata");
-          return core.transaction(stores, mode, cursor ? { ...options, durability: "strict" } : options);
+          const cursor =
+            mode === "readwrite" && stores.includes("uploadParts") && !stores.includes("metadata");
+          return core.transaction(
+            stores,
+            mode,
+            cursor ? { ...options, durability: "strict" } : options,
+          );
         },
       }),
     });
@@ -88,34 +101,49 @@ export class SyncDexieDatabase extends Dexie {
     // Optional v3 entry fields need no eager rewrite of existing records.
     this.version(5).stores({ planObjects: "[plan+id],[plan+fingerprint],expiresAt" });
     this.version(6).stores({ uploadParts: "[entryId+mutation+part]" });
-    this.version(7).stores({ entries: entriesV4 + ",installingId" }).upgrade(async tx => {
-      await tx.table<IndexedEntry>("entries").filter(installing).modify(row => { indexEntry(row); });
-    });
+    this.version(7)
+      .stores({ entries: entriesV4 + ",installingId" })
+      .upgrade(async (tx) => {
+        await tx
+          .table<IndexedEntry>("entries")
+          .filter(installing)
+          .modify((row) => {
+            indexEntry(row);
+          });
+      });
     // Pending status is already the leading column of the queue index.
     // Older Dexie clients restore the standalone index on open, even if
     // a running instance reopens after a version change without initializing.
-    this.version(8).stores({
-      entries: entriesV8,
-      scanPages: "[last+after]",
-    }).upgrade(enableScanPages);
-    this.version(9).stores({}).upgrade(async tx => {
-      // Before path checks, size was the only reason a mutation could be blocked.
-      type LegacyEntry = Omit<EntryRecord, "pendingBlockedReason"> & {
-        pendingBlockedReason?: string | null;
-        pendingBlockedEncryptedSizeBytes?: number | null;
-        pendingBlockedMaxFileSizeBytes?: number | null;
-      };
-      await tx.table<LegacyEntry>("entries")
-        .where("[pendingStatus+pendingCreatedAt+entryId]")
-        .between(["blocked"], ["blocked", []])
-        .filter(row => row.pendingBlockedReason == null || row.pendingBlockedReason === "file_too_large")
-        .modify(row => {
-          row.pendingStatus = "pending";
-          row.pendingBlockedReason = null;
-          delete row.pendingBlockedEncryptedSizeBytes;
-          delete row.pendingBlockedMaxFileSizeBytes;
-        });
-    });
+    this.version(8)
+      .stores({
+        entries: entriesV8,
+        scanPages: "[last+after]",
+      })
+      .upgrade(enableScanPages);
+    this.version(9)
+      .stores({})
+      .upgrade(async (tx) => {
+        // Before path checks, size was the only reason a mutation could be blocked.
+        type LegacyEntry = Omit<EntryRecord, "pendingBlockedReason"> & {
+          pendingBlockedReason?: string | null;
+          pendingBlockedEncryptedSizeBytes?: number | null;
+          pendingBlockedMaxFileSizeBytes?: number | null;
+        };
+        await tx
+          .table<LegacyEntry>("entries")
+          .where("[pendingStatus+pendingCreatedAt+entryId]")
+          .between(["blocked"], ["blocked", []])
+          .filter(
+            (row) =>
+              row.pendingBlockedReason == null || row.pendingBlockedReason === "file_too_large",
+          )
+          .modify((row) => {
+            row.pendingStatus = "pending";
+            row.pendingBlockedReason = null;
+            delete row.pendingBlockedEncryptedSizeBytes;
+            delete row.pendingBlockedMaxFileSizeBytes;
+          });
+      });
     // IndexedDB maintains these sparse indexes even for writes by an
     // earlier plugin version. No new per-entry flags need backfilling.
     this.version(10).stores({ entries: entriesV8 + ",pendingOp,pendingHash,v3Displacement.slot" });

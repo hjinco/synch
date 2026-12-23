@@ -57,7 +57,8 @@ export class SynchSettingsStore {
       const current = this.settings[key];
       const value = resolve(current);
       if (value === current) return false;
-      if (typeof value === "object" && JSON.stringify(value) === JSON.stringify(current)) return false;
+      if (typeof value === "object" && JSON.stringify(value) === JSON.stringify(current))
+        return false;
 
       onChange?.();
       const next = { ...this.settings, [key]: value };
@@ -65,7 +66,10 @@ export class SynchSettingsStore {
       this.settings = next;
       return true;
     });
-    this.saves = result.then(() => {}, () => {});
+    this.saves = result.then(
+      () => {},
+      () => {},
+    );
     return result;
   }
 
@@ -87,7 +91,8 @@ export class SynchSettingsStore {
 
   updateVaultConfigSyncRules(changes: Partial<VaultConfigSyncRules>): Promise<boolean> {
     return this.update("vaultConfigSync", (current) =>
-      normalizeVaultConfigSyncRules({ ...current, ...changes }));
+      normalizeVaultConfigSyncRules({ ...current, ...changes }),
+    );
   }
 
   updateSyncEnabled(enabled: boolean): Promise<boolean> {
@@ -118,7 +123,10 @@ export class SynchSettingsStore {
       this.settings = next;
       return true;
     });
-    this.saves = result.then(() => {}, () => {});
+    this.saves = result.then(
+      () => {},
+      () => {},
+    );
     return result;
   }
 

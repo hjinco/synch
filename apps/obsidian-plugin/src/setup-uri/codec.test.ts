@@ -97,7 +97,9 @@ describe("Setup URI codec", () => {
       { ...parsed, serverUrl: "https://different.example.com" },
       { ...parsed, vaultName: "Different name" },
     ]) {
-      await expect(decryptSetupUriPayload(tampered, "transfer-key-1")).rejects.toThrow(SetupUriError);
+      await expect(decryptSetupUriPayload(tampered, "transfer-key-1")).rejects.toThrow(
+        SetupUriError,
+      );
     }
   });
 
@@ -111,10 +113,13 @@ describe("Setup URI codec", () => {
       kdfOverrides: FAST_KDF,
     };
     await expect(createEncryptedSetupUri(input)).rejects.toThrow(SetupUriError);
-    await expect(createEncryptedSetupUri({ ...input,
-      serverUrl: "https://user:secret@sync.example.com",
-      transferPassphrase: "valid-transfer-pass",
-    })).rejects.toThrow(/credentials/);
+    await expect(
+      createEncryptedSetupUri({
+        ...input,
+        serverUrl: "https://user:secret@sync.example.com",
+        transferPassphrase: "valid-transfer-pass",
+      }),
+    ).rejects.toThrow(/credentials/);
   });
 
   it("rejects URIs exceeding 1,500 characters", async () => {
@@ -130,9 +135,9 @@ describe("Setup URI codec", () => {
       }),
     ).rejects.toThrow(/1500/);
 
-    expect(() =>
-      parseSetupUri(`obsidian://synch-setup?v=1&payload=${"a".repeat(1_500)}`),
-    ).toThrow(/1500/);
+    expect(() => parseSetupUri(`obsidian://synch-setup?v=1&payload=${"a".repeat(1_500)}`)).toThrow(
+      /1500/,
+    );
   });
 
   it("rejects invalid scheme, unsupported version, or malformed payload", () => {

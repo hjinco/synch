@@ -9,9 +9,7 @@ import type {
 // Minimal port of RemoteVaultManager required by the remote-vault UI flow.
 export interface RemoteVaultPort {
   listCreatableOrganizations(): Promise<SharingOrganizationSummary[]>;
-  createRemoteVault(
-    input: CreateRemoteVaultInput,
-  ): Promise<RemoteVaultSessionSummary>;
+  createRemoteVault(input: CreateRemoteVaultInput): Promise<RemoteVaultSessionSummary>;
   listRemoteVaults(): Promise<RemoteVaultRecord[]>;
   bootstrapRemoteVault(
     input: BootstrapRemoteVaultInput,

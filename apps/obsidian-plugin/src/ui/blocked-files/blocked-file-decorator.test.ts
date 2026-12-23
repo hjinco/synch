@@ -4,10 +4,7 @@ import type { Plugin } from "obsidian";
 import { t } from "../../i18n";
 import { getNotices, resetObsidianMocks } from "../../test-stubs/obsidian";
 
-import {
-  decorateFileExplorerElement,
-  SynchBlockedFileDecorator,
-} from "./blocked-file-decorator";
+import { decorateFileExplorerElement, SynchBlockedFileDecorator } from "./blocked-file-decorator";
 
 const incompatibleFile = { path: "bad:name.md", reason: "incompatible_path" as const };
 const blocked = new Set([incompatibleFile.path]);
@@ -51,8 +48,12 @@ describe("Synch incompatible path decorator", () => {
     row?.addEventListener("keydown", onRowKeydown);
 
     button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    button?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    button?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    button?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    button?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }),
+    );
 
     expect(onRowClick).not.toHaveBeenCalled();
     expect(onRowKeydown).not.toHaveBeenCalled();
@@ -88,7 +89,9 @@ describe("Synch incompatible path decorator", () => {
     const cleanupCallbacks: Array<() => void> = [];
     const decorator = new SynchBlockedFileDecorator(
       {
-        app: { workspace: { on: () => ({}), getLeavesOfType: () => [{ view: { containerEl: root } }] } },
+        app: {
+          workspace: { on: () => ({}), getLeavesOfType: () => [{ view: { containerEl: root } }] },
+        },
         register: (callback: () => void) => {
           cleanupCallbacks.push(callback);
         },

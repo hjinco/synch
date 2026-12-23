@@ -8,43 +8,43 @@ import { createCommunityApp } from "../../../src/deploy/targets/cloudflare-commu
 export type RuntimeTestEnv = ManagedEnv & { target?: "managed" | "community" };
 
 export function expectDeviceVerificationUrl(value: string | undefined): URL {
-	expect(value).toBeTruthy();
-	const url = new URL(value ?? "");
-	const apiBaseUrl = new URL(process.env.BETTER_AUTH_URL ?? "");
+  expect(value).toBeTruthy();
+  const url = new URL(value ?? "");
+  const apiBaseUrl = new URL(process.env.BETTER_AUTH_URL ?? "");
 
-	expect(url.origin).toBe(apiBaseUrl.origin);
-	expect(url.pathname).toBe("/device");
+  expect(url.origin).toBe(apiBaseUrl.origin);
+  expect(url.pathname).toBe("/device");
 
-	return url;
+  return url;
 }
 
 export function apiAuthPageHeaders(): Record<string, string> {
-	const origin = new URL(process.env.BETTER_AUTH_URL ?? "").origin;
-	return {
-		origin,
-		referer: `${origin}/device`,
-	};
+  const origin = new URL(process.env.BETTER_AUTH_URL ?? "").origin;
+  return {
+    origin,
+    referer: `${origin}/device`,
+  };
 }
 
 export async function requestWithEnv(
-	path: string,
-	testEnv: RuntimeTestEnv,
-	init: RequestInit = {},
+  path: string,
+  testEnv: RuntimeTestEnv,
+  init: RequestInit = {},
 ): Promise<Response> {
-	const url = new URL(path, process.env.BETTER_AUTH_URL);
-	const headers = new Headers(init.headers ?? {});
-	if (!headers.has("origin")) {
-		headers.set("origin", url.origin);
-	}
-	if (!headers.has("referer")) {
-		headers.set("referer", `${url.origin}/`);
-	}
+  const url = new URL(path, process.env.BETTER_AUTH_URL);
+  const headers = new Headers(init.headers ?? {});
+  if (!headers.has("origin")) {
+    headers.set("origin", url.origin);
+  }
+  if (!headers.has("referer")) {
+    headers.set("referer", `${url.origin}/`);
+  }
 
-	const request = new Request(url.toString(), {
-		...init,
-		headers,
-	});
+  const request = new Request(url.toString(), {
+    ...init,
+    headers,
+  });
 
-	const createApp = testEnv.target === "community" ? createCommunityApp : createManagedApp;
-	return await createApp(testEnv, request).fetch(request);
+  const createApp = testEnv.target === "community" ? createCommunityApp : createManagedApp;
+  return await createApp(testEnv, request).fetch(request);
 }

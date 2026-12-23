@@ -1,4 +1,11 @@
-import { createElement, useEffect, useLayoutEffect, useState, type MouseEvent, type RefObject } from "react";
+import {
+  createElement,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type MouseEvent,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 
 // ---------------------------------------------------------------------------
@@ -72,7 +79,11 @@ function canScroll(overflow: string, delta: number, at: number, size: number, vi
  */
 function scrollerFor(el: Element, dx: number, dy: number): Element | null {
   const root = document.scrollingElement;
-  for (let node: Element | null = el; node && node !== root && node !== document.body; node = node.parentElement) {
+  for (
+    let node: Element | null = el;
+    node && node !== root && node !== document.body;
+    node = node.parentElement
+  ) {
     const style = getComputedStyle(node);
     if (
       canScroll(style.overflowY, dy, node.scrollTop, node.scrollHeight, node.clientHeight) ||
@@ -113,7 +124,7 @@ export function PopupShield({
         "clip-path",
         "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, " +
           `${r.left}px ${r.top}px, ${r.left}px ${r.bottom}px, ${r.right}px ${r.bottom}px, ` +
-          `${r.right}px ${r.top}px, ${r.left}px ${r.top}px)`
+          `${r.right}px ${r.top}px, ${r.left}px ${r.top}px)`,
       );
     };
     cut();
@@ -167,6 +178,6 @@ export function PopupShield({
       className: "pointer-events-auto fixed inset-0 z-[calc(var(--z-popover,60)-1)]",
       onContextMenu: (e: MouseEvent) => e.preventDefault(),
     }),
-    document.body
+    document.body,
   );
 }

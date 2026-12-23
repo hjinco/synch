@@ -8,13 +8,13 @@ export function populateSyncDiagnosticsSetting(
   app: App,
   controller: SynchSettingsController,
 ): void {
-  setting
-    .setDesc(t("diagnostics.desc"))
-    .addButton(button => button.setButtonText(t("diagnostics.open")).onClick(() => {
+  setting.setDesc(t("diagnostics.desc")).addButton((button) =>
+    button.setButtonText(t("diagnostics.open")).onClick(() => {
       new SyncLogsModal(app, {
         getSyncLogs: () => controller.getSyncLogs(),
         clearSyncLogs: () => controller.clearSyncLogs(),
-        subscribeSyncLogs: listener => controller.subscribeSyncLogs(listener),
+        subscribeSyncLogs: (listener) => controller.subscribeSyncLogs(listener),
       }).open();
-    }));
+    }),
+  );
 }

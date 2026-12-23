@@ -10,19 +10,22 @@ function trackWasmDecoding() {
   return vi.spyOn(bytes, "fromBase64");
 }
 
-it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
-  const decode = trackWasmDecoding();
-  const { isImagePath } = await import("@synch/sync-runtime/rules");
-  const { SyncRuntime } = await import("@synch/sync-runtime");
-  const { testPlatform } = await import("../support/platform");
-  expect(decode).not.toHaveBeenCalled();
+it.each(["function", "constructor"])(
+  "loads the embedded module once on first %s use",
+  async (first) => {
+    const decode = trackWasmDecoding();
+    const { isImagePath } = await import("@synch/sync-runtime/rules");
+    const { SyncRuntime } = await import("@synch/sync-runtime");
+    const { testPlatform } = await import("../support/platform");
+    expect(decode).not.toHaveBeenCalled();
 
-  if (first === "function") expect(isImagePath("photo.png")).toBe(true);
-  const runtime = new SyncRuntime(testPlatform());
-  await runtime.dispose();
-  expect(isImagePath("note.md")).toBe(false);
-  expect(decode).toHaveBeenCalledTimes(1);
-});
+    if (first === "function") expect(isImagePath("photo.png")).toBe(true);
+    const runtime = new SyncRuntime(testPlatform());
+    await runtime.dispose();
+    expect(isImagePath("note.md")).toBe(false);
+    expect(decode).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("shares one Wasm instance between the test runtime and crypto fixtures", async () => {
   const decode = trackWasmDecoding();
@@ -36,7 +39,9 @@ it("shares one Wasm instance between the test runtime and crypto fixtures", asyn
 it("loads the embedded module once on webviews without Uint8Array.fromBase64", async () => {
   vi.resetModules();
   const native = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64")!;
-  onTestFinished(() => { Object.defineProperty(Uint8Array, "fromBase64", native); });
+  onTestFinished(() => {
+    Object.defineProperty(Uint8Array, "fromBase64", native);
+  });
   Object.defineProperty(Uint8Array, "fromBase64", { value: undefined });
   const decode = vi.spyOn(globalThis, "atob");
   const { isImagePath } = await import("@synch/sync-runtime/rules");
@@ -53,7 +58,9 @@ it("rejects a budget from a different Wasm instance without taking ownership", a
   const contentRuntime = new SyncContentRuntime();
   const dispose = vi.spyOn(contentRuntime, "dispose");
   try {
-    expect(() => createSyncEngine(testPlatform({ contentRuntime }))).toThrow("Expected a test runtime budget");
+    expect(() => createSyncEngine(testPlatform({ contentRuntime }))).toThrow(
+      "Expected a test runtime budget",
+    );
     expect(dispose).not.toHaveBeenCalled();
   } finally {
     await contentRuntime.dispose();
@@ -67,9 +74,11 @@ it("matches the persisted Rust record and omits absent IndexedDB keys", async ()
   type EntryRecord = ReturnType<typeof createEmptyEntryRecord>;
   expectTypeOf(stored).toMatchTypeOf<EntryRecord>();
   type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3" | "pendingBaseV3";
-  expectTypeOf<keyof EntryRecord>().toEqualTypeOf<Exclude<keyof typeof stored, "legacy"> | "localPathKey" | OptionalV3>();
+  expectTypeOf<keyof EntryRecord>().toEqualTypeOf<
+    Exclude<keyof typeof stored, "legacy"> | "localPathKey" | OptionalV3
+  >();
   expect(countEntryProgress([stored]).totalEntries).toBe(1);
-  const columns = Object.keys(stored).filter(key => key !== "legacy" && key !== "remotePathKey");
+  const columns = Object.keys(stored).filter((key) => key !== "legacy" && key !== "remotePathKey");
   const empty = createEmptyEntryRecord("a");
   expect(Object.keys(empty).sort()).toEqual(columns.sort());
   expect(empty).not.toHaveProperty("remotePathKey");

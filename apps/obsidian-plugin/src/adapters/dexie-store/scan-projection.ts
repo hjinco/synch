@@ -30,7 +30,8 @@ function mix(hash: number, text: string): number {
 
 function checksum(page: Omit<ScanPage, "checksum">): number {
   let hash = mix(0x811c9dc5, JSON.stringify([page.after, page.last, page.count]));
-  for (const part of page.parts) hash = mix(hash, typeof part === "string" ? part : JSON.stringify(part));
+  for (const part of page.parts)
+    hash = mix(hash, typeof part === "string" ? part : JSON.stringify(part));
   return hash;
 }
 
@@ -43,9 +44,16 @@ function groups(rows: EntryRecord[]): EntryRecord[][] {
   let exceptions = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const exception = row.dirty || row.pendingMutationId != null || !row.localKnown || !row.remoteKnown ||
-      row.localDeleted || row.remoteDeleted || row.localPath !== row.remotePath ||
-      row.localHash !== row.remoteHash || row.localBlobId !== row.remoteBlobId;
+    const exception =
+      row.dirty ||
+      row.pendingMutationId != null ||
+      !row.localKnown ||
+      !row.remoteKnown ||
+      row.localDeleted ||
+      row.remoteDeleted ||
+      row.localPath !== row.remotePath ||
+      row.localHash !== row.remoteHash ||
+      row.localBlobId !== row.remoteBlobId;
     if (exception && ++exceptions > MAX_EXCEPTIONS) return [rows];
     if (i && previous !== exception) {
       result.push(rows.slice(start, i));
@@ -59,8 +67,11 @@ function groups(rows: EntryRecord[]): EntryRecord[][] {
 }
 
 export function project(
-  rows: EntryRecord[], after: string | undefined, budget: number,
-  encode: Encoder, visit: (json: string) => void,
+  rows: EntryRecord[],
+  after: string | undefined,
+  budget: number,
+  encode: Encoder,
+  visit: (json: string) => void,
 ): { page: ScanPage; length: number } | null {
   const parts: ScanPage["parts"] = [];
   let length = 0;
@@ -73,15 +84,20 @@ export function project(
       length += json.length;
     } else {
       exceptions += group.length;
-      parts.push(group.map(row => {
-        length += row.entryId.length;
-        return row.entryId;
-      }));
+      parts.push(
+        group.map((row) => {
+          length += row.entryId.length;
+          return row.entryId;
+        }),
+      );
     }
   }
   if (exceptions > MAX_EXCEPTIONS || exceptions === rows.length || length > budget) return null;
   const page: Omit<ScanPage, "checksum"> = {
-    after: after ?? 0, last: rows[rows.length - 1].entryId, count: rows.length, parts,
+    after: after ?? 0,
+    last: rows[rows.length - 1].entryId,
+    count: rows.length,
+    parts,
   };
   return { page: { ...page, checksum: checksum(page) }, length };
 }
@@ -89,17 +105,30 @@ export function project(
 // Resolve every exception before delivering the first part. A missing row
 // must fall back to the original range without replaying any callbacks.
 export async function restore(
-  entries: SyncDexieDatabase["entries"], page: ScanPage, [last, after]: PageKey, size: number, encode: Encoder,
+  entries: SyncDexieDatabase["entries"],
+  page: ScanPage,
+  [last, after]: PageKey,
+  size: number,
+  encode: Encoder,
 ): Promise<string[] | null> {
-  if (page.last !== last || page.after !== after || !Number.isSafeInteger(page.count) ||
-      page.count <= 0 || page.count > size || !Array.isArray(page.parts) ||
-      !page.parts.length || page.parts.length > MAX_EXCEPTIONS * 2 + 1) return null;
+  if (
+    page.last !== last ||
+    page.after !== after ||
+    !Number.isSafeInteger(page.count) ||
+    page.count <= 0 ||
+    page.count > size ||
+    !Array.isArray(page.parts) ||
+    !page.parts.length ||
+    page.parts.length > MAX_EXCEPTIONS * 2 + 1
+  )
+    return null;
   const ids: string[] = [];
   for (const part of page.parts) {
     if (typeof part === "string") {
       if (!part.startsWith(PAIRED_PREFIX)) return null;
     } else {
-      if (!Array.isArray(part) || !part.length || part.length + ids.length > MAX_EXCEPTIONS) return null;
+      if (!Array.isArray(part) || !part.length || part.length + ids.length > MAX_EXCEPTIONS)
+        return null;
       for (const id of part) {
         const lower = ids.length ? ids[ids.length - 1] : after;
         if (typeof id !== "string" || id > last || (lower !== 0 && id <= lower)) return null;

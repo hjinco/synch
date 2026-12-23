@@ -34,11 +34,20 @@ export async function queueMutation(
     revision: baseRevision + 1,
     blobId: entry.blobId,
   });
-  await markEntryDirty(store, { ...entry, op, baseRevision, createdAt, encryptedMetadata }, options);
+  await markEntryDirty(
+    store,
+    { ...entry, op, baseRevision, createdAt, encryptedMetadata },
+    options,
+  );
 }
 
 export function createToken(): SyncTokenResponse {
-  return { token: "sync-token", expiresAt: 1_000, vaultId: "vault-1", localVaultId: "local-vault-1" };
+  return {
+    token: "sync-token",
+    expiresAt: 1_000,
+    vaultId: "vault-1",
+    localVaultId: "local-vault-1",
+  };
 }
 
 export function decryptPendingMetadata(pending: PendingMutationRow | null | undefined) {
@@ -57,7 +66,8 @@ export function encryptTestMetadata({
   hash,
   ...context
 }: SyncMetadataCryptoContext & { path: string; hash?: string | null }) {
-  if (context.op === "delete") return encryptSyncMetadata(TEST_VAULT_KEY, { path, hash: null }, context);
+  if (context.op === "delete")
+    return encryptSyncMetadata(TEST_VAULT_KEY, { path, hash: null }, context);
   if (!hash) throw new Error("test metadata hash is required for upserts");
   return encryptSyncMetadata(TEST_VAULT_KEY, { path, hash }, context);
 }
@@ -66,7 +76,12 @@ export function encryptTestMetadata({
 export function testFile(name: string, path = `Folder/${name}.md`) {
   return { entryId: `entry-${name}`, blobId: `blob-${name}`, path };
 }
-export async function queueNewFile(store: SyncStore, name: string, bytes: Uint8Array, createdAt = 1) {
+export async function queueNewFile(
+  store: SyncStore,
+  name: string,
+  bytes: Uint8Array,
+  createdAt = 1,
+) {
   const file = testFile(name);
   const hash = await hashBytes(bytes);
   await store.upsertEntry(syncedEntry({ ...file, hash, revision: 0, localSize: bytes.byteLength }));

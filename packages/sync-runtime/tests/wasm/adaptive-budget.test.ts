@@ -1,4 +1,9 @@
-import { createAdaptiveBudget, createBytesInFlightBudget, createSyncEngine, createTestSyncStore } from "@synch/sync-runtime/testing";
+import {
+  createAdaptiveBudget,
+  createBytesInFlightBudget,
+  createSyncEngine,
+  createTestSyncStore,
+} from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
@@ -22,7 +27,9 @@ it("selects a scheduled profile on request and uses available memory when known"
 
 it("rejects invalid caps before clamping, including non-finite values across the Wasm bridge", () => {
   for (const value of [-1, 0, 1.5, NaN, Infinity, -Infinity, 2 ** 53]) {
-    expect(() => createAdaptiveBudget(false, 100, { bytes: 1 }, { bytes: value })).toThrow(TypeError);
+    expect(() => createAdaptiveBudget(false, 100, { bytes: 1 }, { bytes: value })).toThrow(
+      TypeError,
+    );
     expect(() => createAdaptiveBudget(true, undefined, { cpuJobs: value }, {})).toThrow(TypeError);
   }
   const misspelled = { bytes: 100, cpuJob: 1 };
@@ -32,10 +39,16 @@ it("rejects invalid caps before clamping, including non-finite values across the
 it("reads host and caller limits from accessors once when creating the budget", () => {
   let reads = 0;
   class Host {
-    get bytes() { reads++; return 16; }
+    get bytes() {
+      reads++;
+      return 16;
+    }
   }
   class Caller {
-    get cpuJobs() { reads++; return 1; }
+    get cpuJobs() {
+      reads++;
+      return 1;
+    }
   }
   const budget = createAdaptiveBudget(false, undefined, new Host(), new Caller());
   try {
@@ -53,7 +66,9 @@ it("rejects an incompatible borrower without changing the existing budget", asyn
   try {
     for (const maxBytesInFlight of [7, 8.1, Infinity, NaN]) {
       expect(() => createTestContentRuntime({ byteBudget, maxBytesInFlight })).toThrow(TypeError);
-      expect(() => createSyncEngine(testPlatform({ contentRuntime, maxBytesInFlight }))).toThrow(TypeError);
+      expect(() => createSyncEngine(testPlatform({ contentRuntime, maxBytesInFlight }))).toThrow(
+        TypeError,
+      );
     }
     expect(byteBudget.limit).toBe(8);
     await contentRuntime.hashFile(8, async () => new Uint8Array(8));
@@ -78,8 +93,14 @@ it("shares one scheduled queue across engines, including a consumer created at f
   try {
     expect(budget.limit).toBe(10);
     expect(budget.resourceLimits).toEqual({
-      bytes: 10, protectedBytes: 2, initialBlocks: 1, maxBlocks: 1,
-      lookahead: 24, cpuJobs: 8, diskReads: 1, httpRequests: 3,
+      bytes: 10,
+      protectedBytes: 2,
+      initialBlocks: 1,
+      maxBlocks: 1,
+      lookahead: 24,
+      cpuJobs: 8,
+      diskReads: 1,
+      httpRequests: 3,
     });
     await expect(second.hashFile(11, read)).rejects.toThrow("exceeds");
     const pending = second.hashFile(1, read);
@@ -94,10 +115,18 @@ it("shares one scheduled queue across engines, including a consumer created at f
     await second.hashFile(1, read);
     expect(read).toHaveBeenCalledTimes(2);
     expect(peer.admissionMetrics()).toMatchObject({
-      peakChargedBytes: 10, admissionGrants: 3, admissionWaits: 1,
+      peakChargedBytes: 10,
+      admissionGrants: 3,
+      admissionWaits: 1,
       scheduling: {
-        peakCpuJobs: 1, peakDiskReads: 1, peakHttpRequests: 0, peakBulkHttpRequests: 0,
-        peakBulkPayloads: 0, peakProtectedPayloads: 0, peakWaitingPayloads: 0, targetChanges: 0,
+        peakCpuJobs: 1,
+        peakDiskReads: 1,
+        peakHttpRequests: 0,
+        peakBulkHttpRequests: 0,
+        peakBulkPayloads: 0,
+        peakProtectedPayloads: 0,
+        peakWaitingPayloads: 0,
+        targetChanges: 0,
       },
     });
   } finally {
@@ -114,25 +143,46 @@ it("allows adaptive HTTP probes within the dispatch window and explicit caps", (
   try {
     desktop.tuneLocal(true, true);
     mobile.tuneLocal(true, false);
-    expect(mobile.resourceLimits).toMatchObject({ bytes: 256 * MiB, cpuJobs: 4, diskReads: 4, httpRequests: 8, initialBlocks: 2, maxBlocks: 2, lookahead: 6 });
-    expect(desktop.resourceLimits).toMatchObject({ bytes: 512 * MiB, cpuJobs: 8, diskReads: 8, httpRequests: 32, initialBlocks: 4, maxBlocks: 8, lookahead: 24 });
+    expect(mobile.resourceLimits).toMatchObject({
+      bytes: 256 * MiB,
+      cpuJobs: 4,
+      diskReads: 4,
+      httpRequests: 8,
+      initialBlocks: 2,
+      maxBlocks: 2,
+      lookahead: 6,
+    });
+    expect(desktop.resourceLimits).toMatchObject({
+      bytes: 512 * MiB,
+      cpuJobs: 8,
+      diskReads: 8,
+      httpRequests: 32,
+      initialBlocks: 4,
+      maxBlocks: 8,
+      lookahead: 24,
+    });
     expect(capped.resourceLimits?.httpRequests).toBe(5);
-    expect(() => createAdaptiveBudget(false, undefined, { httpRequests: 0 }, {})).toThrow(TypeError);
+    expect(() => createAdaptiveBudget(false, undefined, { httpRequests: 0 }, {})).toThrow(
+      TypeError,
+    );
   } finally {
     for (const budget of [desktop, mobile, capped]) budget.dispose();
   }
 });
 
-it.each(["desktop", "mobile"] as const)("creates an adaptive %s budget for engine-owned content", async adaptiveProfile => {
-  const store = createTestSyncStore(undefined, null);
-  const engine = createSyncEngine(testPlatform({ adaptiveProfile, maxBytesInFlight: 32 * MiB }));
-  try {
-    await engine.attachVault(store, "vault-1");
-    engine.enableAdmissionMetrics();
-    await engine.reconcileOnce();
-    expect(engine.admissionMetrics()?.scheduling?.peakDiskReads).toBeGreaterThan(0);
-  } finally {
-    await engine.dispose();
-    await store.close();
-  }
-});
+it.each(["desktop", "mobile"] as const)(
+  "creates an adaptive %s budget for engine-owned content",
+  async (adaptiveProfile) => {
+    const store = createTestSyncStore(undefined, null);
+    const engine = createSyncEngine(testPlatform({ adaptiveProfile, maxBytesInFlight: 32 * MiB }));
+    try {
+      await engine.attachVault(store, "vault-1");
+      engine.enableAdmissionMetrics();
+      await engine.reconcileOnce();
+      expect(engine.admissionMetrics()?.scheduling?.peakDiskReads).toBeGreaterThan(0);
+    } finally {
+      await engine.dispose();
+      await store.close();
+    }
+  },
+);

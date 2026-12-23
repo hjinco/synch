@@ -47,8 +47,7 @@ export class VersionPreviewModal extends Modal {
       });
     }
 
-    const showDiffToggle =
-      this.preview.status === "text" && this.preview.currentText !== undefined;
+    const showDiffToggle = this.preview.status === "text" && this.preview.currentText !== undefined;
     const showCopy = this.preview.status === "text";
     const showRestore = this.options?.onRestore !== undefined;
     this.mode = showDiffToggle ? "diff" : "full";
@@ -266,10 +265,7 @@ function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return buffer;
 }
 
-function formatPreviewMeta(
-  preview: SynchVersionPreview,
-  sizeBytes?: number,
-): string {
+function formatPreviewMeta(preview: SynchVersionPreview, sizeBytes?: number): string {
   const parts: string[] = [];
   if (preview.capturedAt !== null) {
     parts.push(new Date(preview.capturedAt).toLocaleString());

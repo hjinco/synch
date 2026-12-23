@@ -15,11 +15,7 @@ import {
 } from "../../../test-stubs/obsidian";
 import type { SynchSettingsController } from "../controller";
 import { FolderSelectionModal } from "../modals";
-import {
-  populateFolderRuleRow,
-  populateFolderRuleSetting,
-  type FolderRuleKind,
-} from "./file-sync";
+import { populateFolderRuleRow, populateFolderRuleSetting, type FolderRuleKind } from "./file-sync";
 
 function createSetting(): Setting {
   return new Setting({} as HTMLElement);
@@ -73,8 +69,7 @@ describe("folder-rule setting builders", () => {
       selectHint: () => t("excluded.selectHint"),
       availableEmpty: () => t("excluded.availableEmpty"),
       inherited: (parent: string) => t("excluded.inherited", { parent }),
-      rulesWith: (folders: readonly string[]) =>
-        createFileRules({ excludedFolders: [...folders] }),
+      rulesWith: (folders: readonly string[]) => createFileRules({ excludedFolders: [...folders] }),
       sampleFolders: ["Archive", "Private"],
       availableFolders: ["Archive", "Archive/2025", "Notes"],
     },

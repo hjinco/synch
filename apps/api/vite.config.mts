@@ -38,6 +38,11 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     strictPort: true,
-    proxy: { "^/(signin|signup)/?(\\?|$)": apiProxy, "/assets/": apiProxy, "/api": apiProxy, "/v1": apiProxy },
+    proxy: {
+      "^/(signin|signup)/?(\\?|$)": apiProxy,
+      "/assets/": apiProxy,
+      "/api": apiProxy,
+      "/v1": apiProxy,
+    },
   },
 });

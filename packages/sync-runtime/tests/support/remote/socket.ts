@@ -5,7 +5,11 @@ import type { SyncStore } from "@synch/sync-runtime/store";
 import { expect, onTestFinished } from "bun:test";
 import { SyncRealtimeClient } from "../../../src/transport/realtime/client";
 import type { SyncRealtimeCallbacks } from "./session-contracts";
-import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "../../../src/transport/realtime/protocol";
+import type {
+  SyncRealtimeClientOptions,
+  SyncSocket,
+  SyncSocketEvents,
+} from "../../../src/transport/realtime/protocol";
 
 export async function openRealtimeSession(
   input: {
@@ -24,26 +28,39 @@ export async function openRealtimeSession(
   const states: string[] = [];
   const app = testPlatform({
     ...(input.getSyncToken && { getSyncToken: input.getSyncToken }),
-    onSyncError(error) { errors.push(error); input.callbacks?.onError?.(error as Error); },
+    onSyncError(error) {
+      errors.push(error);
+      input.callbacks?.onError?.(error as Error);
+    },
     onPresenceUpdated: input.callbacks?.onPresenceUpdated,
     onPresenceCleared: input.callbacks?.onPresenceCleared,
     onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged,
-    setStorageStatus(value) { if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
-  });
-  app.diagnostics.record = event => { if (event.type === "connection_state_changed") states.push(event.state); };
-  const client = new SyncRealtimeClient({
-    create() {
-      queueMicrotask(() => {
-        const close = input.closeBeforeHello;
-        if (close?.phase !== "connecting") socket.emit("open", undefined);
-        if (close) socket.emit("close", { code: close.code, reason: close.reason });
-      });
-      return socket;
+    setStorageStatus(value) {
+      if (value) input.callbacks?.onStorageStatusUpdated?.(value);
     },
-  }, { heartbeatIntervalMs: 0, ...input.clientOptions });
+  });
+  app.diagnostics.record = (event) => {
+    if (event.type === "connection_state_changed") states.push(event.state);
+  };
+  const client = new SyncRealtimeClient(
+    {
+      create() {
+        queueMicrotask(() => {
+          const close = input.closeBeforeHello;
+          if (close?.phase !== "connecting") socket.emit("open", undefined);
+          if (close) socket.emit("close", { code: close.code, reason: close.reason });
+        });
+        return socket;
+      },
+    },
+    { heartbeatIntervalMs: 0, ...input.clientOptions },
+  );
   const session = testSessionRuntime({}, app, client);
   await session.attachVault(store, "vault-1");
-  onTestFinished(async () => { await session.dispose(); await store.close(); });
+  onTestFinished(async () => {
+    await session.dispose();
+    await store.close();
+  });
   const opening = session.startAutoSync();
   if (!input.closeBeforeHello) {
     await waitForSentMessage(socket, 0);
@@ -87,7 +104,10 @@ export class MockWebSocket implements SyncSocket {
   onSend?: (frame: Record<string, unknown>) => void;
   failNextSend = false;
   private readonly listeners: { [K in keyof SyncSocketEvents]: Set<Listener<K>> } = {
-    open: new Set(), message: new Set(), error: new Set(), close: new Set(),
+    open: new Set(),
+    message: new Set(),
+    error: new Set(),
+    close: new Set(),
   };
 
   addEventListener<K extends keyof SyncSocketEvents>(type: K, listener: Listener<K>): void {
@@ -146,25 +166,33 @@ export async function replyToRequest(
 }
 
 /** Exercise the production client, including isolated history sessions. */
-export async function wireRuntime(store: SyncStore, overrides: Parameters<typeof testPlatform>[0] = {}) {
+export async function wireRuntime(
+  store: SyncStore,
+  overrides: Parameters<typeof testPlatform>[0] = {},
+) {
   const sockets: MockWebSocket[] = [];
-  const runtime = createSyncEngine(testPlatform({
-    ...overrides,
-    createWebSocket() {
-      const socket = new MockWebSocket();
-      sockets.push(socket);
-      socket.onSend = frame => {
-        if (frame.type === "hello") socket.emitMessage({
-          type: "hello_ack", requestId: frame.requestId, cursor: frame.lastKnownCursor,
-          policy: { storageLimitBytes: 1000000 },
-          storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
-          presenceSupported: true,
-        });
-      };
-      queueMicrotask(() => socket.emit("open", undefined));
-      return socket;
-    },
-  }));
+  const runtime = createSyncEngine(
+    testPlatform({
+      ...overrides,
+      createWebSocket() {
+        const socket = new MockWebSocket();
+        sockets.push(socket);
+        socket.onSend = (frame) => {
+          if (frame.type === "hello")
+            socket.emitMessage({
+              type: "hello_ack",
+              requestId: frame.requestId,
+              cursor: frame.lastKnownCursor,
+              policy: { storageLimitBytes: 1000000 },
+              storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+              presenceSupported: true,
+            });
+        };
+        queueMicrotask(() => socket.emit("open", undefined));
+        return socket;
+      },
+    }),
+  );
   await runtime.attachVault(store, "vault-1");
   onTestFinished(() => runtime.dispose());
   return { runtime, sockets };

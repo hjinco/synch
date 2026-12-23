@@ -14,11 +14,7 @@ export interface PopupMotionWrapperProps {
   children: ReactNode;
 }
 
-export function PopupMotionWrapper({
-  open,
-  actionsRef,
-  children,
-}: PopupMotionWrapperProps) {
+export function PopupMotionWrapper({ open, actionsRef, children }: PopupMotionWrapperProps) {
   return (
     <motion.div
       className={popupMotionClass}
@@ -76,11 +72,7 @@ export interface AnimatedCheckmarkProps {
   className?: string;
 }
 
-export function AnimatedCheckmark({
-  checked,
-  size,
-  className,
-}: AnimatedCheckmarkProps) {
+export function AnimatedCheckmark({ checked, size, className }: AnimatedCheckmarkProps) {
   return (
     /* initial={false}: a row checked at mount shows the finished
        check instead of drawing it, so default selections don't

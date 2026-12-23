@@ -16,10 +16,7 @@ export function formatAuthStatusLabel(status: AuthStatus): string {
   }
 }
 
-export function formatAuthNotice(
-  event: AuthNoticeEvent,
-  status: AuthStatus,
-): string {
+export function formatAuthNotice(event: AuthNoticeEvent, status: AuthStatus): string {
   switch (event.type) {
     case "approval_received":
       return t("auth.approvalReceived");

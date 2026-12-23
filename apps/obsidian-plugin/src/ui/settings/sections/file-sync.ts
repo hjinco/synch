@@ -17,13 +17,8 @@ interface FolderRuleConfig {
   availableEmptyKey: "excluded.availableEmpty" | "hiddenFolders.availableEmpty";
   inheritedKey: "excluded.inherited" | "hiddenFolders.inherited";
   getFolders: (fileRules: SyncFileRules) => string[];
-  loadAvailableFolders: (
-    controller: SynchSettingsController,
-  ) => string[] | Promise<string[]>;
-  updateFolders: (
-    controller: SynchSettingsController,
-    paths: string[],
-  ) => Promise<void>;
+  loadAvailableFolders: (controller: SynchSettingsController) => string[] | Promise<string[]>;
+  updateFolders: (controller: SynchSettingsController, paths: string[]) => Promise<void>;
 }
 
 const FOLDER_RULE_CONFIGS: Record<FolderRuleKind, FolderRuleConfig> = {
@@ -37,10 +32,8 @@ const FOLDER_RULE_CONFIGS: Record<FolderRuleKind, FolderRuleConfig> = {
     availableEmptyKey: "excluded.availableEmpty",
     inheritedKey: "excluded.inherited",
     getFolders: (fileRules) => fileRules.excludedFolders,
-    loadAvailableFolders: (controller) =>
-      controller.listSelectableExcludedFolderPaths(),
-    updateFolders: (controller, paths) =>
-      controller.updateExcludedFolders(paths),
+    loadAvailableFolders: (controller) => controller.listSelectableExcludedFolderPaths(),
+    updateFolders: (controller, paths) => controller.updateExcludedFolders(paths),
   },
   hidden: {
     headerKey: "hiddenFolders.header",
@@ -52,10 +45,8 @@ const FOLDER_RULE_CONFIGS: Record<FolderRuleKind, FolderRuleConfig> = {
     availableEmptyKey: "hiddenFolders.availableEmpty",
     inheritedKey: "hiddenFolders.inherited",
     getFolders: (fileRules) => fileRules.includedHiddenFolders,
-    loadAvailableFolders: (controller) =>
-      controller.listSelectableIncludedHiddenFolderPaths(),
-    updateFolders: (controller, paths) =>
-      controller.updateIncludedHiddenFolders(paths),
+    loadAvailableFolders: (controller) => controller.listSelectableIncludedHiddenFolderPaths(),
+    updateFolders: (controller, paths) => controller.updateIncludedHiddenFolders(paths),
   },
 };
 
@@ -99,11 +90,7 @@ export function populateFolderRuleSetting(
   const folders = config.getFolders(fileRules);
   setting
     .setName(t(config.headerKey))
-    .setDesc(
-      folders.length > 0
-        ? t(config.countKey, { count: folders.length })
-        : t(config.noneKey),
-    )
+    .setDesc(folders.length > 0 ? t(config.countKey, { count: folders.length }) : t(config.noneKey))
     .addButton((button) =>
       button.setButtonText(t("manage")).onClick(async () => {
         const availableFolders = await config.loadAvailableFolders(controller);

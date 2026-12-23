@@ -31,7 +31,10 @@ it("matches native admission counts across shared readers and isolates other ses
     expect(peer.admissionMetrics()?.admissionWaits).toBe(2);
     const reason = new Error("private path.md");
     budget.dispose(reason);
-    expect(await waiting).toEqual([{ status: "rejected", reason }, { status: "rejected", reason }]);
+    expect(await waiting).toEqual([
+      { status: "rejected", reason },
+      { status: "rejected", reason },
+    ]);
     expect(read).not.toHaveBeenCalled();
     expect(runtime.admissionMetrics()).toStrictEqual(expected);
     expect(peer.admissionMetrics()).toStrictEqual(expected);
@@ -39,7 +42,7 @@ it("matches native admission counts across shared readers and isolates other ses
     expect(independent.admissionMetrics()).toEqual(empty);
   } finally {
     budget.dispose();
-    await Promise.all(releases.map(release => release()));
+    await Promise.all(releases.map((release) => release()));
     await Promise.all([runtime.dispose(), peer.dispose(), independent.dispose()]);
   }
 });

@@ -9,8 +9,12 @@ import {
 } from "./__tests__/readiness-helpers";
 
 const starterPlan = {
-  planId: "starter", billingInterval: "monthly", active: true, status: "active",
-  cancelAtPeriodEnd: false, periodEnd: "2026-05-09T00:00:00.000Z",
+  planId: "starter",
+  billingInterval: "monthly",
+  active: true,
+  status: "active",
+  cancelAtPeriodEnd: false,
+  periodEnd: "2026-05-09T00:00:00.000Z",
 } as const;
 
 describe("SynchPluginController subscription status", () => {

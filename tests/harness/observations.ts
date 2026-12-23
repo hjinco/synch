@@ -14,34 +14,55 @@ export interface ReplicaObservation {
   index?: ReadonlyMap<string, string | null>;
 }
 
-type ReadStore = Pick<SyncStore, "getCursor" | "readEntries" | "fileWriteJournal" | "deferredFiles">;
+type ReadStore = Pick<
+  SyncStore,
+  "getCursor" | "readEntries" | "fileWriteJournal" | "deferredFiles"
+>;
 
 /** Observe the persisted index independently of the vault and the path lookup.
  * Tombstones may retain a name, but only a visible local path owns a file. */
 export async function observeStore(
-  name: string, store: ReadStore, files: ReplicaObservation["files"],
+  name: string,
+  store: ReadStore,
+  files: ReplicaObservation["files"],
   owner: (path: string) => Promise<string | null>,
 ): Promise<ReplicaObservation> {
   const cursor = await store.getCursor();
   const [rows] = await store.readEntries(["all"]);
-  const entries = rows.flatMap(row => row.localPathKey == null ? [] : [{
-    path: row.localPathKey, id: row.entryId, hash: row.localHash, legacy: !row.localV3,
-  }]);
-  const pending = rows.some(row => row.pendingStatus != null);
-  const recovering = rows.some(row => row.remoteKnown && row.remoteV3 && row.remoteRevision > row.baseRevision)
-    || (await store.fileWriteJournal.listEntryIds()).length > 0
-    || ((await store.deferredFiles?.list())?.length ?? 0) > 0;
-  const index = new Map(await Promise.all([...files.keys()].map(async path => [path, await owner(path)] as const)));
-  if (cursor !== await store.getCursor()) throw new Error(`${name}: cursor changed during observation`);
+  const entries = rows.flatMap((row) =>
+    row.localPathKey == null
+      ? []
+      : [
+          {
+            path: row.localPathKey,
+            id: row.entryId,
+            hash: row.localHash,
+            legacy: !row.localV3,
+          },
+        ],
+  );
+  const pending = rows.some((row) => row.pendingStatus != null);
+  const recovering =
+    rows.some((row) => row.remoteKnown && row.remoteV3 && row.remoteRevision > row.baseRevision) ||
+    (await store.fileWriteJournal.listEntryIds()).length > 0 ||
+    ((await store.deferredFiles?.list())?.length ?? 0) > 0;
+  const index = new Map(
+    await Promise.all([...files.keys()].map(async (path) => [path, await owner(path)] as const)),
+  );
+  if (cursor !== (await store.getCursor()))
+    throw new Error(`${name}: cursor changed during observation`);
   return { name, cursor, pending, recovering, files, entries, index };
 }
 
 export function checkedReplica(replica: ReplicaObservation, conflictCopies?: ReadonlySet<string>) {
   const { name, cursor, files, entries, index } = replica;
   const unfinished = [
-    replica.pending && "pending mutations", replica.recovering && "recovery", replica.inFlight && "in-flight work",
+    replica.pending && "pending mutations",
+    replica.recovering && "recovery",
+    replica.inFlight && "in-flight work",
   ].filter(Boolean);
-  if (unfinished.length) throw new Error(`${name}: unfinished sync at cursor ${cursor} (${unfinished.join(", ")})`);
+  if (unfinished.length)
+    throw new Error(`${name}: unfinished sync at cursor ${cursor} (${unfinished.join(", ")})`);
   const ids = new Map<string, string>();
   const owners = new Set<string>();
   for (const { path, id, hash, legacy } of entries) {
@@ -67,7 +88,9 @@ export function checkedReplica(replica: ReplicaObservation, conflictCopies?: Rea
 
 /** Compare each replica with the fixture as well as its peers. */
 export function expectReplicas(
-  replicas: readonly ReplicaObservation[], expected: ReplicaObservation["files"], cursor?: number,
+  replicas: readonly ReplicaObservation[],
+  expected: ReplicaObservation["files"],
+  cursor?: number,
 ) {
   if (!replicas.length) throw new Error("Expected at least one replica");
   const target = cursor ?? replicas[0].cursor;
@@ -76,7 +99,8 @@ export function expectReplicas(
     const state = checkedReplica(replica);
     expect(state.cursor, replica.name).toBe(target);
     expect([...state.files.keys()].sort(), replica.name).toEqual(paths);
-    for (const [path, bytes] of expected) expect(state.files.get(path), `${replica.name}: ${path}`).toEqual(bytes);
+    for (const [path, bytes] of expected)
+      expect(state.files.get(path), `${replica.name}: ${path}`).toEqual(bytes);
     return state.ids;
   }
   const ids = check(replicas[0]);

@@ -28,12 +28,7 @@ const SCREEN_ENTRY_HEADING_SELECTOR = [
 ].join(", ");
 
 function isElementNode(value: unknown): value is HTMLElement {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    "nodeType" in value &&
-    value.nodeType === 1
-  );
+  return value !== null && typeof value === "object" && "nodeType" in value && value.nodeType === 1;
 }
 
 function hasDomCapabilities(container: HTMLElement): boolean {
@@ -56,12 +51,7 @@ function isNativelyFocusable(element: HTMLElement): boolean {
     return false;
   }
   const tag = element.tagName.toUpperCase();
-  if (
-    tag === "BUTTON" ||
-    tag === "SELECT" ||
-    tag === "TEXTAREA" ||
-    tag === "SUMMARY"
-  ) {
+  if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA" || tag === "SUMMARY") {
     return true;
   }
   if (tag === "INPUT") {
@@ -138,10 +128,7 @@ export function withPreservedFocus(
 
   const doc = container.ownerDocument;
   const active = doc.activeElement;
-  const hadFocus =
-    isElementNode(active) &&
-    active !== doc.body &&
-    container.contains(active);
+  const hadFocus = isElementNode(active) && active !== doc.body && container.contains(active);
 
   const containerScrollTop = container.scrollTop;
   const containerScrollLeft = container.scrollLeft;

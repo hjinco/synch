@@ -7,7 +7,11 @@ import * as browser from "../adapters/external-browser";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
-import { createConnectedPlugin, initializePluginController, mockOnlineReadinessRequests } from "./__tests__/readiness-helpers";
+import {
+  createConnectedPlugin,
+  initializePluginController,
+  mockOnlineReadinessRequests,
+} from "./__tests__/readiness-helpers";
 import { seedStartupNote } from "./__tests__/startup-note";
 import { SynchPluginController } from "./plugin-controller";
 
@@ -27,10 +31,15 @@ it("keeps the synced entry and revision when a note is renamed and edited before
     const secret = await readStoredRemoteVaultKeySecret(plugin);
     if (!secret) throw new Error("Expected a saved vault key");
     const { file, rename, edit } = await seedStartupNote(plugin, store, secret.remoteVaultKey);
-    await store.writeSyncConnection({ remoteVaultId: "vault-1", localVaultId: await store.readLocalVaultId(), lastPulledCursor: 3 });
+    await store.writeSyncConnection({
+      remoteVaultId: "vault-1",
+      localVaultId: await store.readLocalVaultId(),
+      lastPulledCursor: 3,
+    });
     setRequestUrlMock(async (input) => {
       const url = String((input as { url: string }).url);
-      if (url.endsWith("/v1/sync/token") || url.endsWith("/v1/auth/get-session")) return { status: 401, json: {} };
+      if (url.endsWith("/v1/sync/token") || url.endsWith("/v1/auth/get-session"))
+        return { status: 401, json: {} };
       throw new Error(`Unexpected request: ${url}`);
     });
     await initializePluginController(controller);
@@ -43,19 +52,31 @@ it("keeps the synced entry and revision when a note is renamed and edited before
 
     mockOnlineReadinessRequests();
     vi.spyOn(AuthClient.prototype, "startDeviceAuthorization").mockResolvedValue({
-      deviceCode: "code", userCode: "ABC", verificationUri: "https://test.invalid",
-      verificationUriComplete: "https://test.invalid", expiresIn: 60, interval: 0,
+      deviceCode: "code",
+      userCode: "ABC",
+      verificationUri: "https://test.invalid",
+      verificationUriComplete: "https://test.invalid",
+      expiresIn: 60,
+      interval: 0,
     });
     vi.spyOn(AuthClient.prototype, "pollDeviceAuthorization").mockResolvedValue({
-      status: "approved", accessToken: "renewed-token", expiresIn: 60, scope: "",
+      status: "approved",
+      accessToken: "renewed-token",
+      expiresIn: 60,
+      scope: "",
     });
     vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
-    vi.spyOn(SyncTokenManager.prototype, "getTokenForActiveRemoteVault").mockRejectedValue(new Error("offline"));
+    vi.spyOn(SyncTokenManager.prototype, "getTokenForActiveRemoteVault").mockRejectedValue(
+      new Error("offline"),
+    );
     await controller.beginDeviceLogin();
 
     expect(controller.getAuthReadiness().state).toBe("verified");
     const editedHash = await hashBytes(new Uint8Array(await vault.readBinary(file)));
-    expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note", hash: editedHash });
+    expect(await store.getEntryByPath(file.path)).toMatchObject({
+      entryId: "synced-note",
+      hash: editedHash,
+    });
     expect(await store.listDirtyEntries()).toMatchObject([
       { entryId: "synced-note", baseRevision: 3, op: "upsert", hash: editedHash },
     ]);

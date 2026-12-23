@@ -12,7 +12,9 @@ export function isReplacementPath(path: string): boolean {
   if (!operationId.test(name.slice(0, 36))) return false;
   const suffix = name.slice(36);
   if (parent === PROBES + "/live") return suffix === ".bin";
-  return suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial");
+  return (
+    suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial")
+  );
 }
 
 // Concurrent downloads on one vault share a single probe. Retry I/O failures.
@@ -25,7 +27,7 @@ function useDirectWrites(observation: CopyObservation): boolean {
 function observeCopy(adapter: DataAdapter): Promise<CopyObservation> {
   const existing = checked.get(adapter);
   if (existing) return existing;
-  const result = checkCopy(adapter).catch(error => {
+  const result = checkCopy(adapter).catch((error) => {
     checked.delete(adapter);
     throw error;
   });
@@ -33,7 +35,9 @@ function observeCopy(adapter: DataAdapter): Promise<CopyObservation> {
   return result;
 }
 
-export async function writeMode(adapter: DataAdapter): Promise<"protected" | "direct" | "unsupported"> {
+export async function writeMode(
+  adapter: DataAdapter,
+): Promise<"protected" | "direct" | "unsupported"> {
   const observation = await observeCopy(adapter);
   if (observation === "protected") return "protected";
   return useDirectWrites(observation) ? "direct" : "unsupported";
@@ -41,7 +45,7 @@ export async function writeMode(adapter: DataAdapter): Promise<"protected" | "di
 
 // Report genuine native protection separately from mobile fallback support.
 export async function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
-  return await observeCopy(adapter) === "protected";
+  return (await observeCopy(adapter)) === "protected";
 }
 
 export async function requireCopy(adapter: DataAdapter): Promise<"protected" | "direct"> {

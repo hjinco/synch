@@ -1,20 +1,13 @@
 import { toArrayBuffer } from "@synch/vault-crypto";
 import { digestToHex } from "./digest";
-import {
-  createDefaultContentHasher,
-  type SyncContentHasher,
-} from "./content";
+import { createDefaultContentHasher, type SyncContentHasher } from "./content";
 import type { HashedBytes } from "./content";
 
 export const HASH_CONCURRENCY = Math.max(
   1,
   Math.min(
     4,
-    Math.floor(
-      (typeof navigator === "undefined"
-        ? 4
-        : (navigator.hardwareConcurrency ?? 4)) / 2,
-    ),
+    Math.floor((typeof navigator === "undefined" ? 4 : (navigator.hardwareConcurrency ?? 4)) / 2),
   ),
 );
 
@@ -222,10 +215,7 @@ export class Sha256WorkerPool implements SyncContentHasher {
     }
   }
 
-  private handleWorkerMessage(
-    slot: WorkerSlot,
-    response: HashWorkerResponse,
-  ): void {
+  private handleWorkerMessage(slot: WorkerSlot, response: HashWorkerResponse): void {
     const job = slot.job;
     if (!job) {
       return;
@@ -345,9 +335,10 @@ function workerError(event: ErrorEvent | MessageEvent): Error {
     return toError(event.error);
   }
 
-  const message = "message" in event && typeof event.message === "string"
-    ? event.message
-    : "SHA-256 worker failed.";
+  const message =
+    "message" in event && typeof event.message === "string"
+      ? event.message
+      : "SHA-256 worker failed.";
   return new Error(message);
 }
 
@@ -357,9 +348,7 @@ function workerResponseError(error: unknown): Error {
       ? (error as { name?: unknown; message?: unknown })
       : null;
   const result = new Error(
-    typeof record?.message === "string"
-      ? record.message
-      : "SHA-256 worker failed.",
+    typeof record?.message === "string" ? record.message : "SHA-256 worker failed.",
   );
   if (typeof record?.name === "string" && record.name) {
     result.name = record.name;

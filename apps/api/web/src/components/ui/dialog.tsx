@@ -1,6 +1,14 @@
 "use client";
 
-import { createContext, forwardRef, useContext, useMemo, useState, type ReactNode, type HTMLAttributes } from "react";
+import {
+  createContext,
+  forwardRef,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+  type HTMLAttributes,
+} from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { fontWeights } from "@/lib/font-weight";
 import { motion } from "motion/react";
@@ -46,10 +54,11 @@ function Dialog({
     if (openProp === undefined) setUncontrolledOpen(next);
     onOpenChange?.(next);
   };
-  const { actionsRef, rootOpen, onOpenChange: handleOpenChange } = usePopupExit<DialogActions>(
-    open,
-    setOpen
-  );
+  const {
+    actionsRef,
+    rootOpen,
+    onOpenChange: handleOpenChange,
+  } = usePopupExit<DialogActions>(open, setOpen);
   const exit = useMemo(() => ({ open, actionsRef }), [open, actionsRef]);
 
   return (
@@ -89,8 +98,18 @@ interface DialogContentProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
-  ({ className, children, size = "sm", container, showCloseButton = true, position = "center", ...props }, ref) => {
-
+  (
+    {
+      className,
+      children,
+      size = "sm",
+      container,
+      showCloseButton = true,
+      position = "center",
+      ...props
+    },
+    ref,
+  ) => {
     const XIcon = icons.x;
     const shape = useShape();
     const substrate = useSurface();
@@ -114,24 +133,21 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
         <DialogPrimitive.Backdrop
           render={(backdropProps, state) => {
             const exiting = state.transitionStatus === "ending";
-            const rest = omit(
-              backdropProps as React.HTMLAttributes<HTMLDivElement>,
-              [
-                "style",
-                "onDrag",
-                "onDragStart",
-                "onDragEnd",
-                "onAnimationStart",
-                "onAnimationEnd",
-                "onAnimationIteration",
-              ]
-            );
+            const rest = omit(backdropProps as React.HTMLAttributes<HTMLDivElement>, [
+              "style",
+              "onDrag",
+              "onDragStart",
+              "onDragEnd",
+              "onAnimationStart",
+              "onAnimationEnd",
+              "onAnimationIteration",
+            ]);
             return (
               <motion.div
                 {...rest}
                 className={cn(
                   container ? "absolute" : "fixed",
-                  "inset-0 z-[var(--z-overlay,40)] bg-black/40 dark:bg-black/80"
+                  "inset-0 z-[var(--z-overlay,40)] bg-black/40 dark:bg-black/80",
                 )}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: exiting ? 0 : 1 }}
@@ -179,7 +195,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                   size === "lg" && (compact ? "max-w-[480px]" : "max-w-[540px]"),
                   size === "xl" && (compact ? "max-w-[800px]" : "max-w-[880px]"),
                   shape.container,
-                  className
+                  className,
                 )}
                 style={{
                   ...(baseStyle as React.CSSProperties | undefined),
@@ -202,11 +218,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                   {showCloseButton && (
                     <DialogPrimitive.Close
                       render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="absolute right-3 top-3"
-                        >
+                        <Button variant="ghost" size="icon-sm" className="absolute right-3 top-3">
                           <XIcon />
                           <span className="sr-only">Close</span>
                         </Button>
@@ -220,38 +232,32 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
         />
       </DialogPrimitive.Portal>
     );
-  }
+  },
 );
 DialogContent.displayName = "DialogContent";
 
 function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn("flex justify-end gap-2 mt-6", className)}
-      {...props}
-    />
-  );
+  return <div className={cn("flex justify-end gap-2 mt-6", className)} {...props} />;
 }
 
-const DialogTitle = forwardRef<
-  HTMLHeadingElement,
-  HTMLAttributes<HTMLHeadingElement>
->(({ className, ...props }, ref) => {
-  // The title role of the type scale — see /docs/sizes.
-  const compact = useSizeVariant() === "compact";
-  return (
-    <DialogPrimitive.Title
-      ref={ref}
-      className={cn(
-        typeClass("title", compact ? "compact" : "default"),
-        "text-foreground",
-        className
-      )}
-      style={{ fontVariationSettings: fontWeights.semibold }}
-      {...props}
-    />
-  );
-});
+const DialogTitle = forwardRef<HTMLHeadingElement, HTMLAttributes<HTMLHeadingElement>>(
+  ({ className, ...props }, ref) => {
+    // The title role of the type scale — see /docs/sizes.
+    const compact = useSizeVariant() === "compact";
+    return (
+      <DialogPrimitive.Title
+        ref={ref}
+        className={cn(
+          typeClass("title", compact ? "compact" : "default"),
+          "text-foreground",
+          className,
+        )}
+        style={{ fontVariationSettings: fontWeights.semibold }}
+        {...props}
+      />
+    );
+  },
+);
 DialogTitle.displayName = "DialogTitle";
 
 export { Dialog, DialogContent, DialogFooter, DialogTitle };

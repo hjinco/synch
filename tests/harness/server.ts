@@ -1,6 +1,11 @@
 import { afterAll, beforeAll } from "bun:test";
 import { signUpSession } from "@synch/sync-testkit/account";
-import { startServer, startUpgradeServer, type Runtime, type TestServer } from "@synch/sync-testkit/server";
+import {
+  startServer,
+  startUpgradeServer,
+  type Runtime,
+  type TestServer,
+} from "@synch/sync-testkit/server";
 
 // Share the server and login only within the registering suite. Tests that
 // restart the server or change versions manage their own isolated deployment.

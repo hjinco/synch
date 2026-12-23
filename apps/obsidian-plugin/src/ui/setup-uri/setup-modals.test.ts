@@ -59,9 +59,7 @@ describe("Setup URI modals", () => {
     expect(getTextComponents()[0]?.value.length).toBeGreaterThanOrEqual(8);
     expect(copyBtn?.disabled).toBe(false);
     expect(
-      getCreatedElements().some(
-        (el) => el.attributes["aria-label"] === t("setupUri.qrAlt"),
-      ),
+      getCreatedElements().some((el) => el.attributes["aria-label"] === t("setupUri.qrAlt")),
     ).toBe(true);
 
     await copyBtn?.click();

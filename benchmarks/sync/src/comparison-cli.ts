@@ -11,8 +11,12 @@ validateReport(report);
 if (report.kind !== "run" || !report.scenarios[Number(index)] || !output) {
   throw new Error("Invalid comparison checkout metadata");
 }
-await runReport({
-  ...report,
-  options: { ...report.options, iterations: 1, warmup: 0 },
-  scenarios: [{ ...report.scenarios[Number(index)], samples: [] }],
-}, output, template);
+await runReport(
+  {
+    ...report,
+    options: { ...report.options, iterations: 1, warmup: 0 },
+    scenarios: [{ ...report.scenarios[Number(index)], samples: [] }],
+  },
+  output,
+  template,
+);

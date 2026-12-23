@@ -2,10 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { resetObsidianMocks } from "../../test-stubs/obsidian";
 
 import { t } from "../../i18n";
-import {
-  formatRemoteVaultNotice,
-  formatRemoteVaultStatusLabel,
-} from "./remote-vault-status-label";
+import { formatRemoteVaultNotice, formatRemoteVaultStatusLabel } from "./remote-vault-status-label";
 
 describe("formatRemoteVaultStatusLabel", () => {
   beforeEach(() => {
@@ -20,9 +17,7 @@ describe("formatRemoteVaultStatusLabel", () => {
     expect(loaded).toBe(t("vault.loaded", { label: "Personal" }));
     expect(loaded).toContain("Personal");
 
-    expect(formatRemoteVaultStatusLabel({ state: "stored_inactive" })).toBe(
-      t("vault.notActive"),
-    );
+    expect(formatRemoteVaultStatusLabel({ state: "stored_inactive" })).toBe(t("vault.notActive"));
     expect(formatRemoteVaultStatusLabel({ state: "not_configured" })).toBe(
       t("vault.notConfigured"),
     );
@@ -42,11 +37,11 @@ describe("formatRemoteVaultNotice", () => {
     expect(disconnected).toBe(t("vault.disconnected", { label: "Personal" }));
     expect(disconnected).toContain("Personal");
 
-    expect(
-      formatRemoteVaultNotice({ type: "created_connected", label: "Personal" }),
-    ).toBe(t("vault.createdConnected", { label: "Personal" }));
-    expect(
-      formatRemoteVaultNotice({ type: "connected", label: "Personal" }),
-    ).toBe(t("vault.connected", { label: "Personal" }));
+    expect(formatRemoteVaultNotice({ type: "created_connected", label: "Personal" })).toBe(
+      t("vault.createdConnected", { label: "Personal" }),
+    );
+    expect(formatRemoteVaultNotice({ type: "connected", label: "Personal" })).toBe(
+      t("vault.connected", { label: "Personal" }),
+    );
   });
 });

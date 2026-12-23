@@ -10,18 +10,25 @@ import {
   servePage,
 } from "../support/scenarios/pull";
 
-it("preserves both JS errors and the blocked edit when merge rebasing and notification fail", async ({ store }) => {
+it("preserves both JS errors and the blocked edit when merge rebasing and notification fail", async ({
+  store,
+}) => {
   const path = "Folder/note.md";
   const local = "Title\n\nlocal line\n";
   const remote = "Remote title\n\noriginal line\n";
   const adapter = createVaultAdapter({ [path]: local });
-  await seedPendingEdit(store, "Title\n\noriginal line\n", await hashText(local), { path, mutationId: "mutation-note" });
+  await seedPendingEdit(store, "Title\n\noriginal line\n", await hashText(local), {
+    path,
+    mutationId: "mutation-note",
+  });
   const change = { entryId: "entry-note", revision: 3, blobId: "blob-remote", path };
   const { session, blobClient } = await servePage(3, [{ ...change, body: remote }]);
   const previous = await store.getDirtyEntryMutation(change.entryId);
   if (!previous) throw new Error("Missing pending edit");
   await markEntryDirty(store, {
-    ...previous, status: "blocked", blockedReason: "incompatible_path",
+    ...previous,
+    status: "blocked",
+    blockedReason: "incompatible_path",
   });
   const original = await store.getDirtyEntryMutation(change.entryId);
   const cause = new Error("rebase failed");
@@ -29,7 +36,9 @@ it("preserves both JS errors and the blocked edit when merge rebasing and notifi
   failEntryOp(store, "markDirty", cause);
   const service = createPullService(store, adapter, {
     blobClient,
-    onFileSyncFailed: () => { throw notificationError; },
+    onFileSyncFailed: () => {
+      throw notificationError;
+    },
   });
 
   const failure = service.pullOnce(session);
@@ -51,7 +60,8 @@ it.for(["completion", "cleanup"] as const)(
     const file = { entryId: "note", blobId: "content", path: "note.md", body: "from peer" };
     const failure = new Error(phase);
     const page = await servePage(1, [file]);
-    if (phase === "cleanup") vi.spyOn(store.fileWriteJournal, "remove").mockRejectedValueOnce(failure);
+    if (phase === "cleanup")
+      vi.spyOn(store.fileWriteJournal, "remove").mockRejectedValueOnce(failure);
     const pull = createPullService(store, vault, {
       blobClient: page.blobClient,
       onFileSyncCompleted: () => {
@@ -61,7 +71,9 @@ it.for(["completion", "cleanup"] as const)(
 
     await expect(pull.pullOnce(page.session)).rejects.toBe(failure);
     expect(vault.text(file.path)).toBe(file.body);
-    expect((await store.getEntryById(file.entryId))?.revision ?? null).toBe(phase === "cleanup" ? 1 : null);
+    expect((await store.getEntryById(file.entryId))?.revision ?? null).toBe(
+      phase === "cleanup" ? 1 : null,
+    );
     expect(await store.fileWriteJournal.listEntryIds()).toEqual([file.entryId]);
     expect(await store.getCursor()).toBe(0);
 
@@ -75,25 +87,31 @@ it.for(["completion", "cleanup"] as const)(
   },
 );
 
-it("keeps a file created during an atomic download and reapplies the incoming revision", async ({ store }) => {
+it("keeps a file created during an atomic download and reapplies the incoming revision", async ({
+  store,
+}) => {
   const vault = createVaultAdapter();
   const file = { entryId: "image", blobId: "content", path: "image.png", body: "remote image" };
   const page = await servePage(1, [file]);
   let raced = false;
-  const pull = createPullService(store, {
-    ...vault,
-    atomicWrites: true,
-    async writeBytesIfAbsent(path, bytes) {
-      if (path === file.path && !raced) {
-        raced = true;
-        await vault.writeText(path, "local image");
-        return false;
-      }
-      if (vault.files.has(path)) return false;
-      await vault.writeBinary(path, bytes);
-      return true;
+  const pull = createPullService(
+    store,
+    {
+      ...vault,
+      atomicWrites: true,
+      async writeBytesIfAbsent(path, bytes) {
+        if (path === file.path && !raced) {
+          raced = true;
+          await vault.writeText(path, "local image");
+          return false;
+        }
+        if (vault.files.has(path)) return false;
+        await vault.writeBinary(path, bytes);
+        return true;
+      },
     },
-  }, { blobClient: page.blobClient });
+    { blobClient: page.blobClient },
+  );
   await pull.pullOnce(page.session);
   expect(raced).toBe(true);
   expect(vault.text(file.path)).toBe(file.body);
@@ -102,7 +120,9 @@ it("keeps a file created during an atomic download and reapplies the incoming re
   expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
 });
 
-it("conditionally replaces a large Markdown file without copying its body into Wasm memory", async ({ store }) => {
+it("conditionally replaces a large Markdown file without copying its body into Wasm memory", async ({
+  store,
+}) => {
   const { initSync, wasmBase64 } = await import("./bindings.js");
   const { memory } = initSync({ module: Buffer.from(wasmBase64, "base64") });
   const vault = createVaultAdapter();

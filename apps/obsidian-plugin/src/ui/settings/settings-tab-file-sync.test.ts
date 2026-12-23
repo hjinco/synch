@@ -39,9 +39,7 @@ describe("SynchSettingTab file sync rules", () => {
     });
 
     expect(getSettingNames()).toContain(t("ignorePatterns.header"));
-    expect(getSettingDescriptions()).toContain(
-      t("ignorePatterns.count", { count: 1 }),
-    );
+    expect(getSettingDescriptions()).toContain(t("ignorePatterns.count", { count: 1 }));
 
     // Click Manage on Ignore patterns (first Manage button in File sync group)
     const manageButton = findButton(t("manage"))!;

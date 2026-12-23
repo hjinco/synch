@@ -34,13 +34,15 @@ export function populatePluginUpdateSetting(
   setting.setName(content.name).setDesc(content.desc);
   const { state } = controller.getServerCompatibilityStatus();
   if (state === "server_update_required" || state === "server_update_recommended") {
-    setting.addButton(button => button
-      .setButtonText(t("plugin.serverGuide"))
-      .onClick(() => openExternalUrl(serverGuideUrl(getSynchLocale()))));
+    setting.addButton((button) =>
+      button
+        .setButtonText(t("plugin.serverGuide"))
+        .onClick(() => openExternalUrl(serverGuideUrl(getSynchLocale()))),
+    );
     if (state === "server_update_required" && controller.hasConnectedRemoteVault()) {
-      setting.addButton(button => button
-        .setButtonText(t("plugin.retryServer"))
-        .onClick(() => controller.syncNow()));
+      setting.addButton((button) =>
+        button.setButtonText(t("plugin.retryServer")).onClick(() => controller.syncNow()),
+      );
     }
     return;
   }
@@ -66,10 +68,16 @@ export function getPluginUpdateRowContent(
   const serverCompatibility = controller.getServerCompatibilityStatus();
   if (serverCompatibility.state === "sync_unavailable") return null;
   if (serverCompatibility.state !== "idle") {
-    if (serverCompatibility.state !== "update_required" &&
-        getServerDeployment(controller.getApiBaseUrl()) !== "self_hosted") return null;
+    if (
+      serverCompatibility.state !== "update_required" &&
+      getServerDeployment(controller.getApiBaseUrl()) !== "self_hosted"
+    )
+      return null;
     return {
-      name: serverCompatibility.state === "update_required" ? t("plugin.updateRequired") : t("plugin.serverUpdate"),
+      name:
+        serverCompatibility.state === "update_required"
+          ? t("plugin.updateRequired")
+          : t("plugin.serverUpdate"),
       desc: serverCompatibility.message,
     };
   }

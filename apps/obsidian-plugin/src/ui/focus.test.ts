@@ -1,12 +1,7 @@
 /** @jest-environment jsdom */
 import { afterEach, describe, expect, it } from "bun:test";
 
-import {
-  FOCUS_KEY_ATTR,
-  focusScreenEntry,
-  isFocusInside,
-  withPreservedFocus,
-} from "./focus";
+import { FOCUS_KEY_ATTR, focusScreenEntry, isFocusInside, withPreservedFocus } from "./focus";
 
 afterEach(() => {
   document.body.replaceChildren();

@@ -8,19 +8,41 @@ describe("local admission measurements", () => {
     const metrics = new SyncMetrics();
     const timing = { calls: 4, waitMs: 12, serviceMs: 34 };
     const counters = {
-      peakChargedBytes: 70, peakRetainedBytes: 20, peakPendingAdmissions: 3, peakLegacyOverageBytes: 2,
+      peakChargedBytes: 70,
+      peakRetainedBytes: 20,
+      peakPendingAdmissions: 3,
+      peakLegacyOverageBytes: 2,
       peakExclusiveOverageBytes: 7,
-      admissionGrants: 4, admissionWaits: 5, admissionCancellations: 0, cacheEvictions: 6,
+      admissionGrants: 4,
+      admissionWaits: 5,
+      admissionCancellations: 0,
+      cacheEvictions: 6,
       scheduling: {
-        peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 3, peakBulkHttpRequests: 2,
-        peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 4, targetChanges: 0,
+        peakCpuJobs: 1,
+        peakDiskReads: 2,
+        peakHttpRequests: 3,
+        peakBulkHttpRequests: 2,
+        peakBulkPayloads: 2,
+        peakProtectedPayloads: 1,
+        peakWaitingPayloads: 4,
+        targetChanges: 0,
       },
-      local: { scanFiles: 3, scanBytes: 100, scanReadMs: 1, scanDigestMs: 2, cpuChanges: 1, diskChanges: 0 },
+      local: {
+        scanFiles: 3,
+        scanBytes: 100,
+        scanReadMs: 1,
+        scanDigestMs: 2,
+        cpuChanges: 1,
+        diskChanges: 0,
+      },
       planning: { calls: 3, bytes: 100, discardedBytes: 5, peakReadBytes: 50, windowChanges: 1 },
       stageTimings: { cpu: timing, disk: timing, readAndHash: timing, http: timing },
     };
     const live = {
-      ...counters, path: "private.md", vaultId: "private", entryId: 42,
+      ...counters,
+      path: "private.md",
+      vaultId: "private",
+      entryId: 42,
       local: { ...counters.local, path: "private" },
       planning: { ...counters.planning, id: "private" },
       scheduling: { ...counters.scheduling, vaultId: "private" },
@@ -28,7 +50,9 @@ describe("local admission measurements", () => {
     };
     const events: string[] = [];
     metrics.startTransfer({
-      enableAdmissionMetrics() { events.push("enable"); },
+      enableAdmissionMetrics() {
+        events.push("enable");
+      },
       admissionMetrics() {
         events.push("read");
         return live;
@@ -42,7 +66,9 @@ describe("local admission measurements", () => {
     live.stageTimings.http.calls++;
     const snapshot = metrics.snapshot();
     const existing = new SyncMetrics().snapshot();
-    expect(Object.fromEntries(Object.entries(snapshot).filter(([key]) => !(key in existing)))).toEqual(counters);
+    expect(
+      Object.fromEntries(Object.entries(snapshot).filter(([key]) => !(key in existing))),
+    ).toEqual(counters);
     expect(JSON.stringify(snapshot)).not.toContain("private");
     expect(metrics.snapshot()).toEqual(snapshot);
     snapshot.scheduling!.peakCpuJobs++;
@@ -74,7 +100,10 @@ describe("push benchmark observations", () => {
     clock += 40;
     metrics.uploadDispatched();
     expect(metrics.snapshot()).toMatchObject({
-      firstUploadDispatchMs: 40, lastUploadDispatchMs: 40, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
+      firstUploadDispatchMs: 40,
+      lastUploadDispatchMs: 40,
+      uploadDispatchGapP95Ms: null,
+      uploadDispatchGapMaxMs: null,
     });
     for (let gap = 0; gap < 20; gap++) {
       clock += gap;
@@ -84,15 +113,22 @@ describe("push benchmark observations", () => {
     for (let i = 0; i <= 20; i++) metrics.uploadStarted(4096);
     metrics.stop();
     expect(metrics.snapshot()).toMatchObject({
-      firstUploadDispatchMs: 40, lastUploadDispatchMs: 230, uploadDispatchGapP95Ms: 18, uploadDispatchGapMaxMs: 19,
-      uploadRequests: 21, totalMs: 830,
+      firstUploadDispatchMs: 40,
+      lastUploadDispatchMs: 230,
+      uploadDispatchGapP95Ms: 18,
+      uploadDispatchGapMaxMs: 19,
+      uploadRequests: 21,
+      totalMs: 830,
     });
   });
 
   it("measures from run start, separates notes, and ignores replayed completions", () => {
     vi.useFakeTimers();
     let clock = 10_000;
-    const metrics = new SyncMetrics(() => clock, () => 1024);
+    const metrics = new SyncMetrics(
+      () => clock,
+      () => 1024,
+    );
     metrics.start();
     clock += 40;
     metrics.uploadStarted(100);
@@ -129,7 +165,10 @@ describe("push benchmark observations", () => {
   it("reports nearest-rank p95 across files rather than across commit batches", () => {
     vi.useFakeTimers();
     let clock = 0;
-    const metrics = new SyncMetrics(() => clock, () => 0);
+    const metrics = new SyncMetrics(
+      () => clock,
+      () => 0,
+    );
     metrics.start();
     for (clock = 1; clock <= 20; clock += 1) metrics.fileCompleted(`${clock}.md`);
     metrics.stop();
@@ -139,7 +178,10 @@ describe("push benchmark observations", () => {
   it("samples process RSS only during the run and reports missing timings as null", () => {
     vi.useFakeTimers();
     let rss = 100;
-    const metrics = new SyncMetrics(() => performance.now(), () => rss);
+    const metrics = new SyncMetrics(
+      () => performance.now(),
+      () => rss,
+    );
     metrics.start();
     rss = 300;
     vi.advanceTimersByTime(20);
@@ -152,7 +194,10 @@ describe("push benchmark observations", () => {
       peakSampledRssBytes: 300,
       sampledRssIncreaseBytes: 200,
       firstCommitAckMs: null,
-      firstUploadDispatchMs: null, lastUploadDispatchMs: null, uploadDispatchGapP95Ms: null, uploadDispatchGapMaxMs: null,
+      firstUploadDispatchMs: null,
+      lastUploadDispatchMs: null,
+      uploadDispatchGapP95Ms: null,
+      uploadDispatchGapMaxMs: null,
       firstNoteAppliedMs: null,
       fileAppliedP95Ms: null,
       notesAppliedBeforeAttachmentUploadCompleted: null,
@@ -175,6 +220,10 @@ it("measures items per request and latency from the foreground save, ignoring re
   metrics.fileCompleted("saved.md");
   metrics.stop();
   expect(metrics.snapshot()).toMatchObject({
-    priorityEdits: 1, priorityEditP95Ms: 30, transferItemsP50: 4, transferItemsP95: 16, commitItemsP95: 8,
+    priorityEdits: 1,
+    priorityEditP95Ms: 30,
+    transferItemsP50: 4,
+    transferItemsP95: 16,
+    commitItemsP95: 8,
   });
 });

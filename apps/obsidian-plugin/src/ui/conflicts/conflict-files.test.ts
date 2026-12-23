@@ -54,15 +54,11 @@ describe("findConflictFiles", () => {
   });
 
   it("ignores files that are not conflict copies", () => {
-    expect(
-      findConflictFiles([file("a.md"), file("b.md"), file("folder/c.md")]),
-    ).toEqual([]);
+    expect(findConflictFiles([file("a.md"), file("b.md"), file("folder/c.md")])).toEqual([]);
   });
 
   it("reports a missing original instead of assuming it exists", () => {
-    const [conflict] = findConflictFiles([
-      file("Notes/note.sync-conflict-20260424-001419.md"),
-    ]);
+    const [conflict] = findConflictFiles([file("Notes/note.sync-conflict-20260424-001419.md")]);
 
     expect(conflict?.originalExists).toBe(false);
     expect(conflict?.originalSize).toBeNull();

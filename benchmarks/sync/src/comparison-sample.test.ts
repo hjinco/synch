@@ -9,8 +9,12 @@ import { scenarios } from "./profiles";
 import { renderReport, successful, validateReport, type Report } from "./report";
 
 let temporary: string;
-beforeEach(async () => { temporary = await mkdtemp(join(tmpdir(), "synch-comparison-test-")); });
-afterEach(async () => { await rm(temporary, { recursive: true, force: true }); });
+beforeEach(async () => {
+  temporary = await mkdtemp(join(tmpdir(), "synch-comparison-test-"));
+});
+afterEach(async () => {
+  await rm(temporary, { recursive: true, force: true });
+});
 
 it("uses the same native worker across the vault store crate split", async () => {
   const legacy = nativeBuildArgs(temporary);
@@ -20,7 +24,13 @@ it("uses the same native worker across the vault store crate split", async () =>
   const [command, ...args] = nativeBuildArgs(temporary);
   expect(command).toBe("build");
   expect(args).toContain("sync-benchmark-worker");
-  expect(legacy).toEqual(["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"]);
+  expect(legacy).toEqual([
+    "rustc",
+    ...args,
+    "--",
+    "--check-cfg=cfg(synch_legacy_store)",
+    "--cfg=synch_legacy_store",
+  ]);
 });
 
 it("builds the adaptive native worker on both sides of the profile rename", async () => {
@@ -38,25 +48,48 @@ it("builds the adaptive native worker on both sides of the profile rename", asyn
 
 function report(): Report {
   return {
-    schemaVersion: 1, kind: "run", runtime: "self-host", definition: "a".repeat(64),
-    source: { commit: "b".repeat(40), dirtyHash: null, lockfile: "c".repeat(64) }, environment: { node: "v24" },
+    schemaVersion: 1,
+    kind: "run",
+    runtime: "self-host",
+    definition: "a".repeat(64),
+    source: { commit: "b".repeat(40), dirtyHash: null, lockfile: "c".repeat(64) },
+    environment: { node: "v24" },
     options: { iterations: 1, warmup: 0, isolation: "fresh-process/prepared-session" },
-    scenarios: [{ scenario: scenarios[3], samples: [{ rehearsal: false, status: "passed", error: null, preparationMs: 10, verificationMs: 5,
-      fixture: { fingerprint: "d".repeat(64), files: 1, bytes: 100, changedBytes: 100 }, policy: { storageLimitBytes: 0 },
-      metrics: { ...new SyncMetrics().snapshot(), totalMs: 100, pageRequests: 1, downloadRequests: 1, downloadedBytes: 100 },
-    }] }],
+    scenarios: [
+      {
+        scenario: scenarios[3],
+        samples: [
+          {
+            rehearsal: false,
+            status: "passed",
+            error: null,
+            preparationMs: 10,
+            verificationMs: 5,
+            fixture: { fingerprint: "d".repeat(64), files: 1, bytes: 100, changedBytes: 100 },
+            policy: { storageLimitBytes: 0 },
+            metrics: {
+              ...new SyncMetrics().snapshot(),
+              totalMs: 100,
+              pageRequests: 1,
+              downloadRequests: 1,
+              downloadedBytes: 100,
+            },
+          },
+        ],
+      },
+    ],
   };
 }
 
 it("does not reuse a previous success when the next command fails before writing", async () => {
   const expected = report();
   let previousOutput = "";
-  const first = await runComparisonSample(temporary, expected, true, async output => {
+  const first = await runComparisonSample(temporary, expected, true, async (output) => {
     previousOutput = output;
     await writeFile(output, JSON.stringify(expected));
   });
   expect(first).toEqual({ ...expected.scenarios[0].samples[0], rehearsal: true });
-  const second = await runComparisonSample(temporary, expected, false, async output => {
+  const second = await runComparisonSample(temporary, expected, false, async (output) => {
     expect(output).not.toBe(previousOutput);
     throw new Error("startup interrupted");
   });
@@ -72,7 +105,7 @@ it("does not reuse a previous success when the next command fails before writing
 
 it("invalidates a successful report when the command subsequently exits with an error", async () => {
   const expected = report();
-  const result = await runComparisonSample(temporary, expected, false, async output => {
+  const result = await runComparisonSample(temporary, expected, false, async (output) => {
     await writeFile(output, JSON.stringify(expected));
     throw new Error("child exited 1");
   });
@@ -91,7 +124,7 @@ it("preserves worker failure diagnostics alongside the command failure", async (
   const failed = report();
   failed.scenarios[0].samples[0].status = "failed";
   failed.scenarios[0].samples[0].error = "Content mismatch";
-  const result = await runComparisonSample(temporary, report(), false, async output => {
+  const result = await runComparisonSample(temporary, report(), false, async (output) => {
     await writeFile(output, JSON.stringify(failed));
     throw new Error("child exited 1");
   });
@@ -99,19 +132,22 @@ it("preserves worker failure diagnostics alongside the command failure", async (
   expect(result.error).toContain("child exited 1");
 });
 
-it.each(["missing", "partial", "invalid", "incompatible", "wrong checkout"])("records a %s report as a failed sample", async kind => {
-  const result = await runComparisonSample(temporary, report(), false, async output => {
-    if (kind === "missing") return;
-    const value = report();
-    if (kind === "partial") value.scenarios[0].samples = [];
-    if (kind === "wrong checkout") value.source.dirtyHash = "f".repeat(64);
-    if (kind === "incompatible") value.runtime = "cloudflare";
-    await writeFile(output, kind === "invalid" ? "{" : JSON.stringify(value));
-  });
-  expect(result).toMatchObject({ status: "failed", metrics: null });
-  expect(result.error).toContain("Sample report failed");
-  const completed = report();
-  completed.scenarios[0].samples = [result];
-  validateReport(completed);
-  expect(successful(completed)).toBe(false);
-});
+it.each(["missing", "partial", "invalid", "incompatible", "wrong checkout"])(
+  "records a %s report as a failed sample",
+  async (kind) => {
+    const result = await runComparisonSample(temporary, report(), false, async (output) => {
+      if (kind === "missing") return;
+      const value = report();
+      if (kind === "partial") value.scenarios[0].samples = [];
+      if (kind === "wrong checkout") value.source.dirtyHash = "f".repeat(64);
+      if (kind === "incompatible") value.runtime = "cloudflare";
+      await writeFile(output, kind === "invalid" ? "{" : JSON.stringify(value));
+    });
+    expect(result).toMatchObject({ status: "failed", metrics: null });
+    expect(result.error).toContain("Sample report failed");
+    const completed = report();
+    completed.scenarios[0].samples = [result];
+    validateReport(completed);
+    expect(successful(completed)).toBe(false);
+  },
+);

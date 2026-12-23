@@ -6,7 +6,13 @@ import type { EntryLookup, EntryRecord } from "@synch/sync-runtime/store";
 // The same adapter runs on both sides of a comparison. The base store still
 // owns all transactions, upload journals, blob reads and full-table scans.
 export class InitialStore extends InMemorySyncStore {
-  readonly io = { storeTransactions: 0, storeRowsWritten: 0, storeReads: 0, storeRowsRead: 0, idReadCalls: 0 };
+  readonly io = {
+    storeTransactions: 0,
+    storeRowsWritten: 0,
+    storeReads: 0,
+    storeRowsRead: 0,
+    idReadCalls: 0,
+  };
   private count(rows: EntryRecord[][]) {
     this.io.storeReads++;
     for (const group of rows) this.io.storeRowsRead += group.length;
@@ -24,20 +30,28 @@ export class InitialStore extends InMemorySyncStore {
 
   // Like Dexie, apply the engine's deltas instead of performing a full
   // table scan for every watcher notification on either side of an A/B.
-  override async countSyncProgress() { return { ...this.progress }; }
+  override async countSyncProgress() {
+    return { ...this.progress };
+  }
 
   // Acknowledgements usually retire the head of a long queue. Retiring rows
   // preserves its order. Inserts and changes of priority invalidate the order.
   private page(limit: number | null, exclude: string[]) {
     if (!this.ordered) {
       this.first = 0;
-      this.ordered = [...this.pending.keys()].sort((a, b) =>
-        this.pending.get(a)! - this.pending.get(b)! || (a < b ? -1 : a > b ? 1 : 0));
+      this.ordered = [...this.pending.keys()].sort(
+        (a, b) => this.pending.get(a)! - this.pending.get(b)! || (a < b ? -1 : a > b ? 1 : 0),
+      );
     }
-    while (this.first < this.ordered.length && !this.pending.has(this.ordered[this.first])) this.first++;
+    while (this.first < this.ordered.length && !this.pending.has(this.ordered[this.first]))
+      this.first++;
     const skipped = new Set(exclude);
     const rows: EntryRecord[] = [];
-    for (let i = this.first; i < this.ordered.length && (limit === null || rows.length < limit); i++) {
+    for (
+      let i = this.first;
+      i < this.ordered.length && (limit === null || rows.length < limit);
+      i++
+    ) {
       const id = this.ordered[i];
       if (this.pending.has(id) && !skipped.has(id)) rows.push(this.byId.get(id)!);
     }
@@ -45,7 +59,10 @@ export class InitialStore extends InMemorySyncStore {
   }
 
   private updatePending(row: EntryRecord) {
-    if (row.pendingStatus === "pending" && (row.pendingOp === "delete" || "v3Displacement" in row)) {
+    if (
+      row.pendingStatus === "pending" &&
+      (row.pendingOp === "delete" || "v3Displacement" in row)
+    ) {
       this.pendingOwners.add(row.entryId);
     }
     const time = row.pendingCreatedAt ?? 0;
@@ -67,10 +84,14 @@ export class InitialStore extends InMemorySyncStore {
         const empty = event && event.hash == null && this.pendingOwners.size === 0;
         results.push(empty ? [] : this.page(limit, exclude));
       } else {
-        const row = "id" in query ? this.byId.get(query.id)
-          : "localPath" in query ? this.byLocal.get(query.localPath)
-          : "remotePath" in query ? this.byRemote.get(query.remotePath)
-          : this.byMutation.get(query.mutationId);
+        const row =
+          "id" in query
+            ? this.byId.get(query.id)
+            : "localPath" in query
+              ? this.byLocal.get(query.localPath)
+              : "remotePath" in query
+                ? this.byRemote.get(query.remotePath)
+                : this.byMutation.get(query.mutationId);
         results.push(row ? [structuredClone(row)] : []);
       }
     }
@@ -78,8 +99,9 @@ export class InitialStore extends InMemorySyncStore {
   }
 
   override async readEntries(queries: EntryLookup[]) {
-    const rows = this.indexed(queries) ?? await super.readEntries(queries);
-    if (queries.length && queries.every(query => query !== "all" && "id" in query)) this.io.idReadCalls++;
+    const rows = this.indexed(queries) ?? (await super.readEntries(queries));
+    if (queries.length && queries.every((query) => query !== "all" && "id" in query))
+      this.io.idReadCalls++;
     this.count(rows);
     return rows;
   }
@@ -96,7 +118,7 @@ export class InitialStore extends InMemorySyncStore {
       this.io.storeRowsWritten += writes.put.length + writes.remove.length;
       // The in-memory store applies the writes synchronously. Release old
       // keys first, including updates which do not explicitly remove a row.
-      for (const id of [...writes.remove, ...writes.put.map(row => row.entryId)]) {
+      for (const id of [...writes.remove, ...writes.put.map((row) => row.entryId)]) {
         this.pendingOwners.delete(id);
         const row = this.byId.get(id);
         if (row?.localPathKey != null) this.byLocal.delete(row.localPathKey);

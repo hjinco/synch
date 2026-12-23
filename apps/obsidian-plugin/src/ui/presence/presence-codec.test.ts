@@ -8,11 +8,7 @@ import {
   presencePeerLabel,
 } from "./presence-codec";
 
-function hslToSrgb(
-  hue: number,
-  saturation: number,
-  lightness: number,
-): [number, number, number] {
+function hslToSrgb(hue: number, saturation: number, lightness: number): [number, number, number] {
   const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
   const hPrime = hue / 60;
   const secondary = chroma * (1 - Math.abs((hPrime % 2) - 1));
@@ -58,16 +54,8 @@ function contrastRatio(l1: number, l2: number): number {
 
 describe("presence codec", () => {
   it("labels peers by display name and falls back to Anonymous", () => {
-    expect(
-      presencePeerLabel(
-        { displayName: "Ada" },
-      ),
-    ).toBe("Ada");
-    expect(
-      presencePeerLabel(
-        { displayName: "  " },
-      ),
-    ).toBe("Anonymous");
+    expect(presencePeerLabel({ displayName: "Ada" })).toBe("Ada");
+    expect(presencePeerLabel({ displayName: "  " })).toBe("Anonymous");
   });
 
   it("matches roster entries by locally resolved path", () => {

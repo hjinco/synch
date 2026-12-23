@@ -1,8 +1,5 @@
 import { SharedBudget } from "../wasm/bindings.js";
-import {
-  type HashedBytes,
-  type SyncContentHasher,
-} from "./content";
+import { type HashedBytes, type SyncContentHasher } from "./content";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./worker-pool";
 
 // Optional identity for callers sharing admission across runtimes or standalone reads.
@@ -63,9 +60,17 @@ export class SyncContentRuntime {
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
-  constructor({ byteBudget, maxBytesInFlight, hasher, adaptiveProfile }: SyncContentRuntimeOptions = {}, Budget = SharedBudget) {
+  constructor(
+    { byteBudget, maxBytesInFlight, hasher, adaptiveProfile }: SyncContentRuntimeOptions = {},
+    Budget = SharedBudget,
+  ) {
     if (byteBudget) checkBorrowedBudget(byteBudget, maxBytesInFlight);
-    this[runtimeBudget] = byteBudget ?? new Budget(maxBytesInFlight, adaptiveProfile === undefined ? undefined : adaptiveProfile === "mobile");
+    this[runtimeBudget] =
+      byteBudget ??
+      new Budget(
+        maxBytesInFlight,
+        adaptiveProfile === undefined ? undefined : adaptiveProfile === "mobile",
+      );
     this.ownsHasher = !hasher;
     this.ownsByteBudget = !byteBudget;
     this.hasher = hasher ?? createDefaultSha256ContentHasher();

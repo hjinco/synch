@@ -6,11 +6,14 @@ export default defineConfig({
   output: ".e2e/desktop",
   workers: 1,
   retries: 0,
-  targets: [{
-    name: "desktop",
-    engine: electron({
-      executablePath: process.env.OBSIDIAN_EXECUTABLE ?? "/Applications/Obsidian.app/Contents/MacOS/Obsidian",
-    }),
-    app: { launchArguments: ["--lang=en-US", "--use-mock-keychain"] },
-  }],
+  targets: [
+    {
+      name: "desktop",
+      engine: electron({
+        executablePath:
+          process.env.OBSIDIAN_EXECUTABLE ?? "/Applications/Obsidian.app/Contents/MacOS/Obsidian",
+      }),
+      app: { launchArguments: ["--lang=en-US", "--use-mock-keychain"] },
+    },
+  ],
 });

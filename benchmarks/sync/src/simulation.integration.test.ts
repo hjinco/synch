@@ -7,7 +7,15 @@ async function verified(...args: string[]) {
   const config = options(["--backend", "simulation", ...args]);
   const report = await createReport(config);
   for (const { samples, client, scenario } of report.scenarios) {
-    const sample = await runSample(root, report.runtime, scenario, false, undefined, undefined, client);
+    const sample = await runSample(
+      root,
+      report.runtime,
+      scenario,
+      false,
+      undefined,
+      undefined,
+      client,
+    );
     expect(sample.error).toBeNull();
     expect(sample.wallMs).toBeGreaterThan(sample.metrics!.totalMs);
     expect(sample.policy).toBeNull();
@@ -15,10 +23,17 @@ async function verified(...args: string[]) {
   }
   expect(successful(report)).toBe(true);
   expect(renderReport(report)).toContain("Virtual time");
-  return report.scenarios.map(s => s.samples[0].metrics!);
+  return report.scenarios.map((s) => s.samples[0].metrics!);
 }
 
-for (const workload of ["reopen", "initial-scan", "single-push", "single-pull", "initial-push", "initial-pull"]) {
+for (const workload of [
+  "reopen",
+  "initial-scan",
+  "single-push",
+  "single-pull",
+  "initial-push",
+  "initial-pull",
+]) {
   it(`validates a ${workload} result from the actual Rust worker`, async () => {
     const [metrics] = await verified("--workload", workload, "--dataset", "notes-10");
     expect(metrics.virtualMs).toBeGreaterThan(0);
@@ -29,13 +44,29 @@ for (const workload of ["reopen", "initial-scan", "single-push", "single-pull", 
 }
 
 it("reports an interruption, then all installations over a changing link", async () => {
-  const [result] = await verified("--workload", "resume", "--dataset", "mixed", "--network", "unstable");
+  const [result] = await verified(
+    "--workload",
+    "resume",
+    "--dataset",
+    "mixed",
+    "--network",
+    "unstable",
+  );
   expect(result.interruptedAt).toBeGreaterThanOrEqual(80);
   expect(result.filesApplied).toBe(241);
 });
 
 it("executes the selected policy and keeps real and virtual durations separate", async () => {
-  const args = ["--workload", "initial-push", "--dataset", "notes-1k", "--network", "mobile", "--memory-mib", "64"];
+  const args = [
+    "--workload",
+    "initial-push",
+    "--dataset",
+    "notes-1k",
+    "--network",
+    "mobile",
+    "--memory-mib",
+    "64",
+  ];
   const [singles, batches] = await verified(...args, "--sweep", "batch-size=1,32");
   expect(singles.uploadRequests).toBe(1000);
   expect(batches.uploadRequests).toBeLessThan(1000);
@@ -44,14 +75,29 @@ it("executes the selected policy and keeps real and virtual durations separate",
 });
 
 it("isolates foreground saves from background completions", async () => {
-  const [result] = await verified("--workload", "priority", "--dataset", "notes-1k", "--concurrency", "2");
+  const [result] = await verified(
+    "--workload",
+    "priority",
+    "--dataset",
+    "notes-1k",
+    "--concurrency",
+    "2",
+  );
   expect(result.priorityEdits).toBe(20);
   expect(result.priorityEditP95Ms).toBeGreaterThan(0);
 });
 
 it("fails a cancelled simulation without creating the Rust process", async () => {
   const { scenario } = options(["--workload", "initial-pull"]).groups[0];
-  const result = await runSample(root, "simulation", scenario, false, AbortSignal.abort(), undefined, "simulation");
+  const result = await runSample(
+    root,
+    "simulation",
+    scenario,
+    false,
+    AbortSignal.abort(),
+    undefined,
+    "simulation",
+  );
   expect(result.status).toBe("failed");
   expect(result.metrics).toBeNull();
 });
@@ -69,7 +115,16 @@ it("bounds the measured work of a single edit from 10 through 100k notes", async
 });
 
 it("drives four distinct limits through the same mobile download", async () => {
-  const metrics = await verified("--workload", "initial-pull", "--dataset", "notes-1k", "--network", "mobile", "--sweep", "concurrency=2,4,8,16");
+  const metrics = await verified(
+    "--workload",
+    "initial-pull",
+    "--dataset",
+    "notes-1k",
+    "--network",
+    "mobile",
+    "--sweep",
+    "concurrency=2,4,8,16",
+  );
   for (const [i, result] of metrics.entries()) {
     expect(result.scheduling!.peakHttpRequests).toBeGreaterThan(0);
     expect(result.scheduling!.peakHttpRequests).toBeLessThanOrEqual(2 ** (i + 1));

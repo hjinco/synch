@@ -71,10 +71,7 @@ describe("open markdown presence paths", () => {
       },
     ]);
 
-    expect(collectOpenMarkdownPresencePaths(workspace)).toEqual([
-      "Active.md",
-      "Other.md",
-    ]);
+    expect(collectOpenMarkdownPresencePaths(workspace)).toEqual(["Active.md", "Other.md"]);
   });
 
   it("does not return an inactive source split", () => {
@@ -92,8 +89,13 @@ describe("open markdown presence paths", () => {
   });
 
   it("does not return preview or an unfocused source editor", () => {
-    for (const [path, mode] of [["Preview.md", "preview"], ["Unfocused.md", "source"]] as const) {
-      const workspace = createWorkspace([{ path, mode, active: true, focused: false, line: 0, ch: 1 }]);
+    for (const [path, mode] of [
+      ["Preview.md", "preview"],
+      ["Unfocused.md", "source"],
+    ] as const) {
+      const workspace = createWorkspace([
+        { path, mode, active: true, focused: false, line: 0, ch: 1 },
+      ]);
       expect(collectActiveMarkdownPresenceFile(workspace)).toBeNull();
     }
   });

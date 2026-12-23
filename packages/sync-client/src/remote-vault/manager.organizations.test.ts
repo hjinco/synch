@@ -13,7 +13,8 @@ function managerFor(response: HttpResponseLike) {
     getStoredRemoteVaultId: () => null,
     getStoredRemoteVaultKeySecret: () => null,
     saveStoredRemoteVaultKeySecret: async () => {},
-    refreshUi: () => {}, notify: () => {},
+    refreshUi: () => {},
+    notify: () => {},
     remoteVaultClient: new RemoteVaultClient({ request }),
   });
   return manager;
@@ -24,9 +25,14 @@ describe("vault creation organization discovery", () => {
     await expect(managerFor({ status: 404 }).listCreatableOrganizations()).resolves.toEqual([]);
   });
 
-  it.each([401, 403, 503])("does not hide authentication or availability errors (%s)", async status => {
-    await expect(managerFor({ status }).listCreatableOrganizations()).rejects.toMatchObject({ status });
-  });
+  it.each([401, 403, 503])(
+    "does not hide authentication or availability errors (%s)",
+    async (status) => {
+      await expect(managerFor({ status }).listCreatableOrganizations()).rejects.toMatchObject({
+        status,
+      });
+    },
+  );
 
   it("only offers organizations the user can manage on newer servers", async () => {
     const organizations: SharingOrganizationSummary[] = [
@@ -34,7 +40,8 @@ describe("vault creation organization discovery", () => {
       { id: "admin", name: "Team", role: "admin" },
       { id: "member", name: "Other", role: "member" },
     ];
-    await expect(managerFor({ status: 200, json: { organizations } }).listCreatableOrganizations())
-      .resolves.toEqual(organizations.slice(0, 2));
+    await expect(
+      managerFor({ status: 200, json: { organizations } }).listCreatableOrganizations(),
+    ).resolves.toEqual(organizations.slice(0, 2));
   });
 });

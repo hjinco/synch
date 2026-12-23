@@ -13,7 +13,9 @@ beforeAll(async () => {
   server = await startServer("self-host");
   session = await signUpSession(server.baseUrl);
 });
-afterAll(async () => { await server?.close(); });
+afterAll(async () => {
+  await server?.close();
+});
 
 async function seedNote(remote: TestVault) {
   const sender = await wasm(server.baseUrl, remote);
@@ -26,14 +28,14 @@ async function replica(remote: TestVault) {
   const peer = await wasm(server.baseUrl, remote);
   const { network } = peer.device;
   const transfers: string[] = [];
-  network.controls.beforeRequest(input => {
+  network.controls.beforeRequest((input) => {
     // Manifest readers may acquire and release a read lease.
     if (input.url.includes("/v1/sync/transfers/")) transfers.push(input.url);
   });
   function expectReadOnly() {
     expect(transfers).toEqual([]);
     expect(network.uploads).toHaveLength(0);
-    const sent = network.sent.map(text => JSON.parse(text).type);
+    const sent = network.sent.map((text) => JSON.parse(text).type);
     expect(sent).toContain("list_entry_states");
     expect(sent).not.toContain("commit_mutations");
   }
@@ -69,7 +71,9 @@ it("pulls whole, block and manifest roots on both isolated hosts without scannin
   expect(await peer.vault.readText("private.md")).toBe("local");
   const [rows] = await peer.store.readEntries(["all"]);
   expect(rows).toHaveLength(3);
-  expect(rows.map(row => row.baseV3?.contentRef?.rootKind)).toEqual(expect.arrayContaining(["block", "manifest", "whole"]));
+  expect(rows.map((row) => row.baseV3?.contentRef?.rootKind)).toEqual(
+    expect.arrayContaining(["block", "manifest", "whole"]),
+  );
   expect(await peer.store.listDirtyEntries()).toEqual([]);
   await peer.device.runtime.pullOnlyOnce();
   expect(await peer.store.getCursor()).toBe(3);
@@ -123,7 +127,9 @@ it("crosses a page boundary behind a blocked attachment and only downloads the g
   await expect(runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
   expect(await peer.store.getCursor()).toBe(0);
   expect(await peer.vault.readBytes(path)).toEqual(Uint8Array.of(42));
-  expect(network.sent.filter(text => JSON.parse(text).type === "list_entry_states")).toHaveLength(2);
+  expect(network.sent.filter((text) => JSON.parse(text).type === "list_entry_states")).toHaveLength(
+    2,
+  );
   for (const name of notes) expect(await peer.vault.readText(name)).toBe(name);
   expect(downloadBatches.length).toBeGreaterThan(0);
   expect(downloads).toHaveLength(notes.length);
@@ -138,48 +144,51 @@ it("crosses a page boundary behind a blocked attachment and only downloads the g
   peer.check();
 });
 
-it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the isolated lifetime during %s", async action => {
-  const remote = await createVault(server.baseUrl, session.cookie);
-  await seedNote(remote);
-  const peer = await replica(remote);
-  const { device, store, vault } = peer;
-  const replacement = createTestSyncStore(undefined, null);
-  let interrupted = false;
-  let disposing: Promise<void> | undefined;
-  device.network.controls.afterResponse(async (input, reply) => {
-    if (!interrupted && input.url.includes("/objects/") && reply.status === 200) {
-      if (action === "switch") {
-        await device.runtime.closeStore();
-        await device.runtime.attachVault(replacement, remote.id);
-      } else if (action === "cancel") {
-        peer.budget.dispose(new Error("Cancelled replica"));
-      } else if (action === "dispose") {
-        // Disposal waits for the very request we are completing.
-        disposing = device.runtime.dispose();
-      } else {
-        device.runtime.stopSession("auto-sync");
+it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)(
+  "honors the isolated lifetime during %s",
+  async (action) => {
+    const remote = await createVault(server.baseUrl, session.cookie);
+    await seedNote(remote);
+    const peer = await replica(remote);
+    const { device, store, vault } = peer;
+    const replacement = createTestSyncStore(undefined, null);
+    let interrupted = false;
+    let disposing: Promise<void> | undefined;
+    device.network.controls.afterResponse(async (input, reply) => {
+      if (!interrupted && input.url.includes("/objects/") && reply.status === 200) {
+        if (action === "switch") {
+          await device.runtime.closeStore();
+          await device.runtime.attachVault(replacement, remote.id);
+        } else if (action === "cancel") {
+          peer.budget.dispose(new Error("Cancelled replica"));
+        } else if (action === "dispose") {
+          // Disposal waits for the very request we are completing.
+          disposing = device.runtime.dispose();
+        } else {
+          device.runtime.stopSession("auto-sync");
+        }
+        interrupted = true;
       }
-      interrupted = true;
+    });
+    const pull = device.runtime.pullOnlyOnce();
+    if (action === "stop auto-sync") {
+      await pull;
+      expect(await vault.readText("note.md")).toBe("remote");
+      expect(await store.getCursor()).toBe(1);
+    } else {
+      await expect(pull).rejects.toThrow();
+      await disposing;
+      expect(await store.getCursor()).toBe(0);
+      if (action === "switch") {
+        expect(await device.runtime.readLocalVaultId()).toBe(await replacement.readLocalVaultId());
+        expect(await replacement.getCursor()).toBe(0);
+      }
+      expect(await vault.exists("note.md")).toBe(false);
     }
-  });
-  const pull = device.runtime.pullOnlyOnce();
-  if (action === "stop auto-sync") {
-    await pull;
-    expect(await vault.readText("note.md")).toBe("remote");
-    expect(await store.getCursor()).toBe(1);
-  } else {
-    await expect(pull).rejects.toThrow();
-    await disposing;
-    expect(await store.getCursor()).toBe(0);
-    if (action === "switch") {
-      expect(await device.runtime.readLocalVaultId()).toBe(await replacement.readLocalVaultId());
-      expect(await replacement.getCursor()).toBe(0);
-    }
-    expect(await vault.exists("note.md")).toBe(false);
-  }
-  expect(interrupted).toBe(true);
-  peer.expectReadOnly();
-});
+    expect(interrupted).toBe(true);
+    peer.expectReadOnly();
+  },
+);
 
 it("rejects pending edits before acquiring credentials for an isolated pull", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
@@ -201,8 +210,15 @@ it("leaves an interrupted v2 install for normal recovery on a cold replica", asy
   const { device, store } = await wasm(server.baseUrl, remote);
   const entryId = crypto.randomUUID();
   await store.fileWriteJournal.put({
-    kind: "download", entryId, path: "note.md", revision: 1, remoteUpdatedAt: 3,
-    journalId: crypto.randomUUID(), createdAt: 4, source: null, pendingMutationId: null,
+    kind: "download",
+    entryId,
+    path: "note.md",
+    revision: 1,
+    remoteUpdatedAt: 3,
+    journalId: crypto.randomUUID(),
+    createdAt: 4,
+    source: null,
+    pendingMutationId: null,
     target: { blobId: crypto.randomUUID(), hash: digest(new Uint8Array()) },
   });
   await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("pending local changes");
@@ -216,14 +232,19 @@ it("authenticates a v2 deletion on CLI pull and preserves a local edit until ret
   if (!session.bearer) throw new Error("Missing local test session");
   const native = await cli(server.baseUrl, session.bearer, remote.id);
   const path = "note.md";
-  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("original") }, {
-    path,
-    async beforeDelete() {
-      expect(await native.pull()).toBe(1);
-      expect(await native.note()).toBe("original");
-      await native.write(path, "modified");
+  await seedLegacy(
+    server.baseUrl,
+    remote,
+    { [path]: new TextEncoder().encode("original") },
+    {
+      path,
+      async beforeDelete() {
+        expect(await native.pull()).toBe(1);
+        expect(await native.note()).toBe("original");
+        await native.write(path, "modified");
+      },
     },
-  });
+  );
   expect(await native.pull("Pull incomplete")).toBe(1);
   expect(await native.note()).toBe("modified");
   await native.write(path, "original");
@@ -253,7 +274,7 @@ it("replays only newly included IDs after restart at the same cursor", async () 
   await peer.device.runtime.pullOnlyOnce();
   const markers = await peer.store.deferredFiles.list();
   expect(markers).toHaveLength(3);
-  expect(markers.find(file => file.path === path)).toMatchObject({ revision: 2 });
+  expect(markers.find((file) => file.path === path)).toMatchObject({ revision: 2 });
   expect(await peer.store.getCursor()).toBe(5);
   peer.expectReadOnly();
   await peer.close();
@@ -268,12 +289,18 @@ it("replays only newly included IDs after restart at the same cursor", async () 
   expect(await resumed.vault.exists("paper.pdf")).toBe(false);
   expect(await resumed.store.getCursor()).toBe(5);
   expect(await resumed.store.deferredFiles.list()).toMatchObject([{ path: "paper.pdf" }]);
-  const requests = resumed.device.network.sent.map(text => JSON.parse(text)).filter(r => r.type === "list_entry_states");
+  const requests = resumed.device.network.sent
+    .map((text) => JSON.parse(text))
+    .filter((r) => r.type === "list_entry_states");
   expect(requests).toHaveLength(2);
   expect(requests[0]).toMatchObject({ sinceCursor: 5 });
   expect(requests[1]).toMatchObject({
-    sinceCursor: 0, targetCursor: 5,
-    entryIds: markers.filter(file => file.path.startsWith("Archive/")).map(file => file.entryId).sort(),
+    sinceCursor: 0,
+    targetCursor: 5,
+    entryIds: markers
+      .filter((file) => file.path.startsWith("Archive/"))
+      .map((file) => file.entryId)
+      .sort(),
   });
   resumed.check();
 });
@@ -289,8 +316,11 @@ it("keeps the marker and local bytes when rules change during a replay download"
   const markers = await store.deferredFiles.list();
   expect(markers).toMatchObject([{ path, revision: 1 }]);
   device.updateFileRules({ excludedFolders: [] });
-  await device.network.controls.during("download",
-    async () => { await expect(device.runtime.pullOnlyOnce()).rejects.toThrow(); },
+  await device.network.controls.during(
+    "download",
+    async () => {
+      await expect(device.runtime.pullOnlyOnce()).rejects.toThrow();
+    },
     () => device.updateFileRules({ excludedFolders: ["Archive"] }),
   );
   expect(await vault.exists(path)).toBe(false);
@@ -332,16 +362,19 @@ it("checkpoints only durable exclusions and retries marker cleanup without downl
   expect(requests.mock.calls.filter(([input]) => input.url.includes("/objects/"))).toHaveLength(1);
 });
 
-it.skipIf(process.platform === "win32")("replays a CLI storage exclusion after the linked folder is removed", async () => {
-  const remote = await createVault(server.baseUrl, session.cookie);
-  if (!session.bearer) throw new Error("Missing local test session");
-  const path = "Archive/note.md";
-  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("remote") });
-  const native = await cli(server.baseUrl, session.bearer, remote.id);
-  await native.linkOutside("Archive");
-  expect(await native.pull()).toBe(1);
-  await expect(native.text(path)).rejects.toMatchObject({ code: "ENOENT" });
-  await native.remove("Archive");
-  expect(await native.pull()).toBe(1);
-  expect(await native.text(path)).toBe("remote");
-});
+it.skipIf(process.platform === "win32")(
+  "replays a CLI storage exclusion after the linked folder is removed",
+  async () => {
+    const remote = await createVault(server.baseUrl, session.cookie);
+    if (!session.bearer) throw new Error("Missing local test session");
+    const path = "Archive/note.md";
+    await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("remote") });
+    const native = await cli(server.baseUrl, session.bearer, remote.id);
+    await native.linkOutside("Archive");
+    expect(await native.pull()).toBe(1);
+    await expect(native.text(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await native.remove("Archive");
+    expect(await native.pull()).toBe(1);
+    expect(await native.text(path)).toBe("remote");
+  },
+);

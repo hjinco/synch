@@ -16,24 +16,34 @@ export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey
   const handlers = new Map<EventName, (file: TFile, oldPath?: string) => void>();
   Object.assign(plugin, { registerEvent: vi.fn() });
   Object.assign(vault, {
-    on: (name: EventName, handler: (file: TFile, oldPath?: string) => void) => handlers.set(name, handler),
+    on: (name: EventName, handler: (file: TFile, oldPath?: string) => void) =>
+      handlers.set(name, handler),
     getFiles: () => [file],
-    getAbstractFileByPath: (path: string) => path === file.path ? file : null,
+    getAbstractFileByPath: (path: string) => (path === file.path ? file : null),
     readBinary: (current: TFile) => vault.adapter.readBinary(current.path),
   });
 
   const stat = vault.adapter.stat.bind(vault.adapter);
-  vi.spyOn(vault.adapter, "stat").mockImplementation(async path =>
-    path === file.path ? { type: "file", ...file.stat } : stat(path));
+  vi.spyOn(vault.adapter, "stat").mockImplementation(async (path) =>
+    path === file.path ? { type: "file", ...file.stat } : stat(path),
+  );
   await vault.adapter.write(file.path, "seed");
   const bytes = new Uint8Array(await vault.readBinary(file));
   const entry = {
-    entryId: "synced-note", path: file.path, revision: 3, blobId: "original-blob",
-    hash: await hashBytes(bytes), deleted: false, updatedAt: 1,
-    localMtime: file.stat.mtime, localSize: file.stat.size,
+    entryId: "synced-note",
+    path: file.path,
+    revision: 3,
+    blobId: "original-blob",
+    hash: await hashBytes(bytes),
+    deleted: false,
+    updatedAt: 1,
+    localMtime: file.stat.mtime,
+    localSize: file.stat.size,
   };
   await store.putBlob({
-    blobId: entry.blobId, hash: entry.hash, cachedAt: 1,
+    blobId: entry.blobId,
+    hash: entry.hash,
+    cachedAt: 1,
     encryptedBytes: await encryptSyncBlob(vaultKey, bytes, { blobId: entry.blobId }),
   });
   await store.upsertEntry(entry);
@@ -45,7 +55,9 @@ export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey
   }
 
   return {
-    file, entry, emit,
+    file,
+    entry,
+    emit,
     async rename(path: string) {
       const oldPath = file.path;
       await vault.adapter.rename(oldPath, path);

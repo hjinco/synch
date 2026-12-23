@@ -29,10 +29,7 @@ export function presencePeerFromSelection(
   };
 }
 
-export function peersOnPath(
-  roster: Iterable<PresencePeer>,
-  path: string,
-): PresencePeer[] {
+export function peersOnPath(roster: Iterable<PresencePeer>, path: string): PresencePeer[] {
   const matched: PresencePeer[] = [];
   for (const peer of roster) {
     if (peer.path === path) {
@@ -42,9 +39,7 @@ export function peersOnPath(
   return matched;
 }
 
-export function presencePeerLabel(
-  peer: Pick<PresencePeer, "displayName">,
-): string {
+export function presencePeerLabel(peer: Pick<PresencePeer, "displayName">): string {
   const name = peer.displayName.trim();
   return name || "Anonymous";
 }
@@ -63,19 +58,11 @@ export function selectionColorForPresenceId(presenceId: string): string {
   return presenceColor(presenceId, 0.2);
 }
 
-export function labelTextColorForPresenceId(
-  presenceId: string,
-): "#ffffff" | "#000000" {
+export function labelTextColorForPresenceId(presenceId: string): "#ffffff" | "#000000" {
   const hue = presenceHue(presenceId);
-  const [red, green, blue] = hslToSrgb(
-    hue,
-    PRESENCE_SATURATION,
-    PRESENCE_LIGHTNESS,
-  );
+  const [red, green, blue] = hslToSrgb(hue, PRESENCE_SATURATION, PRESENCE_LIGHTNESS);
   const luminance = relativeLuminance(red, green, blue);
-  return luminance <= WCAG_TEXT_CONTRAST_LUMINANCE_THRESHOLD
-    ? "#ffffff"
-    : "#000000";
+  return luminance <= WCAG_TEXT_CONTRAST_LUMINANCE_THRESHOLD ? "#ffffff" : "#000000";
 }
 
 function presenceHue(presenceId: string): number {
@@ -88,16 +75,10 @@ function presenceHue(presenceId: string): number {
 
 function presenceColor(presenceId: string, alpha?: number): string {
   const hue = presenceHue(presenceId);
-  return alpha === undefined
-    ? `hsl(${hue} 70% 45%)`
-    : `hsl(${hue} 70% 45% / ${alpha})`;
+  return alpha === undefined ? `hsl(${hue} 70% 45%)` : `hsl(${hue} 70% 45% / ${alpha})`;
 }
 
-function hslToSrgb(
-  hue: number,
-  saturation: number,
-  lightness: number,
-): [number, number, number] {
+function hslToSrgb(hue: number, saturation: number, lightness: number): [number, number, number] {
   const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
   const hPrime = (((hue % 360) + 360) % 360) / 60;
   const secondary = chroma * (1 - Math.abs((hPrime % 2) - 1));
@@ -130,9 +111,7 @@ function hslToSrgb(
 }
 
 function linearizeSrgbChannel(channel: number): number {
-  return channel <= 0.04045
-    ? channel / 12.92
-    : ((channel + 0.055) / 1.055) ** 2.4;
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
 }
 
 function relativeLuminance(red: number, green: number, blue: number): number {

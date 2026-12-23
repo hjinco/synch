@@ -10,21 +10,38 @@ const reconcileNotes = {
   "initial-attachments": 0,
   "initial-mixed": 10_000,
   "reopen-unchanged-10k": 10_000,
-} satisfies Record<typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k", number>;
+} satisfies Record<
+  (typeof reconcileIds)[number] | "initial-notes-10" | "initial-notes-100k",
+  number
+>;
 
 function isReconcile(kind: Scenario["fixture"]): kind is keyof typeof reconcileNotes {
   return Object.hasOwn(reconcileNotes, kind);
 }
 
 type Entry = { path: string; size: number; hash: string; seed: number; changed: boolean };
-export type Fixture = { version: 1; kind: Scenario["fixture"]; entries: Entry[]; bytes: number; fingerprint: string };
+export type Fixture = {
+  version: 1;
+  kind: Scenario["fixture"];
+  entries: Entry[];
+  bytes: number;
+  fingerprint: string;
+};
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
-function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed: boolean): Uint8Array {
-  if (kind === "mixed" || kind === "attachment") return entry.path.endsWith(".bin")
-    ? new Uint8Array(entry.size).fill(37)
-    : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
-  if (kind === "notes" || (isReconcile(kind) && entry.path.endsWith(".md"))) return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, changed ? "y" : "x"));
+function bytesFor(
+  kind: Scenario["fixture"],
+  entry: Omit<Entry, "hash">,
+  changed: boolean,
+): Uint8Array {
+  if (kind === "mixed" || kind === "attachment")
+    return entry.path.endsWith(".bin")
+      ? new Uint8Array(entry.size).fill(37)
+      : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
+  if (kind === "notes" || (isReconcile(kind) && entry.path.endsWith(".md")))
+    return new TextEncoder().encode(
+      `# Note ${entry.seed}\n`.padEnd(entry.size, changed ? "y" : "x"),
+    );
   const ascii = entry.path.endsWith(".md");
   const seed = entry.seed + (changed ? 900_000 : 0);
   const period = ascii ? 95 : 256;
@@ -47,7 +64,12 @@ export function recipesFor(kind: Scenario["fixture"]) {
     }
     if (kind === "initial-attachments" || kind === "initial-mixed") {
       for (let i = 0; i < 100; i++) {
-        recipes.push({ path: `attachments/${i}.bin`, size: 10 * 1024 ** 2, seed: i, changed: false });
+        recipes.push({
+          path: `attachments/${i}.bin`,
+          size: 10 * 1024 ** 2,
+          seed: i,
+          changed: false,
+        });
       }
     }
   } else if (kind === "attachment") {
@@ -61,12 +83,31 @@ export function recipesFor(kind: Scenario["fixture"]) {
       ["notes", "md", 2048, 128 * 1024, 1, 128],
       ["attachments", "bin", 128, 4 * 1024 ** 2, 10000, 8],
       ["exports", "bin", 32, 8 * 1024 ** 2, 20000, 2],
-    ] as const) for (let i = 0; i < count; i++) recipes.push({ path: `${folder}/${String(i + 1).padStart(5, "0")}.${ext}`, size, seed: seed + i, changed: i < changedCount });
+    ] as const)
+      for (let i = 0; i < count; i++)
+        recipes.push({
+          path: `${folder}/${String(i + 1).padStart(5, "0")}.${ext}`,
+          size,
+          seed: seed + i,
+          changed: i < changedCount,
+        });
   } else if (kind === "notes") {
-    for (let i = 0; i < 500; i++) recipes.push({ path: `notes/entry-${String(i).padStart(4, "0")}.md`, size: 4096, seed: i, changed: false });
+    for (let i = 0; i < 500; i++)
+      recipes.push({
+        path: `notes/entry-${String(i).padStart(4, "0")}.md`,
+        size: 4096,
+        seed: i,
+        changed: false,
+      });
   } else {
     recipes.push({ path: "000-attachment.bin", size: 8 * 1024 ** 2, seed: 0, changed: false });
-    for (let i = 0; i < 240; i++) recipes.push({ path: `notes/${String(i).padStart(4, "0")}.md`, size: 4096, seed: i, changed: false });
+    for (let i = 0; i < 240; i++)
+      recipes.push({
+        path: `notes/${String(i).padStart(4, "0")}.md`,
+        size: 4096,
+        seed: i,
+        changed: false,
+      });
   }
   return recipes;
 }
@@ -88,7 +129,10 @@ export function movedPath(path: string) {
   return "moved/" + path.slice("source/".length);
 }
 
-export async function materialize(input: Scenario["fixture"] | Scenario, directory?: string): Promise<Fixture> {
+export async function materialize(
+  input: Scenario["fixture"] | Scenario,
+  directory?: string,
+): Promise<Fixture> {
   const kind = typeof input === "string" ? input : input.fixture;
   const recipes = typeof input === "string" ? recipesFor(kind) : scenarioRecipes(input);
   const entries: Entry[] = [];
@@ -105,24 +149,41 @@ export async function materialize(input: Scenario["fixture"] | Scenario, directo
     }
     entries.push({ ...recipe, hash: hash(bytes) });
   }
-  return { version: 1, kind, entries, bytes: entries.reduce((n, e) => n + e.size, 0), fingerprint: hash(JSON.stringify({ version: 1, kind, entries })) };
+  return {
+    version: 1,
+    kind,
+    entries,
+    bytes: entries.reduce((n, e) => n + e.size, 0),
+    fingerprint: hash(JSON.stringify({ version: 1, kind, entries })),
+  };
 }
 
 export async function applyChanges(fixture: Fixture, directory: string) {
-  for (const entry of fixture.entries) if (entry.changed) {
-    const bytes = bytesFor(fixture.kind, entry, true);
-    await writeFile(join(directory, entry.path), bytes);
-  }
+  for (const entry of fixture.entries)
+    if (entry.changed) {
+      const bytes = bytesFor(fixture.kind, entry, true);
+      await writeFile(join(directory, entry.path), bytes);
+    }
 }
 
-export async function verifyVault(fixture: Fixture, vault: FilesystemVault, incremental: boolean, native = false) {
+export async function verifyVault(
+  fixture: Fixture,
+  vault: FilesystemVault,
+  incremental: boolean,
+  native = false,
+) {
   for (const entry of fixture.entries) {
     const bytes = await readFile(join(vault.directory, entry.path));
-    const expected = incremental && entry.changed ? hash(bytesFor(fixture.kind, entry, true)) : entry.hash;
-    if (bytes.length !== entry.size || hash(bytes) !== expected) throw new Error(`Content mismatch: ${entry.path}`);
+    const expected =
+      incremental && entry.changed ? hash(bytesFor(fixture.kind, entry, true)) : entry.hash;
+    if (bytes.length !== entry.size || hash(bytes) !== expected)
+      throw new Error(`Content mismatch: ${entry.path}`);
   }
-  const paths = (await vault.listFiles()).map(f => f.path)
-    .filter(path => !(native && path === ".synch/directory-id")).sort();
-  const expected = fixture.entries.map(e => e.path).sort();
-  if (JSON.stringify(paths) !== JSON.stringify(expected)) throw new Error("Vault path/count mismatch");
+  const paths = (await vault.listFiles())
+    .map((f) => f.path)
+    .filter((path) => !(native && path === ".synch/directory-id"))
+    .sort();
+  const expected = fixture.entries.map((e) => e.path).sort();
+  if (JSON.stringify(paths) !== JSON.stringify(expected))
+    throw new Error("Vault path/count mismatch");
 }

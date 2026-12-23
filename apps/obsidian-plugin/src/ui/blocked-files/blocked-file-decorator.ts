@@ -73,7 +73,7 @@ export class SynchBlockedFileDecorator {
   }
 
   private decorate(blockedFiles: SynchBlockedSyncFile[]): void {
-    const blockedPaths = new Set(blockedFiles.map(file => file.path));
+    const blockedPaths = new Set(blockedFiles.map((file) => file.path));
     for (const leaf of this.plugin.app.workspace.getLeavesOfType(FILE_EXPLORER_VIEW_TYPE)) {
       decorateFileExplorerElement(leaf.view.containerEl, blockedPaths);
     }

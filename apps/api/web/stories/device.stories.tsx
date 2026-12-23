@@ -15,9 +15,7 @@ const meta = {
     msw: {
       handlers: [
         json("/v1/auth/device", { status: "pending" }),
-        http.post("*/v1/auth/device/:decision", () =>
-          HttpResponse.json({ ok: true }),
-        ),
+        http.post("*/v1/auth/device/:decision", () => HttpResponse.json({ ok: true })),
       ],
     },
   },
@@ -29,9 +27,7 @@ export const CliPending: Story = {
   parameters: {
     query: { user_code: "K7M2-P9Q4" },
     msw: {
-      handlers: [
-        json("/v1/auth/device", { status: "pending", client_id: "synch-cli" }),
-      ],
+      handlers: [json("/v1/auth/device", { status: "pending", client_id: "synch-cli" })],
     },
   },
 };
@@ -39,9 +35,7 @@ export const CliApproved: Story = {
   parameters: {
     query: { user_code: "K7M2-P9Q4" },
     msw: {
-      handlers: [
-        json("/v1/auth/device", { status: "approved", client_id: "synch-cli" }),
-      ],
+      handlers: [json("/v1/auth/device", { status: "approved", client_id: "synch-cli" })],
     },
   },
 };

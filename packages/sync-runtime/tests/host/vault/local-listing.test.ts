@@ -17,10 +17,10 @@ it("runs scanner.listFiles() and configFiles() concurrently and preserves ScanIO
   const order: string[] = [];
   let releaseVault!: () => void;
   let releaseConfig!: () => void;
-  const vaultGate = new Promise<void>(resolve => {
+  const vaultGate = new Promise<void>((resolve) => {
     releaseVault = resolve;
   });
-  const configGate = new Promise<void>(resolve => {
+  const configGate = new Promise<void>((resolve) => {
     releaseConfig = resolve;
   });
 

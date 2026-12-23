@@ -1,9 +1,6 @@
 import type { Plugin } from "obsidian";
 
-import type {
-  SyncChangeSource,
-  SyncChangeSourceContext,
-} from "@synch/sync-runtime";
+import type { SyncChangeSource, SyncChangeSourceContext } from "@synch/sync-runtime";
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { SyncVaultEventHandler } from "./vault-event-handler";
 import type { VaultEventReadiness } from "./startup-vault-changes";

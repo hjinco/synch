@@ -1,10 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
 import { AppLink } from "./app-link";
 import { Banner, BannerDescription } from "./ui/banner";
 import { Dialog, DialogContent } from "./ui/dialog";
@@ -71,10 +65,7 @@ export function Brand({
         </svg>
       )}
       <span
-        className={cn(
-          size.type.subtitle,
-          "tracking-[-0.02em] text-foreground",
-        )}
+        className={cn(size.type.subtitle, "tracking-[-0.02em] text-foreground")}
         style={{ fontVariationSettings: fontWeights.semibold }}
       >
         Synch
@@ -101,7 +92,9 @@ export function PageHeader({ title, showIcon }: { title: string; showIcon?: bool
   return (
     <header className="mb-5 grid justify-items-start gap-3">
       <Brand showIcon={showIcon} />
-      <h1 className="min-w-0 text-xl leading-tight font-semibold tracking-tight wrap-anywhere sm:text-2xl">{title}</h1>
+      <h1 className="min-w-0 text-xl leading-tight font-semibold tracking-tight wrap-anywhere sm:text-2xl">
+        {title}
+      </h1>
     </header>
   );
 }
@@ -113,13 +106,7 @@ interface FluidListContextValue {
 
 const FluidListContext = createContext<FluidListContextValue | null>(null);
 
-export function FluidList({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+export function FluidList({ className, children }: { className?: string; children: ReactNode }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const shape = useShape();
   const hover = useFluidHover(containerRef, { gapClick: false });
@@ -149,20 +136,11 @@ export function useFluidListItem(index: number) {
   const ctx = useContext(FluidListContext);
   const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(ctx?.registerItem, index, ref);
-  const isActive = useFluidHoverSelect(
-    ctx?.activeStore,
-    (activeIndex) => activeIndex === index,
-  );
+  const isActive = useFluidHoverSelect(ctx?.activeStore, (activeIndex) => activeIndex === index);
   return { ref, isActive };
 }
 
-export function Spinner({
-  size = 16,
-  className,
-}: {
-  size?: number;
-  className?: string;
-}) {
+export function Spinner({ size = 16, className }: { size?: number; className?: string }) {
   return (
     <svg
       width={size}
@@ -197,11 +175,7 @@ export interface StatusValue {
 export const COLLAPSED_LIVE_REGION_CLASS =
   "pointer-events-none absolute m-0 h-0 w-0 overflow-hidden p-0";
 
-export function Status({
-  message,
-  tone,
-  id = "status",
-}: StatusValue & { id?: string }) {
+export function Status({ message, tone, id = "status" }: StatusValue & { id?: string }) {
   const isError = Boolean(message) && tone === "error";
   const isPolite = Boolean(message) && tone !== "error";
 
@@ -272,29 +246,20 @@ export function Modal({
   );
 }
 
-export function BusyButton({
-  busy = false,
-  ...props
-}: ButtonProps & { busy?: boolean }) {
+export function BusyButton({ busy = false, ...props }: ButtonProps & { busy?: boolean }) {
   return <Button {...props} loading={busy} aria-busy={busy} />;
 }
 
 export function LoadingSkeleton({ rows = 3 }: { rows?: number }) {
   return (
-    <div
-      className="grid gap-3 p-3 sm:p-4"
-      aria-hidden="true"
-    >
+    <div className="grid gap-3 p-3 sm:p-4" aria-hidden="true">
       <div className="flex items-center justify-between gap-4">
         <Skeleton className="h-5 w-40" />
         <Skeleton className="h-7 w-24" />
       </div>
       <div className="grid gap-2 pt-1">
         {Array.from({ length: rows }, (_, row) => (
-          <div
-            key={row}
-            className="flex items-center gap-3 px-2 py-2"
-          >
+          <div key={row} className="flex items-center gap-3 px-2 py-2">
             <Skeleton className="size-7 shrink-0" />
             <div className="grid flex-1 gap-1.5">
               <Skeleton className="h-4 w-44 max-w-full" />

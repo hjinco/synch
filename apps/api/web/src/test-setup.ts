@@ -5,8 +5,15 @@ import { cleanup } from "@testing-library/react";
 Object.defineProperty(window, "matchMedia", {
   configurable: true,
   value: (media: string) => ({
-    media, matches: false, addListener() {}, removeListener() {},
-    addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+    media,
+    matches: false,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {
+      return true;
+    },
   }),
 });
 globalThis.ResizeObserver = class {

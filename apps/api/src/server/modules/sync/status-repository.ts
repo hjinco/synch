@@ -1,16 +1,13 @@
 import { sql } from "drizzle-orm";
 
 import type { AppDb } from "../../db/client";
-import type {
-	VaultSyncStatusSummary,
-	VaultSyncStatusWriter,
-} from "../../engine";
+import type { VaultSyncStatusSummary, VaultSyncStatusWriter } from "../../engine";
 
 export class VaultSyncStatusRepository implements VaultSyncStatusWriter {
-	constructor(private readonly db: AppDb) {}
+  constructor(private readonly db: AppDb) {}
 
-	async upsert(summary: VaultSyncStatusSummary, flushedAt: number): Promise<void> {
-		await this.db.run(sql`
+  async upsert(summary: VaultSyncStatusSummary, flushedAt: number): Promise<void> {
+    await this.db.run(sql`
 			INSERT INTO vault_sync_status (
 				vault_id,
 				health_status,
@@ -72,5 +69,5 @@ export class VaultSyncStatusRepository implements VaultSyncStatusWriter {
 				last_flushed_at = excluded.last_flushed_at,
 				updated_at = excluded.updated_at
 		`);
-	}
+  }
 }

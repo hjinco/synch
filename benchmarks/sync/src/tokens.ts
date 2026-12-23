@@ -9,27 +9,42 @@ export function deviceTokens(
   localId: () => string,
   now = Date.now,
 ): Pick<SyncRequestDeps, "getSyncToken" | "invalidateSyncToken"> {
-  let current: { local: string; issued: Promise<SyncTokenResponse>; refreshAt?: number } | undefined;
+  let current:
+    | { local: string; issued: Promise<SyncTokenResponse>; refreshAt?: number }
+    | undefined;
   return {
     getSyncToken() {
       const local = localId();
-      if (current?.local === local && (current.refreshAt === undefined || now() < current.refreshAt)) {
+      if (
+        current?.local === local &&
+        (current.refreshAt === undefined || now() < current.refreshAt)
+      ) {
         return current.issued;
       }
-      const issued: Promise<SyncTokenResponse> = remote.token(local).then(token => {
-        if (token.localVaultId !== local || token.vaultId !== remote.id || !token.token || !Number.isFinite(token.expiresAt)) {
-          throw new Error("Invalid benchmark sync token");
-        }
-        // Invalidation detaches a pending request without disturbing its callers.
-        if (current?.issued === issued) current.refreshAt = (token.expiresAt - 15) * 1000;
-        return token;
-      }).catch(error => {
-        if (current?.issued === issued) current = undefined;
-        throw error;
-      });
+      const issued: Promise<SyncTokenResponse> = remote
+        .token(local)
+        .then((token) => {
+          if (
+            token.localVaultId !== local ||
+            token.vaultId !== remote.id ||
+            !token.token ||
+            !Number.isFinite(token.expiresAt)
+          ) {
+            throw new Error("Invalid benchmark sync token");
+          }
+          // Invalidation detaches a pending request without disturbing its callers.
+          if (current?.issued === issued) current.refreshAt = (token.expiresAt - 15) * 1000;
+          return token;
+        })
+        .catch((error) => {
+          if (current?.issued === issued) current = undefined;
+          throw error;
+        });
       current = { local, issued };
       return issued;
     },
-    invalidateSyncToken() { current = undefined; },
+    invalidateSyncToken() {
+      current = undefined;
+    },
   };
 }

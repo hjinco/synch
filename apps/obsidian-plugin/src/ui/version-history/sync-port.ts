@@ -16,10 +16,7 @@ export interface VersionHistorySyncPort {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEntryVersionsPage | null>;
-  previewEntryVersionForPath(
-    path: string,
-    version: EntryVersion,
-  ): Promise<SyncEntryVersionPreview>;
+  previewEntryVersionForPath(path: string, version: EntryVersion): Promise<SyncEntryVersionPreview>;
   restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void>;
   listDeletedEntries(
     before: DeletedEntryPageCursor | null,
@@ -31,8 +28,5 @@ export interface VersionHistorySyncPort {
   purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult>;
-  previewDeletedEntry(
-    entryId: string,
-    fallbackPath: string,
-  ): Promise<SyncEntryVersionPreview>;
+  previewDeletedEntry(entryId: string, fallbackPath: string): Promise<SyncEntryVersionPreview>;
 }

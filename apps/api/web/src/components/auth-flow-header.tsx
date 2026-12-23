@@ -24,12 +24,7 @@ export function AuthFlowHeader({
         <Brand />
         <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
           {actions}
-          <Button
-            variant="ghost"
-            size="compact"
-            trailingIcon={ArrowRight}
-            asChild
-          >
+          <Button variant="ghost" size="compact" trailingIcon={ArrowRight} asChild>
             <AppLink href={vaultsHref}>{vaultsLabel}</AppLink>
           </Button>
         </div>

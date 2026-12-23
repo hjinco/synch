@@ -1,13 +1,16 @@
 // This companion runs only in an empty test profile. Sign in independently on
 // each device so no session or vault key needs to travel in a fixture file.
 const { Plugin, Notice, requestUrl } = require("obsidian");
-const { ObsidianAuthSessionTokenStore } = require("../../../apps/obsidian-plugin/src/adapters/auth-session-storage");
+const {
+  ObsidianAuthSessionTokenStore,
+} = require("../../../apps/obsidian-plugin/src/adapters/auth-session-storage");
 
 module.exports = class extends Plugin {
   async onload() {
     try {
       const { baseUrl, email } = await this.loadData();
-      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw new Error("Expected a local test server");
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl))
+        throw new Error("Expected a local test server");
       const response = await requestUrl({
         url: baseUrl + "/v1/auth/sign-in/email",
         method: "POST",

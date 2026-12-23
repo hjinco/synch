@@ -3,7 +3,11 @@ import type { SyncEngine } from "@synch/sync-runtime/testing";
 type AdmissionHost = Pick<SyncEngine, "enableAdmissionMetrics" | "admissionMetrics">;
 type AdmissionMetrics = NonNullable<ReturnType<SyncEngine["admissionMetrics"]>>;
 
-function copyTiming({ calls, waitMs, serviceMs }: NonNullable<AdmissionMetrics["stageTimings"]>["cpu"]) {
+function copyTiming({
+  calls,
+  waitMs,
+  serviceMs,
+}: NonNullable<AdmissionMetrics["stageTimings"]>["cpu"]) {
   return { calls, waitMs, serviceMs };
 }
 
@@ -73,7 +77,14 @@ export class SyncMetrics {
     const { scheduling, stageTimings, local, planning } = admission;
     if (local) {
       const { scanFiles, scanBytes, scanReadMs, scanDigestMs, cpuChanges, diskChanges } = local;
-      this.admission.local = { scanFiles, scanBytes, scanReadMs, scanDigestMs, cpuChanges, diskChanges };
+      this.admission.local = {
+        scanFiles,
+        scanBytes,
+        scanReadMs,
+        scanDigestMs,
+        cpuChanges,
+        diskChanges,
+      };
     }
     if (planning) {
       const { calls, bytes, discardedBytes, peakReadBytes, windowChanges } = planning;
@@ -161,13 +172,15 @@ export class SyncMetrics {
       firstCommitAckMs: this.firstCommitAckMs,
       firstNoteAppliedMs: notes.at(0) ?? null,
       firstAttachmentAppliedMs: attachment ?? null,
-      notesBeforeFirstAttachment: attachment === undefined ? null : notes.filter(t => t < attachment).length,
+      notesBeforeFirstAttachment:
+        attachment === undefined ? null : notes.filter((t) => t < attachment).length,
       fileAppliedP95Ms: percentile(all, 0.95),
       noteAppliedP95Ms: percentile(notes, 0.95),
       filesApplied: all.length,
-      notesAppliedBeforeAttachmentUploadCompleted: this.uploadCompletedMs === null
-        ? null
-        : notes.filter((time) => time < this.uploadCompletedMs!).length,
+      notesAppliedBeforeAttachmentUploadCompleted:
+        this.uploadCompletedMs === null
+          ? null
+          : notes.filter((time) => time < this.uploadCompletedMs!).length,
       uploadCompletedMs: this.uploadCompletedMs,
       firstUploadDispatchMs: dispatches.at(0) ?? null,
       lastUploadDispatchMs: dispatches.at(-1) ?? null,
@@ -189,7 +202,9 @@ export class SyncMetrics {
     };
   }
 
-  private elapsed(): number { return this.now() - this.startedAt; }
+  private elapsed(): number {
+    return this.now() - this.startedAt;
+  }
   private sampleMemory(): void {
     const memory = process.memoryUsage();
     this.peakArrayBuffersBytes = Math.max(this.peakArrayBuffersBytes, memory.arrayBuffers);

@@ -73,9 +73,7 @@ export const VerificationRequired: Story = {
     msw: {
       handlers: [
         json("/v1/auth/get-session", null),
-        http.post("*/v1/auth/sign-up/email", () =>
-          HttpResponse.json({ token: null }),
-        ),
+        http.post("*/v1/auth/sign-up/email", () => HttpResponse.json({ token: null })),
       ],
     },
   },

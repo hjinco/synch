@@ -21,14 +21,17 @@ export class SynchVaultSettingsService {
   private readonly client = new RemoteVaultClient(defaultHttpClient);
   private settings: VaultSettingsSnapshot | null = null;
   private readonly cache = new ContextRequestCache({
-    getContextKey: () => JSON.stringify([
-      this.deps.getApiBaseUrl(),
-      this.deps.getAuthSessionToken(),
-      this.deps.hasAuthenticatedSession(),
-      this.deps.getRemoteVaultId(),
-    ]),
+    getContextKey: () =>
+      JSON.stringify([
+        this.deps.getApiBaseUrl(),
+        this.deps.getAuthSessionToken(),
+        this.deps.hasAuthenticatedSession(),
+        this.deps.getRemoteVaultId(),
+      ]),
     intervalMs: 30_000,
-    onInvalidate: () => { this.settings = null; },
+    onInvalidate: () => {
+      this.settings = null;
+    },
     onSettled: () => this.deps.refreshUi(),
   });
 
@@ -63,8 +66,12 @@ export class SynchVaultSettingsService {
     if (!this.deps.hasAuthenticatedSession() || !vaultId) return;
     await this.cache.run(
       () => this.loadSettings(vaultId),
-      (settings) => { this.settings = settings; },
-      () => { this.settings = null; },
+      (settings) => {
+        this.settings = settings;
+      },
+      () => {
+        this.settings = null;
+      },
     );
   }
 

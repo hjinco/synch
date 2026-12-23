@@ -66,15 +66,15 @@ export function normalizeSynchPluginSettings(
     fileRules: normalizeSyncFileRules(record.fileRules),
     vaultConfigSync: normalizeVaultConfigSyncRules(record.vaultConfigSync),
     syncEnabled: typeof record.syncEnabled === "boolean" ? record.syncEnabled : true,
-    pendingInitialSync: typeof record.pendingInitialSync === "boolean" ? record.pendingInitialSync : false,
+    pendingInitialSync:
+      typeof record.pendingInitialSync === "boolean" ? record.pendingInitialSync : false,
     syncIntervalMs: normalizeSyncIntervalMs(record.syncIntervalMs),
     conflictPolicy: normalizeSyncConflictPolicy(record.conflictPolicy),
   };
 }
 
 export function normalizeSyncIntervalMs(value: unknown): number {
-  return typeof value === "number" &&
-    SYNC_INTERVAL_OPTIONS_MS.includes(value)
+  return typeof value === "number" && SYNC_INTERVAL_OPTIONS_MS.includes(value)
     ? value
     : REALTIME_SYNC_INTERVAL_MS;
 }

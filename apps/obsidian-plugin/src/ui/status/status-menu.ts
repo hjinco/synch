@@ -1,11 +1,7 @@
 import { Menu, Notice, type Plugin } from "obsidian";
 
 import { t } from "../../i18n";
-import {
-  getStatusSummary,
-  openSynchSettings,
-  type SynchStatusBarController,
-} from "./status-bar";
+import { getStatusSummary, openSynchSettings, type SynchStatusBarController } from "./status-bar";
 
 async function setSyncEnabledWithNotice(
   controller: Pick<SynchStatusBarController, "setSyncEnabled">,
@@ -29,10 +25,7 @@ export function openSynchStatusMenu(
   const menu = new Menu();
 
   menu.addItem((item) => {
-    item
-      .setTitle(label)
-      .setIcon(icon)
-      .setDisabled(true);
+    item.setTitle(label).setIcon(icon).setDisabled(true);
   });
 
   menu.addSeparator();

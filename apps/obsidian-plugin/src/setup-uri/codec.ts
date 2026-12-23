@@ -126,9 +126,7 @@ export async function createEncryptedSetupUri(
   return uri;
 }
 
-export function parseSetupUri(
-  input: string | SetupUriProtocolParams,
-): ParsedSetupUriPayload {
+export function parseSetupUri(input: string | SetupUriProtocolParams): ParsedSetupUriPayload {
   const { versionRaw, payloadRaw } = extractUriParams(input);
 
   if (versionRaw !== String(SETUP_URI_VERSION)) {
@@ -223,9 +221,10 @@ function validateTransferPassphrase(passphrase: string): string {
   return passphrase;
 }
 
-function extractUriParams(
-  input: string | SetupUriProtocolParams,
-): { versionRaw: string; payloadRaw: string } {
+function extractUriParams(input: string | SetupUriProtocolParams): {
+  versionRaw: string;
+  payloadRaw: string;
+} {
   if (typeof input !== "string") {
     const versionRaw = typeof input.v === "string" ? input.v.trim() : "";
     const payloadRaw = typeof input.payload === "string" ? input.payload.trim() : "";
@@ -241,7 +240,10 @@ function extractUriParams(
 
   const trimmed = input.trim();
   if (!trimmed) {
-    throw new SetupUriError("invalid_uri", "Enter a setup URI starting with obsidian://synch-setup.");
+    throw new SetupUriError(
+      "invalid_uri",
+      "Enter a setup URI starting with obsidian://synch-setup.",
+    );
   }
 
   if (trimmed.length > MAX_SETUP_URI_LENGTH) {
@@ -259,10 +261,7 @@ function extractUriParams(
   }
 
   if (url.protocol !== "obsidian:" || url.host !== SETUP_URI_ACTION) {
-    throw new SetupUriError(
-      "invalid_uri",
-      "Setup URI must start with obsidian://synch-setup.",
-    );
+    throw new SetupUriError("invalid_uri", "Setup URI must start with obsidian://synch-setup.");
   }
 
   return {
@@ -272,10 +271,7 @@ function extractUriParams(
 }
 
 function encodeBase64Url(bytes: Uint8Array): string {
-  return encodeBase64(bytes)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+  return encodeBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 function decodeBase64Url(value: string): Uint8Array {

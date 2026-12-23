@@ -11,7 +11,10 @@ describe("AuthClient", () => {
       json: { error: "not_found", message: "unknown route" },
     });
     async function expectLegacyRequest(path: string, json: unknown, run: () => Promise<unknown>) {
-      request.mockResolvedValueOnce({ status: 404, json: { error: "not_found", message: "unknown route" } });
+      request.mockResolvedValueOnce({
+        status: 404,
+        json: { error: "not_found", message: "unknown route" },
+      });
       request.mockResolvedValueOnce({ status: 200, json });
       await run();
       expect(request).toHaveBeenCalledTimes(2);
@@ -21,15 +24,32 @@ describe("AuthClient", () => {
       request.mockClear();
     }
 
-    await expectLegacyRequest("device/code", {
-      device_code: "device", user_code: "user", verification_uri: baseUrl,
-      verification_uri_complete: baseUrl, expires_in: 600, interval: 5,
-    }, () => client.startDeviceAuthorization(baseUrl));
-    await expectLegacyRequest("device/token", {
-      access_token: "token", expires_in: 3600, scope: "sync",
-    }, () => client.pollDeviceAuthorization(baseUrl, "device"));
-    await expectLegacyRequest("get-session", { user: { id: "id", email: "user@example.com" } },
-      () => client.getAuthenticatedUser(baseUrl, "token"));
+    await expectLegacyRequest(
+      "device/code",
+      {
+        device_code: "device",
+        user_code: "user",
+        verification_uri: baseUrl,
+        verification_uri_complete: baseUrl,
+        expires_in: 600,
+        interval: 5,
+      },
+      () => client.startDeviceAuthorization(baseUrl),
+    );
+    await expectLegacyRequest(
+      "device/token",
+      {
+        access_token: "token",
+        expires_in: 3600,
+        scope: "sync",
+      },
+      () => client.pollDeviceAuthorization(baseUrl, "device"),
+    );
+    await expectLegacyRequest(
+      "get-session",
+      { user: { id: "id", email: "user@example.com" } },
+      () => client.getAuthenticatedUser(baseUrl, "token"),
+    );
     await expectLegacyRequest("sign-out", {}, () => client.signOut(baseUrl, "token"));
   });
 
@@ -38,7 +58,9 @@ describe("AuthClient", () => {
     { status: 503, json: { error: "not_found" } },
   ])("returns other errors without retrying ($status, $json.error)", async (response) => {
     const { client, request } = createClient(response);
-    await expect(client.startDeviceAuthorization("https://api.example.com")).rejects.toThrow(response.json.error);
+    await expect(client.startDeviceAuthorization("https://api.example.com")).rejects.toThrow(
+      response.json.error,
+    );
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -80,17 +102,17 @@ describe("AuthClient", () => {
       },
     });
 
-    await expect(
-      client.startDeviceAuthorization("https://api.example.com"),
-    ).rejects.toThrow("device authorization failed with status 403: Invalid origin");
+    await expect(client.startDeviceAuthorization("https://api.example.com")).rejects.toThrow(
+      "device authorization failed with status 403: Invalid origin",
+    );
   });
 
   it("reports the status when a rejected device authorization has no error body", async () => {
     const { client } = createClient({ status: 502 });
 
-    await expect(
-      client.startDeviceAuthorization("https://api.example.com"),
-    ).rejects.toThrow("device authorization failed with status 502");
+    await expect(client.startDeviceAuthorization("https://api.example.com")).rejects.toThrow(
+      "device authorization failed with status 502",
+    );
   });
 
   it("maps pending and approved device token responses", async () => {

@@ -138,7 +138,7 @@ describe("Sha256WorkerPool", () => {
       expect(bytes.byteLength).toBe(0);
       const read = vi.fn(async () => encodeUtf8("two"));
       const queued = runtime.hashFile(3, read);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(read).not.toHaveBeenCalled();
       if (shutdown) {
         pool.dispose();
@@ -242,7 +242,9 @@ describe("Sha256WorkerPool", () => {
 
     await expect(failed).rejects.toMatchObject({ name: "HashError", message: "hash failed" });
     await workers[0]?.completeNext();
-    await expect(continued).resolves.toBe("0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea");
+    await expect(continued).resolves.toBe(
+      "0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea",
+    );
     pool.dispose();
   });
 
@@ -257,7 +259,9 @@ describe("Sha256WorkerPool", () => {
     await expect(failed).rejects.toThrow("worker failed");
     expect(workers).toHaveLength(2);
     await workers[1]?.completeNext();
-    await expect(continued).resolves.toBe("0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea");
+    await expect(continued).resolves.toBe(
+      "0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea",
+    );
     pool.dispose();
   });
 });

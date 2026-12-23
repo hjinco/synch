@@ -40,11 +40,14 @@ export interface AdmissionMetrics {
     peakWaitingPayloads: number;
     targetChanges: number;
   };
-  stageTimings?: Record<"cpu" | "disk" | "readAndHash" | "http", {
-    calls: number;
-    waitMs: number;
-    serviceMs: number;
-  }>;
+  stageTimings?: Record<
+    "cpu" | "disk" | "readAndHash" | "http",
+    {
+      calls: number;
+      waitMs: number;
+      serviceMs: number;
+    }
+  >;
 }
 
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.
@@ -58,11 +61,11 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
 export function createEngineHost(deps: SyncEngineDeps, Content: typeof SyncContentRuntime) {
   const { contentRuntime, maxBytesInFlight } = deps;
   if (contentRuntime) checkBorrowedBudget(contentRuntime[runtimeBudget], maxBytesInFlight);
-  const content = contentRuntime ?? new Content({ maxBytesInFlight, adaptiveProfile: deps.adaptiveProfile });
+  const content =
+    contentRuntime ?? new Content({ maxBytesInFlight, adaptiveProfile: deps.adaptiveProfile });
   const client = new SyncRealtimeClient({
-    create: (url, protocols) => deps.createWebSocket
-      ? deps.createWebSocket(url, protocols)
-      : new WebSocket(url, protocols),
+    create: (url, protocols) =>
+      deps.createWebSocket ? deps.createWebSocket(url, protocols) : new WebSocket(url, protocols),
   });
   const host = createRuntimeHost(deps, content, client, async () => {
     if (!contentRuntime) await content.dispose();

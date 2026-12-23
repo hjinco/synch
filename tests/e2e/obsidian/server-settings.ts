@@ -4,9 +4,15 @@ import { expect } from "e2e";
 
 const endpoint = "http://127.0.0.1:18787";
 
-export async function checkServerSettings(screen: Screen, reopen: () => Promise<void>, device?: Device) {
+export async function checkServerSettings(
+  screen: Screen,
+  reopen: () => Promise<void>,
+  device?: Device,
+) {
   await expect(screen.getByText("Sign in on this device")).toBeVisible();
-  const server = device ? screen.getByRole("textbox") : screen.getByPlaceholder("https://sync.example.com");
+  const server = device
+    ? screen.getByRole("textbox")
+    : screen.getByPlaceholder("https://sync.example.com");
   await expect(server).toHaveValue("http://127.0.0.1:8787");
 
   async function save(value: string) {

@@ -24,11 +24,11 @@ import type * as schema from "./d1";
  * present on the type and compiles fine.
  */
 export type AppDb = BaseSQLiteDatabase<"async", unknown, typeof schema> & {
-	batch<U extends BatchItem<"sqlite">, T extends Readonly<[U, ...U[]]>>(
-		batch: T,
-	): Promise<BatchResponse<T>>;
+  batch<U extends BatchItem<"sqlite">, T extends Readonly<[U, ...U[]]>>(
+    batch: T,
+  ): Promise<BatchResponse<T>>;
 };
 
 export async function pingDatabase(db: AppDb): Promise<void> {
-	await db.run(sql`select 1`);
+  await db.run(sql`select 1`);
 }

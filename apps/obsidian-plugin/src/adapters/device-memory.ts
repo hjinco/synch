@@ -13,7 +13,9 @@ export function getSyncMemoryBudget(): number {
       if (totalKiB && Number.isFinite(totalKiB) && totalKiB > 0) {
         totalMemoryBytes = totalKiB * 1024;
       }
-    } catch { /* Fall back to the browser signal when the host API is unavailable. */ }
+    } catch {
+      /* Fall back to the browser signal when the host API is unavailable. */
+    }
   }
   if (totalMemoryBytes === undefined && typeof navigator !== "undefined") {
     const memoryGiB = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;

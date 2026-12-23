@@ -3,15 +3,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 await Bun.build({
-	entrypoints: ["dist/server.mjs"],
-	target: "bun",
-	format: "esm",
-	bytecode: true,
-	compile: {
-		outfile: "dist/synch",
-		autoloadDotenv: false,
-		autoloadBunfig: false,
-	},
+  entrypoints: ["dist/server.mjs"],
+  target: "bun",
+  format: "esm",
+  bytecode: true,
+  compile: {
+    outfile: "dist/synch",
+    autoloadDotenv: false,
+    autoloadBunfig: false,
+  },
 });
 
 // libsql chooses its native addon via a dynamic require at runtime. Resolve

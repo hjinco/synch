@@ -57,10 +57,7 @@ export const Error: Story = {
       handlers: [
         json("/v1/auth/get-session", null),
         http.post("*/v1/auth/sign-in/email", () =>
-          HttpResponse.json(
-            { message: "Invalid email or password." },
-            { status: 400 },
-          ),
+          HttpResponse.json({ message: "Invalid email or password." }, { status: 400 }),
         ),
       ],
     },

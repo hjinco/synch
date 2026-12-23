@@ -1,10 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  AnimatedCheckmark,
-  PopupMotionWrapper,
-  SelectionOverlay,
-} from "./popup-overlays";
+import { AnimatedCheckmark, PopupMotionWrapper, SelectionOverlay } from "./popup-overlays";
 import { DropdownContent, DropdownMenu, DropdownTrigger } from "./dropdown";
 import { DropdownContext, MenuItem } from "./menu-item";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./select";
@@ -31,7 +27,7 @@ describe("PopupMotionWrapper", () => {
     const { container } = render(
       <PopupMotionWrapper open actionsRef={actionsRef}>
         <div>Popup body</div>
-      </PopupMotionWrapper>
+      </PopupMotionWrapper>,
     );
 
     const wrapper = container.firstElementChild as HTMLElement;
@@ -54,7 +50,7 @@ describe("SelectionOverlay", () => {
       <SelectionOverlay
         rect={{ top: 10, left: 4, width: 120, height: 32 }}
         className="rounded-md"
-      />
+      />,
     );
 
     const overlay = container.firstElementChild as HTMLElement;
@@ -69,7 +65,7 @@ describe("SelectionOverlay", () => {
 describe("AnimatedCheckmark", () => {
   it("renders nothing when unchecked and renders the checkmark SVG when checked", () => {
     const { container, rerender } = render(
-      <AnimatedCheckmark checked={false} size={16} className="shrink-0" />
+      <AnimatedCheckmark checked={false} size={16} className="shrink-0" />,
     );
     expect(container.querySelector("svg")).toBeNull();
 
@@ -97,7 +93,7 @@ describe("MenuItem checkmark", () => {
       <DropdownContext.Provider value={ctx}>
         <MenuItem index={0} label="Alpha" checked />
         <MenuItem index={1} label="Beta" checked={false} />
-      </DropdownContext.Provider>
+      </DropdownContext.Provider>,
     );
 
     const alpha = screen.getByRole("menuitemradio", { name: "Alpha" });
@@ -112,7 +108,7 @@ describe("MenuItem checkmark", () => {
       <DropdownContext.Provider value={ctx}>
         <MenuItem index={0} label="Alpha" checked={false} />
         <MenuItem index={1} label="Beta" checked />
-      </DropdownContext.Provider>
+      </DropdownContext.Provider>,
     );
     expect(beta.querySelector("svg")?.getAttribute("class")).toContain("shrink-0");
   });
@@ -139,7 +135,7 @@ describe("Dropdown deferred unmount and selection overlay", () => {
           <MenuItem index={0} label="First" checked />
           <MenuItem index={1} label="Second" checked={false} />
         </DropdownContent>
-      </DropdownMenu>
+      </DropdownMenu>,
     );
 
     act(() => {
@@ -158,7 +154,7 @@ describe("Dropdown deferred unmount and selection overlay", () => {
           <MenuItem index={0} label="First" checked />
           <MenuItem index={1} label="Second" checked={false} />
         </DropdownContent>
-      </DropdownMenu>
+      </DropdownMenu>,
     );
 
     expect(screen.queryByRole("menuitemradio", { name: "First" })).toBeTruthy();
@@ -196,7 +192,7 @@ describe("Select deferred unmount, selectionAckMs, and selection overlay", () =>
             Beta
           </SelectItem>
         </SelectContent>
-      </Select>
+      </Select>,
     );
 
     fireEvent.click(screen.getByRole("combobox", { name: "Letter" }));
@@ -258,7 +254,7 @@ describe("Select deferred unmount, selectionAckMs, and selection overlay", () =>
             Beta
           </SelectItem>
         </SelectContent>
-      </Select>
+      </Select>,
     );
 
     fireEvent.click(screen.getByRole("combobox", { name: "Letter" }));

@@ -10,44 +10,48 @@ import { createQueueConsumer, type QueueMessage } from "./queue";
 import { runScheduledTasks } from "./scheduled";
 
 export class SyncCoordinator extends CloudflareSyncCoordinator {
-	constructor(ctx: DurableObjectState, env: ManagedEnv) {
-		super(ctx, env, (db) => ({
-			databaseLimitBytes: 10_000_000_000,
-			policyReader: managedPolicy(db, readPolarProductIdsByPlanId(env)),
-		}));
-	}
+  constructor(ctx: DurableObjectState, env: ManagedEnv) {
+    super(ctx, env, (db) => ({
+      databaseLimitBytes: 10_000_000_000,
+      policyReader: managedPolicy(db, readPolarProductIdsByPlanId(env)),
+    }));
+  }
 }
 
 export function createManagedApp(env: ManagedEnv, request: Request) {
-	const { deps, config } = cloudflareHttp(env, request, managedAuth);
-	const productIdsByPlanId = readPolarProductIdsByPlanId(env);
-	const policyReader = managedPolicy(deps.db, productIdsByPlanId);
-	const billing = managedBilling(deps.db, {
-		productIdsByPlanId,
-		accessToken: env.POLAR_ACCESS_TOKEN,
-		webhookSecret: env.POLAR_WEBHOOK_SECRET,
-		sandbox: parseBooleanBinding("POLAR_SANDBOX", env.POLAR_SANDBOX, false),
-		publicBaseUrl: config.auth.baseURL,
-		wwwBaseUrl: config.corsOrigin,
-		onSubscriptionUpsert: async (organizationId) => {
-			if (!env.POLICY_REFRESH_QUEUE) throw new Error("POLICY_REFRESH_QUEUE binding is required");
-			await new CloudflareSubscriptionPolicyRefreshQueue(env.POLICY_REFRESH_QUEUE)
-				.enqueueOrganizationPolicyRefresh(organizationId);
-		},
-	});
-	return createApiApplication({
-		...deps,
-		...billing,
-		policyReader,
-	}, { ...config, adminToken: env.ADMIN_TOKEN, billingBaseUrl: config.corsOrigin }).app;
+  const { deps, config } = cloudflareHttp(env, request, managedAuth);
+  const productIdsByPlanId = readPolarProductIdsByPlanId(env);
+  const policyReader = managedPolicy(deps.db, productIdsByPlanId);
+  const billing = managedBilling(deps.db, {
+    productIdsByPlanId,
+    accessToken: env.POLAR_ACCESS_TOKEN,
+    webhookSecret: env.POLAR_WEBHOOK_SECRET,
+    sandbox: parseBooleanBinding("POLAR_SANDBOX", env.POLAR_SANDBOX, false),
+    publicBaseUrl: config.auth.baseURL,
+    wwwBaseUrl: config.corsOrigin,
+    onSubscriptionUpsert: async (organizationId) => {
+      if (!env.POLICY_REFRESH_QUEUE) throw new Error("POLICY_REFRESH_QUEUE binding is required");
+      await new CloudflareSubscriptionPolicyRefreshQueue(
+        env.POLICY_REFRESH_QUEUE,
+      ).enqueueOrganizationPolicyRefresh(organizationId);
+    },
+  });
+  return createApiApplication(
+    {
+      ...deps,
+      ...billing,
+      policyReader,
+    },
+    { ...config, adminToken: env.ADMIN_TOKEN, billingBaseUrl: config.corsOrigin },
+  ).app;
 }
 
 export default {
-	fetch: workerFetch(createManagedApp),
-	async queue(batch, env) {
-		await createQueueConsumer(env).handleBatch(batch);
-	},
-	async scheduled(controller, env) {
-		await runScheduledTasks(env, controller.cron, controller.scheduledTime);
-	},
+  fetch: workerFetch(createManagedApp),
+  async queue(batch, env) {
+    await createQueueConsumer(env).handleBatch(batch);
+  },
+  async scheduled(controller, env) {
+    await runScheduledTasks(env, controller.cron, controller.scheduledTime);
+  },
 } satisfies ExportedHandler<ManagedEnv, QueueMessage>;

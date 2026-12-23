@@ -71,20 +71,19 @@ export class IgnorePatternsModal extends Modal {
       cls: "synch-modal-hint",
     });
 
-    const inputSetting = new Setting(contentEl)
-      .addTextArea((textArea) => {
-        textArea
-          .setPlaceholder(t("ignorePatterns.placeholder"))
-          .setValue(this.rawValue)
-          .onChange((value) => {
-            this.rawValue = value;
-            this.refreshPreview();
-          });
-        textArea.inputEl.rows = 6;
-        textArea.inputEl.setAttribute("spellcheck", "false");
-        textArea.inputEl.setAttribute("aria-label", t("ignorePatterns.modalTitle"));
-        textArea.inputEl.classList.add("synch-ignore-patterns-textarea");
-      });
+    const inputSetting = new Setting(contentEl).addTextArea((textArea) => {
+      textArea
+        .setPlaceholder(t("ignorePatterns.placeholder"))
+        .setValue(this.rawValue)
+        .onChange((value) => {
+          this.rawValue = value;
+          this.refreshPreview();
+        });
+      textArea.inputEl.rows = 6;
+      textArea.inputEl.setAttribute("spellcheck", "false");
+      textArea.inputEl.setAttribute("aria-label", t("ignorePatterns.modalTitle"));
+      textArea.inputEl.classList.add("synch-ignore-patterns-textarea");
+    });
     inputSetting.settingEl.addClass("synch-ignore-patterns-input-setting");
 
     this.errorEl = contentEl.createDiv({
@@ -111,14 +110,17 @@ export class IgnorePatternsModal extends Modal {
       )
       .addButton((button) => {
         this.saveButton = button;
-        button.setButtonText(t("done")).setCta().onClick(() => {
-          const parsed = parsePatternLines(this.rawValue);
-          if (parsed.errors.length > 0) {
-            return;
-          }
-          void this.options.onSubmit(parsed.patterns);
-          this.close();
-        });
+        button
+          .setButtonText(t("done"))
+          .setCta()
+          .onClick(() => {
+            const parsed = parsePatternLines(this.rawValue);
+            if (parsed.errors.length > 0) {
+              return;
+            }
+            void this.options.onSubmit(parsed.patterns);
+            this.close();
+          });
       });
     actionsSetting.settingEl.addClass("synch-modal-actions");
 
@@ -148,10 +150,7 @@ export class IgnorePatternsModal extends Modal {
 
     const matchedPaths: string[] = [];
     if (parsed.patterns.length > 0 && this.options.vaultFilePaths.length > 0) {
-      const mask = matchExcludedPatterns(
-        this.options.vaultFilePaths,
-        parsed.patterns,
-      );
+      const mask = matchExcludedPatterns(this.options.vaultFilePaths, parsed.patterns);
       for (let i = 0; i < this.options.vaultFilePaths.length; i += 1) {
         if (mask[i]) {
           matchedPaths.push(this.options.vaultFilePaths[i]);

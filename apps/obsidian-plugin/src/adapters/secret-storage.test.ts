@@ -18,7 +18,6 @@ import { getOrCreateSecretScopeId } from "./secret-scope";
 import { SynchPluginSessionStore } from "../app/session-store";
 import { createMockPlugin } from "../test-stubs/obsidian";
 
-
 describe("vault-scoped secret storage", () => {
   it("stores remote vault keys separately for each vault", async () => {
     const pluginA = createPlugin("scope-a");
@@ -33,15 +32,13 @@ describe("vault-scoped secret storage", () => {
     await writeStoredRemoteVaultKeySecret(pluginA, { remoteVaultKey: keyA });
     await writeStoredRemoteVaultKeySecret(pluginB, { remoteVaultKey: keyB });
 
-    expect(
-      pluginA.app.secretStorage.getSecret("synch-remote-vault-key-scope-a"),
-    ).toBe(encodeBase64(keyA));
-    expect(
-      pluginB.app.secretStorage.getSecret("synch-remote-vault-key-scope-b"),
-    ).toBe(encodeBase64(keyB));
-    expect(pluginA.app.secretStorage.getSecret("synch-remote-vault-key")).toBe(
-      "",
+    expect(pluginA.app.secretStorage.getSecret("synch-remote-vault-key-scope-a")).toBe(
+      encodeBase64(keyA),
     );
+    expect(pluginB.app.secretStorage.getSecret("synch-remote-vault-key-scope-b")).toBe(
+      encodeBase64(keyB),
+    );
+    expect(pluginA.app.secretStorage.getSecret("synch-remote-vault-key")).toBe("");
     await expect(readStoredRemoteVaultKeySecret(pluginA)).resolves.toEqual({
       remoteVaultKey: keyA,
     });
@@ -54,18 +51,16 @@ describe("vault-scoped secret storage", () => {
     const { plugin, key } = pluginWithLegacyKey();
 
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toBeNull();
-    expect(
-      plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a"),
-    ).toBeUndefined();
+    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a")).toBeUndefined();
 
     await migrateLegacyRemoteVaultKeySecret(plugin);
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toEqual({
       remoteVaultKey: key,
     });
-    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a")).toBe(encodeBase64(key));
-    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key")).toBe(
-      "",
+    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a")).toBe(
+      encodeBase64(key),
     );
+    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key")).toBe("");
   });
 
   it("does not resurrect a cleared remote key from the legacy slot", async () => {
@@ -102,9 +97,7 @@ describe("vault-scoped secret storage", () => {
     expect(plugin.app.secretStorage.getSecret("synch-session-token")).toBe("");
     expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key")).toBe("");
 
-    await expect(new ObsidianAuthSessionTokenStore(plugin).read()).resolves.toBe(
-      "legacy-token",
-    );
+    await expect(new ObsidianAuthSessionTokenStore(plugin).read()).resolves.toBe("legacy-token");
     await sessionStore.loadStoredRemoteVaultKeySecret();
     expect(sessionStore.getStoredRemoteVaultKeySecret()).toEqual({
       remoteVaultKey: key,
@@ -121,12 +114,8 @@ describe("vault-scoped secret storage", () => {
     await storeA.write(" token-a ");
     await storeB.write(" token-b ");
 
-    expect(
-      pluginA.app.secretStorage.getSecret("synch-session-token-scope-a"),
-    ).toBe("token-a");
-    expect(
-      pluginB.app.secretStorage.getSecret("synch-session-token-scope-b"),
-    ).toBe("token-b");
+    expect(pluginA.app.secretStorage.getSecret("synch-session-token-scope-a")).toBe("token-a");
+    expect(pluginB.app.secretStorage.getSecret("synch-session-token-scope-b")).toBe("token-b");
     expect(pluginA.app.secretStorage.getSecret("synch-session-token")).toBe("");
     await expect(storeA.read()).resolves.toBe("token-a");
     await expect(storeB.read()).resolves.toBe("token-b");
@@ -140,9 +129,7 @@ describe("vault-scoped secret storage", () => {
     await expect(store.read()).resolves.toBe("");
     await migrateLegacyAuthSessionToken(plugin);
     await expect(store.read()).resolves.toBe("legacy-token");
-    expect(
-      plugin.app.secretStorage.getSecret("synch-session-token-scope-a"),
-    ).toBe("legacy-token");
+    expect(plugin.app.secretStorage.getSecret("synch-session-token-scope-a")).toBe("legacy-token");
 
     await store.clear();
 

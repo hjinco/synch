@@ -1,9 +1,15 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "bun:test";
 import { createManager, remoteVaultSummary } from "./__tests__/manager";
-import type { RemoteVaultBootstrapResponse, RemoteVaultSummaryResponse, StoredRemoteVaultKeySecret } from "./types";
+import type {
+  RemoteVaultBootstrapResponse,
+  RemoteVaultSummaryResponse,
+  StoredRemoteVaultKeySecret,
+} from "./types";
 
-function bootstrapClient(createdWrapper: Awaited<ReturnType<typeof createPasswordWrappedRemoteVaultKey>>) {
+function bootstrapClient(
+  createdWrapper: Awaited<ReturnType<typeof createPasswordWrappedRemoteVaultKey>>,
+) {
   return {
     getRemoteVaultBootstrap: async (
       _apiBaseUrl: string,
@@ -61,7 +67,8 @@ describe("RemoteVaultManager bootstrap", () => {
     });
 
     const summary = await manager.bootstrapRemoteVault({
-      vaultId: "vault-remote", password: "vault-password",
+      vaultId: "vault-remote",
+      password: "vault-password",
     });
 
     expect(summary.vaultId).toBe("vault-remote");
@@ -97,22 +104,39 @@ describe("RemoteVaultManager bootstrap", () => {
       kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
     });
     const manager = createManager({
-      savedVaults, refreshUi, notify,
+      savedVaults,
+      refreshUi,
+      notify,
       remoteVaultClient: {
         getRemoteVaultBootstrap: async () => ({
           vault: remoteVaultSummary(),
-          wrappers: [{
-            id: "wrapper", vaultId: "vault-remote", keyVersion: 1,
-            kind: "password", userId: "user-1", envelope: wrapper.envelope,
-            createdAt: "2026-04-22T00:00:00.000Z", revokedAt: null,
-          }],
+          wrappers: [
+            {
+              id: "wrapper",
+              vaultId: "vault-remote",
+              keyVersion: 1,
+              kind: "password",
+              userId: "user-1",
+              envelope: wrapper.envelope,
+              createdAt: "2026-04-22T00:00:00.000Z",
+              revokedAt: null,
+            },
+          ],
         }),
       },
     });
-    const beforeActivate = vi.fn(async () => { throw new Error("Local vault is no longer empty"); });
-    await expect(manager.bootstrapRemoteVault({
-      vaultId: "vault-remote", password: "vault-password",
-    }, beforeActivate)).rejects.toThrow("Local vault is no longer empty");
+    const beforeActivate = vi.fn(async () => {
+      throw new Error("Local vault is no longer empty");
+    });
+    await expect(
+      manager.bootstrapRemoteVault(
+        {
+          vaultId: "vault-remote",
+          password: "vault-password",
+        },
+        beforeActivate,
+      ),
+    ).rejects.toThrow("Local vault is no longer empty");
     expect(beforeActivate).toHaveBeenCalledOnce();
     expect(manager.getActiveSession()).toBeNull();
     expect(savedVaults).toEqual([]);
@@ -126,7 +150,10 @@ describe("RemoteVaultManager bootstrap", () => {
       kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
     });
 
-    const manager = createManager({ savedVaults, remoteVaultClient: bootstrapClient(createdWrapper) });
+    const manager = createManager({
+      savedVaults,
+      remoteVaultClient: bootstrapClient(createdWrapper),
+    });
 
     await expect(
       manager.bootstrapRemoteVault({ vaultId: "vault-remote", password: "wrong-password" }),

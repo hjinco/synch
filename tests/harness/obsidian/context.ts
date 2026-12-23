@@ -23,7 +23,14 @@ export async function moveNote(replica: Replica, from: string, to: string, bytes
   await replica.vault.save(to, bytes);
   await replica.vault.remove(from);
   await replica.device.change({
-    operation: "rename", oldPath: from, path: to, fromIncluded: true,
-    file: { stat: await adapter.statFile(to), currentStat: () => adapter.statFile(to), readBytes: () => adapter.readBytes(to) },
+    operation: "rename",
+    oldPath: from,
+    path: to,
+    fromIncluded: true,
+    file: {
+      stat: await adapter.statFile(to),
+      currentStat: () => adapter.statFile(to),
+      readBytes: () => adapter.readBytes(to),
+    },
   });
 }

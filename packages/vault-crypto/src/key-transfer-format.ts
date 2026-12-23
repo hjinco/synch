@@ -14,8 +14,7 @@ export type KeyTransferEnvelope = {
 };
 
 function canonicalBase64(value: string, bytes: number): boolean {
-  if (typeof value !== "string" || value.length !== 4 * Math.ceil(bytes / 3))
-    return false;
+  if (typeof value !== "string" || value.length !== 4 * Math.ceil(bytes / 3)) return false;
   try {
     const binary = atob(value);
     return binary.length === bytes && btoa(binary) === value;

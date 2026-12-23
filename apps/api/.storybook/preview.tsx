@@ -7,7 +7,13 @@ import "../web/src/styles.css";
 initialize({ onUnhandledRequest: "bypass" }, defaults);
 
 const preview: Preview = {
-  decorators: [(Story, { parameters }) => <FluidRoot size={parameters.size}><Story /></FluidRoot>],
+  decorators: [
+    (Story, { parameters }) => (
+      <FluidRoot size={parameters.size}>
+        <Story />
+      </FluidRoot>
+    ),
+  ],
   loaders: [mswLoader],
   parameters: {
     layout: "fullscreen",
@@ -43,8 +49,7 @@ const preview: Preview = {
     url.searchParams.set("lang", locale);
     const query: unknown = parameters.query;
     if (query && typeof query === "object") {
-      for (const [key, value] of Object.entries(query))
-        url.searchParams.set(key, String(value));
+      for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
     }
     history.replaceState(null, "", url);
     return () => {

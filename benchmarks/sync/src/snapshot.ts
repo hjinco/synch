@@ -15,21 +15,33 @@ interface Seed {
 export class Snapshot {
   readonly directory: string;
   readonly state: string;
-  constructor(private readonly parent: string, runtime: Runtime, scenario: Scenario) {
+  constructor(
+    private readonly parent: string,
+    runtime: Runtime,
+    scenario: Scenario,
+  ) {
     this.directory = join(parent, `${runtime}-${scenario.fixture}-v${scenario.version}`);
     this.state = join(this.directory, "state");
   }
 
   async load(): Promise<Seed | undefined> {
-    const raw = await readFile(join(this.directory, "manifest.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return undefined;
-    });
+    const raw = await readFile(join(this.directory, "manifest.json"), "utf8").catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      },
+    );
     if (raw === undefined) return;
     const seed = JSON.parse(raw) as Seed;
-    if (!seed || typeof seed.vaultId !== "string" || !/^[a-zA-Z0-9-]{1,128}$/.test(seed.vaultId)
-      || !Number.isSafeInteger(seed.targetCursor) || seed.targetCursor < 1
-      || typeof seed.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(seed.fingerprint)) {
+    if (
+      !seed ||
+      typeof seed.vaultId !== "string" ||
+      !/^[a-zA-Z0-9-]{1,128}$/.test(seed.vaultId) ||
+      !Number.isSafeInteger(seed.targetCursor) ||
+      seed.targetCursor < 1 ||
+      typeof seed.fingerprint !== "string" ||
+      !/^[a-f0-9]{64}$/.test(seed.fingerprint)
+    ) {
       throw new Error("Invalid benchmark snapshot");
     }
     return seed;
@@ -41,7 +53,11 @@ export class Snapshot {
     try {
       await server.snapshot(join(staging, "state"));
       const { vaultId, targetCursor, fingerprint } = seed;
-      await writeFile(join(staging, "manifest.json"), JSON.stringify({ vaultId, targetCursor, fingerprint }), { mode: 0o600 });
+      await writeFile(
+        join(staging, "manifest.json"),
+        JSON.stringify({ vaultId, targetCursor, fingerprint }),
+        { mode: 0o600 },
+      );
       await rename(staging, this.directory);
     } finally {
       await rm(staging, { recursive: true, force: true });

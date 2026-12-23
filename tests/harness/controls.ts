@@ -32,25 +32,39 @@ export class NetworkControls implements HttpClient {
 
   constructor(private readonly transport: HttpClient) {}
 
-  get outstanding() { return this.active; }
-  get uploadAttempts() { return this.puts; }
-  get waiting() { return this.pauses.size > 0; }
-  get awaitingCommitReply() { return !!this.dropped && !this.dropped.count; }
+  get outstanding() {
+    return this.active;
+  }
+  get uploadAttempts() {
+    return this.puts;
+  }
+  get waiting() {
+    return this.pauses.size > 0;
+  }
+  get awaitingCommitReply() {
+    return !!this.dropped && !this.dropped.count;
+  }
 
   beforeRequest(hook: Before) {
     this.before.add(hook);
-    return () => { this.before.delete(hook); };
+    return () => {
+      this.before.delete(hook);
+    };
   }
 
   afterResponse(hook: After) {
     this.after.add(hook);
-    return () => { this.after.delete(hook); };
+    return () => {
+      this.after.delete(hook);
+    };
   }
 
   /** Hold the first matching operations until the action finishes. Count
    * concurrent arrivals, so the test never needs to choose their order. */
   async during<T>(
-    point: Boundary, run: () => Promise<T>, action: () => Result<void>,
+    point: Boundary,
+    run: () => Promise<T>,
+    action: () => Result<void>,
     { count = 1, timeoutMs = 10_000 } = {},
   ): Promise<T> {
     if (this.closed) throw new Error("Network is closed");
@@ -63,14 +77,18 @@ export class NetworkControls implements HttpClient {
     this.pauses.set(point, pause);
     const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
-      deadline.reject(new Error(`Timed out waiting for ${point} (${count - pause.remaining}/${count})`));
+      deadline.reject(
+        new Error(`Timed out waiting for ${point} (${count - pause.remaining}/${count})`),
+      );
     }, timeoutMs);
     const work = Promise.resolve().then(run);
     try {
       await Promise.race([
         pause.ready.promise,
         deadline.promise,
-        work.then(() => { throw new Error(`Operation finished before ${point}`); }),
+        work.then(() => {
+          throw new Error(`Operation finished before ${point}`);
+        }),
       ]);
       try {
         await action();
@@ -103,7 +121,8 @@ export class NetworkControls implements HttpClient {
     this.failure = failure;
     try {
       const result = await run();
-      if (!failure.triggered) throw new Error(`Operation finished before upload ${failure.attempt}`);
+      if (!failure.triggered)
+        throw new Error(`Operation finished before upload ${failure.attempt}`);
       return result;
     } finally {
       this.failure = undefined;
@@ -127,9 +146,14 @@ export class NetworkControls implements HttpClient {
   }
 
   dropReply(frame: Record<string, unknown>) {
-    if (!this.dropped || this.dropped.count || frame.type !== "commit_mutations_committed"
-      || !Array.isArray(frame.results)) return false;
-    const accepted = frame.results.filter(item => item?.status === "accepted").length;
+    if (
+      !this.dropped ||
+      this.dropped.count ||
+      frame.type !== "commit_mutations_committed" ||
+      !Array.isArray(frame.results)
+    )
+      return false;
+    const accepted = frame.results.filter((item) => item?.status === "accepted").length;
     if (accepted < this.dropped.minimum) return false;
     this.dropped.count = accepted;
     return true;
@@ -162,10 +186,12 @@ export class NetworkControls implements HttpClient {
         if (reply) return reply;
       }
       const reply = await this.transport.request(input);
-      if (reply.status === 200 && (
-        ((!input.method || input.method === "GET") && (input.url.includes("/objects/") || input.url.includes("/blobs/"))) ||
-        (input.method === "POST" && input.url.endsWith("/roots/batch"))
-      )) {
+      if (
+        reply.status === 200 &&
+        (((!input.method || input.method === "GET") &&
+          (input.url.includes("/objects/") || input.url.includes("/blobs/"))) ||
+          (input.method === "POST" && input.url.endsWith("/roots/batch")))
+      ) {
         const hold = this.pauses.get("download")?.hit();
         if (hold) {
           await hold;

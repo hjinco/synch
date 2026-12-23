@@ -20,12 +20,16 @@ export class SyncVaultEventHandler {
     const { plugin, readiness } = this.deps;
     readiness.registerReplay((change, file, signal) => this.applyPathChange(change, file, signal));
 
-    plugin.registerEvent(plugin.app.vault.on("create", file => {
-      void this.fileChanged("create", file);
-    }));
-    plugin.registerEvent(plugin.app.vault.on("modify", file => {
-      void this.fileChanged("modify", file);
-    }));
+    plugin.registerEvent(
+      plugin.app.vault.on("create", (file) => {
+        void this.fileChanged("create", file);
+      }),
+    );
+    plugin.registerEvent(
+      plugin.app.vault.on("modify", (file) => {
+        void this.fileChanged("modify", file);
+      }),
+    );
 
     plugin.registerEvent(
       plugin.app.vault.on("rename", (file, oldPath) => {
@@ -47,11 +51,22 @@ export class SyncVaultEventHandler {
       if (!isReplacementPath(change.path)) this.deps.readiness.capture(change, file);
       return;
     }
-    void this.applyPathChange(change, file, signal).catch(error => this.reportError(change, error, signal));
+    void this.applyPathChange(change, file, signal).catch((error) =>
+      this.reportError(change, error, signal),
+    );
   }
 
-  private async applyPathChange(change: StartupVaultChange, file: TFile | null, signal: AbortSignal): Promise<void> {
-    if (signal.aborted || !this.deps.hasActiveRemoteVaultSession() || isReplacementPath(change.path)) return;
+  private async applyPathChange(
+    change: StartupVaultChange,
+    file: TFile | null,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (
+      signal.aborted ||
+      !this.deps.hasActiveRemoteVaultSession() ||
+      isReplacementPath(change.path)
+    )
+      return;
     const { vaultAdapter } = this.deps;
     const current = () => !signal.aborted;
     if (change.operation === "delete") {
@@ -59,20 +74,29 @@ export class SyncVaultEventHandler {
       const { path } = change;
       if (!vaultAdapter.isSyncablePath(path)) return;
       // Submit before any I/O so a later create cannot overtake this delete.
-      await this.deps.handleLocalChange(recentlyReplaced(app, path) ? {
-        operation: "watch",
-        path,
-        inspect: async () => await isInternalDelete(app, path) ? null : "missing",
-      } : change, current);
+      await this.deps.handleLocalChange(
+        recentlyReplaced(app, path)
+          ? {
+              operation: "watch",
+              path,
+              inspect: async () => ((await isInternalDelete(app, path)) ? null : "missing"),
+            }
+          : change,
+        current,
+      );
       return;
     }
 
     // Startup replay can follow a second move. Both the recorded destination
     // and the live file must be included before we can read its contents.
-    const [from, to] = vaultAdapter.filterSyncPaths(file ? [change.oldPath, change.path] : [change.oldPath]);
+    const [from, to] = vaultAdapter.filterSyncPaths(
+      file ? [change.oldPath, change.path] : [change.oldPath],
+    );
     const fromIncluded = Boolean(from);
-    const destination = file && to && (file.path === change.path || vaultAdapter.isSyncablePath(file.path))
-      ? this.changedFile(file) : null;
+    const destination =
+      file && to && (file.path === change.path || vaultAdapter.isSyncablePath(file.path))
+        ? this.changedFile(file)
+        : null;
     if (!fromIncluded && !destination) return;
     await this.deps.handleLocalChange({ ...change, fromIncluded, file: destination }, current);
   }
@@ -80,7 +104,9 @@ export class SyncVaultEventHandler {
   private changedFile(file: TFile): ChangedFile {
     return {
       readBytes: () => this.deps.vaultAdapter.readFile(file),
-      get stat() { return file.stat; },
+      get stat() {
+        return file.stat;
+      },
       currentStat: () => this.deps.vaultAdapter.statFile(file.path),
     };
   }
@@ -92,10 +118,12 @@ export class SyncVaultEventHandler {
     // Obsidian can rename the same TFile while the mutation is queued.
     const path = file.path;
     if (!path || !this.deps.vaultAdapter.isSyncablePath(path)) return;
-    await this.deps.handleLocalChange(
-      { operation, path, file: this.changedFile(file) },
-      () => this.deps.readiness.activeConnection === connection,
-    ).catch(error => this.reportError({ operation, path }, error, connection));
+    await this.deps
+      .handleLocalChange(
+        { operation, path, file: this.changedFile(file) },
+        () => this.deps.readiness.activeConnection === connection,
+      )
+      .catch((error) => this.reportError({ operation, path }, error, connection));
   }
 
   private reportError(event: LocalFileEvent, error: unknown, connection: AbortSignal): void {

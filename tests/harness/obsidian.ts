@@ -17,9 +17,11 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     server = protocol === "v2" ? await startUpgradeServer() : await startServer("self-host");
     cookie = await signUp(server.baseUrl);
   });
-  afterAll(async () => { await server?.close(); });
+  afterAll(async () => {
+    await server?.close();
+  });
 
-  describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, platform => {
+  describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, (platform) => {
     const mobile = platform === "mobile";
     const setup = snapshotSetup(platform, () => ({ baseUrl: server.baseUrl, cookie }));
     const context = { setup, protocol, mobile, baseUrl: () => server.baseUrl };

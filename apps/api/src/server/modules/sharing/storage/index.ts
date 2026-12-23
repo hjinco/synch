@@ -8,11 +8,11 @@ import { createOrganizationsStore } from "./organizations";
 import { createRefreshStore } from "./refresh";
 
 export function createSharingStore(db: AppDb) {
-	return {
-		...createOrganizationsStore(db),
-		...createAccessStore(db),
-		...createInvitationsStore(db),
-		...createKeyRequestsStore(db),
-		...createRefreshStore(db),
-	} satisfies SharingStore;
+  return {
+    ...createOrganizationsStore(db),
+    ...createAccessStore(db),
+    ...createInvitationsStore(db),
+    ...createKeyRequestsStore(db),
+    ...createRefreshStore(db),
+  } satisfies SharingStore;
 }

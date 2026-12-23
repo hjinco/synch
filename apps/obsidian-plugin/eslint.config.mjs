@@ -17,7 +17,7 @@ export default defineConfig([
     basePath: repositoryRoot,
     files: ["apps/obsidian-plugin/src/**/*.ts", ...sharedSources],
     // Obsidian review also scans test-support helpers shipped in the source archive.
-    extends: obsidianmd.configs.recommended.map(config => ({
+    extends: obsidianmd.configs.recommended.map((config) => ({
       ...config,
       ignores: config.ignores ? [...config.ignores, "!**/test-support/**"] : [],
     })),
@@ -33,7 +33,12 @@ export default defineConfig([
     extends: [obsidianmd.configs.recommended],
   },
   globalIgnores([
-    "**/*.js", "**/*.mjs", "**/*.mts", "**/*.test.ts",
-    "**/test-stubs/**", "**/__tests__/**", "**/test/**",
+    "**/*.js",
+    "**/*.mjs",
+    "**/*.mts",
+    "**/*.test.ts",
+    "**/test-stubs/**",
+    "**/__tests__/**",
+    "**/test/**",
   ]),
 ]);

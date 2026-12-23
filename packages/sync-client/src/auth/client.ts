@@ -70,8 +70,7 @@ export class AuthClient {
     const response = await this.postDevice(apiBaseUrl, "code", {});
 
     if (response.status !== 200) {
-      const detail =
-        extractErrorMessage(response.json) || extractErrorCode(response.json);
+      const detail = extractErrorMessage(response.json) || extractErrorCode(response.json);
       const message = `device authorization failed with status ${response.status}`;
       throw new Error(detail ? `${message}: ${detail}` : message);
     }
@@ -210,7 +209,11 @@ export class AuthClient {
     });
   }
 
-  private async requestAuth(apiBaseUrl: string, path: string, options: Omit<HttpRequestInput, "url">) {
+  private async requestAuth(
+    apiBaseUrl: string,
+    path: string,
+    options: Omit<HttpRequestInput, "url">,
+  ) {
     const base = stripTrailingSlash(apiBaseUrl);
     const response = await this.httpClient.request({ ...options, url: `${base}/v1/auth/${path}` });
     // Plugins can update before self-hosted servers. Retry only the router's unknown-route

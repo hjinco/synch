@@ -19,7 +19,10 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   rules(): string;
   scanning(active: boolean): void;
   changed(): Error;
-  registerVaultEvents(handleLocalChange: SyncChangeSourceContext["handleLocalChange"], isOpen: () => boolean): void;
+  registerVaultEvents(
+    handleLocalChange: SyncChangeSourceContext["handleLocalChange"],
+    isOpen: () => boolean,
+  ): void;
   release(): Promise<void>;
 }
 
@@ -31,18 +34,24 @@ export function createRuntimeHost(
 ): RuntimeHost {
   // The plugin replaces settings on change. Other hosts may mutate a folder
   // list in place, so only reuse JSON under an explicit snapshot contract.
-  let previous: {
-    fileRules: SyncFileRules;
-    vaultConfigRules: VaultConfigSyncRules;
-    configDir: string;
-    json: string;
-  } | undefined;
+  let previous:
+    | {
+        fileRules: SyncFileRules;
+        vaultConfigRules: VaultConfigSyncRules;
+        configDir: string;
+        json: string;
+      }
+    | undefined;
   function rules() {
     const fileRules = deps.getSyncFileRules();
     const vaultConfigRules = deps.getVaultConfigSyncRules();
     const configDir = deps.getConfigDir();
-    if (previous && previous.fileRules === fileRules &&
-      previous.vaultConfigRules === vaultConfigRules && previous.configDir === configDir) {
+    if (
+      previous &&
+      previous.fileRules === fileRules &&
+      previous.vaultConfigRules === vaultConfigRules &&
+      previous.configDir === configDir
+    ) {
       return previous.json;
     }
     const json = JSON.stringify({ fileRules, vaultConfigRules, configDir });
@@ -51,7 +60,8 @@ export function createRuntimeHost(
   }
   const { vaultAdapter } = deps;
   const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
-  const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
+  const resolvePath =
+    vaultAdapter.resolvePath?.bind(vaultAdapter) ??
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
   const vault = vaultPlatform(deps, content);
   return {
@@ -64,16 +74,20 @@ export function createRuntimeHost(
     vault,
     resolvePath,
     rules,
-    scanning: active => deps.onReconcileStatusChange?.(active),
+    scanning: (active) => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
     registerVaultEvents(handleLocalChange, isOpen) {
       deps.changeSource.start({
         handleLocalChange,
         hasActiveRemoteVaultSession: () => isOpen() && deps.hasActiveRemoteVaultSession(),
         onError(error, event) {
-          if (event) deps.diagnostics.record({
-            type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
-          });
+          if (event)
+            deps.diagnostics.record({
+              type: "file_sync_failed",
+              direction: "local",
+              ...event,
+              reason: "queue_failed",
+            });
           void deps.onSyncError(error, "sync_event_handling");
         },
       });

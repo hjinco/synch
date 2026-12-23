@@ -1,5 +1,9 @@
 import { vaultAdapter } from "./wasm-adapter.internal";
-import type { RemoteVaultKeyDerivationMetadata, RemoteVaultKeyEnvelope, VaultKeyBinding } from "./types";
+import type {
+  RemoteVaultKeyDerivationMetadata,
+  RemoteVaultKeyEnvelope,
+  VaultKeyBinding,
+} from "./types";
 import { randomBytes } from "./bytes";
 
 const VAULT_KEY_BYTES = 32;
@@ -16,7 +20,9 @@ export class VaultPasswordError extends Error {
 
 export interface PasswordWrapperOptions {
   binding?: VaultKeyBinding;
-  kdfOverrides?: Partial<Pick<RemoteVaultKeyDerivationMetadata, "memoryKiB" | "iterations" | "parallelism">>;
+  kdfOverrides?: Partial<
+    Pick<RemoteVaultKeyDerivationMetadata, "memoryKiB" | "iterations" | "parallelism">
+  >;
 }
 
 export interface CreatePasswordWrapperResult {
@@ -29,7 +35,10 @@ export async function createPasswordWrappedRemoteVaultKey(
   options: PasswordWrapperOptions = {},
 ): Promise<CreatePasswordWrapperResult> {
   const remoteVaultKey = randomBytes(VAULT_KEY_BYTES);
-  return { remoteVaultKey, envelope: await wrapRemoteVaultKeyWithPassword(password, remoteVaultKey, options) };
+  return {
+    remoteVaultKey,
+    envelope: await wrapRemoteVaultKeyWithPassword(password, remoteVaultKey, options),
+  };
 }
 
 /** Rewrap an existing data key; a password change must never generate a new one. */
@@ -55,10 +64,7 @@ function normalizePassword(password: string): string {
   }
 
   if (password !== password.trim()) {
-    throw new VaultPasswordError(
-      "outer_spaces",
-      "Password cannot start or end with spaces.",
-    );
+    throw new VaultPasswordError("outer_spaces", "Password cannot start or end with spaces.");
   }
 
   return password;

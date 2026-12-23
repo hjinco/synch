@@ -5,12 +5,7 @@ import { AppLink } from "./app-link";
 import { Brand } from "./common";
 import type { AccountTranslator } from "./delete-account-dialog";
 import { Button } from "./ui/button";
-import {
-  DropdownContent,
-  DropdownLabel,
-  DropdownMenu,
-  DropdownTrigger,
-} from "./ui/dropdown";
+import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from "./ui/dropdown";
 import { MenuItem } from "./ui/menu-item";
 import { fontWeights } from "@/lib/font-weight";
 import { icons } from "@/lib/icons";
@@ -71,9 +66,7 @@ export function AuthenticatedHeader({
 }) {
   const shape = useShape();
   const resolvedOrganization =
-    activeOrganization ??
-    organizations.find((item) => item.id === selectedOrganizationId) ??
-    null;
+    activeOrganization ?? organizations.find((item) => item.id === selectedOrganizationId) ?? null;
 
   const brandHref = localUrl("/vaults", locale);
   const vaultsHref = localUrl(
@@ -179,9 +172,7 @@ export function AuthenticatedHeader({
             aria-current={activeRoute === "vaults" ? "page" : undefined}
             className={navLinkClass(activeRoute === "vaults")}
             style={
-              activeRoute === "vaults"
-                ? { fontVariationSettings: fontWeights.semibold }
-                : undefined
+              activeRoute === "vaults" ? { fontVariationSettings: fontWeights.semibold } : undefined
             }
           >
             {t("navVaults")}

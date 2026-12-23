@@ -12,19 +12,15 @@ export function populateAuthenticationSetting(
   refresh: RefreshSettings,
 ): void {
   void controller.ensureAuthDisplayName();
-  authSetting
-    .setName(t("authentication"))
-    .setDesc(controller.getAuthStatusLabel());
+  authSetting.setName(t("authentication")).setDesc(controller.getAuthStatusLabel());
 
   if (!controller.hasAuthenticatedSession()) {
     if (isDeviceLoginInProgress) {
       authSetting.addButton((button) =>
-        button
-          .setButtonText(t("auth.openSignInAgain"))
-          .onClick(async () => {
-            await controller.beginDeviceLogin();
-            refresh();
-          }),
+        button.setButtonText(t("auth.openSignInAgain")).onClick(async () => {
+          await controller.beginDeviceLogin();
+          refresh();
+        }),
       );
       authSetting.addButton((button) =>
         button.setButtonText(t("cancel")).onClick(() => {
@@ -34,12 +30,10 @@ export function populateAuthenticationSetting(
       );
     } else {
       authSetting.addButton((button) =>
-        button
-          .setButtonText(t("auth.signInOnThisDevice"))
-          .onClick(async () => {
-            await controller.beginDeviceLogin();
-            refresh();
-          }),
+        button.setButtonText(t("auth.signInOnThisDevice")).onClick(async () => {
+          await controller.beginDeviceLogin();
+          refresh();
+        }),
       );
     }
   } else {

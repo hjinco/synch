@@ -1,13 +1,20 @@
 import { testPull, type PullDeps } from "../operations";
 export { createVaultAdapter } from "../memory/recording-vault";
-export { createCommit, createRealtimeSession, encryptRemoteMetadata, remoteCommit, remotePage, remotePages, servePage, singlePageSession } from "../remote/entry-pages";
+export {
+  createCommit,
+  createRealtimeSession,
+  encryptRemoteMetadata,
+  remoteCommit,
+  remotePage,
+  remotePages,
+  servePage,
+  singlePageSession,
+} from "../remote/entry-pages";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
 import { createBlobClient, encryptTestBlob } from "../remote/blob-client";
 
 import { hashBytes } from "@synch/sync-runtime/content";
 import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixtures/sync";
-
-
 
 import type { SyncStore } from "@synch/sync-runtime/store";
 import { applyLocalState } from "../entries";
@@ -27,8 +34,17 @@ export async function arrangePendingUpsertWithCachedBase(
     mutationId?: string;
   },
 ): Promise<void> {
-  const { path, entryId, baseRevision, baseBlobId, baseHash, baseBytes, localBlobId, localHash, createdAt } =
-    input;
+  const {
+    path,
+    entryId,
+    baseRevision,
+    baseBlobId,
+    baseHash,
+    baseBytes,
+    localBlobId,
+    localHash,
+    createdAt,
+  } = input;
   await store.upsertEntry(
     syncedEntry({ entryId, path, revision: baseRevision, blobId: baseBlobId, hash: baseHash }),
   );
@@ -106,9 +122,4 @@ export async function seedPendingEdit(
   });
 }
 
-export {
-  createBlobClient,
-  encryptedBlobs,
-  encryptTestBlob,
-  hashText
-} from "../remote/blob-client";
+export { createBlobClient, encryptedBlobs, encryptTestBlob, hashText } from "../remote/blob-client";

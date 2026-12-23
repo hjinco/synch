@@ -7,8 +7,7 @@ export function localUrl(
 ): string {
   const url = new URL(path, location.origin);
   url.searchParams.set("lang", locale);
-  for (const [key, value] of Object.entries(values))
-    url.searchParams.set(key, value);
+  for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
   return url.toString();
 }
 
@@ -18,7 +17,11 @@ function requestedReturnTo(params: URLSearchParams): string {
 
 // The link stays on the browser's origin, including behind a TLS proxy.
 // Validate the destination against that origin when the browser uses it.
-export function authSwitchPath(path: "/signin" | "/signup", locale: string, search: string): string {
+export function authSwitchPath(
+  path: "/signin" | "/signup",
+  locale: string,
+  search: string,
+): string {
   const params = new URLSearchParams({ lang: locale });
   const requested = requestedReturnTo(new URLSearchParams(search));
   if (requested) params.set("return_to", requested);

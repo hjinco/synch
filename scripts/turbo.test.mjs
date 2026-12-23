@@ -9,9 +9,13 @@ function plan(script) {
   // Use pnpm's actual entry point, which can be a native binary or a JS
   // file behind a Windows .cmd shim.
   const pnpm = process.env.npm_execpath ?? "pnpm";
-  const [command, ...args] = /\.[cm]?js$/i.test(pnpm) ? [process.env.npm_node_execpath ?? "node", pnpm] : [pnpm];
-  const { tasks } = JSON.parse(execFileSync(command, [...args, "-s", "run", script, "--dry=json"], { encoding: "utf8" }));
-  return new Map(tasks.map(task => [task.taskId, task]));
+  const [command, ...args] = /\.[cm]?js$/i.test(pnpm)
+    ? [process.env.npm_node_execpath ?? "node", pnpm]
+    : [pnpm];
+  const { tasks } = JSON.parse(
+    execFileSync(command, [...args, "-s", "run", script, "--dry=json"], { encoding: "utf8" }),
+  );
+  return new Map(tasks.map((task) => [task.taskId, task]));
 }
 
 const wasm = plan("build:wasm");
@@ -44,8 +48,9 @@ test("the API and plugin consume only production modules", () => {
   const plugin = plan("build:plugin");
   const bundle = plugin.get("@synch/obsidian-plugin#build:bundle");
   assert.equal(bundle.resolvedTaskDefinition.cache, false);
-  assert.deepEqual(bundle.dependencies.filter(id => id.endsWith("#build")).sort(), [
-    "sync-runtime-wasm#build", "vault-crypto#build",
+  assert.deepEqual(bundle.dependencies.filter((id) => id.endsWith("#build")).sort(), [
+    "sync-runtime-wasm#build",
+    "vault-crypto#build",
   ]);
   assert(!plugin.has("sync-runtime-wasm#build:fixtures"));
   for (const task of [...vault.values(), ...wasm.values(), ...plugin.values()]) {
@@ -66,7 +71,7 @@ test("adaptive binaries and bindings stay out of production and ordinary tests",
 });
 
 function inputs(plan, task) {
-  const files = new Set(Object.keys(task.inputs).map(file => resolve(task.directory, file)));
+  const files = new Set(Object.keys(task.inputs).map((file) => resolve(task.directory, file)));
   for (const id of task.dependencies) {
     for (const file of inputs(plan, plan.get(id))) files.add(file);
   }
@@ -74,17 +79,20 @@ function inputs(plan, task) {
 }
 
 test("every local Cargo dependency contributes to the consuming task hash", () => {
-  const { packages } = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version=1"]));
-  const crates = new Map(packages.map(pkg => [dirname(pkg.manifest_path), pkg]));
+  const { packages } = JSON.parse(
+    execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version=1"]),
+  );
+  const crates = new Map(packages.map((pkg) => [dirname(pkg.manifest_path), pkg]));
   for (const graph of [e2e, adaptive]) {
     for (const task of graph.values()) {
       const files = inputs(graph, task);
       const roots = new Set([resolve(task.directory)]);
-      if (task.taskId === "sync-runtime-wasm#build:adaptive") roots.add(resolve("crates/vault-crypto"));
+      if (task.taskId === "sync-runtime-wasm#build:adaptive")
+        roots.add(resolve("crates/vault-crypto"));
       for (const root of roots) {
         const pkg = crates.get(root);
-        const targets = pkg.targets.filter(target => !target.kind.includes("example"));
-        for (const file of [pkg.manifest_path, ...targets.map(target => target.src_path)]) {
+        const targets = pkg.targets.filter((target) => !target.kind.includes("example"));
+        for (const file of [pkg.manifest_path, ...targets.map((target) => target.src_path)]) {
           assert(files.has(file), `${task.taskId} misses ${relative(".", file)}`);
         }
         for (const dep of pkg.dependencies) {
@@ -96,7 +104,10 @@ test("every local Cargo dependency contributes to the consuming task hash", () =
 });
 
 test("test-enabled Wasm hashes the data embedded from outside the Cargo workspace", () => {
-  for (const [graph, id] of [[wasm, "sync-runtime-wasm#build:fixtures"], [adaptive, "sync-runtime-wasm#build:adaptive"]]) {
+  for (const [graph, id] of [
+    [wasm, "sync-runtime-wasm#build:fixtures"],
+    [adaptive, "sync-runtime-wasm#build:adaptive"],
+  ]) {
     const files = inputs(graph, graph.get(id));
     assert(files.has(resolve("apps/api/test/fixtures/replication.json")));
     assert(files.has(resolve("packages/sync-runtime/tests/fixtures/decisions.json")));

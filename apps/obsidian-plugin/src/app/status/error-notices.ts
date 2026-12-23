@@ -8,10 +8,7 @@ import { RemoteVaultInputError } from "@synch/sync-client/remote";
 
 // Translates coded domain errors thrown by feature layers into user-facing
 // messages, then applies the shared error notice format.
-export function formatSynchErrorNotice(
-  error: unknown,
-  contextKey: SynchErrorContextKey,
-): string {
+export function formatSynchErrorNotice(error: unknown, contextKey: SynchErrorContextKey): string {
   return formatErrorNotice(localizeDomainError(error), contextKey);
 }
 
@@ -23,9 +20,7 @@ function localizeDomainError(error: unknown): unknown {
       case "password_mismatch":
         return new Error(t("vault.passwordMismatch"));
       case "invalid_password":
-        return new Error(
-          formatVaultPasswordValidationError(error.failure.validation),
-        );
+        return new Error(formatVaultPasswordValidationError(error.failure.validation));
     }
   }
 

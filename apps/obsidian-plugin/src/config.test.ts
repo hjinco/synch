@@ -1,18 +1,12 @@
 import { describe, expect, it } from "bun:test";
 
-import {
-  getDefaultApiBaseUrl,
-  getServerDeployment,
-  parseApiBaseUrlInput,
-} from "./config";
+import { getDefaultApiBaseUrl, getServerDeployment, parseApiBaseUrlInput } from "./config";
 
 describe("getServerDeployment", () => {
   it("treats official Synch API domains as official cloud", () => {
     expect(getServerDeployment("https://api.synch.run")).toBe("official_cloud");
     expect(getServerDeployment("https://api.synch.run.")).toBe("official_cloud");
-    expect(getServerDeployment("https://preview.api.synch.run")).toBe(
-      "official_cloud",
-    );
+    expect(getServerDeployment("https://preview.api.synch.run")).toBe("official_cloud");
   });
 
   it("checks the parsed hostname without matching credentials, paths or lookalike domains", () => {
@@ -40,18 +34,12 @@ describe("parseApiBaseUrlInput", () => {
   const fallback = "https://api.synch.test";
 
   it("adds https when the URL has no protocol", () => {
-    expect(parseApiBaseUrlInput("sync.example.com", fallback)).toBe(
-      "https://sync.example.com",
-    );
-    expect(parseApiBaseUrlInput(" localhost:8787/ ", fallback)).toBe(
-      "https://localhost:8787",
-    );
+    expect(parseApiBaseUrlInput("sync.example.com", fallback)).toBe("https://sync.example.com");
+    expect(parseApiBaseUrlInput(" localhost:8787/ ", fallback)).toBe("https://localhost:8787");
   });
 
   it("preserves an explicit http or https protocol", () => {
-    expect(parseApiBaseUrlInput("http://localhost:8787", fallback)).toBe(
-      "http://localhost:8787",
-    );
+    expect(parseApiBaseUrlInput("http://localhost:8787", fallback)).toBe("http://localhost:8787");
     expect(parseApiBaseUrlInput("https://sync.example.com", fallback)).toBe(
       "https://sync.example.com",
     );

@@ -27,14 +27,27 @@ import { SharingModal } from "./sharing-modal";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const request: VaultKeyRequest = {
-  id: "request", vaultId: "vault", userId: "me", accessVersion: 1,
-  publicKey: "server-key", purpose: "enrollment", status: "approved",
-  envelopeJson: null, approvedBy: "admin", createdAt: 1, expiresAt: 2,
+  id: "request",
+  vaultId: "vault",
+  userId: "me",
+  accessVersion: 1,
+  publicKey: "server-key",
+  purpose: "enrollment",
+  status: "approved",
+  envelopeJson: null,
+  approvedBy: "admin",
+  createdAt: 1,
+  expiresAt: 2,
 };
 function setup(connected = false) {
   const vault: SharingVault = {
-    id: "vault", name: "test", personal: false, canManage: true,
-    status: "active", shared: true, members: [],
+    id: "vault",
+    name: "test",
+    personal: false,
+    canManage: true,
+    status: "active",
+    shared: true,
+    members: [],
   };
   const organization = { name: "Team", sharing: { enabled: true }, vaults: [vault] };
   const manager = {
@@ -47,7 +60,19 @@ function setup(connected = false) {
     recipientVerificationCode: vi.fn(async () => "verified-local-code"),
     approve: vi.fn(async () => {}),
   };
-  const modal = new SharingModal(new App(), manager as unknown as SharingManager, () => connected ? { summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession : null, () => true, vi.fn());
+  const modal = new SharingModal(
+    new App(),
+    manager as unknown as SharingManager,
+    () =>
+      connected
+        ? ({
+            summary: { vaultId: vault.id },
+            remoteVaultKey: new Uint8Array(32),
+          } as RemoteVaultSession)
+        : null,
+    () => true,
+    vi.fn(),
+  );
   return { organization, manager, modal };
 }
 beforeEach(resetObsidianMocks);
@@ -56,7 +81,12 @@ it("shows approval and refresh spinners until their requests complete", async ()
   const { manager, modal } = setup(true);
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   let finishApproval!: () => void;
-  manager.approve.mockImplementation(() => new Promise((resolve) => { finishApproval = resolve; }));
+  manager.approve.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishApproval = resolve;
+      }),
+  );
   modal.open();
   await tick();
   const approve = findLatestButton(t("sharing.approve"))!;
@@ -66,15 +96,20 @@ it("shows approval and refresh spinners until their requests complete", async ()
   expect(approve.buttonEl.ariaBusy).toBe("true");
   expect(getNotices()).toHaveLength(0);
   let finishRefresh!: () => void;
-  manager.client.organizations.mockImplementation(() => new Promise((resolve) => {
-    finishRefresh = () => resolve([]);
-  }));
+  manager.client.organizations.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = () => resolve([]);
+      }),
+  );
   finishApproval();
   await tick();
-  expect(getNotices()).toEqual([{
-    message: t("sharing.approved", { member: "member", vault: "test" }),
-    timeout: 6000,
-  }]);
+  expect(getNotices()).toEqual([
+    {
+      message: t("sharing.approved", { member: "member", vault: "test" }),
+      timeout: 6000,
+    },
+  ]);
   const refresh = findLatestButton(t("sharing.refresh"))!;
   expect(refresh.disabled).toBe(true);
   expect(refresh.buttonEl.classes).toContain("mod-loading");
@@ -106,7 +141,7 @@ it("shows connection status and an empty state without tabs", async () => {
   await tick();
   expect(getCreatedElementTexts()).toContain(t("sharing.noRequests"));
   expect(getCreatedElementTexts()).toContain(t("sharing.notConnected"));
-  const tabs = getCreatedElements().filter(element => element.attributes.role === "tab");
+  const tabs = getCreatedElements().filter((element) => element.attributes.role === "tab");
   expect(tabs).toHaveLength(0);
 });
 
@@ -123,7 +158,9 @@ it("leaves personal requests and password setup to Connect vault", async () => {
 
 it("does not offer password recovery approval to administrators", async () => {
   const { manager, modal } = setup(true);
-  manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending", purpose: "recovery" }]);
+  manager.client.requests.mockResolvedValue([
+    { ...request, userId: "member", status: "pending", purpose: "recovery" },
+  ]);
   modal.open();
   await tick();
   expect(getTextComponents()).toHaveLength(0);
@@ -138,7 +175,7 @@ it("keeps member approval available to connected administrators", async () => {
   await tick();
   const codeInput = getTextComponents()[0]!;
   const approvalSetting = getSettings().find((s) => s.descEl.text === t("sharing.approveHelp"))!;
-  expect(getTextComponents().map(input => input.placeholder)).toEqual([t("sharing.code")]);
+  expect(getTextComponents().map((input) => input.placeholder)).toEqual([t("sharing.code")]);
   expect(codeInput.inputEl.getAttribute("aria-label")).toBe(t("sharing.code"));
   expect(codeInput.inputEl.getAttribute("aria-labelledby")).toBeNull();
   expect(codeInput.inputEl.getAttribute("aria-describedby")).toBe(approvalSetting.descEl.id);
@@ -176,17 +213,19 @@ it("explains an empty organization list", async () => {
 });
 
 describe("in-plugin sharing upsell, restore, invites, and members", () => {
-  function setupManaged(options: {
-    connected?: boolean;
-    role?: "owner" | "admin" | "member";
-    sharingEnabled?: boolean;
-    memberLimit?: number;
-    shared?: boolean;
-    billingUrl?: string | null;
-    members?: SharingOrganizationMember[];
-    invitations?: SharingInvitation[];
-    vaultStatus?: "active" | "pending_key";
-  } = {}) {
+  function setupManaged(
+    options: {
+      connected?: boolean;
+      role?: "owner" | "admin" | "member";
+      sharingEnabled?: boolean;
+      memberLimit?: number;
+      shared?: boolean;
+      billingUrl?: string | null;
+      members?: SharingOrganizationMember[];
+      invitations?: SharingInvitation[];
+      vaultStatus?: "active" | "pending_key";
+    } = {},
+  ) {
     const members: SharingOrganizationMember[] = options.members ?? [
       { id: "me", name: "Alex", email: "alex@acme.io", role: options.role ?? "owner" },
       { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
@@ -212,14 +251,23 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
       shared: options.shared ?? true,
       members: [
         { userId: "me", name: "Alex", email: "alex@acme.io", canManage: true, status: "active" },
-        { userId: "u2", name: "Sam", email: "sam@acme.io", canManage: false, status: "pending_key" },
+        {
+          userId: "u2",
+          name: "Sam",
+          email: "sam@acme.io",
+          canManage: false,
+          status: "pending_key",
+        },
       ],
     };
     const organization: SharingOrganization = {
       id: "org-1",
       name: "Acme Workspace",
       role: options.role ?? "owner",
-      billingUrl: options.billingUrl === undefined ? "https://synch.run/billing?organizationId=org-1" : options.billingUrl,
+      billingUrl:
+        options.billingUrl === undefined
+          ? "https://synch.run/billing?organizationId=org-1"
+          : options.billingUrl,
       sharing: {
         enabled: options.sharingEnabled ?? true,
         memberLimit: options.memberLimit ?? 3,
@@ -257,7 +305,10 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
       manager as unknown as SharingManager,
       () =>
         options.connected
-          ? ({ summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession)
+          ? ({
+              summary: { vaultId: vault.id },
+              remoteVaultKey: new Uint8Array(32),
+            } as RemoteVaultSession)
           : null,
       () => true,
       openOrganizations,
@@ -281,7 +332,10 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     const upgradeButton = findLatestButton(t("sharing.upgradeCta"));
     expect(upgradeButton).toBeDefined();
     await upgradeButton!.click();
-    expect(openBilling).toHaveBeenCalledWith("https://synch.run/billing?organizationId=org-1", false);
+    expect(openBilling).toHaveBeenCalledWith(
+      "https://synch.run/billing?organizationId=org-1",
+      false,
+    );
   });
 
   it("shows paused-sharing banner and Restore sharing CTA for lapsed Plus owners", async () => {
@@ -311,7 +365,9 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     const roleDropdown = getDropdownComponents().at(-1)!;
     expect([...roleDropdown.options.keys()]).toEqual(["member", "admin"]);
 
-    const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
+    const emailInput = getTextComponents().find(
+      (input) => input.placeholder === t("sharing.invitePlaceholder"),
+    )!;
     await emailInput.change("new@acme.io");
     await roleDropdown.change("admin");
     await findLatestButton(t("sharing.sendInvite"))!.click();
@@ -343,7 +399,9 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
       modal.open();
       await tick();
 
-      const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
+      const emailInput = getTextComponents().find(
+        (input) => input.placeholder === t("sharing.invitePlaceholder"),
+      )!;
       await emailInput.change("teammate@acme.io");
       await findLatestButton(t("sharing.sendInvite"))!.click();
       await tick();
@@ -374,12 +432,20 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     await findLatestButton(t("sharing.resend"))!.click();
     await tick();
     expect(manager.client.resendInvitation).toHaveBeenCalledWith("org-1", "inv-1");
-    expect(getNotices().some((notice) => notice.message === t("sharing.inviteResent", { email: "jordan@acme.io" }))).toBe(true);
+    expect(
+      getNotices().some(
+        (notice) => notice.message === t("sharing.inviteResent", { email: "jordan@acme.io" }),
+      ),
+    ).toBe(true);
 
     await findLatestButton(t("sharing.cancelInvite"))!.click();
     await tick();
     expect(manager.client.cancelInvitation).toHaveBeenCalledWith("org-1", "inv-1");
-    expect(getNotices().some((notice) => notice.message === t("sharing.inviteCanceled", { email: "jordan@acme.io" }))).toBe(true);
+    expect(
+      getNotices().some(
+        (notice) => notice.message === t("sharing.inviteCanceled", { email: "jordan@acme.io" }),
+      ),
+    ).toBe(true);
   });
 
   it("lists members with role and enrollment status and confirms before removing", async () => {
@@ -403,7 +469,11 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     await tick();
 
     expect(manager.client.removeMember).toHaveBeenCalledWith("org-1", "u2");
-    expect(getNotices().some((notice) => notice.message === t("sharing.memberRemoved", { member: "sam@acme.io" }))).toBe(true);
+    expect(
+      getNotices().some(
+        (notice) => notice.message === t("sharing.memberRemoved", { member: "sam@acme.io" }),
+      ),
+    ).toBe(true);
   });
 
   it("restricts admins from inviting admins or removing other admins", async () => {
@@ -435,7 +505,9 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     modal.open();
     await tick();
 
-    const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
+    const emailInput = getTextComponents().find(
+      (input) => input.placeholder === t("sharing.invitePlaceholder"),
+    )!;
     await emailInput.change("extra@acme.io");
     await findLatestButton(t("sharing.sendInvite"))!.click();
     await tick();

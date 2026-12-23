@@ -10,7 +10,7 @@ describe("persistent sync diagnostics", () => {
     await storage.write("photo.bin", "private");
     const stat = storage.stat.bind(storage);
     let clock = 10;
-    vi.spyOn(storage, "stat").mockImplementation(async path => {
+    vi.spyOn(storage, "stat").mockImplementation(async (path) => {
       const current = await stat(path);
       return current?.type === "file" ? { ...current, ctime: clock++ } : current;
     });
@@ -25,7 +25,9 @@ describe("persistent sync diagnostics", () => {
       await reopened.initialize();
       const text = reopened.getSnapshot().text;
       expect(text.match(/file_snapshot_reverified/g)).toHaveLength(1);
-      expect(text).toContain('INFO file_snapshot_reverified path="photo.bin" stage="attachment" expectedCtime=10 actualCtime=11 hashMatched=true');
+      expect(text).toContain(
+        'INFO file_snapshot_reverified path="photo.bin" stage="attachment" expectedCtime=10 actualCtime=11 hashMatched=true',
+      );
       expect(text).not.toContain("private");
       expect(text).not.toContain(hash!);
     } finally {
@@ -39,7 +41,11 @@ describe("persistent sync diagnostics", () => {
     await logs.initialize();
     const listener = vi.fn();
     logs.subscribe(listener);
-    logs.recordFormatted({ level: "info", event: "file_sync_completed", details: { path: "노트.md", revision: 3 } });
+    logs.recordFormatted({
+      level: "info",
+      event: "file_sync_completed",
+      details: { path: "노트.md", revision: 3 },
+    });
     logs.record({ type: "sync_completed", source: "manual" });
     expect(listener).toHaveBeenCalledTimes(2);
     await logs.close();
@@ -49,7 +55,10 @@ describe("persistent sync diagnostics", () => {
       const text = reopened.getSnapshot().text;
       expect(text).toContain('path="노트.md" revision=3');
       expect(text.match(/session_started|file_sync_completed|sync_completed/g)).toEqual([
-        "session_started", "file_sync_completed", "sync_completed", "session_started",
+        "session_started",
+        "file_sync_completed",
+        "sync_completed",
+        "session_started",
       ]);
     } finally {
       await reopened.close();
@@ -125,7 +134,11 @@ describe("persistent sync diagnostics", () => {
     expect(reloaded.getSnapshot().count).toBe(5);
     const text = reloaded.getSnapshot().text;
     expect(text.match(/session_started|sync_started|sync_completed/g)).toEqual([
-      "session_started", "sync_started", "sync_completed", "session_started", "sync_started",
+      "session_started",
+      "sync_started",
+      "sync_completed",
+      "session_started",
+      "sync_started",
     ]);
     await reloaded.close();
   });
@@ -183,7 +196,9 @@ describe("persistent sync diagnostics", () => {
   it("keeps recording in memory when device storage is unavailable", async () => {
     const plugin = createTestPlugin();
     plugin.manifest.version = "test";
-    vi.spyOn(plugin.app, "loadLocalStorage").mockImplementation(() => { throw new Error("Unavailable"); });
+    vi.spyOn(plugin.app, "loadLocalStorage").mockImplementation(() => {
+      throw new Error("Unavailable");
+    });
     const diagnostics = new ObsidianSyncDiagnostics(plugin);
     await diagnostics.initialize();
     diagnostics.record({ type: "sync_completed", source: "manual" });

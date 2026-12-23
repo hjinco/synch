@@ -27,39 +27,70 @@ function setup() {
   const download = vi.spyOn(client, "downloadBlob");
   const fileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Archive"], includePdf: false };
   const common = {
-    getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
-    fileRules, contentRuntime: createTestContentRuntime(),
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    fileRules,
+    contentRuntime: createTestContentRuntime(),
   };
   const scan = {
-    ...common, scanner: {
-      listFiles: async () => [...vault.files].filter(([path]) => shouldSyncPath(path, fileRules, ".obsidian")).map(([path, bytes]) =>
-        ({ path, mtime: 1, size: bytes.length, readBytes: () => vault.readBytes(path) })),
+    ...common,
+    scanner: {
+      listFiles: async () =>
+        [...vault.files]
+          .filter(([path]) => shouldSyncPath(path, fileRules, ".obsidian"))
+          .map(([path, bytes]) => ({
+            path,
+            mtime: 1,
+            size: bytes.length,
+            readBytes: () => vault.readBytes(path),
+          })),
     },
   };
   const reconcile = () => testScan(scan).reconcileOnce();
-  const pull = (resolvePath?: (path: string) => Promise<string>) => testPull({
-    ...common, scan, resolvePath, getSyncToken: async () => createToken(), vaultAdapter: vault, blobClient: client,
-  });
+  const pull = (resolvePath?: (path: string) => Promise<string>) =>
+    testPull({
+      ...common,
+      scan,
+      resolvePath,
+      getSyncToken: async () => createToken(),
+      vaultAdapter: vault,
+      blobClient: client,
+    });
   async function commit(path: string, entryId: string, cursor: number, contents: string) {
     const revision = 1;
     const blobId = entryId + "-" + revision;
     blobs[blobId] = await encryptTestBlob(blobId, new TextEncoder().encode(contents));
     return createCommit({
-      entryId, revision, cursor, blobId, op: "upsert",
+      entryId,
+      revision,
+      cursor,
+      blobId,
+      op: "upsert",
       encryptedMetadata: await encryptRemoteMetadata({
-        path, entryId, revision, blobId, deleted: false, hash: await hashText(contents),
+        path,
+        entryId,
+        revision,
+        blobId,
+        deleted: false,
+        hash: await hashText(contents),
       }),
     });
   }
   const uploadBlob = vi.fn<SyncBlobClient["uploadBlob"]>(async () => {});
-  const push = () => testPush({
-    ...common, getSyncToken: async () => createToken(), fileReader: vault, blobClient: { uploadBlob },
-  });
+  const push = () =>
+    testPush({
+      ...common,
+      getSyncToken: async () => createToken(),
+      fileReader: vault,
+      blobClient: { uploadBlob },
+    });
   return { fileRules, pull, push, reconcile, commit, download, uploadBlob, store, vault };
 }
 
 function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) {
-  return createRealtimeSession({ pages: pages.map((commits) => ({ cursor, hasMore: false, commits })) });
+  return createRealtimeSession({
+    pages: pages.map((commits) => ({ cursor, hasMore: false, commits })),
+  });
 }
 
 describe("device file selection", () => {
@@ -96,40 +127,50 @@ describe("device file selection", () => {
     [4401, "missing socket session", "unauthorized"],
     [4403, "vault access denied", "unauthorized"],
     [1013, "vault access temporarily unavailable", "access_unavailable"],
-  ] as const)("keeps the server close reason %s when a pull-only download retries", async (code, reason, expected) => {
-    const { commit, pull, download, store, vault } = setup();
-    const peer = session(1, [await commit("note.md", "x", 1, "remote")]);
-    peer.serverCursor = 1;
-    let close: () => void;
-    const transport = peer.transport.bind(peer);
-    peer.transport = renew => {
-      const io = transport(renew);
-      return {
-        ...io,
-        async connect(socket, signal) {
-          await io.connect(socket, signal);
-          close = () => {
-            if (reason) {
-              socket.receive(JSON.stringify({ type: "session_error", code: expected, message: "server detail" }));
-            }
-            socket.disconnected(code, reason);
-          };
-        },
+  ] as const)(
+    "keeps the server close reason %s when a pull-only download retries",
+    async (code, reason, expected) => {
+      const { commit, pull, download, store, vault } = setup();
+      const peer = session(1, [await commit("note.md", "x", 1, "remote")]);
+      peer.serverCursor = 1;
+      let close: () => void;
+      const transport = peer.transport.bind(peer);
+      peer.transport = (renew) => {
+        const io = transport(renew);
+        return {
+          ...io,
+          async connect(socket, signal) {
+            await io.connect(socket, signal);
+            close = () => {
+              if (reason) {
+                socket.receive(
+                  JSON.stringify({
+                    type: "session_error",
+                    code: expected,
+                    message: "server detail",
+                  }),
+                );
+              }
+              socket.disconnected(code, reason);
+            };
+          },
+        };
       };
-    };
-    download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
-      beforeRequest!();
-      close();
-      beforeRequest!();
-      throw new Error("Retry should have stopped before sending");
-    });
-    await expect(pull().pullOnlyOnce(peer)).rejects.toMatchObject({
-      code: expected, ...(reason && { message: "server detail" }),
-    });
-    expect(download).toHaveBeenCalledOnce();
-    expect(await store.getCursor()).toBe(0);
-    expect(vault.files.has("note.md")).toBe(false);
-  });
+      download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
+        beforeRequest!();
+        close();
+        beforeRequest!();
+        throw new Error("Retry should have stopped before sending");
+      });
+      await expect(pull().pullOnlyOnce(peer)).rejects.toMatchObject({
+        code: expected,
+        ...(reason && { message: "server detail" }),
+      });
+      expect(download).toHaveBeenCalledOnce();
+      expect(await store.getCursor()).toBe(0);
+      expect(vault.files.has("note.md")).toBe(false);
+    },
+  );
 
   it("rejects a download retry after the same JS store is reattached", async () => {
     const { commit, pull, download, store, vault } = setup();
@@ -232,10 +273,12 @@ describe("device file selection", () => {
       fileRules.excludedFolders = [];
       return "Café/note.md";
     });
-    await pull(resolve).pullOnce(session(2, [
-      await commit(path, "a", 1, "included"),
-      await commit("Other/note.md", "b", 2, "other"),
-    ]));
+    await pull(resolve).pullOnce(
+      session(2, [
+        await commit(path, "a", 1, "included"),
+        await commit("Other/note.md", "b", 2, "other"),
+      ]),
+    );
     expect(resolve.mock.calls).toEqual([[path]]);
     expect(vault.text(path)).toBe("included");
     expect(vault.text("Other/note.md")).toBe("other");
@@ -244,7 +287,9 @@ describe("device file selection", () => {
   it("rejects invalid UTF-16 from storage before downloading an alias", async () => {
     const { commit, pull, store, download } = setup();
     const page = session(1, [await commit("archive/note.md", "x", 1, "remote")]);
-    await expect(pull(async () => "Archive/\uD800.md").pullOnce(page)).rejects.toThrow("Invalid Unicode in vault path");
+    await expect(pull(async () => "Archive/\uD800.md").pullOnce(page)).rejects.toThrow(
+      "Invalid Unicode in vault path",
+    );
     expect(download).not.toHaveBeenCalled();
     expect(await store.getCursor()).toBe(0);
   });

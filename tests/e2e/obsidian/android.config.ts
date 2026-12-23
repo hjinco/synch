@@ -14,9 +14,11 @@ export default defineConfig({
   timeout: 180_000,
   actionTimeout: 15_000,
   assertionTimeout: 12_000,
-  targets: [{
-    name: "android",
-    engine: mobile({ platform: "android", device }),
-    app: { bundleId: "md.obsidian" },
-  }],
+  targets: [
+    {
+      name: "android",
+      engine: mobile({ platform: "android", device }),
+      app: { bundleId: "md.obsidian" },
+    },
+  ],
 });

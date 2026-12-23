@@ -3,127 +3,142 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished, test } from "bun:test";
-import { createEnvLockfile, readEnvLockfile, readWantedLockfile, writeEnvLockfile, writeWantedLockfile } from "@pnpm/lockfile.fs";
+import {
+  createEnvLockfile,
+  readEnvLockfile,
+  readWantedLockfile,
+  writeEnvLockfile,
+  writeWantedLockfile,
+} from "@pnpm/lockfile.fs";
 import { syncApiLockfile } from "./sync.mjs";
 
 async function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "api-lockfile-test-"));
-	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-	const api = join(root, "apps/api");
-	mkdirSync(api, { recursive: true });
-	const environment = createEnvLockfile();
-	environment.importers["."].packageManagerDependencies = { pnpm: { specifier: "12.0.0", version: "12.0.0" } };
-	await writeEnvLockfile(root, environment);
-	const manifest = { packageManager: "pnpm@12.0.0", dependencies: { lib: "^1" }, devDependencies: { tool: "1.0.0" } };
-	writeFileSync(join(api, "package.json"), JSON.stringify(manifest));
-	const snapshot = { resolution: { integrity: "sha512-test" } };
-	const lock = {
-		lockfileVersion: "9.0",
-		importers: {
-			".": {
-				specifiers: { lib: "^1", binary: "1.0.0" },
-				dependencies: { lib: "1.0.0(peer@2.0.0)", binary: "1.0.0" },
-			},
-			"apps/api": {
-				specifiers: { ...manifest.dependencies, ...manifest.devDependencies },
-				dependencies: { lib: "1.0.0(peer@1.0.0)" },
-				devDependencies: manifest.devDependencies,
-			},
-		},
-		packages: {
-			"lib@1.0.0(peer@1.0.0)": { ...snapshot, dependencies: { peer: "1.0.0" } },
-			"lib@1.0.0(peer@2.0.0)": { ...snapshot, dependencies: { peer: "2.0.0" } },
-			"peer@1.0.0": snapshot,
-			"peer@2.0.0": snapshot,
-			"tool@1.0.0": { ...snapshot, optionalDependencies: { binary: "1.0.0" } },
-			"binary@1.0.0": { ...snapshot, os: ["linux"] },
-		},
-	};
-	return { root, api, lock, output: join(api, "pnpm-lock.yaml") };
+  const root = mkdtempSync(join(tmpdir(), "api-lockfile-test-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const api = join(root, "apps/api");
+  mkdirSync(api, { recursive: true });
+  const environment = createEnvLockfile();
+  environment.importers["."].packageManagerDependencies = {
+    pnpm: { specifier: "12.0.0", version: "12.0.0" },
+  };
+  await writeEnvLockfile(root, environment);
+  const manifest = {
+    packageManager: "pnpm@12.0.0",
+    dependencies: { lib: "^1" },
+    devDependencies: { tool: "1.0.0" },
+  };
+  writeFileSync(join(api, "package.json"), JSON.stringify(manifest));
+  const snapshot = { resolution: { integrity: "sha512-test" } };
+  const lock = {
+    lockfileVersion: "9.0",
+    importers: {
+      ".": {
+        specifiers: { lib: "^1", binary: "1.0.0" },
+        dependencies: { lib: "1.0.0(peer@2.0.0)", binary: "1.0.0" },
+      },
+      "apps/api": {
+        specifiers: { ...manifest.dependencies, ...manifest.devDependencies },
+        dependencies: { lib: "1.0.0(peer@1.0.0)" },
+        devDependencies: manifest.devDependencies,
+      },
+    },
+    packages: {
+      "lib@1.0.0(peer@1.0.0)": { ...snapshot, dependencies: { peer: "1.0.0" } },
+      "lib@1.0.0(peer@2.0.0)": { ...snapshot, dependencies: { peer: "2.0.0" } },
+      "peer@1.0.0": snapshot,
+      "peer@2.0.0": snapshot,
+      "tool@1.0.0": { ...snapshot, optionalDependencies: { binary: "1.0.0" } },
+      "binary@1.0.0": { ...snapshot, os: ["linux"] },
+    },
+  };
+  return { root, api, lock, output: join(api, "pnpm-lock.yaml") };
 }
 
 test("keeps the API peer variant, dev tools and optional binaries across root changes", async () => {
-	const { root, api, lock, output } = await fixture();
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root);
-	const result = await readWantedLockfile(api, { ignoreIncompatible: false });
-	assert.deepEqual(Object.keys(result.importers), ["."]);
-	assert.deepEqual(Object.keys(result.packages).sort(), [
-		"binary@1.0.0", "lib@1.0.0(peer@1.0.0)", "peer@1.0.0", "tool@1.0.0",
-	]);
-	assert.deepEqual(result.packages["binary@1.0.0"].os, ["linux"]);
-	assert.equal(result.packages["binary@1.0.0"].optional, true);
+  const { root, api, lock, output } = await fixture();
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root);
+  const result = await readWantedLockfile(api, { ignoreIncompatible: false });
+  assert.deepEqual(Object.keys(result.importers), ["."]);
+  assert.deepEqual(Object.keys(result.packages).sort(), [
+    "binary@1.0.0",
+    "lib@1.0.0(peer@1.0.0)",
+    "peer@1.0.0",
+    "tool@1.0.0",
+  ]);
+  assert.deepEqual(result.packages["binary@1.0.0"].os, ["linux"]);
+  assert.equal(result.packages["binary@1.0.0"].optional, true);
 
-	const before = readFileSync(output);
-	lock.overrides = { "root-tool": "2.0.0" };
-	delete lock.importers["."];
-	delete lock.packages["lib@1.0.0(peer@2.0.0)"];
-	delete lock.packages["peer@2.0.0"];
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root, true);
-	await syncApiLockfile(root);
-	assert.deepEqual(readFileSync(output), before);
+  const before = readFileSync(output);
+  lock.overrides = { "root-tool": "2.0.0" };
+  delete lock.importers["."];
+  delete lock.packages["lib@1.0.0(peer@2.0.0)"];
+  delete lock.packages["peer@2.0.0"];
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root, true);
+  await syncApiLockfile(root);
+  assert.deepEqual(readFileSync(output), before);
 });
 
 test("auto-installed peers use dependencies unless explicitly declared elsewhere", async () => {
-	const { root, api, lock } = await fixture();
-	const path = join(api, "package.json");
-	const manifest = JSON.parse(readFileSync(path, "utf8"));
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root);
+  const { root, api, lock } = await fixture();
+  const path = join(api, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root);
 
-	manifest.peerDependencies = { peer: "^1", tool: ">=1" };
-	writeFileSync(path, JSON.stringify(manifest));
-	await assert.rejects(syncApiLockfile(root, true), /Run pnpm install/);
+  manifest.peerDependencies = { peer: "^1", tool: ">=1" };
+  writeFileSync(path, JSON.stringify(manifest));
+  await assert.rejects(syncApiLockfile(root, true), /Run pnpm install/);
 
-	const importer = lock.importers["apps/api"];
-	importer.specifiers.peer = "^1";
-	importer.dependencies.peer = "1.0.0";
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root);
-	await syncApiLockfile(root, true);
+  const importer = lock.importers["apps/api"];
+  importer.specifiers.peer = "^1";
+  importer.dependencies.peer = "1.0.0";
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root);
+  await syncApiLockfile(root, true);
 
-	manifest.peerDependencies.peer = "^2";
-	writeFileSync(path, JSON.stringify(manifest));
-	await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
+  manifest.peerDependencies.peer = "^2";
+  writeFileSync(path, JSON.stringify(manifest));
+  await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
 });
 
 test("check detects a changed transitive resolution without rewriting the file", async () => {
-	const { root, lock, output } = await fixture();
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root);
-	const before = readFileSync(output);
-	lock.packages["binary@1.0.0"].resolution = { integrity: "sha512-changed" };
-	await writeWantedLockfile(root, lock);
-	await assert.rejects(syncApiLockfile(root, true), /out of date/);
-	assert.deepEqual(readFileSync(output), before);
+  const { root, lock, output } = await fixture();
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root);
+  const before = readFileSync(output);
+  lock.packages["binary@1.0.0"].resolution = { integrity: "sha512-changed" };
+  await writeWantedLockfile(root, lock);
+  await assert.rejects(syncApiLockfile(root, true), /out of date/);
+  assert.deepEqual(readFileSync(output), before);
 });
 
 test("rejects a missing transitive snapshot and a stale API manifest", async () => {
-	const { root, api, lock } = await fixture();
-	delete lock.packages["binary@1.0.0"];
-	await writeWantedLockfile(root, lock);
-	await assert.rejects(syncApiLockfile(root), /binary@1.0.0/);
-	writeFileSync(join(api, "package.json"), JSON.stringify({ packageManager: "pnpm@12.0.0" }));
-	await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
+  const { root, api, lock } = await fixture();
+  delete lock.packages["binary@1.0.0"];
+  await writeWantedLockfile(root, lock);
+  await assert.rejects(syncApiLockfile(root), /binary@1.0.0/);
+  writeFileSync(join(api, "package.json"), JSON.stringify({ packageManager: "pnpm@12.0.0" }));
+  await assert.rejects(syncApiLockfile(root), /Run pnpm install/);
 });
 
 test("copies the package manager lock and rejects mismatched standalone pins", async () => {
-	const { root, api, lock } = await fixture();
-	await writeWantedLockfile(root, lock);
-	await syncApiLockfile(root);
-	assert.deepEqual(await readEnvLockfile(api), await readEnvLockfile(root));
+  const { root, api, lock } = await fixture();
+  await writeWantedLockfile(root, lock);
+  await syncApiLockfile(root);
+  assert.deepEqual(await readEnvLockfile(api), await readEnvLockfile(root));
 
-	const environment = await readEnvLockfile(api);
-	environment.importers["."].packageManagerDependencies.pnpm.version = "12.0.1";
-	await writeEnvLockfile(api, environment);
-	await assert.rejects(syncApiLockfile(root, true), /out of date/);
-	await syncApiLockfile(root);
-	await syncApiLockfile(root, true);
+  const environment = await readEnvLockfile(api);
+  environment.importers["."].packageManagerDependencies.pnpm.version = "12.0.1";
+  await writeEnvLockfile(api, environment);
+  await assert.rejects(syncApiLockfile(root, true), /out of date/);
+  await syncApiLockfile(root);
+  await syncApiLockfile(root, true);
 
-	const path = join(api, "package.json");
-	const manifest = JSON.parse(readFileSync(path, "utf8"));
-	manifest.packageManager = "pnpm@12.0.1";
-	writeFileSync(path, JSON.stringify(manifest));
-	await assert.rejects(syncApiLockfile(root), /packageManager/);
+  const path = join(api, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.packageManager = "pnpm@12.0.1";
+  writeFileSync(path, JSON.stringify(manifest));
+  await assert.rejects(syncApiLockfile(root), /packageManager/);
 });

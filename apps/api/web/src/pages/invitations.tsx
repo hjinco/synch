@@ -3,34 +3,18 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AppLink } from "@/components/app-link";
 import { useEffect, useState } from "react";
-import {
-  BusyButton,
-  LoadingSkeleton,
-  Status,
-  type StatusValue,
-} from "../components/common";
+import { BusyButton, LoadingSkeleton, Status, type StatusValue } from "../components/common";
 import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
-import {
-  ApiError,
-  errorMessage,
-  getSession,
-  request,
-  signOut,
-  type User,
-} from "../lib/api";
+import { ApiError, errorMessage, getSession, request, signOut, type User } from "../lib/api";
 import { localUrl, signIn } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
 import { surfaceClasses } from "@/lib/surface-classes";
 import { typeClass } from "@/lib/size-context";
-import {
-  canManage,
-  type InvitationStatus,
-  type Role,
-} from "../lib/organizations";
+import { canManage, type InvitationStatus, type Role } from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
 
 interface InvitationDetail {
@@ -179,127 +163,114 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
       <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
         <ManagementHeader title={t("title")} />
 
-      <div className="grid max-w-2xl gap-3">
-        {loading ? (
-          <LoadingSkeleton rows={2} />
-        ) : (
-          <Status {...status} />
-        )}
+        <div className="grid max-w-2xl gap-3">
+          {loading ? <LoadingSkeleton rows={2} /> : <Status {...status} />}
 
-        {!loading && !invitation && (
-          <div className="flex items-center pt-1">
-            <Button variant="tertiary" asChild>
-              <AppLink href={vaultsUrl}>{t("goToVaults")}</AppLink>
-            </Button>
-          </div>
-        )}
-
-        {invitation && (
-          <section id="detail" className="grid gap-3 border-t border-border pt-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2
-                className={cn(
-                  typeClass("title", "compact"),
-                  "min-w-0 wrap-anywhere text-foreground",
-                )}
-                style={{ fontVariationSettings: fontWeights.semibold }}
-              >
-                {invitation.organizationName}
-              </h2>
-              <Badge
-                variant="dot"
-                color={statusBadgeColor(invitation.status)}
-              >
-                {t(invitation.status)}
-              </Badge>
+          {!loading && !invitation && (
+            <div className="flex items-center pt-1">
+              <Button variant="tertiary" asChild>
+                <AppLink href={vaultsUrl}>{t("goToVaults")}</AppLink>
+              </Button>
             </div>
+          )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={cn(typeClass("body", "compact"), "text-muted-foreground")}>
-                {t("organizationRole")}
-              </span>
-              <Badge color="accent" size="compact">
-                {t(invitation.role)}
-              </Badge>
-            </div>
+          {invitation && (
+            <section id="detail" className="grid gap-3 border-t border-border pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2
+                  className={cn(
+                    typeClass("title", "compact"),
+                    "min-w-0 wrap-anywhere text-foreground",
+                  )}
+                  style={{ fontVariationSettings: fontWeights.semibold }}
+                >
+                  {invitation.organizationName}
+                </h2>
+                <Badge variant="dot" color={statusBadgeColor(invitation.status)}>
+                  {t(invitation.status)}
+                </Badge>
+              </div>
 
-            {invitation.vaults.length > 0 && (
-              <ul className="grid gap-2">
-                {invitation.vaults.map((vault) => (
-                  <li
-                    key={vault.vaultId}
-                    className={cn(
-                      surfaceClasses(2, 2),
-                      shape.item,
-                      "flex items-center gap-3 px-3.5 py-2.5",
-                    )}
-                  >
-                    <VaultIcon size="sm" />
-                    <span
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={cn(typeClass("body", "compact"), "text-muted-foreground")}>
+                  {t("organizationRole")}
+                </span>
+                <Badge color="accent" size="compact">
+                  {t(invitation.role)}
+                </Badge>
+              </div>
+
+              {invitation.vaults.length > 0 && (
+                <ul className="grid gap-2">
+                  {invitation.vaults.map((vault) => (
+                    <li
+                      key={vault.vaultId}
                       className={cn(
-                        typeClass("body", "compact"),
-                        "min-w-0 wrap-anywhere text-foreground",
+                        surfaceClasses(2, 2),
+                        shape.item,
+                        "flex items-center gap-3 px-3.5 py-2.5",
                       )}
-                      style={{ fontVariationSettings: fontWeights.semibold }}
                     >
-                      {vault.name}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <VaultIcon size="sm" />
+                      <span
+                        className={cn(
+                          typeClass("body", "compact"),
+                          "min-w-0 wrap-anywhere text-foreground",
+                        )}
+                        style={{ fontVariationSettings: fontWeights.semibold }}
+                      >
+                        {vault.name}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
 
-            {invitation.status === "pending" && (
-              <div className="flex flex-wrap items-center gap-2.5 border-t border-border/60 pt-4">
-                <BusyButton
-                  busy={busy}
-                  type="button"
-                  variant="primary"
-                  leadingIcon={Check}
-                  disabled={busy}
-                  onClick={() => void decide("accept")}
-                >
-                  {t("accept")}
-                </BusyButton>
-                <BusyButton
-                  busy={busy}
-                  type="button"
-                  variant="tertiary"
-                  disabled={busy}
-                  onClick={() => void decide("reject")}
-                >
-                  {t("reject")}
-                </BusyButton>
-              </div>
-            )}
-
-            {invitation.status === "accepted" && (
-              <div className="flex items-center border-t border-border/60 pt-4">
-                <Button
-                  variant="primary"
-                  trailingIcon={ArrowUpRight}
-                  asChild
-                >
-                  <AppLink
-                    href={
-                      canManage({ role: invitation.role })
-                        ? localUrl("/organizations", locale, {
-                            organizationId: invitation.organizationId,
-                          })
-                        : vaultsUrl
-                    }
+              {invitation.status === "pending" && (
+                <div className="flex flex-wrap items-center gap-2.5 border-t border-border/60 pt-4">
+                  <BusyButton
+                    busy={busy}
+                    type="button"
+                    variant="primary"
+                    leadingIcon={Check}
+                    disabled={busy}
+                    onClick={() => void decide("accept")}
                   >
-                    {canManage({ role: invitation.role })
-                      ? t("organizations")
-                      : t("openVaults")}
-                  </AppLink>
-                </Button>
-              </div>
-            )}
-          </section>
-        )}
-      </div>
-    </main>
+                    {t("accept")}
+                  </BusyButton>
+                  <BusyButton
+                    busy={busy}
+                    type="button"
+                    variant="tertiary"
+                    disabled={busy}
+                    onClick={() => void decide("reject")}
+                  >
+                    {t("reject")}
+                  </BusyButton>
+                </div>
+              )}
+
+              {invitation.status === "accepted" && (
+                <div className="flex items-center border-t border-border/60 pt-4">
+                  <Button variant="primary" trailingIcon={ArrowUpRight} asChild>
+                    <AppLink
+                      href={
+                        canManage({ role: invitation.role })
+                          ? localUrl("/organizations", locale, {
+                              organizationId: invitation.organizationId,
+                            })
+                          : vaultsUrl
+                      }
+                    >
+                      {canManage({ role: invitation.role }) ? t("organizations") : t("openVaults")}
+                    </AppLink>
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </main>
     </>
   );
 }

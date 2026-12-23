@@ -15,19 +15,12 @@ const fetchMock = useFlowFetch();
 describe("authentication", () => {
   const emailOnly = { google: false, github: false, emailAndPassword: true, oidc: null };
   it("keeps the callback URL and disables verification resend during cooldown", async () => {
-    history.replaceState(
-      null,
-      "",
-      "/signin?return_to=%2Fdevice%3Fuser_code%3DABCD&lang=ko",
-    );
+    history.replaceState(null, "", "/signin?return_to=%2Fdevice%3Fuser_code%3DABCD&lang=ko");
     fetchMock.mockImplementation(async (input) =>
       requestUrl(input).includes("get-session")
         ? json(null)
         : requestUrl(input).includes("sign-in/email")
-          ? json(
-              { code: "EMAIL_NOT_VERIFIED", message: "Email not verified" },
-              403,
-            )
+          ? json({ code: "EMAIL_NOT_VERIFIED", message: "Email not verified" }, 403)
           : json({ ok: true }),
     );
     const t = await translator<"signin" | "signup">("signin", "en");
@@ -37,15 +30,11 @@ describe("authentication", () => {
     await user.type(screen.getByLabelText("Password"), "account-password");
     await user.click(screen.getByRole("button", { name: "Sign In" }));
     await screen.findByText("Email verification required");
-    const auth = fetchMock.mock.calls.find(([url]) =>
-      requestUrl(url).includes("sign-in/email"),
-    )!;
+    const auth = fetchMock.mock.calls.find(([url]) => requestUrl(url).includes("sign-in/email"))!;
     expect(jsonBody(auth[1]?.body)).toMatchObject({
       callbackURL: "http://localhost:3000/device?user_code=ABCD&lang=ko",
     });
-    expect((screen.getByLabelText("Email") as HTMLInputElement).disabled).toBe(
-      true,
-    );
+    expect((screen.getByLabelText("Email") as HTMLInputElement).disabled).toBe(true);
     expect(
       (
         screen.getByRole("button", {
@@ -74,10 +63,9 @@ describe("authentication", () => {
     await user.type(screen.getByLabelText("Password"), "account-password");
     await user.click(screen.getByRole("button", { name: "Create Account" }));
     await screen.findByText("Check your email");
-    expect(
-      (screen.getByRole("button", { name: "Email Sent" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    expect((screen.getByRole("button", { name: "Email Sent" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 });
 
@@ -99,9 +87,7 @@ describe("device approval", () => {
     const approve = await screen.findByRole("button", {
       name: "Allow Obsidian sign-in",
     });
-    expect(
-      fetchMock.mock.calls.every(([, init]) => init?.method !== "POST"),
-    ).toBe(true);
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
     await userEvent.click(approve);
     const link = await screen.findByRole("link", {
       name: "Return to Obsidian",
@@ -113,9 +99,7 @@ describe("device approval", () => {
         body: JSON.stringify({ userCode: "ABCDEFGH" }),
       }),
     );
-    expect(
-      screen.queryByRole("button", { name: "Allow Obsidian sign-in" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow Obsidian sign-in" })).toBeNull();
   });
   it("renders terminal-focused copy and hides Obsidian return button for synch-cli", async () => {
     history.replaceState(
@@ -134,17 +118,13 @@ describe("device approval", () => {
     const approve = await screen.findByRole("button", {
       name: "Allow CLI sign-in",
     });
-    expect(
-      screen.getByRole("heading", { name: "Finish Synch CLI sign-in" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Finish Synch CLI sign-in" })).toBeTruthy();
     expect(
       screen.getByText('Only continue if you just ran "synch login" in your terminal.'),
     ).toBeTruthy();
     expect(screen.queryByText(/Obsidian/i)).toBeNull();
     await userEvent.click(approve);
-    await screen.findByText(
-      "Synch CLI sign-in was allowed. Return to your terminal to finish.",
-    );
+    await screen.findByText("Synch CLI sign-in was allowed. Return to your terminal to finish.");
     expect(screen.queryByRole("link", { name: "Return to Obsidian" })).toBeNull();
     expect(screen.queryByText(/Obsidian/i)).toBeNull();
   });
@@ -159,16 +139,12 @@ describe("device approval", () => {
     );
     render(<DevicePage t={await translator("device", "en")} locale="en" />);
     await screen.findByRole("button", { name: "Allow sign-in" });
-    expect(
-      screen.getByRole("heading", { name: "Finish Synch sign-in" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Finish Synch sign-in" })).toBeTruthy();
     expect(screen.queryByText(/Obsidian/i)).toBeNull();
   });
   it("returns unauthenticated device users to sign-in", async () => {
     fetchMock.mockResolvedValue(json(null));
-    const redirect = vi
-      .spyOn(navigation, "signIn")
-      .mockImplementation(() => {});
+    const redirect = vi.spyOn(navigation, "signIn").mockImplementation(() => {});
     render(<DevicePage t={await translator("device", "en")} locale="ko" />);
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("ko"));
     expect(screen.queryByRole("button")).toBeNull();
@@ -176,15 +152,11 @@ describe("device approval", () => {
   it("shows account switching and Go to vaults recovery when user_code is missing", async () => {
     history.replaceState(null, "", "/device");
     fetchMock.mockImplementation(async (input) =>
-      requestUrl(input).includes("get-session")
-        ? json(session)
-        : json({ ok: true }),
+      requestUrl(input).includes("get-session") ? json(session) : json({ ok: true }),
     );
     render(<DevicePage t={await translator("device", "en")} locale="en" />);
     await screen.findByText("Logged in as owner@example.com");
-    expect(
-      screen.getByRole("button", { name: "Switch account" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch account" })).toBeTruthy();
     expect(
       screen.getByText(
         "Start sign-in from Obsidian or the Synch CLI, then open the link it provides.",
@@ -200,9 +172,7 @@ describe("device approval", () => {
       "",
       "/device?user_code=abcd-efgh&return_uri=obsidian%3A%2F%2Fsynch-device-login",
     );
-    const redirect = vi
-      .spyOn(navigation, "signIn")
-      .mockImplementation(() => {});
+    const redirect = vi.spyOn(navigation, "signIn").mockImplementation(() => {});
     let resolveApprove!: (response: Response) => void;
     fetchMock.mockImplementation(async (input, init) => {
       const url = requestUrl(input);
@@ -240,9 +210,7 @@ describe("device approval", () => {
   });
   it("recovers from a failed sign-out on device page without trapping Switch account", async () => {
     history.replaceState(null, "", "/device?user_code=abcd-efgh");
-    const redirect = vi
-      .spyOn(navigation, "signIn")
-      .mockImplementation(() => {});
+    const redirect = vi.spyOn(navigation, "signIn").mockImplementation(() => {});
     fetchMock.mockImplementation(async (input, init) => {
       const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
@@ -267,8 +235,7 @@ describe("organization management", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations")
-        return json({ organizations: [organization] });
+      if (url === "/v1/organizations") return json({ organizations: [organization] });
       if (init?.method === "POST")
         return json({
           url: "http://localhost:3000/invitations?invitationId=invite-1",
@@ -276,26 +243,18 @@ describe("organization management", () => {
         });
       return json(organization);
     });
-    render(
-      <OrganizationsPage
-        t={await translator("organizations", "en")}
-        locale="en"
-      />,
-    );
+    render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
     await screen.findByRole("heading", { name: "My organization" });
     expect(screen.getAllByRole("combobox", { name: "Role for Member" })).toHaveLength(1);
     const user = userEvent.setup();
-    await user.type(
-      screen.getByLabelText("Email address"),
-      "invited@example.com",
-    );
+    await user.type(screen.getByLabelText("Email address"), "invited@example.com");
     await user.click(screen.getByRole("button", { name: "Invite member" }));
-    const link = (await screen.findByLabelText(
-      "Invitation link",
-    )) as HTMLInputElement;
+    const link = (await screen.findByLabelText("Invitation link")) as HTMLInputElement;
     expect(link.value).toContain("invitationId=invite-1");
     const inviteResult = link.closest("#invite-result")!;
-    const copyLiveRegion = inviteResult.querySelector<HTMLElement>('[role="status"][aria-live="polite"][aria-atomic="true"]');
+    const copyLiveRegion = inviteResult.querySelector<HTMLElement>(
+      '[role="status"][aria-live="polite"][aria-atomic="true"]',
+    );
     expect(copyLiveRegion).toBeTruthy();
     expect(copyLiveRegion?.textContent).toBe("");
     const copy = screen.getByRole("button", { name: "Copy link" });
@@ -318,15 +277,15 @@ describe("organization management", () => {
     expect(link.selectionStart).toBe(0);
     expect(link.selectionEnd).toBe(link.value.length);
 
-    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new DOMException("Denied", "NotAllowedError"),
+    );
     await user.click(copy);
     expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
     expect(document.activeElement).toBe(link);
     expect(link.selectionStart).toBe(0);
     expect(link.selectionEnd).toBe(link.value.length);
-    const call = fetchMock.mock.calls.find(
-      ([, init]) => init?.method === "POST",
-    )!;
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(jsonBody(call[1]?.body)).toEqual({
       email: "invited@example.com",
       role: "member",
@@ -349,24 +308,14 @@ describe("organization management", () => {
               vaults: [],
             }),
     );
-    render(
-      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
+    render(<InvitationsPage t={await translator("invitations", "en")} locale="en" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept invitation" }));
+    await screen.findByText("Invitation accepted. Continue key setup in Obsidian.");
+    expect(screen.getByRole("link", { name: "Open vaults" }).getAttribute("href")).toContain(
+      "/vaults?lang=en",
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Accept invitation" }),
-    );
-    await screen.findByText(
-      "Invitation accepted. Continue key setup in Obsidian.",
-    );
-    expect(
-      screen.getByRole("link", { name: "Open vaults" }).getAttribute("href"),
-    ).toContain("/vaults?lang=en");
-    expect(
-      screen.queryByRole("link", { name: "Manage organization" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Reject invitation" }),
-    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage organization" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject invitation" })).toBeNull();
   });
   it("accepts manager invitations and points to Manage organization", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-2");
@@ -383,19 +332,11 @@ describe("organization management", () => {
               vaults: [],
             }),
     );
-    render(
-      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Accept invitation" }),
-    );
-    await screen.findByText(
-      "Invitation accepted. Continue key setup in Obsidian.",
-    );
+    render(<InvitationsPage t={await translator("invitations", "en")} locale="en" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept invitation" }));
+    await screen.findByText("Invitation accepted. Continue key setup in Obsidian.");
     expect(
-      screen
-        .getByRole("link", { name: "Manage organization" })
-        .getAttribute("href"),
+      screen.getByRole("link", { name: "Manage organization" }).getAttribute("href"),
     ).toContain("organizationId=org-1");
     expect(screen.queryByRole("link", { name: "Open vaults" })).toBeNull();
   });
@@ -406,25 +347,17 @@ describe("organization management", () => {
         ? json(session)
         : json({ message: "Not found" }, 404),
     );
-    render(
-      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
-    );
-    await screen.findByText(
-      "Open the invitation link provided by your administrator.",
-    );
+    render(<InvitationsPage t={await translator("invitations", "en")} locale="en" />);
+    await screen.findByText("Open the invitation link provided by your administrator.");
     expect(screen.getByText("owner@example.com")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Switch account" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch account" })).toBeTruthy();
     for (const name of ["Remote vaults", "Go to vaults"]) {
       expect(screen.getByRole("link", { name }).getAttribute("href")).toContain("/vaults?lang=en");
     }
   });
   it("allows switching accounts when an invitation is unavailable", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-1");
-    const redirect = vi
-      .spyOn(navigation, "signIn")
-      .mockImplementation(() => {});
+    const redirect = vi.spyOn(navigation, "signIn").mockImplementation(() => {});
     fetchMock.mockImplementation(async (input, init) =>
       requestUrl(input).includes("get-session")
         ? json(session)
@@ -432,13 +365,9 @@ describe("organization management", () => {
           ? json({ ok: true })
           : json({ message: "Forbidden" }, 403),
     );
-    render(
-      <InvitationsPage t={await translator("invitations", "en")} locale="en" />,
-    );
+    render(<InvitationsPage t={await translator("invitations", "en")} locale="en" />);
     await screen.findByText(/This invitation is unavailable for this account/);
-    await userEvent.click(
-      screen.getByRole("button", { name: "Switch account" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Switch account" }));
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("en"));
   });
 });

@@ -7,12 +7,17 @@ import { getAvailableConflictCopyPath } from "../../../src/host/conflict";
 it("names copies in host local time and claims them in the caller's set", async () => {
   const reserved = new Set(["Folder/note.sync-conflict-20260102-030405.md"]);
   const checked: string[] = [];
-  const path = await getAvailableConflictCopyPath({
-    async exists(candidate) {
-      checked.push(candidate);
-      return checked.length < 2;
+  const path = await getAvailableConflictCopyPath(
+    {
+      async exists(candidate) {
+        checked.push(candidate);
+        return checked.length < 2;
+      },
     },
-  }, "Folder/note.md", () => new Date(2026, 0, 2, 3, 4, 5).getTime(), reserved);
+    "Folder/note.md",
+    () => new Date(2026, 0, 2, 3, 4, 5).getTime(),
+    reserved,
+  );
 
   const base = "Folder/note.sync-conflict-20260102-030405";
   expect(checked).toEqual([`${base}-2.md`, `${base}-3.md`]);
@@ -22,7 +27,14 @@ it("names copies in host local time and claims them in the caller's set", async 
 
 it("rejects with the host lookup error", async () => {
   const failure = new Error("stat failed");
-  await expect(getAvailableConflictCopyPath({
-    exists: async () => { throw failure; },
-  }, "note.md")).rejects.toBe(failure);
+  await expect(
+    getAvailableConflictCopyPath(
+      {
+        exists: async () => {
+          throw failure;
+        },
+      },
+      "note.md",
+    ),
+  ).rejects.toBe(failure);
 });

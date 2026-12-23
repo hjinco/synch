@@ -29,12 +29,7 @@ import { useExitFallback } from "@/hooks/use-popup-exit";
 import { useShape, usePopupShape } from "@/lib/shape-context";
 import { SizeProvider, useSize, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
-import {
-  PopupShield,
-  popupScrollAreaClass,
-  popupViewportClass,
-  isDisabledRow,
-} from "@/lib/popup";
+import { PopupShield, popupScrollAreaClass, popupViewportClass, isDisabledRow } from "@/lib/popup";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
 import {
@@ -42,7 +37,6 @@ import {
   PopupMotionWrapper,
   SelectionOverlay,
 } from "@/components/ui/popup-overlays";
-
 
 // ---------------------------------------------------------------------------
 // Select context
@@ -83,8 +77,7 @@ interface SelectContentContextValue {
   checkedIndex?: number;
 }
 
-const SelectContentContext =
-  createContext<SelectContentContextValue | null>(null);
+const SelectContentContext = createContext<SelectContentContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
 // Select (root)
@@ -111,18 +104,14 @@ interface SelectProps {
  * render while open). Non-string labels fall back to the raw value, matching
  * the previous labelMap behaviour.
  */
-function collectSelectItems(
-  node: ReactNode,
-  out: { value: string; label: ReactNode }[] = []
-) {
+function collectSelectItems(node: ReactNode, out: { value: string; label: ReactNode }[] = []) {
   Children.forEach(node, (child) => {
     if (!isValidElement(child)) return;
     const props = child.props as { value?: unknown; children?: ReactNode };
     if (typeof props.value === "string") {
       out.push({
         value: props.value,
-        label:
-          typeof props.children === "string" ? props.children : props.value,
+        label: typeof props.children === "string" ? props.children : props.value,
       });
     } else if (props.children) {
       collectSelectItems(props.children, out);
@@ -154,7 +143,7 @@ function Select({
       if (value === undefined) setInternalValue(v);
       onValueChange?.(v);
     },
-    [value, onValueChange]
+    [value, onValueChange],
   );
 
   const ackTimeoutRef = useRef<number | null>(null);
@@ -174,10 +163,7 @@ function Select({
   // Every close holds Base UI's unmount for the exit spring. The deferred one
   // holds it now: the opt-out carries over to the close applied later.
   const handleOpenChange = useCallback(
-    (
-      nextOpen: boolean,
-      eventDetails: { reason: string; preventUnmountOnClose: () => void }
-    ) => {
+    (nextOpen: boolean, eventDetails: { reason: string; preventUnmountOnClose: () => void }) => {
       if (!nextOpen) eventDetails.preventUnmountOnClose();
       if (!nextOpen && eventDetails.reason === "item-press") {
         cancelAckClose();
@@ -190,13 +176,10 @@ function Select({
       cancelAckClose();
       setOpen(nextOpen);
     },
-    [cancelAckClose]
+    [cancelAckClose],
   );
 
-  const ctx = useMemo(
-    () => ({ value: currentValue, open, actionsRef }),
-    [currentValue, open]
-  );
+  const ctx = useMemo(() => ({ value: currentValue, open, actionsRef }), [currentValue, open]);
 
   // A size prop pins the whole compound (trigger + portalled popup — React
   // context crosses portals) to one step of the ladder.
@@ -254,11 +237,12 @@ const triggerVariants = cva(
     defaultVariants: {
       variant: "bordered",
     },
-  }
+  },
 );
 
 interface SelectTriggerProps
-  extends Omit<HTMLAttributes<HTMLButtonElement>, "children">,
+  extends
+    Omit<HTMLAttributes<HTMLButtonElement>, "children">,
     VariantProps<typeof triggerVariants> {
   icon?: IconComponent;
   placeholder?: string;
@@ -269,18 +253,7 @@ interface SelectTriggerProps
 }
 
 const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
-  (
-    {
-      className,
-      variant,
-      icon: Icon,
-      placeholder = "Select…",
-      error,
-      size,
-      ...props
-    },
-    ref
-  ) => {
+  ({ className, variant, icon: Icon, placeholder = "Select…", error, size, ...props }, ref) => {
     const shape = useShape();
     const sizeClasses = useSize(size);
     const compact = sizeClasses.variant === "compact";
@@ -299,7 +272,7 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
             compact ? "min-w-[128px]" : "min-w-[160px]",
             shape.input,
             error && "border-destructive/80 hover:border-destructive/80",
-            className
+            className,
           )}
           {...props}
         >
@@ -336,11 +309,13 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
           </svg>
         </SelectPrimitive.Trigger>
         {error && (
-          <span className="text-[length:var(--fs-caption,12px)] leading-[var(--lh-caption,16px)] text-destructive pl-3">{error}</span>
+          <span className="text-[length:var(--fs-caption,12px)] leading-[var(--lh-caption,16px)] text-destructive pl-3">
+            {error}
+          </span>
         )}
       </div>
     );
-  }
+  },
 );
 
 SelectTrigger.displayName = "SelectTrigger";
@@ -371,9 +346,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
       remeasure,
     } = hover;
 
-    const [checkedIndex, setCheckedIndex] = useState<number | undefined>(
-      undefined
-    );
+    const [checkedIndex, setCheckedIndex] = useState<number | undefined>(undefined);
 
     // Release Base UI's deferred unmount once the exit tween has played.
     // onAnimationComplete on the motion.div is the primary signal; this
@@ -407,11 +380,9 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
           const container = containerRef.current;
           if (container) {
             const items = Array.from(
-              container.querySelectorAll("[data-fluid-hover-index]")
+              container.querySelectorAll("[data-fluid-hover-index]"),
             ) as HTMLElement[];
-            const idx = items.findIndex(
-              (el) => el.getAttribute("data-value") === value
-            );
+            const idx = items.findIndex((el) => el.getAttribute("data-value") === value);
             setCheckedIndex(idx !== -1 ? idx : undefined);
           }
         });
@@ -441,12 +412,11 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
     // Overlays read rects only once the hook reports the item set fully
     // measured. Positioning one from an incomplete pass mounts it at the wrong
     // row, and the correcting pass then springs it across the list.
-    const checkedRect =
-      isMeasured && checkedIndex != null ? itemRects[checkedIndex] : null;
+    const checkedRect = isMeasured && checkedIndex != null ? itemRects[checkedIndex] : null;
 
     const contentCtx = useMemo(
       () => ({ registerItem, activeStore, checkedIndex }),
-      [registerItem, activeStore, checkedIndex]
+      [registerItem, activeStore, checkedIndex],
     );
 
     return (
@@ -461,13 +431,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
           <PopupMotionWrapper open={open} actionsRef={actionsRef}>
             <SelectContentContext.Provider value={contentCtx}>
               <SelectPrimitive.Popup
-                render={
-                  <Elevated
-                    offset={2}
-                    shadowLevel={3}
-                    ref={ref}
-                  />
-                }
+                render={<Elevated offset={2} shadowLevel={3} ref={ref} />}
                 onMouseEnter={handlers.onMouseEnter}
                 onMouseMove={handlers.onMouseMove}
                 onMouseLeave={handlers.onMouseLeave}
@@ -483,15 +447,14 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                 onBlur={(e) => {
                   // The popup itself takes focus when the pointer leaves a row; only a
                   // departure from the whole popup ends the hover session.
-                  if (e.currentTarget.contains(e.relatedTarget as Node))
-                    return;
+                  if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                   setActiveIndex(null);
                 }}
                 className={cn(
                   // min-w tracks the trigger via the Positioner's --anchor-width
                   // var, matching the pre-migration minWidth: triggerRect.width.
                   `flex flex-col min-w-[var(--anchor-width)] max-h-[min(300px,var(--available-height))] overflow-hidden ${shape.container} select-none outline-none`,
-                  className
+                  className,
                 )}
               >
                 {/* The list scrolls inside a ScrollArea; this wrapper is the rows'
@@ -501,27 +464,20 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
                   viewportClassName={cn(popupViewportClass, "scroll-fade")}
                   focusableViewport={false}
                 >
-                  <div
-                    ref={containerRef}
-                    className="relative flex flex-col gap-0.5 p-1"
-                  >
-                {/* The three overlays are torn down as the close begins rather
+                  <div ref={containerRef} className="relative flex flex-col gap-0.5 p-1">
+                    {/* The three overlays are torn down as the close begins rather
                     than exit-animated, because an overlay still mounted when the
                     popup reopens is one AnimatePresence re-adopts under its old
                     key: `initial` never runs again, so it keeps the position of the
                     row it had before and animates from there to the new one. The
                     popup's own fade covers their disappearance. */}
-                {/* Selected background */}
-                {open && <SelectionOverlay rect={checkedRect} className={shape.bg} />}
+                    {/* Selected background */}
+                    {open && <SelectionOverlay rect={checkedRect} className={shape.bg} />}
 
-                {/* Hover background */}
-                <FluidHoverHighlight
-                  hover={hover}
-                  hidden={!open}
-                  className={shape.bg}
-                />
+                    {/* Hover background */}
+                    <FluidHoverHighlight hover={hover} hidden={!open} className={shape.bg} />
 
-                {children}
+                    {children}
                   </div>
                 </ScrollArea>
               </SelectPrimitive.Popup>
@@ -530,7 +486,7 @@ const SelectContent = forwardRef<HTMLDivElement, SelectContentProps>(
         </SelectPrimitive.Positioner>
       </SelectPrimitive.Portal>
     );
-  }
+  },
 );
 
 SelectContent.displayName = "SelectContent";
@@ -547,18 +503,7 @@ interface SelectItemProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
-  (
-    {
-      className,
-      children,
-      icon: Icon,
-      value,
-      index,
-      disabled = false,
-      ...props
-    },
-    ref
-  ) => {
+  ({ className, children, icon: Icon, value, index, disabled = false, ...props }, ref) => {
     const selectCtx = useSelectContext();
     const contentCtx = useContext(SelectContentContext);
     const internalRef = useRef<HTMLDivElement>(null);
@@ -585,13 +530,9 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
         render={
           <div
             ref={(node: HTMLDivElement | null) => {
-              (
-                internalRef as React.MutableRefObject<HTMLDivElement | null>
-              ).current = node;
+              (internalRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
               if (typeof ref === "function") ref(node);
-              else if (ref)
-                (ref as React.MutableRefObject<HTMLDivElement | null>).current =
-                  node;
+              else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
             }}
             data-fluid-hover-index={index}
             data-value={value}
@@ -602,11 +543,9 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
               // a long list compresses rows to fit instead of scrolling.
               `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} ${sizeClasses.text} cursor-pointer focus-visible-inset select-none`,
               "transition-[color] duration-80",
-              isActive || isChecked
-                ? "text-foreground"
-                : "text-muted-foreground",
+              isActive || isChecked ? "text-foreground" : "text-muted-foreground",
               disabled && "opacity-50 pointer-events-none",
-              className
+              className,
             )}
             {...props}
           />
@@ -623,7 +562,9 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
         <SelectPrimitive.ItemText
           // py-1/-my-1 keeps truncate's overflow:hidden from clipping
           // ascenders/descenders outside the trimmed box.
-          render={<span className="flex-1 min-w-0 truncate [text-box:trim-both_cap_alphabetic] py-1 -my-1" />}
+          render={
+            <span className="flex-1 min-w-0 truncate [text-box:trim-both_cap_alphabetic] py-1 -my-1" />
+          }
         >
           {children}
         </SelectPrimitive.ItemText>
@@ -631,15 +572,12 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
         {/* Always-rendered fixed slot so the check appearing/disappearing
             never changes the row's intrinsic width — without it the whole
             popup resizes when a selection lands. */}
-        <span
-          aria-hidden
-          className={cn("shrink-0", compact ? "w-3.5 h-3.5" : "w-4 h-4")}
-        >
+        <span aria-hidden className={cn("shrink-0", compact ? "w-3.5 h-3.5" : "w-4 h-4")}>
           <AnimatedCheckmark checked={isChecked} size={sizeClasses.icon} />
         </span>
       </SelectPrimitive.Item>
     );
-  }
+  },
 );
 
 SelectItem.displayName = "SelectItem";

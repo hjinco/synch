@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from "react";
 import { ArrowUpRight, RefreshCw01 } from "@untitledui/icons";
-import type { AccountDeletionStatus, DeletionOrganization } from "../../../src/server/modules/account/types";
+import type {
+  AccountDeletionStatus,
+  DeletionOrganization,
+} from "../../../src/server/modules/account/types";
 import type english from "../locales/en.json";
 import { ApiError, request, type User } from "../lib/api";
 import { finishDeletion, reauthenticate, signInForDeletion } from "../lib/account-deletion";
@@ -36,7 +39,9 @@ function subscriptionRequirement(
   const date = sub.periodEnd && new Date(sub.periodEnd);
   if (ending && date && date.getTime() > Date.now()) {
     return t("accountWaitForEnd", {
-      date: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date),
+      date: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(
+        date,
+      ),
     });
   }
   if (!ending && (sub.status === "active" || sub.status === "trialing")) {
@@ -87,28 +92,32 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
     const controller = new AbortController();
     const fallback = t("accountLoadFailed");
     void request<AccountDeletionStatus>("/v1/account/deletion", {
-      fallback, signal: controller.signal, redirectUnauthorized: false,
-    }).then((data) => {
-      if (controller.signal.aborted) return;
-      if (!data?.userId || !Array.isArray(data.organizations)) {
+      fallback,
+      signal: controller.signal,
+      redirectUnauthorized: false,
+    })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (!data?.userId || !Array.isArray(data.organizations)) {
+          setError(fallback);
+          return;
+        }
+        if (data.userId !== user.id) {
+          // Another tab switched accounts. Reload the header and organization list as well.
+          location.reload();
+          return;
+        }
+        setStatus(data);
+        if (check.changed) setError(t("accountChanged"));
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        if (cause instanceof ApiError && cause.status === 401) {
+          signInForDeletion(user.id, locale);
+          return;
+        }
         setError(fallback);
-        return;
-      }
-      if (data.userId !== user.id) {
-        // Another tab switched accounts. Reload the header and organization list as well.
-        location.reload();
-        return;
-      }
-      setStatus(data);
-      if (check.changed) setError(t("accountChanged"));
-    }).catch((cause) => {
-      if (controller.signal.aborted) return;
-      if (cause instanceof ApiError && cause.status === 401) {
-        signInForDeletion(user.id, locale);
-        return;
-      }
-      setError(fallback);
-    });
+      });
     return () => controller.abort();
   }, [check, t, user.id, locale]);
 
@@ -130,10 +139,13 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
     return () => window.removeEventListener("pageshow", restore);
   }, [reload]);
 
-  const blockers = status?.organizations.map((org) => ({
-    ...org,
-    items: requirements(org, t, locale),
-  })).filter((org) => org.items.length) ?? [];
+  const blockers =
+    status?.organizations
+      .map((org) => ({
+        ...org,
+        items: requirements(org, t, locale),
+      }))
+      .filter((org) => org.items.length) ?? [];
   const ready = status?.canDelete && confirmation.trim() === user.email;
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
@@ -154,7 +166,10 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
       if (cause instanceof ApiError && cause.status === 409) {
         reload(true);
       } else if (cause instanceof ApiError && cause.status === 401) {
-        setStatus((previous) => previous && { ...previous, requiresReauthentication: true, canDelete: false });
+        setStatus(
+          (previous) =>
+            previous && { ...previous, requiresReauthentication: true, canDelete: false },
+        );
         setConfirmation("");
       } else {
         setError(t("accountDeleteFailed"));
@@ -181,7 +196,9 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
         <div className={cn(typeClass("body", "compact"), "mb-4 grid min-w-0 gap-3 wrap-anywhere")}>
           <div className="grid gap-1 pr-7">
             <DialogTitle>{t("deleteAccount")}</DialogTitle>
-            <p id="delete-account-address" className="text-muted-foreground">{user.email}</p>
+            <p id="delete-account-address" className="text-muted-foreground">
+              {user.email}
+            </p>
           </div>
           {!status && !error && (
             <p role="status" className="flex items-center gap-2">
@@ -193,16 +210,30 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
               <p>{t("accountRequirements")}</p>
               {blockers.map(({ id, name, items }) => (
                 <section className="grid gap-2" key={id}>
-                  <h3 className="font-medium" id={`delete-account-org-${id}`}>{name}</h3>
+                  <h3 className="font-medium" id={`delete-account-org-${id}`}>
+                    {name}
+                  </h3>
                   <ul className="divide-y divide-border rounded-xl border border-border px-3">
                     {items.map(({ messages, label, href }) => (
-                      <li className="flex flex-wrap items-center justify-between gap-2 py-2" key={label}>
+                      <li
+                        className="flex flex-wrap items-center justify-between gap-2 py-2"
+                        key={label}
+                      >
                         <div className="grid min-w-0 flex-1 basis-48 gap-1">
-                          {messages.map((message) => <p key={message}>{message}</p>)}
+                          {messages.map((message) => (
+                            <p key={message}>{message}</p>
+                          ))}
                         </div>
                         {href && (
-                          <Button variant="tertiary" size="compact" trailingIcon={ArrowUpRight} asChild>
-                            <a href={href} aria-describedby={`delete-account-org-${id}`}>{label}</a>
+                          <Button
+                            variant="tertiary"
+                            size="compact"
+                            trailingIcon={ArrowUpRight}
+                            asChild
+                          >
+                            <a href={href} aria-describedby={`delete-account-org-${id}`}>
+                              {label}
+                            </a>
                           </Button>
                         )}
                       </li>
@@ -247,12 +278,23 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
             {t("accountCancel")}
           </Button>
           {(blockers.length > 0 || (!status && error)) && (
-            <Button type="button" variant="secondary" leadingIcon={RefreshCw01} onClick={() => reload()}>
+            <Button
+              type="button"
+              variant="secondary"
+              leadingIcon={RefreshCw01}
+              onClick={() => reload()}
+            >
               {t("accountRefresh")}
             </Button>
           )}
           {!blockers.length && status?.requiresReauthentication ? (
-            <BusyButton type="button" variant="primary" busy={busy} disabled={busy} onClick={() => void signInAgain()}>
+            <BusyButton
+              type="button"
+              variant="primary"
+              busy={busy}
+              disabled={busy}
+              onClick={() => void signInAgain()}
+            >
               {t("accountSignInAgain")}
             </BusyButton>
           ) : (

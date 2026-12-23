@@ -39,9 +39,7 @@ export async function checkServerHealth(
     }
 
     const version =
-      typeof body.version === "string" && VERSION_PATTERN.test(body.version)
-        ? body.version
-        : null;
+      typeof body.version === "string" && VERSION_PATTERN.test(body.version) ? body.version : null;
 
     return { ok: true, version };
   } catch {

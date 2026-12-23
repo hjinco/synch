@@ -11,24 +11,28 @@ import { bootSubprocessServer, killAndWaitForExit, signUpAndCreateVault } from "
 import { bunDevice, setup, setupWithMaintenance } from "./v3-fixture";
 
 integrationChecks(setup, {
-	withMaintenance: setupWithMaintenance,
-	storage: LocalDiskBlobObjectStorage.prototype,
-	gateway: BunSocketGateway.prototype,
+  withMaintenance: setupWithMaintenance,
+  storage: LocalDiskBlobObjectStorage.prototype,
+  gateway: BunSocketGateway.prototype,
 });
 
-it("resumes leases, writes and receipts after the Bun process is killed", { timeout: 30_000 }, async () => {
-	const dataDir = mkdtempSync(join(tmpdir(), "synch-v3-recovery-"));
-	onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-	const first = await bootSubprocessServer(dataDir);
-	onTestFinished(() => killAndWaitForExit(first.child));
-	const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
-	const owner = await bunDevice(first, sessionCookie, vaultId);
-	await verifyRestart(owner, async socket => {
-		await killAndWaitForExit(first.child);
-		expect((await socket.closed).code).toBe(1006);
-		const second = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(second.child));
-		const device = await bunDevice(second, sessionCookie, vaultId, owner.deviceId);
-		return { device, socket: await hello(device) };
-	});
-});
+it(
+  "resumes leases, writes and receipts after the Bun process is killed",
+  { timeout: 30_000 },
+  async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "synch-v3-recovery-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const first = await bootSubprocessServer(dataDir);
+    onTestFinished(() => killAndWaitForExit(first.child));
+    const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+    const owner = await bunDevice(first, sessionCookie, vaultId);
+    await verifyRestart(owner, async (socket) => {
+      await killAndWaitForExit(first.child);
+      expect((await socket.closed).code).toBe(1006);
+      const second = await bootSubprocessServer(dataDir);
+      onTestFinished(() => killAndWaitForExit(second.child));
+      const device = await bunDevice(second, sessionCookie, vaultId, owner.deviceId);
+      return { device, socket: await hello(device) };
+    });
+  },
+);

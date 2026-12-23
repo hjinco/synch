@@ -21,16 +21,20 @@ describe("WCAG AA control border and destructive contrast tokens", () => {
         <Select defaultValue="a">
           <SelectTrigger aria-label="Role" />
           <SelectContent>
-            <SelectItem index={0} value="a">Admin</SelectItem>
+            <SelectItem index={0} value="a">
+              Admin
+            </SelectItem>
           </SelectContent>
         </Select>
         <Select defaultValue="a">
           <SelectTrigger aria-label="Invalid role" error="Required" />
           <SelectContent>
-            <SelectItem index={0} value="a">Admin</SelectItem>
+            <SelectItem index={0} value="a">
+              Admin
+            </SelectItem>
           </SelectContent>
         </Select>
-      </>
+      </>,
     );
     const trigger = screen.getByRole("combobox", { name: "Role" });
     expect(trigger.className).toContain("border-control-border");
@@ -44,9 +48,13 @@ describe("WCAG AA control border and destructive contrast tokens", () => {
     render(
       <>
         <Button variant="tertiary">Cancel</Button>
-        <Button variant="tertiary" active>Held</Button>
-        <Button variant="tertiary" loading>Saving</Button>
-      </>
+        <Button variant="tertiary" active>
+          Held
+        </Button>
+        <Button variant="tertiary" loading>
+          Saving
+        </Button>
+      </>,
     );
 
     for (const name of ["Cancel", "Held", "Saving"]) {
@@ -64,9 +72,13 @@ describe("WCAG AA control border and destructive contrast tokens", () => {
     render(
       <>
         <Button variant="destructive">Delete vault</Button>
-        <Button variant="destructive" active>Confirming</Button>
-        <Button variant="destructive" loading>Deleting</Button>
-      </>
+        <Button variant="destructive" active>
+          Confirming
+        </Button>
+        <Button variant="destructive" loading>
+          Deleting
+        </Button>
+      </>,
     );
 
     for (const name of ["Delete vault", "Confirming", "Deleting"]) {

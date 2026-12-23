@@ -14,12 +14,21 @@ const entryId = "00000000-0000-4000-8000-000000000001";
 const path = "노트/📓.md";
 const bytes = encodeUtf8("note");
 const v3: RevisionInfo = {
-  metadataKeyVersion: 1, contentKeyVersion: 1, length: bytes.length,
+  metadataKeyVersion: 1,
+  contentKeyVersion: 1,
+  length: bytes.length,
   contentRef: { rootKind: "block", rootId: "00000000-0000-4000-8000-000000000002" },
 };
 const clean = syncedEntry({
-  entryId, path, revision: 7, hash: "ab".repeat(32), blobId: null,
-  localSize: bytes.length, localMtime: 10.25, updatedAt: 5, v3,
+  entryId,
+  path,
+  revision: 7,
+  hash: "ab".repeat(32),
+  blobId: null,
+  localSize: bytes.length,
+  localMtime: 10.25,
+  updatedAt: 5,
+  v3,
 });
 
 it("reads the attachment only for the first v3 draft of each scan", async ({ onTestFinished }) => {
@@ -43,7 +52,11 @@ it("reads the attachment only for the first v3 draft of each scan", async ({ onT
   vault.seedFile(path, bytes);
   read.mockResolvedValueOnce(null);
   await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Missing vault attachment");
-  read.mockResolvedValueOnce({ localVaultId: "local", remoteVaultId: "invalid", lastPulledCursor: 0 });
+  read.mockResolvedValueOnce({
+    localVaultId: "local",
+    remoteVaultId: "invalid",
+    lastPulledCursor: 0,
+  });
   await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Invalid v3 UUID");
   expect(write).not.toHaveBeenCalled();
   expect((await syncRuntime.reconcileOnce()).filesQueuedForUpsert).toBe(1);
@@ -51,40 +64,70 @@ it("reads the attachment only for the first v3 draft of each scan", async ({ onT
   expect(await store.listDirtyEntries()).toHaveLength(25);
 });
 
-it.for([false, true])("preserves v2 and v3 identities when refreshing only a fractional mtime (paired=%s)", async (paired, { store }) => {
-  const hash = await hashBytes(bytes);
-  await store.upsertEntry({ ...clean, hash });
-  await applyLocalState(store, { ...clean, hash, updatedAt: 12 });
-  await store.upsertEntry({ ...clean, v3: undefined, hash, entryId: "old", path: "old.md", blobId: "blob" });
-  const [before] = await store.readEntries(["all"]);
-  const scanEntries = store.scanEntries.bind(store);
-  const pages: boolean[] = [];
-  vi.spyOn(store, "scanEntries").mockImplementation((fields, visit, allowed) =>
-    scanEntries(fields, (json, total) => {
-      pages.push("paired" in JSON.parse(json));
-      visit(json, total);
-    }, paired && allowed));
-  const read = vi.fn(async () => bytes.slice());
-  const mtime = 10.250000000000002;
-  const scan = createScan(store, { scanner: { listFiles: async () => [
-    { path, mtime, size: bytes.length, readBytes: read },
-    { path: "old.md", mtime: 10.25, size: bytes.length, readBytes: read },
-  ] } });
-  expect(await scan.reconcileOnce()).toEqual({ filesScanned: 2, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 });
-  expect(pages).toEqual([paired]);
-  expect(read).toHaveBeenCalledOnce();
-  const [after] = await store.readEntries(["all"]);
-  expect(after).toEqual(before.map(row => row.entryId === entryId ? { ...row, localMtime: mtime } : row));
-});
+it.for([false, true])(
+  "preserves v2 and v3 identities when refreshing only a fractional mtime (paired=%s)",
+  async (paired, { store }) => {
+    const hash = await hashBytes(bytes);
+    await store.upsertEntry({ ...clean, hash });
+    await applyLocalState(store, { ...clean, hash, updatedAt: 12 });
+    await store.upsertEntry({
+      ...clean,
+      v3: undefined,
+      hash,
+      entryId: "old",
+      path: "old.md",
+      blobId: "blob",
+    });
+    const [before] = await store.readEntries(["all"]);
+    const scanEntries = store.scanEntries.bind(store);
+    const pages: boolean[] = [];
+    vi.spyOn(store, "scanEntries").mockImplementation((fields, visit, allowed) =>
+      scanEntries(
+        fields,
+        (json, total) => {
+          pages.push("paired" in JSON.parse(json));
+          visit(json, total);
+        },
+        paired && allowed,
+      ),
+    );
+    const read = vi.fn(async () => bytes.slice());
+    const mtime = 10.250000000000002;
+    const scan = createScan(store, {
+      scanner: {
+        listFiles: async () => [
+          { path, mtime, size: bytes.length, readBytes: read },
+          { path: "old.md", mtime: 10.25, size: bytes.length, readBytes: read },
+        ],
+      },
+    });
+    expect(await scan.reconcileOnce()).toEqual({
+      filesScanned: 2,
+      filesQueuedForUpsert: 0,
+      filesQueuedForDelete: 0,
+    });
+    expect(pages).toEqual([paired]);
+    expect(read).toHaveBeenCalledOnce();
+    const [after] = await store.readEntries(["all"]);
+    expect(after).toEqual(
+      before.map((row) => (row.entryId === entryId ? { ...row, localMtime: mtime } : row)),
+    );
+  },
+);
 
-it("keeps distinct sides and partial edits in the full projection for the entire page", async ({ store }) => {
+it("keeps distinct sides and partial edits in the full projection for the entire page", async ({
+  store,
+}) => {
   await store.upsertEntry(clean);
   const [[row]] = await store.readEntries(["all"]);
   const second = { ...row, entryId: "00000000-0000-4000-8000-000000000003" };
   const read = vi.spyOn(store, "readEntries");
   for (const change of [
-    { remotePath: "other.md" }, { localHash: "aa".repeat(32) }, { baseRevision: 6 },
-    { remoteV3: { ...v3, contentKeyVersion: 2 } }, { pendingMutationId: "partial" },
+    { remotePath: "other.md" },
+    { localHash: "aa".repeat(32) },
+    { baseRevision: 6 },
+    { remoteV3: { ...v3, contentKeyVersion: 2 } },
+    { pendingMutationId: "partial" },
   ]) {
     read.mockResolvedValueOnce([[row, { ...second, ...change }]]);
     const visit = vi.fn((json: string) => {
@@ -95,7 +138,9 @@ it("keeps distinct sides and partial edits in the full projection for the entire
   }
 });
 
-it("rejects malformed v3 snapshots before an absent file can be queued for deletion", async ({ store }) => {
+it("rejects malformed v3 snapshots before an absent file can be queued for deletion", async ({
+  store,
+}) => {
   await store.upsertEntry(clean);
   const [[row]] = await store.readEntries(["all"]);
   const transact = vi.spyOn(store, "transactEntries");
@@ -103,7 +148,11 @@ it("rejects malformed v3 snapshots before an absent file can be queued for delet
   const scanEntries = store.scanEntries.bind(store);
   const read = vi.spyOn(store, "readEntries");
   const pages = vi.spyOn(store, "scanEntries");
-  for (const invalid of [null, Infinity, { ...v3, contentRef: { ...v3.contentRef, unexpected: true } }]) {
+  for (const invalid of [
+    null,
+    Infinity,
+    { ...v3, contentRef: { ...v3.contentRef, unexpected: true } },
+  ]) {
     const bad = Object.assign({}, row, { localV3: invalid, remoteV3: invalid, baseV3: invalid });
     // Supply the corrupt entry only to the scan, after recovery and attachment.
     pages.mockImplementationOnce((...args) => {
@@ -115,13 +164,22 @@ it("rejects malformed v3 snapshots before an absent file can be queued for delet
   expect(transact).not.toHaveBeenCalled();
 });
 
-it("rejects an ambiguous paired page instead of treating a missing revision type as legacy", async ({ store }) => {
+it("rejects an ambiguous paired page instead of treating a missing revision type as legacy", async ({
+  store,
+}) => {
   const scan = createScan(store);
   const pages = vi.spyOn(store, "scanEntries");
   const transact = vi.spyOn(store, "transactEntries");
   const fields = {
-    entry_id: entryId, path, revision: 7, hash: clean.hash, blob_id: null,
-    mtime: 10.25, size: bytes.length, local_updated: 12, remote_updated: 5,
+    entry_id: entryId,
+    path,
+    revision: 7,
+    hash: clean.hash,
+    blob_id: null,
+    mtime: 10.25,
+    size: bytes.length,
+    local_updated: 12,
+    remote_updated: 5,
   };
   for (const page of [
     { paired: [fields] },
@@ -134,7 +192,10 @@ it("rejects an ambiguous paired page instead of treating a missing revision type
   expect(transact).not.toHaveBeenCalled();
 });
 
-it("rechecks changed pages, page boundaries and live files on consecutive scans", async ({ store, onTestFinished }) => {
+it("rechecks changed pages, page boundaries and live files on consecutive scans", async ({
+  store,
+  onTestFinished,
+}) => {
   const vault = new InMemoryVaultAdapter();
   const { syncRuntime } = createTestRuntime(vault);
   onTestFinished(() => syncRuntime.dispose());
@@ -147,14 +208,28 @@ it("rechecks changed pages, page boundaries and live files on consecutive scans"
   }
   await syncRuntime.attachVault(store, "vault-1");
   const read = vi.spyOn(vault, "readBytes");
-  const pair = (i: number, time = 10.25) => [ids[i], files[i], 7, hash, null, time, bytes.length, 5, 5, v3];
+  const pair = (i: number, time = 10.25) => [
+    ids[i],
+    files[i],
+    7,
+    hash,
+    null,
+    time,
+    bytes.length,
+    5,
+    5,
+    v3,
+  ];
   let pages = [[pair(0)], [pair(1)], [pair(2)]];
   const visitPages = vi.spyOn(store, "scanEntries").mockImplementation(async (_, visit) => {
     for (const paired of pages) visit(JSON.stringify({ paired }), files.length);
   });
-  const scan = async () => expect(await syncRuntime.reconcileOnce()).toEqual({
-    filesScanned: 3, filesQueuedForUpsert: 0, filesQueuedForDelete: 0,
-  });
+  const scan = async () =>
+    expect(await syncRuntime.reconcileOnce()).toEqual({
+      filesScanned: 3,
+      filesQueuedForUpsert: 0,
+      filesQueuedForDelete: 0,
+    });
   await scan();
   await scan();
   expect(read).not.toHaveBeenCalled();
@@ -170,12 +245,18 @@ it("rechecks changed pages, page boundaries and live files on consecutive scans"
   expect((await store.getEntryById(entryId))?.localMtime).toBe(11);
 });
 
-it("applies current exclusions without changing the reusable snapshot", async ({ store, onTestFinished }) => {
+it("applies current exclusions without changing the reusable snapshot", async ({
+  store,
+  onTestFinished,
+}) => {
   const vault = new InMemoryVaultAdapter();
   let rules = DEFAULT_SYNC_FILE_RULES;
   const { syncRuntime } = createTestRuntime(vault, { getSyncFileRules: () => rules });
   onTestFinished(() => syncRuntime.dispose());
-  for (const file of [{ entryId, path }, { entryId: crypto.randomUUID(), path: "visible.md" }]) {
+  for (const file of [
+    { entryId, path },
+    { entryId: crypto.randomUUID(), path: "visible.md" },
+  ]) {
     vault.seedFile(file.path, bytes, 10.25);
     await store.upsertEntry({ ...clean, ...file });
   }
@@ -186,14 +267,19 @@ it("applies current exclusions without changing the reusable snapshot", async ({
     rules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders };
     syncRuntime.invalidateDeviceFileRules();
     expect(await syncRuntime.reconcileOnce()).toEqual({
-      filesScanned: excludedFolders.length ? 1 : 2, filesQueuedForUpsert: 0, filesQueuedForDelete: 0,
+      filesScanned: excludedFolders.length ? 1 : 2,
+      filesQueuedForUpsert: 0,
+      filesQueuedForDelete: 0,
     });
   }
   expect(read).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
 });
 
-it("never trusts a partial or corrupt snapshot after a cache hit", async ({ store, onTestFinished }) => {
+it("never trusts a partial or corrupt snapshot after a cache hit", async ({
+  store,
+  onTestFinished,
+}) => {
   const vault = new InMemoryVaultAdapter();
   const { syncRuntime } = createTestRuntime(vault);
   onTestFinished(() => syncRuntime.dispose());
@@ -203,10 +289,23 @@ it("never trusts a partial or corrupt snapshot after a cache hit", async ({ stor
   const write = vi.spyOn(store, "transactEntries");
   const pair = [entryId, path, 7, clean.hash, null, 10.25, bytes.length, 5, 5, v3];
   const json = JSON.stringify({ paired: [pair] });
-  const pages = vi.spyOn(store, "scanEntries").mockImplementation(async (_, visit) => visit(json, 1));
+  const pages = vi
+    .spyOn(store, "scanEntries")
+    .mockImplementation(async (_, visit) => visit(json, 1));
   const incomplete: [string, number][][] = [
-    [[json, 2]], [[json, 1], [json, 1]], [[json, 1], ["[]", 0]],
-    [[json, 1.5]], [[json, 2 ** 32 + 1]], [[json, NaN]], [],
+    [[json, 2]],
+    [
+      [json, 1],
+      [json, 1],
+    ],
+    [
+      [json, 1],
+      ["[]", 0],
+    ],
+    [[json, 1.5]],
+    [[json, 2 ** 32 + 1]],
+    [[json, NaN]],
+    [],
   ];
   for (const bad of incomplete) {
     await syncRuntime.reconcileOnce();
@@ -215,7 +314,10 @@ it("never trusts a partial or corrupt snapshot after a cache hit", async ({ stor
     });
     await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Incomplete sync entry snapshot");
   }
-  for (const invalid of [json.replace('"length":4', '"length":-1'), json.replace(path, "\uD800.md")]) {
+  for (const invalid of [
+    json.replace('"length":4', '"length":-1'),
+    json.replace(path, "\uD800.md"),
+  ]) {
     await syncRuntime.reconcileOnce();
     pages.mockImplementationOnce(async (_, visit) => visit(invalid, 1));
     await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");

@@ -1,9 +1,4 @@
-import {
-  Decoration,
-  EditorView,
-  WidgetType,
-  type DecorationSet,
-} from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
   RangeSetBuilder,
   StateEffect,
@@ -11,10 +6,7 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
-import type {
-  PresencePosition,
-  PresenceSelection,
-} from "@synch/sync-runtime";
+import type { PresencePosition, PresenceSelection } from "@synch/sync-runtime";
 
 export type RemotePresenceCaret = {
   presenceId: string;
@@ -57,9 +49,7 @@ class PresenceCaretWidget extends WidgetType {
 
   eq(other: PresenceCaretWidget): boolean {
     return (
-      this.label === other.label &&
-      this.color === other.color &&
-      this.textColor === other.textColor
+      this.label === other.label && this.color === other.color && this.textColor === other.textColor
     );
   }
 
@@ -100,9 +90,7 @@ const caretsField = StateField.define<RemotePresenceCaret[]>({
 const caretDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
-    const hasEffect = transaction.effects.some((effect) =>
-      effect.is(setRemotePresenceCarets),
-    );
+    const hasEffect = transaction.effects.some((effect) => effect.is(setRemotePresenceCarets));
     if (!hasEffect && !transaction.docChanged) {
       return value;
     }
@@ -130,9 +118,7 @@ const selectionsField = StateField.define<RemotePresenceSelection[]>({
 const selectionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
-    const hasEffect = transaction.effects.some((effect) =>
-      effect.is(setRemotePresenceSelections),
-    );
+    const hasEffect = transaction.effects.some((effect) => effect.is(setRemotePresenceSelections));
     if (!hasEffect && !transaction.docChanged) {
       return value;
     }
@@ -163,9 +149,7 @@ export function createSynchPresenceEditorExtension(onUpdate: () => void): Extens
   ];
 }
 
-export function getMarkdownEditorView(view: {
-  editor?: { cm?: unknown };
-}): EditorView | null {
+export function getMarkdownEditorView(view: { editor?: { cm?: unknown } }): EditorView | null {
   const editorView = view.editor?.cm;
   if (!editorView || typeof editorView !== "object") {
     return null;
@@ -179,18 +163,12 @@ export function applyRemotePresence(
   selections: RemotePresenceSelection[],
 ): void {
   const previous = appliedPresenceByView.get(view) ?? EMPTY_APPLIED_PRESENCE;
-  if (
-    caretsEqual(previous.carets, carets) &&
-    selectionsEqual(previous.selections, selections)
-  ) {
+  if (caretsEqual(previous.carets, carets) && selectionsEqual(previous.selections, selections)) {
     return;
   }
 
   view.dispatch({
-    effects: [
-      setRemotePresenceCarets.of(carets),
-      setRemotePresenceSelections.of(selections),
-    ],
+    effects: [setRemotePresenceCarets.of(carets), setRemotePresenceSelections.of(selections)],
   });
 
   if (carets.length === 0 && selections.length === 0) {

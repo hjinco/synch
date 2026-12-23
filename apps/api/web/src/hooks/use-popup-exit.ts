@@ -16,7 +16,7 @@ export interface PopupExitActions {
 // is replayed through actionsRef.close(), which does.
 export function usePopupExit<TActions extends PopupExitActions = PopupExitActions>(
   open: boolean,
-  setOpen: (open: boolean) => void
+  setOpen: (open: boolean) => void,
 ) {
   const actionsRef = useRef<TActions | null>(null);
   const [rootOpen, setRootOpen] = useState(open);
@@ -28,10 +28,7 @@ export function usePopupExit<TActions extends PopupExitActions = PopupExitAction
     if (actionsRef.current) actionsRef.current.close();
     else setRootOpen(false);
   }, [open, rootOpen]);
-  const onOpenChange = (
-    next: boolean,
-    details: { preventUnmountOnClose: () => void }
-  ) => {
+  const onOpenChange = (next: boolean, details: { preventUnmountOnClose: () => void }) => {
     if (!next) {
       details.preventUnmountOnClose();
       setRootOpen(false);
@@ -49,14 +46,11 @@ export function usePopupExit<TActions extends PopupExitActions = PopupExitAction
 export function useExitFallback(
   open: boolean,
   actionsRef: RefObject<Pick<PopupExitActions, "unmount"> | null> | undefined,
-  tier: { exit: { duration: number } }
+  tier: { exit: { duration: number } },
 ) {
   useEffect(() => {
     if (open) return;
-    const id = setTimeout(
-      () => actionsRef?.current?.unmount(),
-      exitFallbackMs(tier)
-    );
+    const id = setTimeout(() => actionsRef?.current?.unmount(), exitFallbackMs(tier));
     return () => clearTimeout(id);
   }, [open, actionsRef, tier]);
 }

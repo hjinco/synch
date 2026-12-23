@@ -54,7 +54,11 @@ describe("createBlockedFileWarningButton", () => {
     expect(getNotices()).toEqual([{ message, timeout: undefined }]);
     expect(parentClick).not.toHaveBeenCalled();
 
-    const enterEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const enterEvent = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
     button.dispatchEvent(enterEvent);
     expect(enterEvent.defaultPrevented).toBe(true);
     expect(getNotices()).toHaveLength(2);
@@ -79,7 +83,9 @@ describe("createBlockedFileWarningButton", () => {
     button.addEventListener("mouseleave", onMouseLeave);
     button.addEventListener("mouseout", onMouseOut);
 
-    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    button.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
 
     expect(onMouseLeave).toHaveBeenCalledTimes(1);
     expect(onMouseOut).toHaveBeenCalledTimes(1);

@@ -41,14 +41,14 @@ export function pluginVault(configDir: string) {
   const vault = plugin.app.vault;
   const storage = vault.adapter;
   const stat = storage.stat.bind(storage);
-  storage.stat = async path => {
+  storage.stat = async (path) => {
     const current = files.get(path);
     return current ? { ...current.stat, type: "file" } : stat(path);
   };
-  vault.getFiles = () => [...files.values()].filter(file => !file.path.startsWith("."));
-  vault.getFileByPath = path => files.get(path) ?? null;
-  vault.getAbstractFileByPath = path => vault.getFileByPath(path);
-  vault.readBinary = file => storage.readBinary(file.path);
+  vault.getFiles = () => [...files.values()].filter((file) => !file.path.startsWith("."));
+  vault.getFileByPath = (path) => files.get(path) ?? null;
+  vault.getAbstractFileByPath = (path) => vault.getFileByPath(path);
+  vault.readBinary = (file) => storage.readBinary(file.path);
   Object.assign(vault, {
     on(operation: Operation, handler: Handler) {
       const group = listeners.get(operation) ?? new Set();
@@ -59,7 +59,9 @@ export function pluginVault(configDir: string) {
   });
   const registered = new Set<{ operation: Operation; handler: Handler }>();
   Object.assign(plugin, {
-    registerEvent(ref: { operation: Operation; handler: Handler }) { registered.add(ref); },
+    registerEvent(ref: { operation: Operation; handler: Handler }) {
+      registered.add(ref);
+    },
   });
 
   function file(path: string) {
@@ -75,13 +77,17 @@ export function pluginVault(configDir: string) {
     plugin,
     storage,
     async bind(baseUrl: string, session: string, remote: { id: string; key: Uint8Array }) {
-      await plugin.saveData({ [SYNCH_SETTINGS_KEY]: { ...DEFAULT_SYNCH_PLUGIN_SETTINGS, apiBaseUrl: baseUrl } });
+      await plugin.saveData({
+        [SYNCH_SETTINGS_KEY]: { ...DEFAULT_SYNCH_PLUGIN_SETTINGS, apiBaseUrl: baseUrl },
+      });
       await new ObsidianAuthSessionTokenStore(plugin).write(session);
       await writeStoredRemoteVaultKeySecret(plugin, { remoteVaultKey: remote.key });
       const store = await createDexieSyncStore(plugin);
       try {
         await store.writeSyncConnection({
-          localVaultId: await store.readLocalVaultId(), remoteVaultId: remote.id, lastPulledCursor: 0,
+          localVaultId: await store.readLocalVaultId(),
+          remoteVaultId: remote.id,
+          lastPulledCursor: 0,
         });
       } finally {
         await store.close();

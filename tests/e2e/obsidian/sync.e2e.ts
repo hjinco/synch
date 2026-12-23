@@ -21,10 +21,19 @@ function mobileFile(path: string) {
 }
 
 function mobileNotes() {
-  const files = execFileSync("adb", ["shell", "-T", `cd '${mobileVault}' && find . -type f -name '*.md'`], {
-    encoding: "utf8",
-  });
-  return files.trim().split("\n").map(path => path.slice(2)).filter(path => !path.startsWith(".")).sort();
+  const files = execFileSync(
+    "adb",
+    ["shell", "-T", `cd '${mobileVault}' && find . -type f -name '*.md'`],
+    {
+      encoding: "utf8",
+    },
+  );
+  return files
+    .trim()
+    .split("\n")
+    .map((path) => path.slice(2))
+    .filter((path) => !path.startsWith("."))
+    .sort();
 }
 
 async function connectVault(screen: Screen, device?: Device) {
@@ -32,7 +41,9 @@ async function connectVault(screen: Screen, device?: Device) {
   await connect.tap();
   // The test server has one personal vault named with a random UUID.
   await screen.getByRole("button", /^[0-9a-f-]{36}$/).tap();
-  const password = device ? screen.getByRole("textbox") : screen.getByPlaceholder("Enter vault password");
+  const password = device
+    ? screen.getByRole("textbox")
+    : screen.getByPlaceholder("Enter vault password");
   if (!device) {
     await test.step("Reject an incorrect vault password and allow retry", async () => {
       await password.fill("incorrect e2e vault password");
@@ -47,7 +58,10 @@ async function connectVault(screen: Screen, device?: Device) {
   await expect(screen.getByRole("button", "Stop sync")).toBeVisible();
 }
 
-test("desktop and Android sync a shared vault across edits and restarts", async ({ electron, screen }) => {
+test("desktop and Android sync a shared vault across edits and restarts", async ({
+  electron,
+  screen,
+}) => {
   const serial = process.env.ANDROID_SERIAL;
   if (!serial || !/^emulator-\d+$/.test(serial)) throw new Error("Missing disposable emulator");
   const vault = await launchDesktop(electron, screen, "sync");
@@ -57,7 +71,8 @@ test("desktop and Android sync a shared vault across edits and restarts", async 
   const desktop = electron.activeWindow();
 
   await using host = await launch(mobile({ platform: "android", device: serial }), {
-    app: { bundleId: "md.obsidian" }, timeout: 30_000,
+    app: { bundleId: "md.obsidian" },
+    timeout: 30_000,
   });
   const android = await host.newSession();
   await launchAndroid(android.app, android.screen, android.device, "sync");
@@ -87,13 +102,16 @@ test("desktop and Android sync a shared vault across edits and restarts", async 
 
   const moved = "Archive/회의 기록.md";
   await test.step("Move and rename the edited note without leaving a duplicate", async () => {
-    await desktop.evaluate(async ({ original, moved }) => {
-      const { vault, fileManager } = window.app;
-      const note = vault.getFileByPath(original);
-      if (!note) throw new Error(`Missing ${original}`);
-      await vault.createFolder("Archive");
-      await fileManager.renameFile(note, moved);
-    }, { original, moved });
+    await desktop.evaluate(
+      async ({ original, moved }) => {
+        const { vault, fileManager } = window.app;
+        const note = vault.getFileByPath(original);
+        if (!note) throw new Error(`Missing ${original}`);
+        await vault.createFolder("Archive");
+        await fileManager.renameFile(note, moved);
+      },
+      { original, moved },
+    );
     await expect.poll(mobileNotes, syncWait).toEqual([moved, "Smoke.md"]);
     await expect.poll(() => mobileFile(moved).toString(), syncWait).toBe(edited);
   });
@@ -108,9 +126,12 @@ test("desktop and Android sync a shared vault across edits and restarts", async 
     }, moved);
     await expect.poll(mobileNotes, syncWait).toEqual(["Smoke.md"]);
 
-    await desktop.evaluate(async ({ path, text }) => {
-      await window.app.vault.create(path, text);
-    }, { path: moved, text: replacement });
+    await desktop.evaluate(
+      async ({ path, text }) => {
+        await window.app.vault.create(path, text);
+      },
+      { path: moved, text: replacement },
+    );
     await expect.poll(() => mobileFile(moved).toString(), syncWait).toBe(replacement);
     expect(mobileNotes()).toEqual([moved, "Smoke.md"]);
   });
@@ -118,14 +139,18 @@ test("desktop and Android sync a shared vault across edits and restarts", async 
   await test.step("Reopen Android and catch up on a note and its PNG attachment", async () => {
     execFileSync("adb", ["shell", "am", "force-stop", "md.obsidian"]);
     // A 1x1 PNG, including non-text bytes.
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const text = "# Catch up\n\n![[dot.png]]\n";
-    await desktop.evaluate(async ({ png, text }) => {
-      const { vault } = window.app;
-      const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
-      await vault.createBinary("dot.png", bytes.buffer);
-      await vault.create("Catch up.md", text);
-    }, { png, text });
+    await desktop.evaluate(
+      async ({ png, text }) => {
+        const { vault } = window.app;
+        const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+        await vault.createBinary("dot.png", bytes.buffer);
+        await vault.create("Catch up.md", text);
+      },
+      { png, text },
+    );
     expect(mobileNotes()).toEqual([moved, "Smoke.md"]);
     await android.app.open();
     await expect.poll(() => mobileFile("Catch up.md").toString(), syncWait).toBe(text);

@@ -1,7 +1,14 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { OrganizationApiUnavailableError, type SharingOrganizationSummary } from "../sharing/client";
+import {
+  OrganizationApiUnavailableError,
+  type SharingOrganizationSummary,
+} from "../sharing/client";
 import { RemoteVaultClient } from "./client";
-import { type BootstrapRemoteVaultInput, type CreateRemoteVaultInput, validateCreateInput } from "./input";
+import {
+  type BootstrapRemoteVaultInput,
+  type CreateRemoteVaultInput,
+  validateCreateInput,
+} from "./input";
 import { findPasswordWrapper, unwrapRemoteVaultKey } from "./keys";
 import type {
   RemoteVaultBootstrapResponse,
@@ -31,9 +38,7 @@ export interface RemoteVaultManagerDeps {
   getStoredRemoteVaultId: () => string | null;
   getCachedVaultName?: () => string | undefined;
   getStoredRemoteVaultKeySecret: () => StoredRemoteVaultKeySecret | null;
-  saveStoredRemoteVaultKeySecret: (
-    vault: StoredRemoteVaultKeySecret | null,
-  ) => Promise<void>;
+  saveStoredRemoteVaultKeySecret: (vault: StoredRemoteVaultKeySecret | null) => Promise<void>;
   refreshUi: () => void;
   notify: (event: RemoteVaultNoticeEvent) => void;
   remoteVaultClient: RemoteVaultClient;
@@ -49,7 +54,10 @@ export class RemoteVaultManager {
 
   getRemoteVaultStatus(): RemoteVaultStatus {
     if (this.session) {
-      return { state: "loaded", label: this.session.summary.vaultName ?? this.session.summary.vaultId };
+      return {
+        state: "loaded",
+        label: this.session.summary.vaultName ?? this.session.summary.vaultId,
+      };
     }
 
     const storedVaultId = this.deps.getStoredRemoteVaultId();
@@ -82,8 +90,11 @@ export class RemoteVaultManager {
   }
 
   async disconnectRemoteVault(options: { notify?: boolean } = {}): Promise<void> {
-    const label = this.deps.getCachedVaultName?.() ?? this.session?.summary.vaultName ??
-      this.getRemoteVaultId() ?? this.deps.getStoredRemoteVaultId();
+    const label =
+      this.deps.getCachedVaultName?.() ??
+      this.session?.summary.vaultName ??
+      this.getRemoteVaultId() ??
+      this.deps.getStoredRemoteVaultId();
     this.session = null;
     await this.deps.saveStoredRemoteVaultKeySecret(null);
     this.deps.refreshUi();
@@ -119,9 +130,12 @@ export class RemoteVaultManager {
   async listCreatableOrganizations(): Promise<SharingOrganizationSummary[]> {
     this.ensureAuthenticated();
     try {
-      return (await this.remoteVaultClient.listOrganizations(
-        this.deps.getApiBaseUrl(), this.deps.getAuthSessionToken(),
-      )).filter(org => org.role === "owner" || org.role === "admin");
+      return (
+        await this.remoteVaultClient.listOrganizations(
+          this.deps.getApiBaseUrl(),
+          this.deps.getAuthSessionToken(),
+        )
+      ).filter((org) => org.role === "owner" || org.role === "admin");
     } catch (error) {
       // Older servers choose the user's default organization when none is sent.
       if (error instanceof OrganizationApiUnavailableError) return [];
@@ -243,7 +257,8 @@ export class RemoteVaultManager {
   }
 
   private reportConnection(type: "created_connected" | "connected"): RemoteVaultSessionSummary {
-    if (this.session?.summary.vaultName === undefined) throw new Error("Vault session is not loaded.");
+    if (this.session?.summary.vaultName === undefined)
+      throw new Error("Vault session is not loaded.");
 
     const { summary } = this.session;
     this.deps.notify({ type, label: summary.vaultName });

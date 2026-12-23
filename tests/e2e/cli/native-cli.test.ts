@@ -20,12 +20,14 @@ beforeAll(async () => {
     return;
   }
   await exec("cargo", ["build", "--locked", "-p", "synch-cli"], { cwd: root });
-  const { stdout } = await exec("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: root });
+  const { stdout } = await exec("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
+    cwd: root,
+  });
   const target = (JSON.parse(stdout) as { target_directory: string }).target_directory;
   bin = path.join(target, "debug", process.platform === "win32" ? "synch.exe" : "synch");
 }, 300_000);
 
-describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
+describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", (runtime) => {
   let server: TestServer;
   let directory: string;
   let vault: string;
@@ -47,18 +49,30 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
     });
     let output = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-    const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string; stderr: string }>((resolve, reject) => {
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const done = new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      output: string;
+      stderr: string;
+    }>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", (code, signal) => resolve({ code, signal, output, stderr }));
     });
     async function waitForLine(pattern: RegExp) {
-      return vi.waitFor(() => {
-        const match = output.match(pattern);
-        if (!match) throw new Error(`Waiting for ${pattern} (exit ${child.exitCode}): ${stderr}`);
-        return match[1] ?? match[0];
-      }, { timeout: 15_000, interval: 50 });
+      return vi.waitFor(
+        () => {
+          const match = output.match(pattern);
+          if (!match) throw new Error(`Waiting for ${pattern} (exit ${child.exitCode}): ${stderr}`);
+          return match[1] ?? match[0];
+        },
+        { timeout: 15_000, interval: 50 },
+      );
     }
     return { child, done, waitForLine };
   }
@@ -70,7 +84,10 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
     try {
       const code = await login.waitForLine(/^Code: (.+)$/m);
       const headers = { cookie, origin: server.baseUrl, referer: server.baseUrl + "/device" };
-      const claim = await fetch(server.baseUrl + "/v1/auth/device?user_code=" + encodeURIComponent(code), { headers });
+      const claim = await fetch(
+        server.baseUrl + "/v1/auth/device?user_code=" + encodeURIComponent(code),
+        { headers },
+      );
       expect(claim.status).toBe(200);
       const approval = await fetch(`${server.baseUrl}/v1/auth/device/approve`, {
         method: "POST",
@@ -103,7 +120,9 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
     expect((await stat(path.join(replicaDir, "sync.sqlite"))).isFile()).toBe(true);
     expect((await stat(path.join(replicaDir, "writer.lock"))).isFile()).toBe(true);
     for (const name of ["sync.sqlite", "cli.lock", "writer.lock"]) {
-      await expect(stat(path.join(vault, ".synch", name))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(path.join(vault, ".synch", name))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     }
     async function successful(args: string[]) {
       const result = await command(args).done;
@@ -144,7 +163,7 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.write("conflict.png", new Uint8Array([0, 255, 1]));
       await peer.sync();
       await successful(["sync"]);
-      expect([...await readFile(path.join(vault, "conflict.png"))]).toEqual([0, 255, 1]);
+      expect([...(await readFile(path.join(vault, "conflict.png")))]).toEqual([0, 255, 1]);
       expect(await readdir(path.join(vault, ".synch", "replacements-v1", "cli"))).toEqual([]);
 
       // Both sides edited the same binary offline. Preserve both versions on disk.
@@ -152,10 +171,12 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.write("conflict.png", new Uint8Array([3]));
       await peer.sync();
       await successful(["sync"]);
-      const copies = (await readdir(vault)).filter(name => name.startsWith("conflict") && name.endsWith(".png"));
+      const copies = (await readdir(vault)).filter(
+        (name) => name.startsWith("conflict") && name.endsWith(".png"),
+      );
       expect(copies).toHaveLength(2);
-      const versions = await Promise.all(copies.map(name => readFile(path.join(vault, name))));
-      expect(versions.map(bytes => [...bytes])).toEqual(expect.arrayContaining([[2], [3]]));
+      const versions = await Promise.all(copies.map((name) => readFile(path.join(vault, name))));
+      expect(versions.map((bytes) => [...bytes])).toEqual(expect.arrayContaining([[2], [3]]));
 
       if (process.platform !== "win32") {
         const outside = path.join(directory, "outside");
@@ -177,12 +198,21 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
         expect(locked.code, locked.stderr).toBe(1);
         await successful(["status"]);
         await writeFile(path.join(vault, "watched.md"), "edited during watch");
-        await vi.waitFor(async () => {
-          expect(await peer.vault.readText("watched.md")).toBe("edited during watch");
-        }, { timeout: 10_000, interval: 250 });
+        await vi.waitFor(
+          async () => {
+            expect(await peer.vault.readText("watched.md")).toBe("edited during watch");
+          },
+          { timeout: 10_000, interval: 250 },
+        );
         await peer.write("remote-watch.md", "remote notification");
         await peer.sync();
-        await vi.waitFor(async () => expect(await readFile(path.join(vault, "remote-watch.md"), "utf8")).toBe("remote notification"), { timeout: 10_000 });
+        await vi.waitFor(
+          async () =>
+            expect(await readFile(path.join(vault, "remote-watch.md"), "utf8")).toBe(
+              "remote notification",
+            ),
+          { timeout: 10_000 },
+        );
       } finally {
         watch.child.kill("SIGTERM");
         await watch.done;
@@ -206,10 +236,15 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       }
       expect((await interrupted.done).signal).toBe("SIGKILL");
       await successful(["sync"]);
-      expect(await readFile(path.join(vault, "interrupted.md"), "utf8")).toBe("saved before termination");
-      await vi.waitFor(async () => {
-        expect(await peer.vault.readText("interrupted.md")).toBe("saved before termination");
-      }, { timeout: 10_000 });
+      expect(await readFile(path.join(vault, "interrupted.md"), "utf8")).toBe(
+        "saved before termination",
+      );
+      await vi.waitFor(
+        async () => {
+          expect(await peer.vault.readText("interrupted.md")).toBe("saved before termination");
+        },
+        { timeout: 10_000 },
+      );
     } finally {
       await peer.close();
     }

@@ -16,9 +16,7 @@ export const Owner: Story = {};
 export const Admin: Story = {
   parameters: {
     msw: {
-      handlers: [
-        json("/v1/organizations/studio", { ...organization, role: "admin" }),
-      ],
+      handlers: [json("/v1/organizations/studio", { ...organization, role: "admin" })],
     },
   },
 };
@@ -56,40 +54,91 @@ export const SharingSuspended: Story = {
 };
 
 export const SharingUnavailable: Story = {
-  parameters: { msw: { handlers: [json("/v1/organizations/studio", {
-    ...organization,
-    sharing: { enabled: false },
-    billingUrl: "https://synch.run/billing",
-    invitations: [],
-    vaults: [],
-  })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/organizations/studio", {
+          ...organization,
+          sharing: { enabled: false },
+          billingUrl: "https://synch.run/billing",
+          invitations: [],
+          vaults: [],
+        }),
+      ],
+    },
+  },
 };
 export const AccessStates: Story = {
-  parameters: { msw: { handlers: [json("/v1/organizations/studio", {
-    ...organization,
-    vaults: [
-      organization.vaults[0],
-      { id: "pending", name: "New team vault", shared: true, status: "pending_key", members: [] },
-      { id: "revoked", name: "Archived project", shared: true, status: "revoked", members: [
-        { userId: "member", email: "jamie@example.com", status: "revoked" },
-      ] },
-      { id: "private", name: "Private notes", shared: false, members: [] },
-    ],
-  })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/organizations/studio", {
+          ...organization,
+          vaults: [
+            organization.vaults[0],
+            {
+              id: "pending",
+              name: "New team vault",
+              shared: true,
+              status: "pending_key",
+              members: [],
+            },
+            {
+              id: "revoked",
+              name: "Archived project",
+              shared: true,
+              status: "revoked",
+              members: [{ userId: "member", email: "jamie@example.com", status: "revoked" }],
+            },
+            { id: "private", name: "Private notes", shared: false, members: [] },
+          ],
+        }),
+      ],
+    },
+  },
 };
 export const MultipleOrganizations: Story = {
-  parameters: { msw: { handlers: [
-    json("/v1/organizations", { organizations: [organization, { ...organization, id: "personal", name: "Personal workspace" }] }),
-    json("/v1/organizations/personal", { ...organization, id: "personal", name: "Personal workspace", members: organization.members.slice(0, 1), invitations: [], vaults: [] }),
-  ] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/organizations", {
+          organizations: [
+            organization,
+            { ...organization, id: "personal", name: "Personal workspace" },
+          ],
+        }),
+        json("/v1/organizations/personal", {
+          ...organization,
+          id: "personal",
+          name: "Personal workspace",
+          members: organization.members.slice(0, 1),
+          invitations: [],
+          vaults: [],
+        }),
+      ],
+    },
+  },
 };
 export const LongNames: Story = {
-  parameters: { msw: { handlers: [json("/v1/organizations/studio", {
-    ...organization,
-    name: "International research and shared knowledge organization",
-    members: organization.members.map(member => ({ ...member, name: `${member.name} — Research and development`, email: `${member.id}.international-research-department@example.com` })),
-    invitations: organization.invitations.map(invite => ({ ...invite, email: `international-research-department.${invite.email}` })),
-  })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/organizations/studio", {
+          ...organization,
+          name: "International research and shared knowledge organization",
+          members: organization.members.map((member) => ({
+            ...member,
+            name: `${member.name} — Research and development`,
+            email: `${member.id}.international-research-department@example.com`,
+          })),
+          invitations: organization.invitations.map((invite) => ({
+            ...invite,
+            email: `international-research-department.${invite.email}`,
+          })),
+        }),
+      ],
+    },
+  },
 };
 export const Mobile: Story = {
   ...LongNames,
@@ -102,18 +151,50 @@ const submitInvitation: NonNullable<Story["play"]> = async ({ canvasElement }) =
   await userEvent.click(canvas.getByRole("button", { name: "Invite member" }));
 };
 export const InvitationPending: Story = {
-  parameters: { msw: { handlers: [http.post("*/v1/organizations/studio/invitations", async () => { await delay("infinite"); })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        http.post("*/v1/organizations/studio/invitations", async () => {
+          await delay("infinite");
+        }),
+      ],
+    },
+  },
   play: submitInvitation,
 };
 export const InvitationError: Story = {
-  parameters: { msw: { handlers: [http.post("*/v1/organizations/studio/invitations", () => HttpResponse.json({ message: "Unable to send the invitation. Please try again." }, { status: 503 }))] } },
+  parameters: {
+    msw: {
+      handlers: [
+        http.post("*/v1/organizations/studio/invitations", () =>
+          HttpResponse.json(
+            { message: "Unable to send the invitation. Please try again." },
+            { status: 503 },
+          ),
+        ),
+      ],
+    },
+  },
   play: submitInvitation,
 };
 export const InvitationLink: Story = {
-  parameters: { msw: { handlers: [http.post("*/v1/organizations/studio/invitations", () => HttpResponse.json({ url: "https://synch.run/invitations?invitationId=storybook-preview", emailSent: false }))] } },
-  play: async context => {
+  parameters: {
+    msw: {
+      handlers: [
+        http.post("*/v1/organizations/studio/invitations", () =>
+          HttpResponse.json({
+            url: "https://synch.run/invitations?invitationId=storybook-preview",
+            emailSent: false,
+          }),
+        ),
+      ],
+    },
+  },
+  play: async (context) => {
     await submitInvitation(context);
-    await expect(within(context.canvasElement).findByLabelText("Invitation link")).resolves.toBeVisible();
+    await expect(
+      within(context.canvasElement).findByLabelText("Invitation link"),
+    ).resolves.toBeVisible();
   },
 };
 export const Korean: Story = {
@@ -123,7 +204,15 @@ export const Korean: Story = {
 };
 
 export const RenamePending: Story = {
-  parameters: { msw: { handlers: [http.patch("*/v1/organizations/studio", async () => { await delay("infinite"); })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        http.patch("*/v1/organizations/studio", async () => {
+          await delay("infinite");
+        }),
+      ],
+    },
+  },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await userEvent.clear(await canvas.findByLabelText("Organization name"));
@@ -132,6 +221,17 @@ export const RenamePending: Story = {
   },
 };
 export const RenameError: Story = {
-  parameters: { msw: { handlers: [http.patch("*/v1/organizations/studio", () => HttpResponse.json({ message: "Unable to rename the organization. Please try again." }, { status: 503 }))] } },
+  parameters: {
+    msw: {
+      handlers: [
+        http.patch("*/v1/organizations/studio", () =>
+          HttpResponse.json(
+            { message: "Unable to rename the organization. Please try again." },
+            { status: 503 },
+          ),
+        ),
+      ],
+    },
+  },
   play: RenamePending.play,
 };

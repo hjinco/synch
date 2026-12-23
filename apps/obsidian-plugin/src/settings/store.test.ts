@@ -1,4 +1,7 @@
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-runtime/rules";
 import { describe, expect, it, vi } from "bun:test";
 
 import { SynchPluginDataStore, type PluginDataStoreLike } from "../adapters/plugin-data";
@@ -28,11 +31,14 @@ const customSettings = {
 describe("SynchSettingsStore", () => {
   const updates = {
     apiBaseUrl: (store: SynchSettingsStore) => store.updateApiBaseUrl("new.synch.test"),
-    fileRules: (store: SynchSettingsStore) => store.updateFileRules({ ...DEFAULT_SYNC_FILE_RULES, includeAudio: false }),
-    vaultConfigSync: (store: SynchSettingsStore) => store.updateVaultConfigSyncRules({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+    fileRules: (store: SynchSettingsStore) =>
+      store.updateFileRules({ ...DEFAULT_SYNC_FILE_RULES, includeAudio: false }),
+    vaultConfigSync: (store: SynchSettingsStore) =>
+      store.updateVaultConfigSyncRules({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
     syncEnabled: (store: SynchSettingsStore) => store.updateSyncEnabled(false),
     pendingInitialSync: (store: SynchSettingsStore) => store.updatePendingInitialSync(true),
-    syncActivation: (store: SynchSettingsStore) => store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true }),
+    syncActivation: (store: SynchSettingsStore) =>
+      store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true }),
     conflictPolicy: (store: SynchSettingsStore) => store.updateConflictPolicy("prefer-remote"),
     syncIntervalMs: (store: SynchSettingsStore) => store.updateSyncIntervalMs(180_000),
   };
@@ -53,7 +59,10 @@ describe("SynchSettingsStore", () => {
     expect(await update(store)).toBe(true);
     expect(await update(store)).toBe(false);
     expect(save).toHaveBeenCalledTimes(2);
-    expect(save).toHaveBeenLastCalledWith({ [SYNCH_SETTINGS_KEY]: store.getSnapshot(), other: "preserved" });
+    expect(save).toHaveBeenLastCalledWith({
+      [SYNCH_SETTINGS_KEY]: store.getSnapshot(),
+      other: "preserved",
+    });
     expect(new SynchSettingsStore(pluginDataStore).initialize()).toEqual(store.getSnapshot());
   });
 
@@ -72,7 +81,9 @@ describe("SynchSettingsStore", () => {
     expect(await interval).toBe(true);
     expect(await policy).toBe(true);
     expect(pluginDataStore.read(SYNCH_SETTINGS_KEY)).toEqual({
-      ...customSettings, syncIntervalMs: 180_000, conflictPolicy: "prefer-remote",
+      ...customSettings,
+      syncIntervalMs: 180_000,
+      conflictPolicy: "prefer-remote",
     });
   });
 
@@ -84,7 +95,10 @@ describe("SynchSettingsStore", () => {
       store.updateVaultConfigSyncRules({ enabled: true }),
       store.updateVaultConfigSyncRules({ hotkeys: false }),
     ]);
-    expect(store.getSnapshot().fileRules).toMatchObject({ includeAudio: false, includeImages: false });
+    expect(store.getSnapshot().fileRules).toMatchObject({
+      includeAudio: false,
+      includeImages: false,
+    });
     expect(store.getSnapshot().vaultConfigSync).toMatchObject({ enabled: true, hotkeys: false });
   });
 
@@ -94,10 +108,15 @@ describe("SynchSettingsStore", () => {
     const initial = store.initialize();
 
     expect(await store.updateConflictPolicy("prefer-remote")).toBe(true);
-    expect(pluginDataStore.read(SYNCH_SETTINGS_KEY)).toEqual({ ...initial, conflictPolicy: "prefer-remote" });
+    expect(pluginDataStore.read(SYNCH_SETTINGS_KEY)).toEqual({
+      ...initial,
+      conflictPolicy: "prefer-remote",
+    });
     expect(await store.updateConflictPolicy("prefer-remote")).toBe(false);
     expect(pluginDataStore.saveCount).toBe(1);
-    expect(new SynchSettingsStore(pluginDataStore).initialize().conflictPolicy).toBe("prefer-remote");
+    expect(new SynchSettingsStore(pluginDataStore).initialize().conflictPolicy).toBe(
+      "prefer-remote",
+    );
 
     expect(await store.updateConflictPolicy("conflict-copy")).toBe(true);
     expect(store.getSnapshot()).toEqual(initial);
@@ -157,9 +176,16 @@ describe("SynchSettingsStore", () => {
 
     expect(store.getSnapshot().fileRules.includedHiddenFolders).toEqual([".assets"]);
     const onChange = vi.fn();
-    expect(await store.updateFileRules({
-      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets", ".obsidian"],
-    }, ".obsidian", onChange)).toBe(false);
+    expect(
+      await store.updateFileRules(
+        {
+          ...DEFAULT_SYNC_FILE_RULES,
+          includedHiddenFolders: [".assets", ".obsidian"],
+        },
+        ".obsidian",
+        onChange,
+      ),
+    ).toBe(false);
     expect(onChange).not.toHaveBeenCalled();
     expect(pluginDataStore.saveCount).toBe(1);
   });
@@ -198,12 +224,8 @@ describe("SynchSettingsStore", () => {
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
 
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test?env=dev"),
-    ).rejects.toThrow();
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test#dev"),
-    ).rejects.toThrow();
+    await expect(store.updateApiBaseUrl("https://api.synch.test?env=dev")).rejects.toThrow();
+    await expect(store.updateApiBaseUrl("https://api.synch.test#dev")).rejects.toThrow();
 
     expect(pluginDataStore.saveCount).toBe(0);
     expect(store.getSnapshot().apiBaseUrl).toBe("https://api.synch.test");
@@ -239,14 +261,20 @@ describe("SynchSettingsStore", () => {
   it("persists sync activation atomically and skips unchanged saves", async () => {
     const { pluginDataStore, store } = openStore({ ...customSettings });
 
-    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(true);
+    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(
+      true,
+    );
     expect(store.getSnapshot()).toMatchObject({ syncEnabled: false, pendingInitialSync: true });
     expect(pluginDataStore.saveCount).toBe(1);
 
-    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(false);
+    expect(await store.updateSyncActivation({ syncEnabled: false, pendingInitialSync: true })).toBe(
+      false,
+    );
     expect(pluginDataStore.saveCount).toBe(1);
 
-    expect(await store.updateSyncActivation({ syncEnabled: true, pendingInitialSync: false })).toBe(true);
+    expect(await store.updateSyncActivation({ syncEnabled: true, pendingInitialSync: false })).toBe(
+      true,
+    );
     expect(store.getSnapshot()).toMatchObject({ syncEnabled: true, pendingInitialSync: false });
     expect(pluginDataStore.saveCount).toBe(2);
   });

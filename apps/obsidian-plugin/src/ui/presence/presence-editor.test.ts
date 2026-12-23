@@ -1,9 +1,4 @@
-import {
-  EditorState,
-  RangeSetBuilder,
-  Text,
-  type TransactionSpec,
-} from "@codemirror/state";
+import { EditorState, RangeSetBuilder, Text, type TransactionSpec } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
@@ -103,7 +98,15 @@ describe("presence editor dispatch and decoration guards", () => {
     applyRemotePresence(
       mockView,
       [{ ...caret }],
-      [{ ...selection, selection: { anchor: { ...selection.selection.anchor }, head: { ...selection.selection.head } } }],
+      [
+        {
+          ...selection,
+          selection: {
+            anchor: { ...selection.selection.anchor },
+            head: { ...selection.selection.head },
+          },
+        },
+      ],
     );
     expect(dispatch).toHaveBeenCalledTimes(1);
 
@@ -155,11 +158,13 @@ describe("presence editor dispatch and decoration guards", () => {
     applyRemotePresence(
       view,
       [{ presenceId: "peer-1", label: "Alice", color: "red", line: 0, ch: 5 }],
-      [{
-        presenceId: "peer-1",
-        color: "rgba(255, 0, 0, 0.2)",
-        selection: { anchor: { line: 0, ch: 1 }, head: { line: 0, ch: 5 } },
-      }],
+      [
+        {
+          presenceId: "peer-1",
+          color: "rgba(255, 0, 0, 0.2)",
+          selection: { anchor: { line: 0, ch: 1 }, head: { line: 0, ch: 5 } },
+        },
+      ],
     );
 
     const finishSpy = vi.spyOn(RangeSetBuilder.prototype, "finish");

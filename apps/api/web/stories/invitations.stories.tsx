@@ -35,27 +35,21 @@ export const Loading: Story = {
 export const Accepted: Story = {
   parameters: {
     msw: {
-      handlers: [
-        json("/v1/invitations/invite", { ...detail, status: "accepted" }),
-      ],
+      handlers: [json("/v1/invitations/invite", { ...detail, status: "accepted" })],
     },
   },
 };
 export const Expired: Story = {
   parameters: {
     msw: {
-      handlers: [
-        json("/v1/invitations/invite", { ...detail, status: "expired" }),
-      ],
+      handlers: [json("/v1/invitations/invite", { ...detail, status: "expired" })],
     },
   },
 };
 export const Rejected: Story = {
   parameters: {
     msw: {
-      handlers: [
-        json("/v1/invitations/invite", { ...detail, status: "rejected" }),
-      ],
+      handlers: [json("/v1/invitations/invite", { ...detail, status: "rejected" })],
     },
   },
 };

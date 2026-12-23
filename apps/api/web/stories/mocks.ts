@@ -87,9 +87,6 @@ export const defaults = [
   // Catch every remaining API request, including mutations, before it can
   // reach a backend. Individual stories explicitly opt into mock responses.
   http.all(/\/(?:api|v1)\//, () =>
-    HttpResponse.json(
-      { message: "This action is not enabled in this preview." },
-      { status: 501 },
-    ),
+    HttpResponse.json({ message: "This action is not enabled in this preview." }, { status: 501 }),
   ),
 ];

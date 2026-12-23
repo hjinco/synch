@@ -486,14 +486,30 @@ function applyMask(
       if (isFunction[idx]) continue;
       let invert = false;
       switch (mask) {
-        case 0: invert = (row + col) % 2 === 0; break;
-        case 1: invert = row % 2 === 0; break;
-        case 2: invert = col % 3 === 0; break;
-        case 3: invert = (row + col) % 3 === 0; break;
-        case 4: invert = (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0; break;
-        case 5: invert = ((row * col) % 2) + ((row * col) % 3) === 0; break;
-        case 6: invert = (((row * col) % 2) + ((row * col) % 3)) % 2 === 0; break;
-        case 7: invert = (((row + col) % 2) + ((row * col) % 3)) % 2 === 0; break;
+        case 0:
+          invert = (row + col) % 2 === 0;
+          break;
+        case 1:
+          invert = row % 2 === 0;
+          break;
+        case 2:
+          invert = col % 3 === 0;
+          break;
+        case 3:
+          invert = (row + col) % 3 === 0;
+          break;
+        case 4:
+          invert = (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
+          break;
+        case 5:
+          invert = ((row * col) % 2) + ((row * col) % 3) === 0;
+          break;
+        case 6:
+          invert = (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
+          break;
+        case 7:
+          invert = (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
+          break;
       }
       if (invert) result[idx] = !result[idx];
     }

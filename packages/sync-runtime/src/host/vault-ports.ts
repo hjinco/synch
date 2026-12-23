@@ -49,7 +49,8 @@ export interface SyncVaultScanner extends FileReads, SyncVaultPathExclusions, Sy
   resolvePath?(path: string): Promise<string>;
 }
 
-export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultAccess
+  extends FileReads, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
   /** Opt in per operation. The runtime rechecks the base or source before
    * using the conditional writer or applying a verified path change. */
   readonly blockWrites?: {
@@ -63,7 +64,13 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   hasMoveCapture?(operation: string): Promise<boolean>;
   /** Capture the original and verify the outcome, including after a restart.
    * Equal paths restore a verified capture only if the live name is absent. */
-  moveVerifiedFile?(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean>;
+  moveVerifiedFile?(
+    from: string,
+    to: string | null,
+    hash: string,
+    limit: number,
+    operation: string,
+  ): Promise<boolean>;
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */
@@ -72,21 +79,42 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   interruptedWriteSize?(): Promise<number | null>;
   recoverInterruptedWrites?(limit?: number): Promise<void>;
   /** Capture, compare and publish without overwriting a later save. */
-  replaceAttachment?(operation: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean>;
+  replaceAttachment?(
+    operation: string,
+    path: string,
+    expected: string,
+    target: string,
+    bytes: Uint8Array,
+    sourceLimit?: number,
+  ): Promise<boolean>;
   /** Release the captured file after the entry store commits. */
   finishReplacement?(operation: string, limit?: number): Promise<void>;
   /** Replace a binary asset after checking its captured digest. */
-  replaceBinaryIfUnchanged?(path: string, expected: string, bytes: Uint8Array, operation: string, sourceLimit: number): Promise<boolean>;
+  replaceBinaryIfUnchanged?(
+    path: string,
+    expected: string,
+    bytes: Uint8Array,
+    operation: string,
+    sourceLimit: number,
+  ): Promise<boolean>;
   /** Install recovery bytes only if the destination still has no file. */
   writeBytesIfAbsent?(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
   /** Create and verify a bounded readback against the authenticated SHA-256.
    * Return undefined only if no write was attempted and the caller should use writeBytesIfAbsent. */
-  writeVerifiedBytesIfAbsent?(path: string, bytes: Uint8Array, sha256: string): Promise<boolean | undefined>;
+  writeVerifiedBytesIfAbsent?(
+    path: string,
+    bytes: Uint8Array,
+    sha256: string,
+  ): Promise<boolean | undefined>;
   discardStagedWrite?(operationId: string): Promise<void>;
   statKind?(path: string): Promise<"file" | "folder" | null>;
   /** A text-only host may decode different source bytes to the same string. */
   canCompareTextForWrite?(expected: string | Uint8Array, path: string): boolean;
-  writeTextIfUnchanged?(path: string, expected: string | Uint8Array, replacement: string): Promise<boolean>;
+  writeTextIfUnchanged?(
+    path: string,
+    expected: string | Uint8Array,
+    replacement: string,
+  ): Promise<boolean>;
   readBytes(path: string): Promise<Uint8Array>;
   getFileSize(path: string): Promise<number>;
 }

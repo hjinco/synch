@@ -22,7 +22,12 @@ export async function openAndroidSettings(screen: Screen, device: Device, firstL
   await plugin.tap();
 }
 
-export async function launchAndroid(app: App, screen: Screen, device: Device, mode: VaultMode = "settings") {
+export async function launchAndroid(
+  app: App,
+  screen: Screen,
+  device: Device,
+  mode: VaultMode = "settings",
+) {
   const temp = process.env.SYNCH_ANDROID_TEMP;
   if (!temp) throw new Error("Launch the disposable emulator with android.sh");
   execFileSync("adb", ["push", createVault(temp, mode), "/sdcard/Documents/"], { stdio: "pipe" });

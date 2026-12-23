@@ -1,13 +1,26 @@
 import { createHash } from "node:crypto";
 import { createSyncAccess } from "@synch/sync-transport/access";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, type SyncConflictPolicy } from "@synch/sync-runtime/rules";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  type SyncConflictPolicy,
+} from "@synch/sync-runtime/rules";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import type { SyncVaultAdapter } from "@synch/sync-runtime/vault";
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
-import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
+import {
+  createSyncEngine,
+  createTestSyncStore,
+  InMemoryVaultAdapter,
+  type SyncEngine,
+  type SyncEngineDeps,
+} from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
-import { confirmDeployment, readDeployment } from "../../apps/obsidian-plugin/src/test-support/deployment-store";
+import {
+  confirmDeployment,
+  readDeployment,
+} from "../../apps/obsidian-plugin/src/test-support/deployment-store";
 import { DeviceNetwork } from "./network";
 
 export const CONFIG_DIR = ".obsidian";
@@ -28,19 +41,30 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   private localVaultId = "";
 
   constructor(
-    readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
+    readonly name: string,
+    baseUrl: string,
+    remote: TestVault,
+    key: Uint8Array,
     readonly vault: V,
     readonly store: SyncStore = createTestSyncStore(undefined, null),
     contentRuntime?: SyncEngineDeps["contentRuntime"],
-    configSource?: (rules: () => typeof DEFAULT_VAULT_CONFIG_SYNC_RULES) => SyncEngineDeps["vaultConfigSource"],
+    configSource?: (
+      rules: () => typeof DEFAULT_VAULT_CONFIG_SYNC_RULES,
+    ) => SyncEngineDeps["vaultConfigSource"],
   ) {
     this.key = key;
     this.runtime = createSyncEngine({
       clientInfo: { type: "obsidian-plugin", version: "0.8.0" },
       confirmDeployment,
       readDeployment,
-      contentRuntime, vaultAdapter: this.vault, vaultConfigSource: configSource?.(() => this.configRules) ?? { listFiles: async () => [] },
-      changeSource: { start: context => { this.events = context; } },
+      contentRuntime,
+      vaultAdapter: this.vault,
+      vaultConfigSource: configSource?.(() => this.configRules) ?? { listFiles: async () => [] },
+      changeSource: {
+        start: (context) => {
+          this.events = context;
+        },
+      },
       createWebSocket: this.network.createWebSocket,
       ...createSyncAccess({
         httpClient: this.network.httpClient,
@@ -54,12 +78,24 @@ export class VaultDevice<V extends SyncVaultAdapter> {
       },
       getConfigDir: () => CONFIG_DIR,
       getConflictPolicy: () => this.conflictPolicy,
-      getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
-      shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => this.key !== null, isOffline: () => this.offline,
-      diagnostics: this.diagnostics, onSyncError: error => { this.errors.push(error); },
-      notifySyncConflict: event => { this.conflicts.push(event); },
-      notifyRollbackDetected: event => { this.errors.push(event); },
-      setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
+      getSyncFileRules: () => this.fileRules,
+      getVaultConfigSyncRules: () => this.configRules,
+      shouldDeferSyncWork: () => false,
+      hasActiveRemoteVaultSession: () => this.key !== null,
+      isOffline: () => this.offline,
+      diagnostics: this.diagnostics,
+      onSyncError: (error) => {
+        this.errors.push(error);
+      },
+      notifySyncConflict: (event) => {
+        this.conflicts.push(event);
+      },
+      notifyRollbackDetected: (event) => {
+        this.errors.push(event);
+      },
+      setSyncProgress() {},
+      setSyncStatus() {},
+      setStorageStatus() {},
     });
   }
 
@@ -81,7 +117,9 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     this.fileRules = { ...this.fileRules, ...changes };
     this.runtime.invalidateDeviceFileRules();
   }
-  async connect() { await this.runtime.startAutoSync(); }
+  async connect() {
+    await this.runtime.startAutoSync();
+  }
   async disconnect() {
     await this.runtime.drain();
     this.runtime.stopAutoSync();
@@ -95,19 +133,27 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     return this.events.handleLocalChange(event);
   }
   private async changedFile(path: string) {
-    const currentStat = async () => await this.vault.statFile?.(path) ?? null;
-    return { stat: await currentStat() ?? undefined, currentStat, readBytes: () => this.vault.readBytes(path) };
+    const currentStat = async () => (await this.vault.statFile?.(path)) ?? null;
+    return {
+      stat: (await currentStat()) ?? undefined,
+      currentStat,
+      readBytes: () => this.vault.readBytes(path),
+    };
   }
   async write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
-    const operation = await this.vault.exists(path) ? "modify" : "create";
+    const operation = (await this.vault.exists(path)) ? "modify" : "create";
     await this.vault.writeBinary(path, bytes);
     await this.change({ operation, path, file: await this.changedFile(path) });
   }
   async rename(from: string, to: string) {
     await this.vault.rename(from, to);
     await this.change({
-      operation: "rename", oldPath: from, path: to, fromIncluded: true, file: await this.changedFile(to),
+      operation: "rename",
+      oldPath: from,
+      path: to,
+      fromIncluded: true,
+      file: await this.changedFile(to),
     });
   }
   async remove(path: string) {
@@ -117,28 +163,51 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   async readFiles() {
     const files = await this.vault.listFiles();
     files.sort((a, b) => a.path.localeCompare(b.path));
-    return new Map(await Promise.all(files.map(async file => [file.path, Buffer.from(await file.readBytes())] as const)));
+    return new Map(
+      await Promise.all(
+        files.map(async (file) => [file.path, Buffer.from(await file.readBytes())] as const),
+      ),
+    );
   }
   async snapshot() {
-    return Object.fromEntries([...(await this.readFiles())].map(([path, bytes]) => [path, bytes.toString("base64")]));
+    return Object.fromEntries(
+      [...(await this.readFiles())].map(([path, bytes]) => [path, bytes.toString("base64")]),
+    );
   }
   async debug() {
-    return { device: this.name, files: await this.snapshot(), connection: await this.store.readSyncConnection(),
-      pending: await this.store.listDirtyEntries(100), errors: this.errors.map(String), diagnostics: this.diagnostics.getSnapshot() };
+    return {
+      device: this.name,
+      files: await this.snapshot(),
+      connection: await this.store.readSyncConnection(),
+      pending: await this.store.listDirtyEntries(100),
+      errors: this.errors.map(String),
+      diagnostics: this.diagnostics.getSnapshot(),
+    };
   }
   async close() {
     // Disposal can wait for an HTTP request that the test has paused.
     if (this.network.controls.waiting) this.network.close();
-    try { await this.runtime.dispose(); } finally { this.network.close(); await this.store.close(); }
+    try {
+      await this.runtime.dispose();
+    } finally {
+      this.network.close();
+      await this.store.close();
+    }
   }
 }
 
 class MemoryVault extends InMemoryVaultAdapter {
   readonly blockReader = "snapshot";
-  readonly blockWrites = { create: true, replaceText: true, replaceBinary: true, rename: true, remove: true };
+  readonly blockWrites = {
+    create: true,
+    replaceText: true,
+    replaceBinary: true,
+    rename: true,
+    remove: true,
+  };
 
   async statFile(path: string) {
-    return (await this.listFiles()).find(file => file.path === path) ?? null;
+    return (await this.listFiles()).find((file) => file.path === path) ?? null;
   }
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array) {
@@ -147,7 +216,9 @@ class MemoryVault extends InMemoryVaultAdapter {
     return true;
   }
 
-  canCompareTextForWrite() { return true; }
+  canCompareTextForWrite() {
+    return true;
+  }
 
   async writeTextIfUnchanged(path: string, expected: string | Uint8Array, replacement: string) {
     const bytes = typeof expected === "string" ? Buffer.from(expected) : expected;
@@ -156,16 +227,29 @@ class MemoryVault extends InMemoryVaultAdapter {
     return true;
   }
 
-  async replaceBinaryIfUnchanged(path: string, expected: string, bytes: Uint8Array, _operation: string, limit: number) {
+  async replaceBinaryIfUnchanged(
+    path: string,
+    expected: string,
+    bytes: Uint8Array,
+    _operation: string,
+    limit: number,
+  ) {
     const current = await this.readBytes(path);
-    if (current.length > limit || createHash("sha256").update(current).digest("hex") !== expected) return false;
+    if (current.length > limit || createHash("sha256").update(current).digest("hex") !== expected)
+      return false;
     await this.writeBinary(path, bytes);
     return true;
   }
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number) {
-    if (to && await this.exists(to)) return false;
-    if (await this.getFileSize(from) > limit || createHash("sha256").update(await this.readBytes(from)).digest("hex") !== hash) return false;
+    if (to && (await this.exists(to))) return false;
+    if (
+      (await this.getFileSize(from)) > limit ||
+      createHash("sha256")
+        .update(await this.readBytes(from))
+        .digest("hex") !== hash
+    )
+      return false;
     if (to) await this.rename(from, to);
     else await this.remove(from);
     return true;
@@ -174,8 +258,12 @@ class MemoryVault extends InMemoryVaultAdapter {
 
 export class Device extends VaultDevice<InMemoryVaultAdapter> {
   constructor(
-    name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
-    vault: InMemoryVaultAdapter = new MemoryVault(), store?: SyncStore,
+    name: string,
+    baseUrl: string,
+    remote: TestVault,
+    key: Uint8Array,
+    vault: InMemoryVaultAdapter = new MemoryVault(),
+    store?: SyncStore,
     contentRuntime?: SyncEngineDeps["contentRuntime"],
   ) {
     super(name, baseUrl, remote, key, vault, store, contentRuntime);

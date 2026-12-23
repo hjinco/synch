@@ -20,9 +20,16 @@ async function fixture() {
     onTestFinished(() => store.close());
     const vault = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
     const run = async (revision: number, body: Uint8Array) => {
-      const { session, blobClient } = await servePage(revision, [{
-        entryId: "entry", revision, cursor: revision, path, blobId: "blob-" + revision, body,
-      }]);
+      const { session, blobClient } = await servePage(revision, [
+        {
+          entryId: "entry",
+          revision,
+          cursor: revision,
+          path,
+          blobId: "blob-" + revision,
+          body,
+        },
+      ]);
       await createPullService(store, vault, { blobClient }).pullOnce(session);
     };
     const recover = () => createPullService(store, vault).recoverPendingWrites();
@@ -30,7 +37,9 @@ async function fixture() {
   };
   const first = await open();
   await first.store.writeSyncConnection({
-    localVaultId: await first.store.readLocalVaultId(), remoteVaultId: "vault", lastPulledCursor: 0,
+    localVaultId: await first.store.readLocalVaultId(),
+    remoteVaultId: "vault",
+    lastPulledCursor: 0,
   });
   const replace = vi.spyOn(first.vault, "replaceAttachment");
   await first.run(1, original);
@@ -43,11 +52,17 @@ describe("Wasm pull through Obsidian and Dexie", () => {
   it("publishes verified bytes, keeps the source until commit and cleans both journals", async () => {
     const t = await fixture();
     const finish = t.vault.finishReplacement.bind(t.vault);
-    const cleanup = vi.spyOn(t.vault, "finishReplacement").mockImplementation(async id => {
-      expect(await t.store.getEntryById("entry")).toMatchObject({ revision: 2, hash: await hashBytes(incoming) });
+    const cleanup = vi.spyOn(t.vault, "finishReplacement").mockImplementation(async (id) => {
+      expect(await t.store.getEntryById("entry")).toMatchObject({
+        revision: 2,
+        hash: await hashBytes(incoming),
+      });
       expect(await t.vault.readBytes(ROOT + "/" + id + ".source")).toEqual(original);
       expect(await t.store.fileWriteJournal.get("entry")).toMatchObject({
-        journalId: id, kind: "download", source: null, capturedHash: await hashBytes(original),
+        journalId: id,
+        kind: "download",
+        source: null,
+        capturedHash: await hashBytes(original),
       });
       await finish(id);
     });
@@ -110,7 +125,7 @@ describe("Wasm pull through Obsidian and Dexie", () => {
     });
     await t.run(2, incoming);
     const names = (await t.adapter.list("")).files;
-    const files = await Promise.all(names.map(name => t.vault.readBytes(name)));
+    const files = await Promise.all(names.map((name) => t.vault.readBytes(name)));
     expect(files).toHaveLength(2);
     expect(files).toEqual(expect.arrayContaining([later, incoming]));
     expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);

@@ -1,45 +1,41 @@
 import { describe, expect, it } from "vitest";
 
-import {
-	canAccessVault,
-	canRequestVaultDeletion,
-	type VaultAuthorizationFacts,
-} from "./policy";
+import { canAccessVault, canRequestVaultDeletion, type VaultAuthorizationFacts } from "./policy";
 
 const activeMember: VaultAuthorizationFacts = {
-	vault: { organizationId: "org-1", deleted: false },
-	vaultMembership: { status: "active" },
-	organizationRole: "member",
+  vault: { organizationId: "org-1", deleted: false },
+  vaultMembership: { status: "active" },
+  organizationRole: "member",
 };
 
 describe("vault authorization policy", () => {
-	it("allows an active organization member with completed key enrollment to access", () => {
-		expect(canAccessVault(activeMember)).toBe(true);
-		expect(canRequestVaultDeletion(activeMember)).toBe(false);
-	});
+  it("allows an active organization member with completed key enrollment to access", () => {
+    expect(canAccessVault(activeMember)).toBe(true);
+    expect(canRequestVaultDeletion(activeMember)).toBe(false);
+  });
 
-	it("allows owners and admins to request deletion but denies vault access before key enrollment", () => {
-		for (const role of ["owner", "admin"]) {
-			const facts = {
-				...activeMember,
-				organizationRole: role,
-				vaultMembership: null,
-			} satisfies VaultAuthorizationFacts;
+  it("allows owners and admins to request deletion but denies vault access before key enrollment", () => {
+    for (const role of ["owner", "admin"]) {
+      const facts = {
+        ...activeMember,
+        organizationRole: role,
+        vaultMembership: null,
+      } satisfies VaultAuthorizationFacts;
 
-			expect(canAccessVault(facts)).toBe(false);
-			expect(canRequestVaultDeletion(facts)).toBe(true);
-		}
-	});
+      expect(canAccessVault(facts)).toBe(false);
+      expect(canRequestVaultDeletion(facts)).toBe(true);
+    }
+  });
 
-	it("allows the owner to repeat a deletion while denying access", () => {
-		const facts = {
-			...activeMember,
-			vault: { organizationId: "org-1", deleted: true },
-			vaultMembership: { status: "active" },
-			organizationRole: "owner",
-		} satisfies VaultAuthorizationFacts;
+  it("allows the owner to repeat a deletion while denying access", () => {
+    const facts = {
+      ...activeMember,
+      vault: { organizationId: "org-1", deleted: true },
+      vaultMembership: { status: "active" },
+      organizationRole: "owner",
+    } satisfies VaultAuthorizationFacts;
 
-		expect(canAccessVault(facts)).toBe(false);
-		expect(canRequestVaultDeletion(facts)).toBe(true);
-	});
+    expect(canAccessVault(facts)).toBe(false);
+    expect(canRequestVaultDeletion(facts)).toBe(true);
+  });
 });

@@ -7,17 +7,24 @@ type Files = Readonly<Record<string, string | Uint8Array>>;
 
 // Waiting must not wake a stalled scheduler. Inspect local progress only.
 export async function waitForAutomaticSync(
-  devices: readonly Pick<Device, "name" | "store" | "runtime">[], target: number, timeout = 10_000,
+  devices: readonly Pick<Device, "name" | "store" | "runtime">[],
+  target: number,
+  timeout = 10_000,
 ) {
-  await vi.waitFor(async () => {
-    for (const device of devices) {
-      const cursor = await device.store.getCursor();
-      const pending = await device.runtime.hasPendingMutations();
-      if (cursor !== target || pending || device.runtime.hasInFlightSyncWork()) {
-        throw new Error(`${device.name}: expected idle at cursor ${target}, observed ${cursor}, pending=${pending}`);
+  await vi.waitFor(
+    async () => {
+      for (const device of devices) {
+        const cursor = await device.store.getCursor();
+        const pending = await device.runtime.hasPendingMutations();
+        if (cursor !== target || pending || device.runtime.hasInFlightSyncWork()) {
+          throw new Error(
+            `${device.name}: expected idle at cursor ${target}, observed ${cursor}, pending=${pending}`,
+          );
+        }
       }
-    }
-  }, { timeout });
+    },
+    { timeout },
+  );
 }
 
 export async function syncAndSettle(...devices: Device[]) {
@@ -30,8 +37,13 @@ export async function syncAndSettle(...devices: Device[]) {
 
 async function snapshot(device: Device) {
   const files = await device.snapshot();
-  const ids = Object.fromEntries(await Promise.all(Object.keys(files).map(async path =>
-    [path, await device.runtime.getEntryIdForPath(path)] as const)));
+  const ids = Object.fromEntries(
+    await Promise.all(
+      Object.keys(files).map(
+        async (path) => [path, await device.runtime.getEntryIdForPath(path)] as const,
+      ),
+    ),
+  );
   return { files, ids, cursor: await device.store.getCursor() };
 }
 
@@ -40,26 +52,33 @@ function writes(device: Device) {
 }
 
 async function observe(device: Device) {
-  const state = await observeStore(device.name, device.store, await device.readFiles(),
-    path => device.runtime.getEntryIdForPath(path));
+  const state = await observeStore(device.name, device.store, await device.readFiles(), (path) =>
+    device.runtime.getEntryIdForPath(path),
+  );
   expect(device.errors, device.name).toEqual([]);
   return {
     ...state,
-    pending: state.pending || await device.runtime.hasPendingMutations(),
+    pending: state.pending || (await device.runtime.hasPendingMutations()),
     inFlight: device.runtime.hasInFlightSyncWork(),
   };
 }
 
 async function checkedSnapshot(device: Device) {
-  const copies = new Set(device.conflicts.flatMap(event => event.conflictPath ? [event.conflictPath] : []));
+  const copies = new Set(
+    device.conflicts.flatMap((event) => (event.conflictPath ? [event.conflictPath] : [])),
+  );
   return checkedReplica(await observe(device), copies);
 }
 
 async function replicaStates(devices: readonly Device[]) {
-  const result = await Promise.all(devices.map(async device => ({
-    snapshot: await checkedSnapshot(device), writes: writes(device),
-  })));
-  for (const { snapshot } of result.slice(1)) expect(snapshot.cursor).toBe(result[0].snapshot.cursor);
+  const result = await Promise.all(
+    devices.map(async (device) => ({
+      snapshot: await checkedSnapshot(device),
+      writes: writes(device),
+    })),
+  );
+  for (const { snapshot } of result.slice(1))
+    expect(snapshot.cursor).toBe(result[0].snapshot.cursor);
   return result;
 }
 
@@ -67,7 +86,10 @@ async function replicaStates(devices: readonly Device[]) {
 export class SyncWorld {
   private readonly devices: Device[] = [];
 
-  private constructor(private readonly baseUrl: string, readonly remote: TestVault) {}
+  private constructor(
+    private readonly baseUrl: string,
+    readonly remote: TestVault,
+  ) {}
 
   static async pair(baseUrl: string, cookie: string) {
     const world = new SyncWorld(baseUrl, await createVault(baseUrl, cookie));
@@ -95,11 +117,22 @@ export class SyncWorld {
     };
   }
 
-  get a() { return this.devices[0]; }
-  get b() { return this.devices[1]; }
+  get a() {
+    return this.devices[0];
+  }
+  get b() {
+    return this.devices[1];
+  }
 
   private async add(name: string, key: Uint8Array, previous?: Device) {
-    const device = new Device(name, this.baseUrl, this.remote, key, previous?.vault, previous?.store);
+    const device = new Device(
+      name,
+      this.baseUrl,
+      this.remote,
+      key,
+      previous?.vault,
+      previous?.store,
+    );
     if (previous) {
       device.copySettingsFrom(previous);
       this.devices[this.devices.indexOf(previous)] = device;
@@ -138,7 +171,11 @@ export class SyncWorld {
   }
 
   async syncInOrder(...order: Device[]) {
-    if (order.length < 2 || new Set(order).size !== order.length || order.some(d => !this.devices.includes(d))) {
+    if (
+      order.length < 2 ||
+      new Set(order).size !== order.length ||
+      order.some((d) => !this.devices.includes(d))
+    ) {
       throw new Error("Sync order requires at least two different devices in this world");
     }
     for (const peer of order) {
@@ -151,14 +188,16 @@ export class SyncWorld {
 
   /** Let all sessions reconnect together. Require a quiet round at one cursor. */
   async converge() {
-    await Promise.all(this.devices.map(device => device.connect()));
+    await Promise.all(this.devices.map((device) => device.connect()));
     for (let pass = 0; pass < this.devices.length + 3; pass++) {
       const before = this.devices.map(writes);
       for (const device of this.devices) await device.sync();
-      const pending = await Promise.all(this.devices.map(device => device.runtime.hasPendingMutations()));
+      const pending = await Promise.all(
+        this.devices.map((device) => device.runtime.hasPendingMutations()),
+      );
       if (pending.some(Boolean)) continue;
       const states = await Promise.all(this.devices.map(snapshot));
-      if (states.some(state => state.cursor !== states[0].cursor)) continue;
+      if (states.some((state) => state.cursor !== states[0].cursor)) continue;
       const quiet = this.devices.every((device, i) => {
         const after = writes(device);
         return before[i].commits === after.commits && before[i].uploads === after.uploads;
@@ -172,7 +211,9 @@ export class SyncWorld {
 
   /** Read-only. Check paths, bytes, identity and cursor on every replica. */
   async expectFiles(expected: Files, cursor?: number) {
-    const files = new Map(Object.entries(expected).map(([path, bytes]) => [path, Buffer.from(bytes)]));
+    const files = new Map(
+      Object.entries(expected).map(([path, bytes]) => [path, Buffer.from(bytes)]),
+    );
     return expectReplicas(await Promise.all(this.devices.map(observe)), files, cursor);
   }
 
@@ -201,10 +242,12 @@ export class SyncWorld {
     expect(await replicaStates(this.devices)).toEqual(before);
   }
 
-  async debug() { return Promise.all(this.devices.map(device => device.debug())); }
+  async debug() {
+    return Promise.all(this.devices.map((device) => device.debug()));
+  }
 
   async close() {
     const devices = this.devices.splice(0);
-    await Promise.all(devices.map(device => device.close()));
+    await Promise.all(devices.map((device) => device.close()));
   }
 }

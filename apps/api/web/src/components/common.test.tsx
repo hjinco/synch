@@ -47,22 +47,25 @@ describe("Status", () => {
   it.each([
     { tone: "success" as const, expectedKind: "success", message: "Saved changes" },
     { tone: undefined, expectedKind: "info", message: "Checking status" },
-  ])("injects $expectedKind messages into the pre-mounted polite status region", ({ tone, expectedKind, message }) => {
-    const { container, rerender } = render(<Status message="" id="page-status" />);
-    const polite = container.querySelector('[role="status"]');
-    const assertive = container.querySelector('[role="alert"]');
+  ])(
+    "injects $expectedKind messages into the pre-mounted polite status region",
+    ({ tone, expectedKind, message }) => {
+      const { container, rerender } = render(<Status message="" id="page-status" />);
+      const polite = container.querySelector('[role="status"]');
+      const assertive = container.querySelector('[role="alert"]');
 
-    rerender(<Status message={message} tone={tone} id="page-status" />);
+      rerender(<Status message={message} tone={tone} id="page-status" />);
 
-    expect(container.querySelector('[role="status"]')).toBe(polite);
-    expect(container.querySelector('[role="alert"]')).toBe(assertive);
-    expect(polite?.textContent).toContain(message);
-    expect(assertive?.textContent).toBe("");
+      expect(container.querySelector('[role="status"]')).toBe(polite);
+      expect(container.querySelector('[role="alert"]')).toBe(assertive);
+      expect(polite?.textContent).toContain(message);
+      expect(assertive?.textContent).toBe("");
 
-    const banner = polite?.querySelector<HTMLElement>("#page-status");
-    expect(banner).toBeTruthy();
-    expect(banner?.getAttribute("role")).toBe("none");
-    expect(banner?.getAttribute("data-kind")).toBe(expectedKind);
-    expect(polite?.querySelector('[role="alert"], [role="status"], [aria-live]')).toBeNull();
-  });
+      const banner = polite?.querySelector<HTMLElement>("#page-status");
+      expect(banner).toBeTruthy();
+      expect(banner?.getAttribute("role")).toBe("none");
+      expect(banner?.getAttribute("data-kind")).toBe(expectedKind);
+      expect(polite?.querySelector('[role="alert"], [role="status"], [aria-live]')).toBeNull();
+    },
+  );
 });

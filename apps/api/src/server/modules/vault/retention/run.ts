@@ -7,64 +7,64 @@ import type { VaultLifecycleStore } from "../storage/contracts";
 const SCAN_PAGE_SIZE = 100;
 
 export class RunVaultRetentionService {
-	constructor(
-		private readonly store: Pick<
-			VaultLifecycleStore,
-			"listInactiveVaultCandidates" | "beginVaultDeletion"
-		>,
-		private readonly policyReader: SubscriptionPolicyReader,
-		private readonly purge: Pick<VaultPurgeService, "attempt">,
-	) {}
+  constructor(
+    private readonly store: Pick<
+      VaultLifecycleStore,
+      "listInactiveVaultCandidates" | "beginVaultDeletion"
+    >,
+    private readonly policyReader: SubscriptionPolicyReader,
+    private readonly purge: Pick<VaultPurgeService, "attempt">,
+  ) {}
 
-	async run(now = Date.now()): Promise<void> {
-		const inactiveSince = now - FREE_VAULT_INACTIVITY_DELETE_AFTER_MS;
-		const freeByOrganization = new Map<string, boolean>();
-		let afterVaultId: string | null = null;
+  async run(now = Date.now()): Promise<void> {
+    const inactiveSince = now - FREE_VAULT_INACTIVITY_DELETE_AFTER_MS;
+    const freeByOrganization = new Map<string, boolean>();
+    let afterVaultId: string | null = null;
 
-		for (;;) {
-			const candidates = await this.store.listInactiveVaultCandidates(
-				inactiveSince,
-				afterVaultId,
-				SCAN_PAGE_SIZE,
-			);
-			if (candidates.length === 0) {
-				return;
-			}
-			afterVaultId = candidates[candidates.length - 1]?.vaultId ?? null;
+    for (;;) {
+      const candidates = await this.store.listInactiveVaultCandidates(
+        inactiveSince,
+        afterVaultId,
+        SCAN_PAGE_SIZE,
+      );
+      if (candidates.length === 0) {
+        return;
+      }
+      afterVaultId = candidates[candidates.length - 1]?.vaultId ?? null;
 
-			for (const candidate of candidates) {
-				if (await this.isFreeOrganization(candidate.organizationId, freeByOrganization)) {
-					await this.deleteInactiveVault(candidate);
-				}
-			}
+      for (const candidate of candidates) {
+        if (await this.isFreeOrganization(candidate.organizationId, freeByOrganization)) {
+          await this.deleteInactiveVault(candidate);
+        }
+      }
 
-			if (candidates.length < SCAN_PAGE_SIZE) {
-				return;
-			}
-		}
-	}
+      if (candidates.length < SCAN_PAGE_SIZE) {
+        return;
+      }
+    }
+  }
 
-	private async isFreeOrganization(
-		organizationId: string,
-		cache: Map<string, boolean>,
-	): Promise<boolean> {
-		const cached = cache.get(organizationId);
-		if (cached !== undefined) {
-			return cached;
-		}
+  private async isFreeOrganization(
+    organizationId: string,
+    cache: Map<string, boolean>,
+  ): Promise<boolean> {
+    const cached = cache.get(organizationId);
+    if (cached !== undefined) {
+      return cached;
+    }
 
-		const policy = await this.policyReader.readOrganizationPolicy(organizationId);
-		const isFree = isInactivityDeletionPlan(policy.id);
-		cache.set(organizationId, isFree);
-		return isFree;
-	}
+    const policy = await this.policyReader.readOrganizationPolicy(organizationId);
+    const isFree = isInactivityDeletionPlan(policy.id);
+    cache.set(organizationId, isFree);
+    return isFree;
+  }
 
-	private async deleteInactiveVault(candidate: InactiveVaultCandidate): Promise<void> {
-		const { job } = await this.store.beginVaultDeletion(candidate.vaultId, {
-			vaultName: candidate.vaultName,
-			ownerEmail: candidate.ownerEmail,
-			lastCommitAt: candidate.lastCommitAt,
-		});
-		if (job) await this.purge.attempt(job);
-	}
+  private async deleteInactiveVault(candidate: InactiveVaultCandidate): Promise<void> {
+    const { job } = await this.store.beginVaultDeletion(candidate.vaultId, {
+      vaultName: candidate.vaultName,
+      ownerEmail: candidate.ownerEmail,
+      lastCommitAt: candidate.lastCommitAt,
+    });
+    if (job) await this.purge.attempt(job);
+  }
 }

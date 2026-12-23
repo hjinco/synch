@@ -1,5 +1,9 @@
 import { createEngineHost } from "../../src/engine";
-import { runtimeBudget, SyncContentRuntime as Content, type SyncContentRuntimeOptions } from "../../src/content/runtime";
+import {
+  runtimeBudget,
+  SyncContentRuntime as Content,
+  type SyncContentRuntimeOptions,
+} from "../../src/content/runtime";
 import type { SyncEngineDeps } from "../../src/host/platform";
 import { SharedBudget, SyncRuntime, hashLocalFile } from "../wasm/bindings.js";
 
@@ -22,13 +26,17 @@ export class SyncContentRuntime extends Content {
   }
 
   async hashFile(size: number, readBytes: () => Promise<Uint8Array>) {
-    return hashLocalFile(testBudget(this), {
-      hashListed: async () => {
-        const bytes = await readBytes();
-        if (bytes.buffer.byteLength > size) throw new Error("File exceeds its reservation");
-        return (await this.hashAndReturnBytes(bytes)).hash;
+    return hashLocalFile(
+      testBudget(this),
+      {
+        hashListed: async () => {
+          const bytes = await readBytes();
+          if (bytes.buffer.byteLength > size) throw new Error("File exceeds its reservation");
+          return (await this.hashAndReturnBytes(bytes)).hash;
+        },
       },
-    }, size);
+      size,
+    );
   }
 }
 

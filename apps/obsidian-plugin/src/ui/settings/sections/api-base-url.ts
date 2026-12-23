@@ -55,8 +55,7 @@ export function populateServerUrlSetting(
   options: ApiBaseUrlSettingOptions,
 ): void {
   const apiBaseUrl = controller.getApiBaseUrl();
-  const visibleApiBaseUrl =
-    getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
+  const visibleApiBaseUrl = getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
   let apiBaseUrlInput = visibleApiBaseUrl;
   let saving = false;
   let saveButton: { setDisabled(disabled: boolean): unknown } | null = null;

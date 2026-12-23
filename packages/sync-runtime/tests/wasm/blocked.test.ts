@@ -3,16 +3,22 @@ import { createEmptyEntryRecord, createSyncEngine } from "@synch/sync-runtime/te
 import { it } from "../support/memory/store-test";
 import { testPlatform } from "../support/platform";
 
-it("rejects an unpaired surrogate before it can turn into another vault path", async ({ store }) => {
+it("rejects an unpaired surrogate before it can turn into another vault path", async ({
+  store,
+}) => {
   const runtime = createSyncEngine(testPlatform());
   await runtime.attachVault(store, "vault-1");
   const row = {
     ...createEmptyEntryRecord("bad"),
-    remoteKnown: true, remotePath: "bad:" + String.fromCharCode(0xd800) + ".md",
-    remoteRevision: 1, remoteDeleted: false, remoteUpdatedAt: 1,
+    remoteKnown: true,
+    remotePath: "bad:" + String.fromCharCode(0xd800) + ".md",
+    remoteRevision: 1,
+    remoteDeleted: false,
+    remoteUpdatedAt: 1,
   };
-  vi.spyOn(store, "readEntries").mockImplementation(async lookups =>
-    lookups.map(lookup => lookup === "all" ? [row] : []));
+  vi.spyOn(store, "readEntries").mockImplementation(async (lookups) =>
+    lookups.map((lookup) => (lookup === "all" ? [row] : [])),
+  );
   try {
     const invalid = row.remotePath;
     row.remotePath = "한글:1.md";

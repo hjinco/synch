@@ -7,11 +7,12 @@ import { encodeBase64 } from "@synch/vault-crypto";
 import { ObsidianAuthSessionTokenStore } from "../../adapters/auth-session-storage";
 import { writeStoredRemoteVaultKeySecret } from "../../adapters/remote-vault-device-storage";
 import type { SyncConnection } from "@synch/sync-runtime/store";
-import { DEFAULT_SYNCH_PLUGIN_SETTINGS, SYNCH_SETTINGS_KEY, type SynchPluginSettings } from "../../settings/schema";
 import {
-  createMockPlugin,
-  setRequestUrlMock,
-} from "../../test-stubs/obsidian";
+  DEFAULT_SYNCH_PLUGIN_SETTINGS,
+  SYNCH_SETTINGS_KEY,
+  type SynchPluginSettings,
+} from "../../settings/schema";
+import { createMockPlugin, setRequestUrlMock } from "../../test-stubs/obsidian";
 
 export function createPluginWithSettings(
   settingsOverrides: Partial<SynchPluginSettings> = {},
@@ -41,10 +42,7 @@ export async function createConnectedPlugin(
   const remoteVaultKey = new Uint8Array(32).fill(1);
   if (options.legacySecrets) {
     plugin.app.secretStorage.setSecret("synch-session-token", "stored-token");
-    plugin.app.secretStorage.setSecret(
-      "synch-remote-vault-key",
-      encodeBase64(remoteVaultKey),
-    );
+    plugin.app.secretStorage.setSecret("synch-remote-vault-key", encodeBase64(remoteVaultKey));
   } else {
     await new ObsidianAuthSessionTokenStore(plugin).write("stored-token");
     await writeStoredRemoteVaultKeySecret(plugin, { remoteVaultKey });
@@ -54,7 +52,10 @@ export async function createConnectedPlugin(
 
 export const sessionResponse = () => ({
   status: 200,
-  json: { session: { id: "session-1" }, user: { id: "user-1", email: "user@example.com", name: "User One" } },
+  json: {
+    session: { id: "session-1" },
+    user: { id: "user-1", email: "user@example.com", name: "User One" },
+  },
 });
 
 export function mockRequests(routes: Record<string, () => unknown>, isOffline = () => false) {
@@ -100,7 +101,10 @@ export async function initializePluginController(controller: SynchPluginControll
   await controller.waitForStartup();
 }
 
-export async function startPluginController(plugin: Plugin, overrides: Partial<Omit<SynchPluginControllerDeps, "plugin">> = {}) {
+export async function startPluginController(
+  plugin: Plugin,
+  overrides: Partial<Omit<SynchPluginControllerDeps, "plugin">> = {},
+) {
   const controller = new SynchPluginController({ plugin, refreshUi: vi.fn(), ...overrides });
   await initializePluginController(controller);
   return controller;

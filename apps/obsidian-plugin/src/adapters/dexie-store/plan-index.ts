@@ -10,7 +10,8 @@ const grace = 24 * 60 * 60 * 1000;
 export async function openPlanScratch(db: SyncDexieDatabase): Promise<PlanScratch> {
   const table = db.planObjects;
   const plan = crypto.randomUUID();
-  const range = (id: string) => table.where("[plan+id]").between([id, ""], [id, "\uffff"], true, true);
+  const range = (id: string) =>
+    table.where("[plan+id]").between([id, ""], [id, "\uffff"], true, true);
   const pages = (id: string) => id + ":pages";
   const discard = async (id: string) => {
     await range(pages(id)).delete();
@@ -35,7 +36,7 @@ export async function openPlanScratch(db: SyncDexieDatabase): Promise<PlanScratc
     const renew = marker.expiresAt - now <= grace / 2;
     const expiresAt = now + grace;
     const result = await db.transaction(renew ? "rw" : mode, table, async () => {
-      if (!await table.get([plan, ""])) throw new Error("Expired plan index");
+      if (!(await table.get([plan, ""]))) throw new Error("Expired plan index");
       const value = await run();
       if (renew) await table.put({ ...marker, expiresAt });
       return value;
@@ -53,18 +54,26 @@ export async function openPlanScratch(db: SyncDexieDatabase): Promise<PlanScratc
     for (const row of objects) {
       if (!row.id) throw new Error("Missing v3 object ID");
       check(unique.get(row.id), row);
-      unique.set(row.id, { plan, id: row.id, fingerprint: row.fingerprint, verified: row.verified });
+      unique.set(row.id, {
+        plan,
+        id: row.id,
+        fingerprint: row.fingerprint,
+        verified: row.verified,
+      });
     }
     const rows = [...unique.values()];
     await access("rw", async () => {
-      const previous = await table.bulkGet(rows.map(row => [plan, row.id]));
+      const previous = await table.bulkGet(rows.map((row) => [plan, row.id]));
       rows.forEach((row, i) => check(previous[i], row));
       try {
         await table.bulkAdd(rows.filter((_, i) => !previous[i]));
       } catch (error) {
         // Only capacity failures allow a fresh plan without reuse.
-        if (error instanceof Dexie.BulkError && error.failures.length > 0 &&
-            error.failures.every(failure => failure.name === "QuotaExceededError")) {
+        if (
+          error instanceof Dexie.BulkError &&
+          error.failures.length > 0 &&
+          error.failures.every((failure) => failure.name === "QuotaExceededError")
+        ) {
           throw error.failures[0];
         }
         throw error;
@@ -72,22 +81,26 @@ export async function openPlanScratch(db: SyncDexieDatabase): Promise<PlanScratc
     });
   };
   return {
-    isEmpty: () => access("r", async () => {
-      return await range(plan).limit(2).count() === 1;
-    }),
-    find: fingerprint => access("r", async () => {
-      const row = await table.where("[plan+fingerprint]").equals([plan, fingerprint]).first();
-      return row ? { id: row.id, verified: row.verified, fingerprint: row.fingerprint } : null;
-    }),
+    isEmpty: () =>
+      access("r", async () => {
+        return (await range(plan).limit(2).count()) === 1;
+      }),
+    find: (fingerprint) =>
+      access("r", async () => {
+        const row = await table.where("[plan+fingerprint]").equals([plan, fingerprint]).first();
+        return row ? { id: row.id, verified: row.verified, fingerprint: row.fingerprint } : null;
+      }),
     reserve,
-    rememberPage: (id, records) => access("rw", async () => {
-      await table.add({ plan: pages(plan), id, records });
-    }),
-    loadPage: id => access("r", async () => {
-      const row = await table.get([pages(plan), id]);
-      if (!row?.records) throw new Error("Missing base page");
-      return row.records;
-    }),
+    rememberPage: (id, records) =>
+      access("rw", async () => {
+        await table.add({ plan: pages(plan), id, records });
+      }),
+    loadPage: (id) =>
+      access("r", async () => {
+        const row = await table.get([pages(plan), id]);
+        if (!row?.records) throw new Error("Missing base page");
+        return row.records;
+      }),
     close: () => db.transaction("rw", table, () => discard(plan)),
   };
 }

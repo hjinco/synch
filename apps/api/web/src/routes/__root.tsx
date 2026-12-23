@@ -1,10 +1,4 @@
-import {
-  useMatches,
-  createRootRoute,
-  HeadContent,
-  Outlet,
-  Scripts,
-} from "@tanstack/react-router";
+import { useMatches, createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
 import { bodyClassName, FluidRoot } from "../components/fluid-root";
 import stylesheet from "../styles.css?url";
 

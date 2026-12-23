@@ -1,7 +1,6 @@
 export type Role = "owner" | "admin" | "member";
 export type AccessStatus = "active" | "pending_key" | "revoked";
-export type InvitationStatus =
-  "pending" | "expired" | "canceled" | "rejected" | "accepted";
+export type InvitationStatus = "pending" | "expired" | "canceled" | "rejected" | "accepted";
 export interface OrganizationPlan {
   id: string;
   name: string;
@@ -45,9 +44,7 @@ export interface Organization extends OrganizationSummary {
   invitations: Invitation[];
   vaults: OrganizationVault[];
 }
-export function canManage(
-  organization: { role: Role } | null | undefined,
-): boolean {
+export function canManage(organization: { role: Role } | null | undefined): boolean {
   return organization?.role === "owner" || organization?.role === "admin";
 }
 export function organizationPath(id: string, suffix = ""): string {

@@ -102,10 +102,7 @@ export class LiveRegionAnnouncer {
   }
 }
 
-function createChannel(
-  host: HTMLElement,
-  politeness: LiveRegionPoliteness,
-): LiveRegionChannel {
+function createChannel(host: HTMLElement, politeness: LiveRegionPoliteness): LiveRegionChannel {
   const el = host.createDiv({ cls: "synch-sr-only" });
   el.setAttribute("role", politeness === "assertive" ? "alert" : "status");
   el.setAttribute("aria-live", politeness);

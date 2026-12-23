@@ -8,33 +8,33 @@ import { createApiRequest, createTestApiClient, uniqueId, type TestAccount } fro
 export { DEFAULT_VAULT_WRAPPER, extractCookieHeader, uniqueId } from "./api-client";
 
 type JsonRequestResult<T> = {
-	response: Response;
-	json: T | null;
-	text: string;
+  response: Response;
+  json: T | null;
+  text: string;
 };
 
 type CoordinatorStateLimits = {
-	storageLimitBytes?: number;
-	versionHistoryRetentionDays?: number;
+  storageLimitBytes?: number;
+  versionHistoryRetentionDays?: number;
 };
 
 const DEFAULT_COORDINATOR_STATE_LIMITS = {
-	storageLimitBytes: 1_000_000_000,
-	versionHistoryRetentionDays: 1,
+  storageLimitBytes: 1_000_000_000,
+  versionHistoryRetentionDays: 1,
 };
 
 export async function initializeCoordinatorState(
-	vaultId: string,
-	limits: CoordinatorStateLimits = {},
+  vaultId: string,
+  limits: CoordinatorStateLimits = {},
 ): Promise<void> {
-	const resolvedLimits = {
-		...DEFAULT_COORDINATOR_STATE_LIMITS,
-		...limits,
-	};
-	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
-	await runInDurableObject(stub, async (_instance, state) => {
-		state.storage.sql.exec(
-			`
+  const resolvedLimits = {
+    ...DEFAULT_COORDINATOR_STATE_LIMITS,
+    ...limits,
+  };
+  const stub = env.SYNC_COORDINATOR.getByName(vaultId);
+  await runInDurableObject(stub, async (_instance, state) => {
+    state.storage.sql.exec(
+      `
 			INSERT INTO coordinator_state (
 				id,
 				vault_id,
@@ -47,55 +47,59 @@ export async function initializeCoordinatorState(
 				storage_limit_bytes = excluded.storage_limit_bytes,
 				version_history_retention_days = excluded.version_history_retention_days
 			`,
-			encodeId(vaultId),
-			resolvedLimits.storageLimitBytes,
-			resolvedLimits.versionHistoryRetentionDays,
-		);
-	});
+      encodeId(vaultId),
+      resolvedLimits.storageLimitBytes,
+      resolvedLimits.versionHistoryRetentionDays,
+    );
+  });
 }
 
 const TEST_ORIGIN = process.env.BETTER_AUTH_URL;
-export const apiRequest = createApiRequest(TEST_ORIGIN, (request) => workerExports.default.fetch(request));
+export const apiRequest = createApiRequest(TEST_ORIGIN, (request) =>
+  workerExports.default.fetch(request),
+);
 const client = createTestApiClient(apiRequest);
 export const issueSyncToken = client.issueSyncToken.bind(client);
 
 export async function jsonRequest<T = unknown>(
-	path: string,
-	init: RequestInit = {},
+  path: string,
+  init: RequestInit = {},
 ): Promise<JsonRequestResult<T>> {
-	const response = await apiRequest(path, init);
-	const text = await response.text();
+  const response = await apiRequest(path, init);
+  const text = await response.text();
 
-	return {
-		response,
-		text,
-		json: parseJson<T>(text),
-	};
+  return {
+    response,
+    text,
+    json: parseJson<T>(text),
+  };
 }
 
 export async function signUpAccount({
-	email = `${uniqueId("sync-e2e")}@test.invalid`,
-	password = "supersecret123",
-	name = "Synch Vitest",
+  email = `${uniqueId("sync-e2e")}@test.invalid`,
+  password = "supersecret123",
+  name = "Synch Vitest",
 }: Partial<TestAccount> = {}) {
-	// Fixture accounts sign up on the self-hosted profile. Vault and token requests use the Worker.
-	const accountEnv = { ...env, AUTH_ALLOWED_EMAILS: email };
-	const request = createApiRequest(TEST_ORIGIN, async (req) => createCommunityApp(accountEnv, req).fetch(req));
-	return createTestApiClient(request).signUpAccount({ email, password, name });
+  // Fixture accounts sign up on the self-hosted profile. Vault and token requests use the Worker.
+  const accountEnv = { ...env, AUTH_ALLOWED_EMAILS: email };
+  const request = createApiRequest(TEST_ORIGIN, async (req) =>
+    createCommunityApp(accountEnv, req).fetch(req),
+  );
+  return createTestApiClient(request).signUpAccount({ email, password, name });
 }
 
 export async function signUpAndCreateVault(vaultName?: string) {
-	return client.createVault(await signUpAccount(), vaultName);
+  return client.createVault(await signUpAccount(), vaultName);
 }
 
 function parseJson<T>(text: string): T | null {
-	if (!text) {
-		return null;
-	}
+  if (!text) {
+    return null;
+  }
 
-	try {
-		return JSON.parse(text) as T;
-	} catch {
-		return null;
-	}
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
 }

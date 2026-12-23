@@ -11,16 +11,23 @@ it("passes the cached bytes to the transaction without serializing the file", as
   let uploaded: Uint8Array | undefined;
   const written: unknown[] = [];
   const transact = store.transactEntries.bind(store);
-  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) => transact(reads, (rows, hashes) => {
-    const writes = decide(rows, hashes);
-    if (reads.op === "commitPush") written.push(...writes?.blobs.map(blob => blob.encryptedBytes) ?? []);
-    return writes;
-  }));
+  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+    transact(reads, (rows, hashes) => {
+      const writes = decide(rows, hashes);
+      if (reads.op === "commitPush")
+        written.push(...(writes?.blobs.map((blob) => blob.encryptedBytes) ?? []));
+      return writes;
+    }),
+  );
   const session = createPushSession(async ({ entryId }) => ({ entryId, revision: 1, cursor: 1 }));
   const vault = createVaultAdapter({ "Folder/note.md": bytes });
   const { errors } = await syncOnce(store, vault, {}, session, {
     async uploadBlob(_vault, _blob, body) {
-      uploaded = Object.assign(body, { toJSON() { throw new Error("Serialized file bytes"); } });
+      uploaded = Object.assign(body, {
+        toJSON() {
+          throw new Error("Serialized file bytes");
+        },
+      });
     },
   });
   expect(errors).toEqual([]);

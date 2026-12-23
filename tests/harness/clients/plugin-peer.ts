@@ -12,12 +12,21 @@ type Launch = { offline?: boolean; layout?: Promise<void> };
 
 /** Persist the Obsidian instance across plugin reloads. Each load gets a new
  * application, token cache and transport. The observer owns a separate DB handle. */
-export async function pluginPeer(baseUrl: string, session: string, remote: TestVault, name: string) {
+export async function pluginPeer(
+  baseUrl: string,
+  session: string,
+  remote: TestVault,
+  name: string,
+) {
   const vault = pluginVault(CONFIG_DIR);
   const { plugin } = vault;
   let close: (() => Promise<void>) | undefined;
   onTestFinished(async () => {
-    try { await close?.(); } finally { await vault.clear(); }
+    try {
+      await close?.();
+    } finally {
+      await vault.clear();
+    }
   });
   await vault.bind(baseUrl, session, remote);
 
@@ -26,10 +35,12 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     const network = new DeviceNetwork();
     const errors: unknown[] = [];
     const diagnostics = new InMemorySyncDiagnostics(name);
-    const report = (error: unknown) => { errors.push(error); };
+    const report = (error: unknown) => {
+      errors.push(error);
+    };
     const refreshUi = () => {};
     const offlineRequests: string[] = [];
-    network.controls.beforeRequest(input => {
+    network.controls.beforeRequest((input) => {
       if (!offline) return;
       offlineRequests.push(new URL(input.url).pathname);
       throw new Error("Offline");
@@ -37,7 +48,10 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     const app = new ObsidianSyncApplication({
       plugin,
       transport: network,
-      notify: message => { report(message); return { hide() {} }; },
+      notify: (message) => {
+        report(message);
+        return { hide() {} };
+      },
       pauseRequested: () => false,
       auth: { getLocale: () => "en", notify: report },
       vault: { notify: report },
@@ -47,7 +61,9 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
       emitUiEvent() {},
       onStoreReady() {},
       onVaultChanged() {},
-      onVaultUnavailable() { report(new Error("Vault unavailable")); },
+      onVaultUnavailable() {
+        report(new Error("Vault unavailable"));
+      },
       onStop() {},
     });
     const store = await createDexieSyncStore(plugin);
@@ -68,7 +84,7 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     await app.initialize(layoutReady);
 
     async function connect() {
-      if (!await app.startup.waitForStartup()) throw new Error("Plugin unloaded during startup");
+      if (!(await app.startup.waitForStartup())) throw new Error("Plugin unloaded during startup");
       await app.startup.startInitialSync();
       if (errors.length) throw new AggregateError(errors, `${name}: plugin startup failed`);
     }
@@ -101,17 +117,32 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
 
     const pending = async () => (await store.listDirtyEntries(1)).length > 0;
     async function waitForSync(cursor?: number) {
-      await vi.waitFor(async () => {
-        if (errors.length) throw new AggregateError(errors, `${name}: ${errors.join(", ")}`);
-        if (cursor !== undefined) expect(await store.getCursor(), name).toBe(cursor);
-        expect(await pending(), name).toBe(false);
-        expect(app.sync.hasInFlightSync(), name).toBe(false);
-        expect(app.sync.getSyncState(), name).toBe("up_to_date");
-      }, { timeout: 10_000 });
+      await vi.waitFor(
+        async () => {
+          if (errors.length) throw new AggregateError(errors, `${name}: ${errors.join(", ")}`);
+          if (cursor !== undefined) expect(await store.getCursor(), name).toBe(cursor);
+          expect(await pending(), name).toBe(false);
+          expect(app.sync.hasInFlightSync(), name).toBe(false);
+          expect(app.sync.getSyncState(), name).toBe("up_to_date");
+        },
+        { timeout: 10_000 },
+      );
     }
 
     return {
-      name, network, store, errors, vault, layoutReady, pending, connect, disconnect, reconnect, resume, expectOffline, waitForSync,
+      name,
+      network,
+      store,
+      errors,
+      vault,
+      layoutReady,
+      pending,
+      connect,
+      disconnect,
+      reconnect,
+      resume,
+      expectOffline,
+      waitForSync,
       sync: () => app.syncNow(),
       state: () => app.sync.getSyncState(),
       inFlight: () => app.sync.hasInFlightSync(),
@@ -119,5 +150,5 @@ export async function pluginPeer(baseUrl: string, session: string, remote: TestV
     };
   }
 
-  return { ...await open(), restart: open };
+  return { ...(await open()), restart: open };
 }

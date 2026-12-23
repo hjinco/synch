@@ -13,19 +13,25 @@ import { scenarios, selectScenarios } from "./profiles";
 it("reaps a failed client worker and supports repeated disposal", async () => {
   const worker = new Worker();
   const pid = worker.processId;
-  try { await expect(worker.call({ type: "sync" })).rejects.toThrow("not initialized"); }
-  finally { await worker.close(); }
+  try {
+    await expect(worker.call({ type: "sync" })).rejects.toThrow("not initialized");
+  } finally {
+    await worker.close();
+  }
   await worker.close();
   expect(() => process.kill(pid, 0)).toThrow();
 });
-for (const runtime of ["self-host", "cloudflare"] as const) it(`closes ${runtime} server, releases its port and reaps its launcher`, async () => {
-  const server = await startServer(runtime, root);
-  expect((await fetch(`${server.baseUrl}/health`)).ok).toBe(true);
-  await server.close();
-  await server.close();
-  await expect(fetch(`${server.baseUrl}/health`, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
-  expect(() => process.kill(server.processId, 0)).toThrow();
-});
+for (const runtime of ["self-host", "cloudflare"] as const)
+  it(`closes ${runtime} server, releases its port and reaps its launcher`, async () => {
+    const server = await startServer(runtime, root);
+    expect((await fetch(`${server.baseUrl}/health`)).ok).toBe(true);
+    await server.close();
+    await server.close();
+    await expect(
+      fetch(`${server.baseUrl}/health`, { signal: AbortSignal.timeout(1000) }),
+    ).rejects.toThrow();
+    expect(() => process.kill(server.processId, 0)).toThrow();
+  });
 it("serves the prepared Cloudflare assets and starts each sample with an empty account database", async () => {
   const directory = await mkdtemp(join(tmpdir(), "synch-template-test-"));
   const template = join(directory, "template");
@@ -36,10 +42,16 @@ it("serves the prepared Cloudflare assets and starts each sample with an empty a
         await signUp(server.baseUrl); // The same email must be available in every sample.
         const response = await fetch(new URL("/robots.txt", server.baseUrl));
         expect(response.status).toBe(200);
-        expect(await response.text()).toBe(await readFile(join(template, "assets/robots.txt"), "utf8"));
-      } finally { await server.close(); }
+        expect(await response.text()).toBe(
+          await readFile(join(template, "assets/robots.txt"), "utf8"),
+        );
+      } finally {
+        await server.close();
+      }
     }
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it("records an interrupted sample as failed and permits a subsequent isolated run", async () => {
@@ -61,14 +73,28 @@ it("kills a timed-out sync worker while leaving the owned server available for c
   const server = await startServer("self-host", root);
   const worker = new Worker();
   try {
-    const cookie = await signUp(server.baseUrl), vault = await createVault(server.baseUrl, cookie);
+    const cookie = await signUp(server.baseUrl),
+      vault = await createVault(server.baseUrl, cookie);
     await mkdir(join(directory, "vault"));
-    await worker.call({ type: "init", directory: join(directory, "vault"), baseUrl: server.baseUrl, cookie, vaultId: vault.id, key: [...vault.key] });
-    await expect(worker.call({ type: "measure", scenario: { ...scenarios[3], pageDelayMs: 60_000 } }, 50)).rejects.toThrow("timed out");
+    await worker.call({
+      type: "init",
+      directory: join(directory, "vault"),
+      baseUrl: server.baseUrl,
+      cookie,
+      vaultId: vault.id,
+      key: [...vault.key],
+    });
+    await expect(
+      worker.call({ type: "measure", scenario: { ...scenarios[3], pageDelayMs: 60_000 } }, 50),
+    ).rejects.toThrow("timed out");
     await worker.close();
     expect(() => process.kill(worker.processId, 0)).toThrow();
     expect((await fetch(`${server.baseUrl}/health`)).ok).toBe(true);
-  } finally { await worker.close(); await server.close(); await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    await worker.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 for (const id of ["initial-notes-1k", "reopen-unchanged-10k"]) {
@@ -98,9 +124,17 @@ for (const id of ["initial-notes-1k", "reopen-unchanged-10k"]) {
 
 it("publishes foreground saves through the event source while draining a prepared backlog", async () => {
   const [priority] = selectScenarios("initial-latency");
-  const sample = await runSample(root, "self-host", {
-    ...priority, priorityEdits: 3, uploadDelayMs: 0, commitDelayMs: 0,
-  }, false);
+  const sample = await runSample(
+    root,
+    "self-host",
+    {
+      ...priority,
+      priorityEdits: 3,
+      uploadDelayMs: 0,
+      commitDelayMs: 0,
+    },
+    false,
+  );
   expect(sample.status, String(sample.error)).toBe("passed");
   expect(sample.metrics).toMatchObject({ filesApplied: 1000, priorityEdits: 3 });
   expect(sample.metrics?.priorityEditP95Ms).toBeGreaterThan(0);
@@ -110,7 +144,17 @@ for (const runtime of ["self-host", "cloudflare"] as const) {
   it(`reopens independent ${runtime} clones of one encrypted seed`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "synch-seed-test-"));
     try {
-      const sample = () => runSample(root, runtime, scenarios[3], false, undefined, join(directory, "template"), "node-wasm", join(directory, "seeds"));
+      const sample = () =>
+        runSample(
+          root,
+          runtime,
+          scenarios[3],
+          false,
+          undefined,
+          join(directory, "template"),
+          "node-wasm",
+          join(directory, "seeds"),
+        );
       const first = await sample();
       expect(first.error).toBeNull();
       expect(first.preparationPhasesMs?.seed).toBeGreaterThan(0);
@@ -125,7 +169,9 @@ for (const runtime of ["self-host", "cloudflare"] as const) {
         expect(result.wallMs).toBeGreaterThan(result.metrics!.totalMs);
         expect(result.fixture).toEqual(first.fixture);
       }
-    } finally { await rm(directory, { recursive: true, force: true }); }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 }
 
@@ -150,8 +196,12 @@ for (const [workload, dataset, expected] of [
     expect(sample.metrics).toMatchObject(expected);
     if (workload === "watch-create") {
       expect(sample.metrics!.watchMs).toBeGreaterThan(0);
-      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThanOrEqual(sample.metrics!.watchMs!);
-      expect(sample.metrics!.firstNoteCommitAckMs).toBeGreaterThanOrEqual(sample.metrics!.firstUploadDispatchMs!);
+      expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThanOrEqual(
+        sample.metrics!.watchMs!,
+      );
+      expect(sample.metrics!.firstNoteCommitAckMs).toBeGreaterThanOrEqual(
+        sample.metrics!.firstUploadDispatchMs!,
+      );
     }
     if (workload === "single-push") {
       expect(sample.metrics!.firstUploadDispatchMs).toBeGreaterThan(0);
