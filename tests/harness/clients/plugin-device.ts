@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { CONFIG_DIR } from "../device";
 import { observeStore } from "../observations";
-import type { TestDevice } from "../scenarios";
+import type { TestDevice } from "../../contracts/typescript/runner";
 import type { pluginPeer } from "./plugin-peer";
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;
@@ -23,10 +23,14 @@ async function pluginFiles(peer: Session) {
 }
 
 export async function observePlugin(peer: Session) {
-  const state = await observeStore(peer.name, peer.store, await pluginFiles(peer),
-    async path => (await peer.store.getEntryByPath(path))?.entryId ?? null);
+  const state = await observeStore(
+    peer.name,
+    peer.store,
+    await pluginFiles(peer),
+    async (path) => (await peer.store.getEntryByPath(path))?.entryId ?? null,
+  );
   expect(peer.errors, peer.name).toEqual([]);
-  return { ...state, pending: state.pending || await peer.pending(), inFlight: peer.inFlight() };
+  return { ...state, pending: state.pending || (await peer.pending()), inFlight: peer.inFlight() };
 }
 
 /** Every action targets the current load of the same Obsidian vault. */
@@ -37,7 +41,7 @@ export async function pluginDevice(initial: PluginPeer) {
     write: (path, bytes) => current.vault.save(path, bytes),
     writeUnnoticed: (path, bytes) => current.vault.storage.writeBinary(path, bytes.slice().buffer),
     rename: (from, to) => current.vault.rename(from, to),
-    remove: path => current.vault.remove(path),
+    remove: (path) => current.vault.remove(path),
     manualSync: () => current.sync(),
     async reopen() {
       const draft = await pluginFiles(current);
@@ -58,7 +62,9 @@ export async function pluginDevice(initial: PluginPeer) {
   };
   return {
     ...actions,
-    get current() { return current; },
+    get current() {
+      return current;
+    },
     async reconnect() {
       if (current === initial) await current.reconnect();
       else current.resume();

@@ -209,11 +209,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let target = self.authenticate(remote).await?;
         match self
-            .install_authenticated(remote, target, false, InstallBase::Lookup)
+            .install_authenticated(remote, &target, false, InstallBase::Lookup)
             .await?
         {
             Installation::Applied => return Ok(()),
-            Installation::Deferred => {}
+            Installation::Deferred | Installation::Collision(_) => {}
             Installation::Recheck(scan) => {
                 self.rescan_source(*scan, false).await?;
             }
@@ -224,7 +224,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn install_authenticated(
         &self,
         remote: &Remote,
-        target: Target,
+        target: &Target,
         read_only: bool,
         base: InstallBase,
     ) -> Result<Installation, H::Error> {
@@ -258,7 +258,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(Installation::Deferred);
         }
-        let Some(mut cost) = self.install_cost(&target, observed.as_ref()).await? else {
+        let Some(mut cost) = self.install_cost(target, observed.as_ref()).await? else {
             return Ok(Installation::Deferred);
         };
         // A save after publication may be larger than either version
@@ -313,7 +313,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn install_reserved(
         &self,
         remote: &Remote,
-        target: Target,
+        target: &Target,
         observed: Option<StateRow>,
         cost: pricing::DownloadCost,
         read_only: bool,
@@ -326,6 +326,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Independent installs can share this lookup before issuing a GET.
         // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
+        if !read_only
+            && observed.is_none()
+            && let Some(draft) = owner.local_draft()
+            && draft.local.as_ref().and_then(Row::live_path) == Some(path)
+            && self.host.config_path(path)? == rules::ConfigPath::Ordinary
+        {
+            // Release this download's grant and lock before pricing a conflict.
+            return Ok(Installation::Collision(Box::new(draft.clone())));
+        }
         if !owner.exclusive() || owner.state != observed {
             return Ok(Installation::Deferred);
         }
@@ -444,7 +453,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             _ => {
                 return self
-                    .install_staged(&target, remote, old, prior_length, replay, guard)
+                    .install_staged(target, remote, old, prior_length, replay, guard)
                     .await;
             }
         };

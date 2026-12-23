@@ -2,15 +2,25 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { basename, dirname, join } from "node:path";
 import { expect } from "bun:test";
 import { checkedReplica } from "../observations";
-import type { Scenario } from "../scenario-schema";
-import { fixtureFiles, type TestDevice } from "../scenarios";
+import type { Scenario } from "../../contracts/typescript/schema";
+import { fixtureFiles, type TestDevice } from "../../contracts/typescript/runner";
 import type { cli } from "./cli";
 
 export type Peer = Awaited<ReturnType<typeof cli>>;
-export type NativeState = { cursor: number; ids: Record<string, string>; pending: boolean; uploads: number; commits: number };
+export type NativeState = {
+  cursor: number;
+  ids: Record<string, string>;
+  pending: boolean;
+  uploads: number;
+  commits: number;
+};
 
 function file(peer: Peer, path: string) {
-  if (path.split(/[/\\]/).some(part => !part || [".", "..", ".synch"].includes(part) || part.includes(":"))) {
+  if (
+    path
+      .split(/[/\\]/)
+      .some((part) => !part || [".", "..", ".synch"].includes(part) || part.includes(":"))
+  ) {
     throw new Error("Invalid fixture path: " + path);
   }
   return join(peer.vault, path);
@@ -47,10 +57,14 @@ async function snapshot(peer: Peer) {
 }
 
 export async function observeNative(peer: Peer, name = "native") {
-  return { name, ...await peer.inspect(), files: await snapshot(peer) };
+  return { name, ...(await peer.inspect()), files: await snapshot(peer) };
 }
 
-export async function quiet(peer: Peer, command: "sync" | "pull", cursor: number): Promise<NativeState> {
+export async function quiet(
+  peer: Peer,
+  command: "sync" | "pull",
+  cursor: number,
+): Promise<NativeState> {
   const state = peer.report(await peer.command([command]));
   expect(state).toMatchObject({ cursor, pending: false, uploads: 0, commits: 0 });
   return state;
@@ -61,7 +75,9 @@ export async function quiet(peer: Peer, command: "sync" | "pull", cursor: number
 export async function catchUp(peer: Peer, { known, target }: { known: number; target: number }) {
   const current = checkedReplica(await observeNative(peer));
   if (current.cursor < known) {
-    throw new Error(`Native sync missed a prior revision: expected at least ${known}, got ${current.cursor}`);
+    throw new Error(
+      `Native sync missed a prior revision: expected at least ${known}, got ${current.cursor}`,
+    );
   }
   if (current.cursor < target) await quiet(peer, "pull", target);
 }
@@ -95,23 +111,41 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
     async rename(from, to) {
       await move(peer, from, to);
       // Persist the move before a later save can reuse its old path.
-      expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor });
+      expect(await peer.offlineScan()).toMatchObject({
+        uploads: 0,
+        commits: 0,
+        cursor: baseline.cursor,
+      });
     },
     async reopen() {
       const draft = await snapshot(peer);
-      const pending = draft.size !== baseline.files.size ||
+      const pending =
+        draft.size !== baseline.files.size ||
         [...baseline.files].some(([name, bytes]) => !draft.get(name)?.equals(bytes));
-      expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor, pending });
+      expect(await peer.offlineScan()).toMatchObject({
+        uploads: 0,
+        commits: 0,
+        cursor: baseline.cursor,
+        pending,
+      });
       expect(await peer.inspect()).toMatchObject({ cursor: baseline.cursor, pending });
     },
-    async manualSync() { await peer.sync(); },
+    async manualSync() {
+      await peer.sync();
+    },
     transfers: {
-      async publish() { await published(await peer.sync()); },
-      async loseCommitReply() { await peer.command(["sync"], { loseCommit: true }); },
-      async duringCommit(save) { await published(await peer.during("commit", save)); },
+      async publish() {
+        await published(await peer.sync());
+      },
+      async loseCommitReply() {
+        await peer.command(["sync"], { loseCommit: true });
+      },
+      async duringCommit(save) {
+        await published(await peer.during("commit", save));
+      },
       async duringTransfer(transfer, edit) {
         let disk = await snapshot(peer);
-        const state: NativeState = await peer.during(transfer, async cursor => {
+        const state: NativeState = await peer.during(transfer, async (cursor) => {
           await observeProgress(disk, cursor);
           await edit({ rename: (from, to) => move(peer, from, to), remove });
           disk = await snapshot(peer);
@@ -124,9 +158,13 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
       },
       async reopenDuringTransfer(transfer) {
         let disk = await snapshot(peer);
-        await peer.during(transfer, async cursor => {
-          disk = await observeProgress(disk, cursor);
-        }, true);
+        await peer.during(
+          transfer,
+          async (cursor) => {
+            disk = await observeProgress(disk, cursor);
+          },
+          true,
+        );
         expect((await peer.inspect()).cursor).toBe(baseline.cursor);
         expect(await snapshot(peer)).toEqual(disk);
       },

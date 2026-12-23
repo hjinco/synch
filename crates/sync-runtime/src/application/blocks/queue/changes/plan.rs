@@ -40,6 +40,26 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Install));
     }
+    // A first-pull conflict has a verified local create but no common base.
+    // Only replay the exact journaled head and its original source.
+    if replay
+        && base.revision == 0
+        && !row.deleted
+        && row.v3.is_some()
+        && let (Some(local), Some(p)) = (&state.local, &state.dirty)
+        && local.live_path() == Some(path)
+        && p.queued_block()
+        && p.blocked.is_none()
+        && p.matches_v3_edit(local, base)
+        && !p.displacing()
+        && p.upload_attempt().is_none()
+    {
+        return Ok(Plan::Conflict(
+            state
+                .conflict_path_for(row)
+                .ok_or("Missing conflict path")?,
+        ));
+    }
     // V2 released the remote path when recording an excluded move.
     // Only a marked legacy deletion can use the still-installed source.
     // The clean v2 identity and source bytes must still match below.

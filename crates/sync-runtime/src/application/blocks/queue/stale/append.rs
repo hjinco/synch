@@ -35,9 +35,10 @@ fn interrupted_source<'a>(state: &'a StateRow, head: &RemoteRow) -> Option<Sourc
     let path = local.live_path()?;
     let info = local.v3.as_ref()?;
     let length = info.length?;
-    if state.base.deleted
-        || state.base.revision == 0
-        || state.base.v3.is_none()
+    // A zero base is eligible only with a verified conflict journal.
+    // recorded_conflict below rejects unrelated creates and vacancies.
+    if state.base.revision > 0 && (state.base.deleted || state.base.v3.is_none())
+        || state.base.revision == 0 && state.dirty.is_none()
         || old.deleted
         || old.revision <= state.base.revision
         || old.revision > head.revision
@@ -201,6 +202,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     return Ok(true);
                 }
             }
+        }
+        // A first-pull draft has no installed base for the scanner to
+        // reopen. Recheck the source even when the head hasn't advanced.
+        // A newer head goes through recover_install in resolve.
+        if state.base.revision == 0 {
+            return Ok(old != head || Box::pin(self.recover_install(state, old, head)).await?);
         }
         if !can_extend_source {
             return Ok(true);

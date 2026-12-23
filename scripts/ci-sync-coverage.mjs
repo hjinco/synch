@@ -1,16 +1,28 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import scenarios from "../simulation/runner/scenarios.json" with { type: "json" };
+import { cases as scenarios } from "../tests/contracts/typescript/catalog.ts";
 
 // Declare required runs independently of test discovery. A renamed or filtered
 // test must not silently turn a required host into an unsupported one.
 const samples = new Map([
   ["native-plugin", ["independent-offline-restarts"]],
-  ["plugin", [
-    "automatic-save", "four-automatic-replicas", "recover-missed-save",
-    "three-offline-editors", "independent-offline-restarts", "four-ordered-editors",
-    "rename-before-edit", "edit-before-rename", "reuse-moved-name", "edit-after-offline-restart",
-    "save-between-offline-restarts", "save-unchanged-note", "delete-last-note",
-  ]],
+  [
+    "plugin",
+    [
+      "automatic-save",
+      "four-automatic-replicas",
+      "recover-missed-save",
+      "three-offline-editors",
+      "independent-offline-restarts",
+      "four-ordered-editors",
+      "rename-before-edit",
+      "edit-before-rename",
+      "reuse-moved-name",
+      "edit-after-offline-restart",
+      "save-between-offline-restarts",
+      "save-unchanged-note",
+      "delete-last-note",
+    ],
+  ],
 ]);
 const suites = {
   runtime: ["rust"],
@@ -23,8 +35,9 @@ const suites = {
 export function coverage(suite, cases, results) {
   if (!Object.hasOwn(suites, suite)) throw new Error("Unknown suite: " + suite);
   const hosts = suites[suite];
-  const names = new Set(cases.map(c => c.name));
-  if (!names.size || names.size !== cases.length) throw new Error("Empty or duplicate shared scenarios");
+  const names = new Set(cases.map((c) => c.name));
+  if (!names.size || names.size !== cases.length)
+    throw new Error("Empty or duplicate shared scenarios");
   for (const host of hosts) {
     for (const sample of samples.get(host) ?? []) {
       if (!names.has(sample)) throw new Error("Missing required shared scenario: " + sample);
@@ -39,7 +52,7 @@ export function coverage(suite, cases, results) {
   }
   const missing = [];
   const rows = cases.map(({ name, legacy }) => {
-    const cells = hosts.map(host => {
+    const cells = hosts.map((host) => {
       const key = host + "/" + name;
       if (passed.has(key)) return "passed";
       if (host === "legacy" && !legacy) return "unsupported";
@@ -51,7 +64,8 @@ export function coverage(suite, cases, results) {
   });
   const header = ["Scenario", ...hosts];
   const table = [header, header.map(() => "---"), ...rows]
-    .map(row => "| " + row.join(" | ") + " |").join("\n");
+    .map((row) => "| " + row.join(" | ") + " |")
+    .join("\n");
   return { missing, table };
 }
 
@@ -59,7 +73,10 @@ if (import.meta.main) {
   const { SYNCH_CASE_REPORT: path, GITHUB_STEP_SUMMARY: summary } = process.env;
   if (!path) throw new Error("Set SYNCH_CASE_REPORT to the current job's result file");
   const results = existsSync(path)
-    ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    ? readFileSync(path, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
     : [];
   const { missing, table } = coverage(process.argv[2], scenarios, results);
   console.log(table);

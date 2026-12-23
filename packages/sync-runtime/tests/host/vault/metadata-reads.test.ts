@@ -22,6 +22,7 @@ it("uses a stable vault snapshot for metadata when the adapter has no block read
   const { hash, bytes } = await files.readAndHash(path, 3);
   expect(hash).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   expect(bytes).toHaveLength(3);
+  expect(vault.readBytes).toHaveBeenCalledOnce();
   expect(vault.statFile).toHaveBeenCalledTimes(2);
   expect(record).not.toHaveBeenCalled();
 });
@@ -50,17 +51,21 @@ it("reports an invalid adapter size without allocating a snapshot", async () => 
   await expect(files.readSnapshot(path, 3)).rejects.toThrow(/limit/);
   expect(vault.readBytes).not.toHaveBeenCalled();
   expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_changed", path, stage: "upload", check: "read_limit", limitBytes: 3, actualSize: "NaN",
+    type: "file_snapshot_changed",
+    path,
+    stage: "upload",
+    check: "read_limit",
+    limitBytes: 3,
+    actualSize: "NaN",
   });
 });
 
-it("rejects saves during the read or while the worker hashes the file", async () => {
+it("rejects a changed byte count without rereading", async () => {
   const vault = fixture();
   const files = fileReads(vault, createTestContentRuntime());
   vault.readBytes.mockResolvedValueOnce(new Uint8Array(4));
   await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
-  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, mtime: 4 });
-  await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+  expect(vault.readBytes).toHaveBeenCalledOnce();
 });
 
 it("reports every mismatched field and keeps unrelated errors out of the deferral path", async () => {
@@ -68,15 +73,28 @@ it("reports every mismatched field and keeps unrelated errors out of the deferra
   const record = vi.fn();
   const files = fileReads(vault, createTestContentRuntime(), undefined, undefined, { record });
   vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ size: 0, mtime: 4, ctime: 5 });
-  const failure = await files.readAndHash(path, 3).catch(error => error);
+  const failure = await files.readAndHash(path, 3).catch((error) => error);
   expect(files.deferredSnapshot(failure)).toBe(true);
   expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_changed", path, stage: "verify", check: "after_read",
-    expectedSize: 3, actualSize: 0, expectedMtime: 1, actualMtime: 4, expectedCtime: 2, actualCtime: 5,
+    type: "file_snapshot_changed",
+    path,
+    stage: "verify",
+    check: "after_read",
+    expectedSize: 3,
+    actualSize: 0,
+    expectedMtime: 1,
+    actualMtime: 4,
+    expectedCtime: 2,
+    actualCtime: 5,
   });
   await expect(files.readUpload(path, 3, 0, true)).rejects.toBeInstanceOf(LocalFilesChangedError);
   expect(record).toHaveBeenLastCalledWith({
-    type: "file_snapshot_changed", path, stage: "upload", check: "listing", expectedMtime: 0, actualMtime: 1,
+    type: "file_snapshot_changed",
+    path,
+    stage: "upload",
+    check: "listing",
+    expectedMtime: 0,
+    actualMtime: 1,
   });
   const ioError = new Error("storage error");
   vault.statFile.mockRejectedValueOnce(ioError);
@@ -88,86 +106,162 @@ it("reports every mismatched field and keeps unrelated errors out of the deferra
 it("accepts a missing ctime on a watcher only after two matching reads", async () => {
   const vault = fixture();
   const record = vi.fn();
-  const currentStat = vi.fn(async () => ({ size: stat.size, mtime: stat.mtime })).mockResolvedValueOnce(stat);
-  const event = openEvent({
-    vaultAdapter: vault, contentRuntime: createTestContentRuntime(), diagnostics: { record },
-  }, { stat, readBytes: vault.readBytes, currentStat }, path);
+  const currentStat = vi
+    .fn(async () => ({ size: stat.size, mtime: stat.mtime }))
+    .mockResolvedValueOnce(stat);
+  const event = openEvent(
+    {
+      vaultAdapter: vault,
+      contentRuntime: createTestContentRuntime(),
+      diagnostics: { record },
+    },
+    { stat, readBytes: vault.readBytes, currentStat },
+    path,
+  );
   await expect(event.hashCurrent(3, true)).resolves.toHaveProperty("hash");
   expect(vault.readBytes).toHaveBeenCalledTimes(2);
   expect(record).toHaveBeenCalledTimes(1);
   expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_reverified", path, stage: "event", expectedCtime: 2, actualCtime: "missing", hashMatched: true,
+    type: "file_snapshot_reverified",
+    path,
+    stage: "event",
+    expectedCtime: 2,
+    actualCtime: "missing",
+    hashMatched: true,
   });
 });
 
-it.each(["hash", "raw"] as const)("reads twice when only ctime keeps changing (%s)", async mode => {
+it.each([
+  ["hash", "mtime"],
+  ["raw", "mtime"],
+  ["hash", "ctime"],
+  ["raw", "ctime"],
+] as const)("reads twice for %s when only %s keeps changing", async (mode, field) => {
   const vault = fixture();
   const runtime = createTestContentRuntime();
   const record = vi.fn();
   const files = fileReads(vault, runtime, undefined, undefined, { record });
   let clock = 10;
-  vault.statFile.mockImplementation(async () => ({ ...stat, ctime: clock++ }));
+  vault.statFile.mockImplementation(async () => ({ ...stat, [field]: clock++ }));
   const hash = runtime.hashAndReturnBytes.bind(runtime);
-  const calls = vi.spyOn(runtime, "hashAndReturnBytes").mockImplementation(async bytes => {
+  const calls = vi.spyOn(runtime, "hashAndReturnBytes").mockImplementation(async (bytes) => {
     // Like a worker, detach the input and return a new view.
     return hash(structuredClone(bytes, { transfer: [bytes.buffer] }));
   });
-  const result = mode === "hash" ? (await files.readAndHash(path, 3)).bytes : await files.readSnapshot(path, 3);
+  const result =
+    mode === "hash" ? (await files.readAndHash(path, 3)).bytes : await files.readSnapshot(path, 3);
   expect(result).toEqual(new TextEncoder().encode("abc"));
   expect(vault.readBytes).toHaveBeenCalledTimes(2);
   expect(calls).toHaveBeenCalledTimes(2);
   expect(record).toHaveBeenCalledTimes(1);
   expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_reverified", path, stage: mode === "hash" ? "verify" : "upload",
-    expectedCtime: 10, actualCtime: 11, hashMatched: true,
+    type: "file_snapshot_reverified",
+    path,
+    stage: mode === "hash" ? "verify" : "upload",
+    ...(field === "mtime"
+      ? { expectedMtime: 10, actualMtime: 11 }
+      : { expectedCtime: 10, actualCtime: 11 }),
+    hashMatched: true,
   });
 });
 
-it("reports changed content when ctime alone indicated a replacement", async () => {
+it.each(["mtime", "ctime"] as const)(
+  "reports changed content when only %s changed",
+  async (field) => {
+    const vault = fixture();
+    const record = vi.fn();
+    const files = fileReads(vault, createTestContentRuntime(), undefined, undefined, { record });
+    vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, [field]: 3 });
+    vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
+    await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    expect(vault.readBytes).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith({
+      type: "file_snapshot_changed",
+      path,
+      stage: "verify",
+      check: "content",
+      ...(field === "mtime"
+        ? { expectedMtime: 1, actualMtime: 3 }
+        : { expectedCtime: 2, actualCtime: 3 }),
+    });
+  },
+);
+
+it.each([{ mtime: 3, ctime: 4 }, { mtime: NaN }, { mtime: Infinity }])(
+  "refuses mixed or invalid timestamp changes without rereading (%j)",
+  async (change) => {
+    const vault = fixture();
+    vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, ...change });
+    const files = fileReads(vault, createTestContentRuntime());
+    await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    expect(vault.readBytes).toHaveBeenCalledOnce();
+  },
+);
+
+it("rejects a ctime change during an mtime recheck even if mtime returns to its original value", async () => {
   const vault = fixture();
-  const record = vi.fn();
-  const files = fileReads(vault, createTestContentRuntime(), undefined, undefined, { record });
-  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, ctime: 3 });
-  vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
+  vault.statFile
+    .mockResolvedValueOnce(stat)
+    .mockResolvedValueOnce({ ...stat, mtime: 3 })
+    .mockResolvedValue({ ...stat, ctime: 4 });
+  const files = fileReads(vault, createTestContentRuntime());
   await expect(files.readAndHash(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
   expect(vault.readBytes).toHaveBeenCalledTimes(2);
-  expect(record).toHaveBeenCalledTimes(1);
-  expect(record).toHaveBeenCalledWith({
-    type: "file_snapshot_changed", path, stage: "verify", check: "content", expectedCtime: 2, actualCtime: 3,
-  });
 });
 
 it("stops before rereading if the file grew while hashing the first snapshot", async () => {
   const vault = fixture();
   const files = fileReads(vault, createTestContentRuntime());
-  vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, ctime: 4 })
+  vault.statFile
+    .mockResolvedValueOnce(stat)
+    .mockResolvedValueOnce({ ...stat, ctime: 4 })
     .mockResolvedValue({ ...stat, size: 8 });
   await expect(files.readSnapshot(path, 3)).rejects.toBeInstanceOf(LocalFilesChangedError);
   expect(vault.readBytes).toHaveBeenCalledOnce();
 });
 
-it.each(["mtime", "size", "missing", "short", "limit", "io"])("checks the second read for %s", async change => {
-  const vault = fixture();
-  const updated = { ...stat, ctime: 3 };
-  const after = change === "missing" ? null : {
-    ...updated, size: change === "size" ? 4 : 3, mtime: change === "mtime" ? 5 : 1,
-  };
-  const statFile = vi.fn(async () => after).mockResolvedValueOnce(stat)
-    .mockResolvedValueOnce(updated).mockResolvedValueOnce(updated);
-  const files = fileReads({ ...vault, statFile }, createTestContentRuntime());
-  const error = new Error("disk error");
-  vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
-  if (change === "io") vault.readBytes.mockRejectedValueOnce(error);
-  else vault.readBytes.mockResolvedValue(change === "limit" ? new Uint8Array(4).subarray(0, 3)
-    : new Uint8Array(change === "short" ? 2 : 3));
-  const failure = await files.readSnapshot(path, 3).catch(reason => reason);
-  if (change === "io") expect(failure).toBe(error);
-  else expect(failure).toBeInstanceOf(LocalFilesChangedError);
-  expect(vault.readBytes).toHaveBeenCalledTimes(2);
-});
+it.each(["mtime", "size", "missing", "short", "limit", "io"])(
+  "checks the second read for %s",
+  async (change) => {
+    const vault = fixture();
+    const updated = { ...stat, ctime: 3 };
+    const after =
+      change === "missing"
+        ? null
+        : {
+            ...updated,
+            size: change === "size" ? 4 : 3,
+            mtime: change === "mtime" ? 5 : 1,
+          };
+    const statFile = vi
+      .fn(async () => after)
+      .mockResolvedValueOnce(stat)
+      .mockResolvedValueOnce(updated)
+      .mockResolvedValueOnce(updated);
+    const files = fileReads({ ...vault, statFile }, createTestContentRuntime());
+    const error = new Error("disk error");
+    vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
+    if (change === "io") vault.readBytes.mockRejectedValueOnce(error);
+    else
+      vault.readBytes.mockResolvedValue(
+        change === "limit"
+          ? new Uint8Array(4).subarray(0, 3)
+          : new Uint8Array(change === "short" ? 2 : 3),
+      );
+    const failure = await files.readSnapshot(path, 3).catch((reason) => reason);
+    if (change === "io") expect(failure).toBe(error);
+    else expect(failure).toBeInstanceOf(LocalFilesChangedError);
+    expect(vault.readBytes).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("uses the declared bounded reader and rejects an oversized response", async () => {
-  const vault = { ...fixture(), blockReader: "bounded" as const, readBlock: vi.fn(async () => new Uint8Array(3)) };
+  const vault = {
+    ...fixture(),
+    blockReader: "bounded" as const,
+    readBlock: vi.fn(async () => new Uint8Array(3)),
+  };
   const files = fileReads(vault, createTestContentRuntime());
   await expect(files.readAndHash(path, 3)).resolves.toHaveProperty("hash");
   expect(vault.readBlock).toHaveBeenCalledWith(path, 3);
@@ -190,12 +284,15 @@ it("lets the planner consume the original snapshot even above one block", async 
   expect(vault).not.toHaveProperty("readBlock");
 });
 
-it.each([-1, 2, 2.5, NaN, Infinity])("rejects the snapshot limit %s before reading", async limit => {
-  const vault = fixture();
-  const files = fileReads(vault, createTestContentRuntime());
-  await expect(files.readSnapshot(path, limit)).rejects.toThrow(/limit/);
-  expect(vault.readBytes).not.toHaveBeenCalled();
-});
+it.each([-1, 2, 2.5, NaN, Infinity])(
+  "rejects the snapshot limit %s before reading",
+  async (limit) => {
+    const vault = fixture();
+    const files = fileReads(vault, createTestContentRuntime());
+    await expect(files.readSnapshot(path, limit)).rejects.toThrow(/limit/);
+    expect(vault.readBytes).not.toHaveBeenCalled();
+  },
+);
 
 it("checks growth, replacement, missing stats and empty snapshots", async () => {
   const vault = fixture();
@@ -215,7 +312,11 @@ it("checks growth, replacement, missing stats and empty snapshots", async () => 
 });
 
 it("never switches to whole-file reads on a block reader error", async () => {
-  const vault = { ...fixture(), blockReader: "bounded" as const, readBlock: vi.fn(async () => new Uint8Array(3)) };
+  const vault = {
+    ...fixture(),
+    blockReader: "bounded" as const,
+    readBlock: vi.fn(async () => new Uint8Array(3)),
+  };
   const files = fileReads(vault, createTestContentRuntime());
   vault.readBlock.mockRejectedValueOnce(new Error("Read interrupted"));
   await expect(files.readSnapshot(path, 3)).rejects.toThrow("Read interrupted");
@@ -226,7 +327,7 @@ it("never switches to whole-file reads on a block reader error", async () => {
 it("keeps snapshot deferral distinct from a changed or failed read", async () => {
   const vault = fixture();
   const files = fileReads(vault, createTestContentRuntime());
-  const error = await files.readSnapshot(path, 2).catch(error => error);
+  const error = await files.readSnapshot(path, 2).catch((error) => error);
   expect(files.deferredSnapshot(error)).toBe(true);
   expect(files.deferredSnapshot(new Error("File exceeds snapshot limit"))).toBe(false);
   expect(files.deferredSnapshot(new LocalFilesChangedError([path]))).toBe(false);
@@ -235,14 +336,23 @@ it("keeps snapshot deferral distinct from a changed or failed read", async () =>
 it("applies the upload limit to listed files and defers events without a current size", async () => {
   const vault = fixture();
   const contentRuntime = createTestContentRuntime();
-  const scanner = { ...vault, listFiles: async () => [{ ...stat, path, readBytes: vault.readBytes }] };
+  const scanner = {
+    ...vault,
+    listFiles: async () => [{ ...stat, path, readBytes: vault.readBytes }],
+  };
   const scan = await listing({ scanner, contentRuntime }).list();
   const times = new Float64Array([-1, -1]);
   await expect(scan.hashListed(0, 2, times)).rejects.toThrow(/limit/);
   expect([...times]).toEqual([-1, -1]);
-  const event = openEvent({ contentRuntime, vaultAdapter: vault }, { readBytes: vault.readBytes, stat });
+  const event = openEvent(
+    { contentRuntime, vaultAdapter: vault },
+    { readBytes: vault.readBytes, stat },
+  );
   await expect(event.hashCurrent(3, true)).resolves.toBeNull();
-  const growing = openEvent({ contentRuntime, vaultAdapter: vault }, { readBytes: vault.readBytes, stat, currentStat: vault.statFile });
+  const growing = openEvent(
+    { contentRuntime, vaultAdapter: vault },
+    { readBytes: vault.readBytes, stat, currentStat: vault.statFile },
+  );
   await expect(growing.hashCurrent(2, true)).resolves.toEqual({ required: 3 });
   expect(vault.readBytes).not.toHaveBeenCalled();
   vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, ctime: 7 });
@@ -262,7 +372,10 @@ it("admits a bounded scanner without statFile and skips unverifiable v3 reads", 
   const unbounded = await listing({ scanner: { listFiles }, contentRuntime }).list();
   expect(unbounded.canSnapshot).toBe(false);
   const readBlock = vi.fn(async () => new Uint8Array(3));
-  const scan = await listing({ scanner: { listFiles, blockReader: "bounded", readBlock }, contentRuntime }).list();
+  const scan = await listing({
+    scanner: { listFiles, blockReader: "bounded", readBlock },
+    contentRuntime,
+  }).list();
   expect(scan.canSnapshot).toBe(true);
   await expect(scan.hashListed(0, 3)).resolves.toMatch(/^[a-f0-9]{64}$/);
   expect(readBlock).toHaveBeenCalledWith(path, 3);
@@ -282,7 +395,10 @@ it("defers bounded views that would pin an oversized backing buffer", async () =
   const files = fileReads(vault, runtime);
   await expect(files.readSnapshot(path, 3)).rejects.toThrow(/limit/);
   await expect(files.readAndHash(path, 3)).rejects.toThrow(/limit/);
-  const event = openEvent({ contentRuntime: runtime, vaultAdapter: vault }, { stat, currentStat: vault.statFile, readBytes: vault.readBytes });
+  const event = openEvent(
+    { contentRuntime: runtime, vaultAdapter: vault },
+    { stat, currentStat: vault.statFile, readBytes: vault.readBytes },
+  );
   await expect(event.hashCurrent(3, true)).resolves.toBeNull();
   expect(hash).not.toHaveBeenCalled();
   await expect(files.readAndHash(path)).resolves.toHaveProperty("hash");
@@ -299,9 +415,15 @@ it("requires a declared and available reader before using either limited path", 
     { blockReader: "snapshot" as const, readBytes, readBlock },
   ]) {
     const files = fileReads(vault, runtime);
-    const scan = await listing({ scanner: { ...vault, listFiles: async () => [] }, contentRuntime: runtime }).list();
+    const scan = await listing({
+      scanner: { ...vault, listFiles: async () => [] },
+      contentRuntime: runtime,
+    }).list();
     expect(scan.canSnapshot).toBe(false);
-    const event = openEvent({ contentRuntime: runtime, vaultAdapter: vault }, { readBytes, stat, currentStat: statFile });
+    const event = openEvent(
+      { contentRuntime: runtime, vaultAdapter: vault },
+      { readBytes, stat, currentStat: statFile },
+    );
     await expect(event.hashCurrent(3, true)).resolves.toBeNull();
     await expect(files.readSnapshot(path, 3)).rejects.toThrow(/unavailable/);
     await expect(files.readAndHash(path, 3)).rejects.toThrow(/unavailable/);
@@ -315,13 +437,19 @@ it("rechecks the v2 upload stat before a snapshot and discards replacement bytes
   const files = fileReads(vault, createTestContentRuntime());
   for (const bounded of [false, true]) {
     vault.readBytes.mockClear();
-    await expect(files.readUpload(path, 2, 1, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
-    await expect(files.readUpload(path, 3, 0, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    await expect(files.readUpload(path, 2, 1, bounded)).rejects.toBeInstanceOf(
+      LocalFilesChangedError,
+    );
+    await expect(files.readUpload(path, 3, 0, bounded)).rejects.toBeInstanceOf(
+      LocalFilesChangedError,
+    );
     await expect(files.readUpload(path, undefined, undefined, bounded)).rejects.toThrow(/snapshot/);
     expect(vault.readBytes).not.toHaveBeenCalled();
     vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, ctime: 7 });
     vault.readBytes.mockResolvedValueOnce(new Uint8Array(3));
-    await expect(files.readUpload(path, 3, 1, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    await expect(files.readUpload(path, 3, 1, bounded)).rejects.toBeInstanceOf(
+      LocalFilesChangedError,
+    );
     expect(vault.readBytes).toHaveBeenCalledTimes(2);
   }
 });
@@ -338,11 +466,14 @@ it("refuses unbudgeted fallback for scheduled v2 and keeps compatibility reads f
 it("uses a bounded v2 reader with a known size even without a stat method", async () => {
   const { readBytes } = fixture();
   const readBlock = vi.fn(async () => new Uint8Array(3));
-  const files = fileReads({ readBytes, blockReader: "bounded", readBlock }, createTestContentRuntime());
+  const files = fileReads(
+    { readBytes, blockReader: "bounded", readBlock },
+    createTestContentRuntime(),
+  );
   await expect(files.readUpload(path, 3, undefined, true)).resolves.toHaveLength(3);
   expect(readBlock).toHaveBeenCalledWith(path, 3);
   readBlock.mockResolvedValueOnce(new Uint8Array(2));
-  const short = await files.readUpload(path, 3, undefined, true).catch(error => error);
+  const short = await files.readUpload(path, 3, undefined, true).catch((error) => error);
   expect(files.deferredSnapshot(short)).toBe(true);
   expect(readBytes).not.toHaveBeenCalled();
 });
@@ -350,7 +481,7 @@ it("uses a bounded v2 reader with a known size even without a stat method", asyn
 it("skips a truncated upload before reading but lets a live check see the smaller file", async () => {
   const vault = fixture();
   const files = fileReads(vault, createTestContentRuntime());
-  const error = await files.readSnapshot(path, 4).catch(error => error);
+  const error = await files.readSnapshot(path, 4).catch((error) => error);
   expect(files.deferredSnapshot(error)).toBe(true);
   expect(vault.readBytes).not.toHaveBeenCalled();
   await expect(files.readSnapshot(path, 4, false)).resolves.toHaveLength(3);

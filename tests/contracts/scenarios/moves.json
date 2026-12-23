@@ -1,0 +1,32 @@
+[
+  {
+    "name": "rename-before-edit",
+    "initial": [
+      { "path": "notes.md", "content": "before" },
+      { "path": "image.png", "content": [0, 255] }
+    ],
+    "actions": [
+      { "device": "a", "op": "rename", "from": "notes.md", "to": "archive/notes.md" },
+      { "device": "b", "op": "write", "path": "notes.md", "content": "offline edit" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "archive/notes.md", "content": "offline edit", "from": "notes.md" },
+      { "path": "image.png", "content": [0, 255], "from": "image.png" }
+    ]
+  },
+  {
+    "name": "edit-before-rename",
+    "initial": [{ "path": "notes.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "rename", "from": "notes.md", "to": "archive/notes.md" },
+      { "device": "b", "op": "write", "path": "notes.md", "content": "offline edit" },
+      { "device": "a", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [{ "path": "archive/notes.md", "content": "offline edit", "from": "notes.md" }]
+  }
+]

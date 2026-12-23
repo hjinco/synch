@@ -1,0 +1,12 @@
+[package]
+name = "sync-regressions"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sync-simulation-host = { path = "../host", features = ["correctness"] }
+
+[[test]]
+name = "regressions"
+path = "cases/main.rs"

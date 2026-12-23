@@ -104,7 +104,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn recover_append(
         &self,
         journal: StateRow,
-        target: Target,
+        target: &Target,
         cost: pricing::DownloadCost,
     ) -> Result<Installation, H::Error> {
         let Some(note) = self.pending_append(&journal, &target.row).await? else {

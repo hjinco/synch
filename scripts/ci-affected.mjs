@@ -4,14 +4,14 @@ import { ciPlan } from "./ci-plan.mjs";
 const [task, ...args] = process.argv.slice(2);
 const plan = ciPlan();
 const allClients = plan.plugin && !plan.packages.length;
-const filters = plan.packages.map(name => "--filter=" + name);
+const filters = plan.packages.map((name) => "--filter=" + name);
 
 if (task === "test") {
   // These suites have their own services and setup outside recursive package tests.
   const separate = [];
   for (const suite of plan.apiTests) separate.push("pnpm -C apps/api " + suite);
   for (const suite of plan.tests) separate.push("pnpm test:" + suite);
-  if (plan.simulation) separate.push("pnpm test:integration:runtime", "pnpm test:simulation");
+  if (plan.simulation) separate.push("pnpm test:simulation");
   if (plan.docker) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade");
   if (separate.length) {
     console.log("CI runs these suites separately.");
@@ -29,10 +29,16 @@ if (allClients) {
 }
 
 const pnpm = process.env.npm_execpath ?? "pnpm";
-const [command, ...prefix] = /\.[cm]?js$/i.test(pnpm) ? [process.env.npm_node_execpath ?? "node", pnpm] : [pnpm];
+const [command, ...prefix] = /\.[cm]?js$/i.test(pnpm)
+  ? [process.env.npm_node_execpath ?? "node", pnpm]
+  : [pnpm];
 const parallel = task === "test" ? ["--parallel"] : [];
-const result = spawnSync(command, [...prefix, "-r", "--if-present", ...parallel, ...filters, "run", task, ...args], {
-  stdio: "inherit",
-});
+const result = spawnSync(
+  command,
+  [...prefix, "-r", "--if-present", ...parallel, ...filters, "run", task, ...args],
+  {
+    stdio: "inherit",
+  },
+);
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

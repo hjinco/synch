@@ -7,7 +7,9 @@ import { ObsidianSyncVaultAdapter } from "../vault-adapter";
 import { ROOT, supportsProtectedCopy, writeMode } from "./host-files";
 
 const original = { ...Platform };
-afterEach(() => { Object.assign(Platform, original); });
+afterEach(() => {
+  Object.assign(Platform, original);
+});
 
 function setup(mobile = true) {
   Object.assign(Platform, { isMobileApp: mobile });
@@ -17,7 +19,11 @@ function setup(mobile = true) {
     await storage.writeBinary(to, await storage.readBinary(from));
   });
   const controller = new AbortController();
-  const vault = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES, () => controller.signal);
+  const vault = new ObsidianSyncVaultAdapter(
+    plugin,
+    () => DEFAULT_SYNC_FILE_RULES,
+    () => controller.signal,
+  );
   return { plugin, storage, vault, copy, controller };
 }
 
@@ -35,8 +41,14 @@ it("uses direct creates and journaled replacements on a mobile adapter that over
   expect(await writeMode(storage)).toBe("direct");
   const writes = vi.spyOn(storage, "writeBinary");
   expect(await vault.writeBytesIfAbsent(path, base, id)).toBe(true);
-  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(true);
-  expect(writes.mock.calls.map(([name]) => name)).toEqual([path, ROOT + "/" + id + ".incoming", path]);
+  expect(
+    await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length),
+  ).toBe(true);
+  expect(writes.mock.calls.map(([name]) => name)).toEqual([
+    path,
+    ROOT + "/" + id + ".incoming",
+    path,
+  ]);
   expect(await vault.readBytes(path)).toEqual(next);
   expect((await storage.list(ROOT)).files).toEqual([]);
   expect(await vault.interruptedWriteSize()).toBeNull();
@@ -53,9 +65,13 @@ it("preserves a concurrent save at the original path during mobile attachment re
     await rename(from, to);
     await vault.writeBinary(path, edited);
   });
-  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(false);
+  expect(
+    await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length),
+  ).toBe(false);
   expect(await vault.readBytes(path)).toEqual(edited);
-  const conflicts = (await storage.list("")).files.filter(name => name.includes(".sync-conflict-"));
+  const conflicts = (await storage.list("")).files.filter((name) =>
+    name.includes(".sync-conflict-"),
+  );
   expect(conflicts).toHaveLength(1);
   expect(await vault.readBytes(conflicts[0]!)).toEqual(base);
   expect(await vault.interruptedWriteSize()).toBeNull();
@@ -69,9 +85,30 @@ it("recovers the original attachment after a partial mobile copy", async () => {
     await storage.writeBinary(to, next.slice(0, 1).buffer);
     throw new Error("disk full");
   });
-  await expect(vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).rejects.toThrow("disk full");
+  await expect(
+    vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length),
+  ).rejects.toThrow("disk full");
   expect(await vault.readBytes(path)).toEqual(base);
   expect(await vault.interruptedWriteSize()).toBeNull();
+});
+
+it("preserves an edit on replacement and deletion even when mtime varies and both reads agree", async () => {
+  const { storage, vault } = setup();
+  const edited = Uint8Array.of(9, 8);
+  const expected = await hashBytes(base);
+  await vault.writeBinary(path, edited);
+  expect(await writeMode(storage)).toBe("direct");
+  const stat = storage.stat.bind(storage);
+  let clock = 100;
+  vi.spyOn(storage, "stat").mockImplementation(async (name) => {
+    const current = await stat(name);
+    return current && name === path ? { ...current, mtime: clock++ } : current;
+  });
+  const read = vi.spyOn(storage, "readBinary");
+  expect(await vault.replaceBinaryIfUnchanged(path, expected, next, id, base.length)).toBe(false);
+  expect(await vault.moveVerifiedFile(path, null, expected, base.length, id)).toBe(false);
+  expect(read.mock.calls.filter(([name]) => name === path)).toHaveLength(4);
+  expect(await vault.readBytes(path)).toEqual(edited);
 });
 
 it("keeps protected mobile copies enabled and retries transient probe errors", async () => {
@@ -115,7 +152,7 @@ it("rejects a damaged collision probe instead of treating it as a complete overw
   const { storage, vault, copy } = setup();
   copy.mockImplementation(async (from, to) => {
     const source = await storage.readBinary(from);
-    await storage.writeBinary(to, await storage.exists(to) ? source.slice(0, 1) : source);
+    await storage.writeBinary(to, (await storage.exists(to)) ? source.slice(0, 1) : source);
   });
   expect(await writeMode(storage)).toBe("unsupported");
   expect(await vault.writeBytesIfAbsent(path, base, id)).toBe(false);
@@ -125,7 +162,16 @@ it("rejects a damaged collision probe instead of treating it as a complete overw
 it("leaves existing recovery records in control of their paths", async () => {
   const { plugin, vault } = setup();
   const key = "synch.attachmentReplacements.v1";
-  const pending = [{ id, path, phase: "prepared", started: 123, expected: await hashBytes(base), target: await hashBytes(next) }];
+  const pending = [
+    {
+      id,
+      path,
+      phase: "prepared",
+      started: 123,
+      expected: await hashBytes(base),
+      target: await hashBytes(next),
+    },
+  ];
   plugin.app.saveLocalStorage(key, pending);
   expect(await vault.writeBytesIfAbsent(path, next, id)).toBe(false);
   expect(await vault.exists(path)).toBe(false);
@@ -134,15 +180,23 @@ it("leaves existing recovery records in control of their paths", async () => {
 
 it("serializes competing creates and rejects stale, oversized, protected and cancelled writes", async () => {
   const { vault, controller } = setup();
-  const attempts = await Promise.all([base, next].map(data => vault.writeBytesIfAbsent(path, data, crypto.randomUUID())));
+  const attempts = await Promise.all(
+    [base, next].map((data) => vault.writeBytesIfAbsent(path, data, crypto.randomUUID())),
+  );
   expect(attempts).toEqual([true, false]);
-  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(next), next, id, base.length)).toBe(false);
-  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, 1)).toBe(false);
+  expect(
+    await vault.replaceBinaryIfUnchanged(path, await hashBytes(next), next, id, base.length),
+  ).toBe(false);
+  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, 1)).toBe(
+    false,
+  );
   expect(await vault.writeBytesIfAbsent(".synch/private", next, id)).toBe(false);
   expect(await vault.writeBytesIfAbsent(".test-config/app.json", next, id)).toBe(false);
   controller.abort();
   expect(await vault.writeBytesIfAbsent("other.png", next, id)).toBe(false);
-  expect(await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length)).toBe(false);
+  expect(
+    await vault.replaceBinaryIfUnchanged(path, await hashBytes(base), next, id, base.length),
+  ).toBe(false);
   expect(await vault.readBytes(path)).toEqual(base);
 });
 
@@ -153,7 +207,7 @@ it("lets other creates finish during readback and waits for verification before 
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const read = storage.readBinary.bind(storage);
-  vi.spyOn(storage, "readBinary").mockImplementation(async name => {
+  vi.spyOn(storage, "readBinary").mockImplementation(async (name) => {
     if (name === "first.md") {
       started.resolve();
       await resume.promise;
@@ -161,11 +215,15 @@ it("lets other creates finish during readback and waits for verification before 
     }
     return read(name);
   });
-  const first = expect(vault.writeBytesIfAbsent("first.md", base, id)).rejects.toThrow("read failed");
+  const first = expect(vault.writeBytesIfAbsent("first.md", base, id)).rejects.toThrow(
+    "read failed",
+  );
   await started.promise;
   expect(await reloaded.writeBytesIfAbsent("other.md", next, crypto.randomUUID())).toBe(true);
   let recovered = false;
-  const recovery = reloaded.interruptedWriteSize().then(() => { recovered = true; });
+  const recovery = reloaded.interruptedWriteSize().then(() => {
+    recovered = true;
+  });
   const later = vault.writeBytesIfAbsent("after.md", next, crypto.randomUUID());
   expect(await vault.readBytes("other.md")).toEqual(next);
   expect(await vault.exists("after.md")).toBe(false);
@@ -181,12 +239,12 @@ it("keeps both names of a case-folded destination from passing the absence check
   await writeMode(storage);
   const name = "Straße.md";
   const alias = "STRASSE.md";
-  const canonical = (path: string) => path === alias ? name : path;
+  const canonical = (path: string) => (path === alias ? name : path);
   const exists = storage.exists.bind(storage);
   const write = storage.writeBinary.bind(storage);
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  vi.spyOn(storage, "exists").mockImplementation(path => exists(canonical(path)));
+  vi.spyOn(storage, "exists").mockImplementation((path) => exists(canonical(path)));
   const writes = vi.spyOn(storage, "writeBinary").mockImplementation(async (path, bytes) => {
     if (path === name) {
       started.resolve();
@@ -198,45 +256,49 @@ it("keeps both names of a case-folded destination from passing the absence check
   await started.promise;
   const second = vault.writeVerifiedBytesIfAbsent(alias, next, await hashBytes(next));
   // Finish queued microtasks before completing the pending native write.
-  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   resume.resolve();
   expect(await Promise.all([first, second])).toEqual([true, false]);
   expect(writes.mock.calls.map(([path]) => path)).toEqual([name]);
   expect(await vault.readBytes(name)).toEqual(base);
 });
 
-it.each(["FILE.png", "file.png/child.md"])("rechecks cancellation before creating a competing path %s", async competing => {
-  const { vault, storage, controller } = setup();
-  await writeMode(storage);
-  const started = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  const write = storage.writeBinary.bind(storage);
-  const writes = vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (name, bytes) => {
-    started.resolve();
-    await resume.promise;
-    await write(name, bytes);
-  });
-  const first = vault.writeBytesIfAbsent(path, base, id);
-  await started.promise;
-  const second = vault.writeBytesIfAbsent(competing, next, crypto.randomUUID());
-  controller.abort();
-  resume.resolve();
-  expect(await Promise.all([first, second])).toEqual([true, false]);
-  expect(writes.mock.calls.map(([name]) => name)).toEqual([path]);
-});
+it.each(["FILE.png", "file.png/child.md"])(
+  "rechecks cancellation before creating a competing path %s",
+  async (competing) => {
+    const { vault, storage, controller } = setup();
+    await writeMode(storage);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const write = storage.writeBinary.bind(storage);
+    const writes = vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (name, bytes) => {
+      started.resolve();
+      await resume.promise;
+      await write(name, bytes);
+    });
+    const first = vault.writeBytesIfAbsent(path, base, id);
+    await started.promise;
+    const second = vault.writeBytesIfAbsent(competing, next, crypto.randomUUID());
+    controller.abort();
+    resume.resolve();
+    expect(await Promise.all([first, second])).toEqual([true, false]);
+    expect(writes.mock.calls.map(([name]) => name)).toEqual([path]);
+  },
+);
 
 it("detects short writes and surfaces I/O errors without deleting the destination", async () => {
   const { vault, storage } = setup();
   await writeMode(storage);
   const write = storage.writeBinary.bind(storage);
-  vi.spyOn(storage, "writeBinary").mockImplementationOnce((name, bytes) => write(name, bytes.slice(0, 1)))
+  vi.spyOn(storage, "writeBinary")
+    .mockImplementationOnce((name, bytes) => write(name, bytes.slice(0, 1)))
     .mockRejectedValueOnce(new Error("disk full"));
   expect(await vault.writeBytesIfAbsent(path, next, id)).toBe(false);
   expect(await vault.readBytes(path)).toEqual(next.slice(0, 1));
   await expect(vault.writeBytesIfAbsent("other.png", next, id)).rejects.toThrow("disk full");
 });
 
-it.each(["moved.png", null])("verifies, replays and restores mobile moves to %s", async to => {
+it.each(["moved.png", null])("verifies, replays and restores mobile moves to %s", async (to) => {
   const { vault, storage } = setup();
   const hash = await hashBytes(base);
   const move = () => vault.moveVerifiedFile(path, to, hash, base.length, id);
@@ -266,7 +328,9 @@ it("restores an edit that races a mobile rename and preserves an occupied destin
     await vault.writeBinary(from, next);
     await rename(from, to);
   });
-  expect(await vault.moveVerifiedFile(path, "new.png", await hashBytes(base), base.length, id)).toBe(false);
+  expect(
+    await vault.moveVerifiedFile(path, "new.png", await hashBytes(base), base.length, id),
+  ).toBe(false);
   expect(await vault.readBytes(path)).toEqual(next);
   expect(await vault.exists("new.png")).toBe(false);
 });
@@ -315,7 +379,9 @@ it("does not treat unrecognized trash contents as a completed displacement", asy
   await storage.mkdir(".trash");
   await storage.mkdir(directory);
   await storage.mkdir(directory + "/unknown");
-  await expect(vault.hasMoveCapture(operation)).rejects.toThrow("Cannot use the replacement directory");
+  await expect(vault.hasMoveCapture(operation)).rejects.toThrow(
+    "Cannot use the replacement directory",
+  );
 });
 
 it("preserves a source recreated while the first displacement is being captured", async () => {
@@ -328,7 +394,15 @@ it("preserves a source recreated while the first displacement is being captured"
     await rename(from, to);
     await vault.writeBinary(from, next);
   });
-  expect(await vault.moveVerifiedFile(path, "recovered.png", await hashBytes(base), base.length, operation)).toBe(true);
+  expect(
+    await vault.moveVerifiedFile(
+      path,
+      "recovered.png",
+      await hashBytes(base),
+      base.length,
+      operation,
+    ),
+  ).toBe(true);
   expect(await vault.readBytes(path)).toEqual(next);
   expect(await vault.readBytes("recovered.png")).toEqual(base);
   expect(await vault.hasMoveCapture(operation)).toBe(false);
@@ -347,12 +421,18 @@ it("waits for an aborted session's in-flight capture before probing a displaceme
     await release.promise;
     await rename(from, to);
   });
-  const move = vault.moveVerifiedFile(path, "other.png", await hashBytes(base), base.length, operation);
+  const move = vault.moveVerifiedFile(
+    path,
+    "other.png",
+    await hashBytes(base),
+    base.length,
+    operation,
+  );
   await entered.promise;
   controller.abort();
   const list = vi.spyOn(storage, "list");
   const probe = vault.hasMoveCapture(operation);
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   const early = list.mock.calls.length;
   release.resolve();
   expect(await move).toBe(false);

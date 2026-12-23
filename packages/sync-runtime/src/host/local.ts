@@ -1,6 +1,12 @@
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/runtime";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import { checkStat, SnapshotMismatch, withSnapshot, type SnapshotLog, type SnapshotRead } from "./snapshot";
+import {
+  checkStat,
+  SnapshotMismatch,
+  withSnapshot,
+  type SnapshotLog,
+  type SnapshotRead,
+} from "./snapshot";
 import type { FileSnapshot, LocalFileStat, SyncVaultFile, SyncVaultScanner } from "./vault-ports";
 import { wasmPath } from "../rules/wasm-path";
 import { type ReadPort, blockReader, hashVaultFile, pathAccess } from "./files";
@@ -14,7 +20,13 @@ export interface ChangedFile {
 export type LocalChangeEvent =
   | { operation: "create" | "modify"; path: string; file: ChangedFile }
   | { operation: "delete"; path: string }
-  | { operation: "rename"; oldPath: string; path: string; fromIncluded: boolean; file: ChangedFile | null }
+  | {
+      operation: "rename";
+      oldPath: string;
+      path: string;
+      fromIncluded: boolean;
+      file: ChangedFile | null;
+    }
   // A path watcher must inspect the filesystem in event order. Null skips the event.
   | { operation: "watch"; path: string; inspect(): Promise<ChangedFile | "missing" | null> };
 
@@ -28,7 +40,7 @@ type ScanIO = LocalReader & {
   fileCount(config: boolean): number;
   files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
-}
+};
 export interface ScanResult {
   filesScanned: number;
   filesQueuedForUpsert: number;
@@ -63,7 +75,7 @@ function taskYield(intervalMs: number) {
   let last = performance.now();
   return async () => {
     if (typeof MessageChannel === "undefined" || performance.now() - last < intervalMs) return;
-    await new Promise<void>(resolve => {
+    await new Promise<void>((resolve) => {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = () => {
         port1.close();
@@ -94,7 +106,12 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const handles: SyncVaultFile[] = [];
       const snapshots: Listed[] = [];
       const describe = (file: SyncVaultFile) => {
-        const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.length };
+        const snapshot = {
+          path: wasmPath(file.path),
+          mtime: file.mtime,
+          size: file.size,
+          handle: handles.length,
+        };
         handles.push(file);
         snapshots.push(snapshot);
         return snapshot;
@@ -105,7 +122,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
         canSnapshot: !!blockReader(scanner),
         deferHash: (error, retrying) => error instanceof SnapshotMismatch && error.defer(retrying),
         yieldIfNeeded,
-        fileCount: config => (config ? settings : vaultFiles).length,
+        fileCount: (config) => (config ? settings : vaultFiles).length,
         async files(config, offset, count) {
           await yieldIfNeeded();
           return (config ? settings : vaultFiles).slice(offset, offset + count);
@@ -115,10 +132,23 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           return file ? describe(file) : null;
         },
         async hashListed(handle, limit, times) {
-          const file = handles[handle], snapshot = snapshots[handle];
-          const read: SnapshotRead = { stage: "scan", path: snapshot.path, diagnostics: deps.diagnostics };
+          const file = handles[handle],
+            snapshot = snapshots[handle];
+          const read: SnapshotRead = {
+            stage: "scan",
+            path: snapshot.path,
+            diagnostics: deps.diagnostics,
+          };
           checkStat(read, "listing", snapshot, file);
-          const result = await hashVaultFile(deps.contentRuntime, scanner, read, () => file.readBytes(), snapshot, limit, times);
+          const result = await hashVaultFile(
+            deps.contentRuntime,
+            scanner,
+            read,
+            () => file.readBytes(),
+            snapshot,
+            limit,
+            times,
+          );
           return result.hash;
         },
       };
@@ -127,12 +157,21 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
 }
 
 export function openEvent(
-  { contentRuntime, vaultAdapter, diagnostics }: SyncContentRuntimeDeps & { vaultAdapter?: ReadPort; diagnostics?: SnapshotLog },
-  file: ChangedFile | null, path = "",
+  {
+    contentRuntime,
+    vaultAdapter,
+    diagnostics,
+  }: SyncContentRuntimeDeps & { vaultAdapter?: ReadPort; diagnostics?: SnapshotLog },
+  file: ChangedFile | null,
+  path = "",
 ) {
   const read: SnapshotRead = { stage: "event", path, diagnostics };
   let retrying = false;
+  let deferred: SnapshotMismatch | undefined;
   return {
+    get deferred() {
+      return deferred;
+    },
     initialSize: file?.stat?.size ?? 0,
     async hashCurrent(reserved: number, snapshot = false) {
       if (!file) throw new Error("Missing local file reader.");
@@ -141,11 +180,21 @@ export function openEvent(
       const refresh = file.currentStat?.bind(file);
       const current = refresh ? await refresh() : file.stat;
       if (current === null) {
-        diagnostics?.record({ type: "file_snapshot_changed", path, stage: "event", check: "missing" });
+        diagnostics?.record({
+          type: "file_snapshot_changed",
+          path,
+          stage: "event",
+          check: "missing",
+        });
+        deferred = new SnapshotMismatch(path, "missing");
         return null;
       }
       const before = current && { size: current.size, mtime: current.mtime, ctime: current.ctime };
-      if (snapshot && (!refresh || !before || !Number.isSafeInteger(before.size) || before.size < 0)) return null;
+      if (
+        snapshot &&
+        (!refresh || !before || !Number.isSafeInteger(before.size) || before.size < 0)
+      )
+        return null;
       if (before && before.size > reserved) return { required: before.size };
       let initial: Uint8Array | undefined = await file.readBytes();
       if (refresh && initial.length > reserved) return { required: initial.length };
@@ -157,16 +206,22 @@ export function openEvent(
       };
       try {
         const hash = (data: Uint8Array) => contentRuntime.hashAndReturnBytes(data);
-        const result = before && refresh
-          ? await withSnapshot(read, before, refresh, readBytes, { hash, maxBytes: snapshot ? reserved : undefined })
-          : await hash(initial);
+        const result =
+          before && refresh
+            ? await withSnapshot(read, before, refresh, readBytes, {
+                hash,
+                maxBytes: snapshot ? reserved : undefined,
+              })
+            : await hash(initial);
         const stat = before && { size: before.size, mtime: before.mtime };
         return { hash: result.hash, stat };
       } catch (error) {
         if (!(error instanceof SnapshotMismatch)) throw error;
-        // Let the watcher retry once within its reservation. A later save
-        // or scan can pick up the file without stalling the event queue.
-        if (error.defer(retrying)) return null;
+        // After the immediate retry, release the reservation before scheduling a fresh scan.
+        if (error.defer(retrying)) {
+          deferred = error;
+          return null;
+        }
         retrying = true;
         throw error;
       }

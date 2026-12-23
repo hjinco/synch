@@ -111,6 +111,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .await?
                 {
                     Receipt::Accepted => return Ok(true),
+                    Receipt::Moved => {
+                        // Revisit the protected head after the scan assigns
+                        // the live names to their owners.
+                        if let Some(schedule) = self.schedule {
+                            schedule.borrow_mut().queue(crate::scheduler::Work::Pull);
+                        }
+                        return Ok(false);
+                    }
                     Receipt::Deferred => return Ok(false),
                     Receipt::Rejected => {}
                 }

@@ -644,7 +644,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut edits = Vec::new();
         for record in rows.into_iter().flatten() {
             let state = record.state();
+            // An interrupted first-pull conflict holds local bytes under
+            // the incoming ID. Only the pull may finish that transfer.
             if skip.insert(state.entry_id.clone())
+                && !(state.base.revision == 0 && record.has_pending_install())
                 && state.dirty.as_ref().is_some_and(upgrade::eligible)
             {
                 edits.push(state);

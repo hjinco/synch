@@ -1,8 +1,7 @@
 {
   "name": "synch",
-  "private": true,
   "version": "0.1.0",
-  "packageManager": "pnpm@12.28.0",
+  "private": true,
   "scripts": {
     "prepare": "node -e \"if (!process.env.CI && require('node:fs').existsSync('.git')) require('node:child_process').spawnSync('lefthook', ['install'], { stdio: 'inherit', shell: process.platform === 'win32' })\"",
     "format": "oxfmt --write \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
@@ -35,7 +34,13 @@
     "check:api-lockfile": "bun --no-env-file ./scripts/sync-api-lockfile.mjs --check",
     "test": "pnpm -r --parallel --if-present --filter \"!@synch/api\" run test",
     "test:integration": "pnpm test:integration:runtime && pnpm test:integration:wasm && pnpm test:integration:cli && pnpm -C tests integration:obsidian && pnpm -C tests integration:interop && pnpm -C tests integration:transfer && pnpm -C tests integration:upgrade",
-    "test:integration:runtime": "cargo run --locked --profile simulation -p sync-simulation-runner -- --case all",
+    "test:contracts": "bun --no-env-file tests/contracts/typescript/run-all.ts",
+    "test:contracts:rust": "cargo run --locked --profile simulation -p sync-contracts -- --case all",
+    "test:contracts:wasm": "pnpm test:integration:wasm -t \"shared sync /\"",
+    "test:contracts:cli": "pnpm test:integration:cli -t \"shared sync /\"",
+    "test:contracts:obsidian": "pnpm test:integration:obsidian -t \"shared sync /\"",
+    "test:contracts:interop": "pnpm test:integration:interop -t \"shared sync /\"",
+    "test:integration:runtime": "pnpm test:contracts:rust",
     "test:integration:wasm": "pnpm build:wasm && pnpm -C tests integration:wasm",
     "test:integration:cli": "pnpm build:adaptive && pnpm -C tests integration:cli",
     "test:integration:obsidian": "pnpm build:adaptive && pnpm -C tests integration:obsidian",
@@ -48,7 +53,9 @@
     "test:e2e:obsidian:sync": "pnpm build:plugin:e2e && pnpm -C tests e2e:sync",
     "test:e2e:obsidian:desktop": "pnpm build:plugin:e2e && pnpm -C tests e2e:desktop",
     "test:e2e:obsidian:android": "pnpm build:plugin:e2e && pnpm -C tests e2e:android",
-    "test:simulation": "cargo nextest run --locked -p sync-simulation-host -p sync-simulation-runner --cargo-profile simulation && cargo run --locked --profile simulation -p sync-simulation-runner -- 1 32",
+    "test:regression": "cargo nextest run --locked -p sync-regressions --cargo-profile simulation",
+    "test:explore": "cargo run --locked --profile simulation -p sync-simulation-explorer -- 1 32 && cargo run --locked --profile simulation -p sync-simulation-explorer -- --race-edits 1 32",
+    "test:simulation": "cargo nextest run --locked -p sync-simulation-host -p sync-regressions -p sync-contracts -p sync-simulation-explorer --cargo-profile simulation && pnpm test:explore",
     "test:turbo": "bun --no-env-file test --timeout 60000 ./scripts ./.github/scripts",
     "test:rust": "cargo nextest run --workspace --locked && cargo test --doc --workspace --locked",
     "test:api": "pnpm -C apps/api test:integration:cloudflare",
@@ -61,8 +68,9 @@
   "devDependencies": {
     "@pnpm/lockfile.fs": "1100.2.20",
     "@pnpm/lockfile.pruner": "1100.0.32",
-    "turbo": "2.11.17",
     "lefthook": "^2.3.3",
-    "oxfmt": "^0.83.0"
-  }
+    "oxfmt": "^0.83.0",
+    "turbo": "2.11.17"
+  },
+  "packageManager": "pnpm@12.28.0"
 }
