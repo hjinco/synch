@@ -1,7 +1,7 @@
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export const simulationHost = "simulation/host";
+export const simulationHost = "tests/simulation/host";
 
 export const simulationBuildArgs = (root: string) => [
   "build", "--locked", "--profile", "simulation", "--target-dir", join(root, "target"), "-p", "sync-simulation",
@@ -37,6 +37,9 @@ export async function stageSimulation(checkout: string, frozen: string) {
   await rm(join(checkout, simulationHost), { recursive: true, force: true });
   await cp(join(frozen, simulationHost), join(checkout, simulationHost), { recursive: true });
   await update("Cargo.toml", s => {
+    // Older workspaces register a second host with the same package name.
+    // Exclude its runner too so Cargo cannot pull that host back in by path.
+    s = s.replace(/^ +"simulation\/(host|runner)",? *\n/gm, "");
     for (const member of ["benchmarks/sync/simulation", simulationHost]) {
       if (!s.includes(`"${member}"`)) s = s.replace(/^members = \[$/m, `members = [\n    "${member}",`);
     }
@@ -44,6 +47,7 @@ export async function stageSimulation(checkout: string, frozen: string) {
       : s + "\n" + inputs.profile + "\n";
   });
   await update("Cargo.lock", s => {
+    s = s.replace(workspacePackage("sync-simulation-runner"), "");
     for (const [pattern, entry] of [[workerPackage, inputs.worker], [hostPackage, inputs.host]] as const) {
       s = pattern.test(s) ? s.replace(pattern, entry) : s + "\n" + entry + "\n";
     }

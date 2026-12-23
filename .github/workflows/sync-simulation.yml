@@ -55,15 +55,15 @@ jobs:
       - name: Test the simulation host, regressions and replay tools
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         run: >-
-          cargo nextest run --locked -p sync-simulation -p sync-simulation-host -p sync-simulation-runner
-          --cargo-profile simulation -E 'not test(=scenarios::shared::tests::shared_sync_scenarios)'
+          cargo nextest run --locked -p sync-simulation -p sync-simulation-host -p sync-regressions -p sync-contracts -p sync-simulation-explorer
+          --cargo-profile simulation -E 'not test(=tests::shared_sync_scenarios)'
       # A failing nextest case must not suppress the per-scenario report.
       - name: Run shared Rust integration cases
         id: shared
         if: "!cancelled() && matrix.shard == 0 && steps.dependencies.outcome == 'success'"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm test:integration:runtime
+        run: pnpm test:contracts:rust
       - name: Require all shared scenarios on Rust
         if: "!cancelled() && (steps.shared.outcome == 'success' || steps.shared.outcome == 'failure')"
         env:

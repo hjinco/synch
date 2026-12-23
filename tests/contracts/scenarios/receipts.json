@@ -1,0 +1,46 @@
+[
+  {
+    "name": "lost-commit-reply",
+    "legacy": true,
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "after" },
+      { "device": "a", "op": "loseCommitReply" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  },
+  {
+    "name": "lost-reply-on-first-sync",
+    "legacy": true,
+    "initial": [],
+    "actions": [
+      { "device": "a", "op": "write", "path": "photo.png", "content": [255, 0, 1] },
+      { "device": "a", "op": "write", "path": "caption.md", "content": "사진" },
+      { "device": "a", "op": "loseCommitReply" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "photo.png", "content": [255, 0, 1] },
+      { "path": "caption.md", "content": "사진" }
+    ]
+  },
+  {
+    "name": "save-again-after-lost-reply",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "b", "op": "write", "path": "note.md", "content": "first save" },
+      { "device": "b", "op": "loseCommitReply" },
+      { "device": "a", "op": "write", "path": "other.md", "content": "other device" },
+      { "device": "b", "op": "write", "path": "note.md", "content": "second save" }
+    ],
+    "sync": "b-first",
+    "changes": 3,
+    "expected": [
+      { "path": "note.md", "content": "second save", "from": "note.md" },
+      { "path": "other.md", "content": "other device" }
+    ]
+  }
+]

@@ -1,8 +1,8 @@
 import { createVault, openVault } from "@synch/sync-testkit/account";
 import { suiteAccount } from "../server";
 import { expect } from "bun:test";
-import type { Scenario } from "../scenario-schema";
-import { fileBytes, fixtureFiles } from "../scenarios";
+import type { Scenario } from "../../contracts/typescript/schema";
+import { fileBytes, fixtureFiles } from "../../contracts/typescript/runner";
 import { expectReplicas } from "../observations";
 import { pluginPeer } from "./plugin-peer";
 import { observePlugin } from "./plugin-device";

@@ -50,7 +50,7 @@ Each answers a different question.
   actions and observable outcome in a regression test that survives
   changes to the scheduler.
 
-Synch already supports [replay of simulated runs](../simulation/README.md#explore-schedules-and-replay-failures).
+Synch already supports [replay of simulated runs](../.agents/skills/sync-tests/references/simulation.md).
 Reconstructing an incident from a live client remains a design goal.
 
 ## Limits and safeguards

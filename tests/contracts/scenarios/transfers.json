@@ -1,0 +1,90 @@
+[
+  {
+    "name": "rename-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "renameDuringTransfer", "transfer": "upload", "from": "note.md", "to": "archive/note.md" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": [{ "path": "archive/note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "delete-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "deleteDuringTransfer", "transfer": "upload", "path": "note.md" }
+    ],
+    "sync": "a-first",
+    "changes": 1,
+    "expected": []
+  },
+  {
+    "name": "reopen-during-upload",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "b", "op": "write", "path": "other.md", "content": "arriving" },
+      { "device": "b", "op": "publish" },
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "reopenDuringTransfer", "transfer": "upload" }
+    ],
+    "sync": "a-first",
+    "changes": 2,
+    "expected": [
+      { "path": "note.md", "content": "edited", "from": "note.md" },
+      { "path": "other.md", "content": "arriving" }
+    ]
+  },
+  {
+    "name": "discard-new-during-upload",
+    "initial": [],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "shared" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "write", "path": "draft.md", "content": "temporary" },
+      { "device": "b", "op": "deleteDuringTransfer", "transfer": "upload", "path": "draft.md" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "shared" }]
+  },
+  {
+    "name": "rename-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "renameDuringTransfer", "transfer": "download", "from": "note.md", "to": "archive/note.md" }
+    ],
+    "sync": "b-first",
+    "changes": 2,
+    "expected": [{ "path": "archive/note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "delete-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "deleteDuringTransfer", "transfer": "download", "path": "note.md" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "edited", "from": "note.md" }]
+  },
+  {
+    "name": "reopen-during-download",
+    "initial": [{ "path": "note.md", "content": "original" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "edited" },
+      { "device": "a", "op": "publish" },
+      { "device": "b", "op": "reopenDuringTransfer", "transfer": "download" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "edited", "from": "note.md" }]
+  }
+]

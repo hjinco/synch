@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import scenarios from "../simulation/runner/scenarios.json" with { type: "json" };
+import { cases as scenarios } from "../tests/contracts/typescript/catalog.ts";
 
 // Declare required runs independently of test discovery. A renamed or filtered
 // test must not silently turn a required host into an unsupported one.

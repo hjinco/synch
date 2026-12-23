@@ -1,0 +1,14 @@
+[
+  {
+    "name": "delete-last-note",
+    "legacy": true,
+    "initial": [{ "path": "last.md", "content": "remove me" }],
+    "actions": [
+      { "device": "b", "op": "delete", "path": "last.md" },
+      { "device": "b", "op": "reopen" }
+    ],
+    "sync": "b-first",
+    "changes": 1,
+    "expected": []
+  }
+]

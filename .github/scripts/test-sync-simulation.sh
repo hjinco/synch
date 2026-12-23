@@ -8,7 +8,7 @@ export CALLS="$tmp/calls"
 cat > "$tmp/cargo" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
-[[ ${*:1:7} == 'run --locked --profile simulation -p sync-simulation-runner --' ]]
+[[ ${*:1:7} == 'run --locked --profile simulation -p sync-simulation-explorer --' ]]
 shift 7
 echo "$*" >> "$CALLS"
 if [[ ${FAIL_ORDINARY:-} == true && $1 != --race-edits ]]; then exit 1; fi
@@ -46,7 +46,7 @@ check_batches() {
 simulate schedule 2
 check_batches 10001 10000
 grep -Fq 'abc123' "$GITHUB_STEP_SUMMARY"
-grep -Fq 'sync-simulation-runner -- --keep-going 10001 250' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'sync-simulation-explorer -- --keep-going 10001 250' "$GITHUB_STEP_SUMMARY"
 GITHUB_RUN_ATTEMPT=2 simulate schedule 2
 check_batches 10001 10000
 simulate schedule 429496
@@ -81,7 +81,7 @@ simulate workflow_dispatch 9 42 501
 [[ $(cat "$CALLS") == "42 501" ]]
 RACE_EDITS=true simulate workflow_dispatch 9 42 501
 [[ $(cat "$CALLS") == "--race-edits 42 501" ]]
-grep -Fq 'sync-simulation-runner -- --race-edits 42 501' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'sync-simulation-explorer -- --race-edits 42 501' "$GITHUB_STEP_SUMMARY"
 RACE_EDITS=false simulate workflow_dispatch 9 42 501
 [[ $(cat "$CALLS") == "42 501" ]]
 

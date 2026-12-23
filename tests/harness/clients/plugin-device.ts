@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { CONFIG_DIR } from "../device";
 import { observeStore } from "../observations";
-import type { TestDevice } from "../scenarios";
+import type { TestDevice } from "../../contracts/typescript/runner";
 import type { pluginPeer } from "./plugin-peer";
 
 type PluginPeer = Awaited<ReturnType<typeof pluginPeer>>;

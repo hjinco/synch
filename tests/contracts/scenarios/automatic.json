@@ -1,0 +1,23 @@
+[
+  {
+    "name": "automatic-save",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "write", "path": "note.md", "content": "after" }
+    ],
+    "sync": "automatic",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  },
+  {
+    "name": "recover-missed-save",
+    "initial": [{ "path": "note.md", "content": "before" }],
+    "actions": [
+      { "device": "a", "op": "writeUnnoticed", "path": "note.md", "content": "after" },
+      { "device": "a", "op": "manualSync" }
+    ],
+    "sync": "automatic",
+    "changes": 1,
+    "expected": [{ "path": "note.md", "content": "after", "from": "note.md" }]
+  }
+]

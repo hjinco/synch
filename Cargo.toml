@@ -2,8 +2,10 @@
 members = [
     "apps/cli",
     "benchmarks/sync/simulation",
-    "simulation/host",
-    "simulation/runner",
+    "tests/simulation/host",
+    "tests/simulation/explorer",
+    "tests/simulation/regressions",
+    "tests/contracts/rust",
     "crates/sync-platform",
     "crates/sync-resources",
     "crates/sync-content",

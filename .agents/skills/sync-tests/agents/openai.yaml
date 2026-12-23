@@ -1,0 +1,4 @@
+interface:
+  display_name: "Synch Sync Tests"
+  short_description: "Choose and verify sync tests across Synch clients"
+  default_prompt: "Use $sync-tests to trace the impact of this sync change, update the relevant tests and verify the affected clients."

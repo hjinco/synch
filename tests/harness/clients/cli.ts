@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, vi, type TestContext } from "bun:test";
 import { z } from "zod";
-import type { Transfer } from "../scenario-schema";
+import type { Transfer } from "../../contracts/typescript/schema";
 
 const bin = fileURLToPath(new URL(`../../../target/adaptive-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;

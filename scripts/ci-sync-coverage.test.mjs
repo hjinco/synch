@@ -1,7 +1,15 @@
+import { readdirSync } from "node:fs";
+import groups from "../tests/contracts/scenarios/index.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import scenarios from "../simulation/runner/scenarios.json" with { type: "json" };
+import { cases as scenarios } from "../tests/contracts/typescript/catalog.ts";
 import { coverage } from "./ci-sync-coverage.mjs";
+
+test("every scenario group is registered exactly once", () => {
+  const files = readdirSync(new URL("../tests/contracts/scenarios/", import.meta.url))
+    .filter(file => file.endsWith(".json") && file !== "index.json");
+  assert.deepEqual(groups.map(group => group + ".json").sort(), files.sort());
+});
 
 const name = "independent-offline-restarts";
 const cases = [{ name, legacy: true }, { name: "automatic-save" }];

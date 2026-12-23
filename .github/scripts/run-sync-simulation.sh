@@ -49,7 +49,7 @@ esac
 run_range() {
   local start=$1 size=$2 mode=$3
   local last=$((start + size - 1))
-  local command=(cargo run --locked --profile simulation -p sync-simulation-runner --)
+  local command=(cargo run --locked --profile simulation -p sync-simulation-explorer --)
   if [[ $mode == race-edits ]]; then
     command+=(--race-edits)
   fi

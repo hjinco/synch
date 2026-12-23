@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { recordPass } from "../../harness/coverage";
-import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../harness/scenarios";
+import { recordPass } from "../../contracts/typescript/coverage";
+import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../contracts/typescript/runner";
 import { expectReplicas } from "../../harness/observations";
 import { observePlugin, pluginDevice } from "../../harness/clients/plugin-device";
 import { cli } from "../../harness/clients/cli";

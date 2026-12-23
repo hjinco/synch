@@ -11,7 +11,7 @@ if (task === "test") {
   const separate = [];
   for (const suite of plan.apiTests) separate.push("pnpm -C apps/api " + suite);
   for (const suite of plan.tests) separate.push("pnpm test:" + suite);
-  if (plan.simulation) separate.push("pnpm test:integration:runtime", "pnpm test:simulation");
+  if (plan.simulation) separate.push("pnpm test:simulation");
   if (plan.docker) separate.push("SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade");
   if (separate.length) {
     console.log("CI runs these suites separately.");

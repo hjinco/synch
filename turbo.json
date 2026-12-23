@@ -176,7 +176,7 @@
     },
     "//#ci:rust": {
       "dependsOn": ["synch-rust#test", "sync-runtime-wasm#build:fixtures"],
-      "inputs": [".github/workflows/sync-wasm.yml", ".config/nextest.toml", "packages/vault-crypto/fixtures/**"]
+      "inputs": ["tests/contracts/schema/**", "tests/contracts/scenarios/**", ".github/workflows/sync-wasm.yml", ".config/nextest.toml", "packages/vault-crypto/fixtures/**"]
     },
     "//#sync-server": {
       "inputs": [
@@ -185,16 +185,16 @@
       ]
     },
     "//#ci:simulation": {
-      "dependsOn": ["//#sync-server", "sync-simulation-runner#build", "sync-simulation#build"],
+      "dependsOn": ["//#sync-server", "sync-simulation-explorer#build", "sync-regressions#build", "sync-contracts#build", "sync-simulation#build"],
       "inputs": [
-        ".github/workflows/sync-simulation.yml", ".github/scripts/*sync-simulation.sh",
+        "tests/contracts/schema/**", "tests/contracts/scenarios/**", ".github/workflows/sync-simulation.yml", ".github/scripts/*sync-simulation.sh",
         "apps/api/test/simulation/**", "apps/api/test/helpers/**", ".config/nextest.toml"
       ]
     },
     "@synch/sync-tests#source": {
       "dependsOn": ["^source"],
       "inputs": [
-        "$TURBO_DEFAULT$", "!**/*.md", "!integration/{wasm,cli,obsidian,interop,transfer,upgrade}/**", "!harness/clients/**", "!e2e/**",
+        "$TURBO_DEFAULT$", "!**/*.md", "!integration/{clients,interop,transfer,upgrade}/**", "!simulation/**", "!contracts/rust/**", "!contracts/schema/**", "!contracts/scenarios/**", "!harness/clients/**", "!e2e/**",
         "$TURBO_ROOT$/scripts/test-setup.mjs",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/{adapters,test-support,test-stubs}/**",
         "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*"
@@ -203,8 +203,8 @@
     "//#sync-hosts": {
       "dependsOn": ["//#sync-server", "@synch/sync-tests#source"],
       "inputs": [
-        ".github/workflows/sync-tests.yml", "simulation/runner/scenarios.json", "simulation/runner/scenario-contract.json",
-        "simulation/runner/src/scenarios/shared/actions.rs",
+        ".github/workflows/sync-tests.yml", "tests/contracts/scenarios/**", "tests/contracts/schema/scenario-contract.json",
+        "tests/contracts/rust/src/actions.rs",
         "apps/api/src/deploy/**", "!apps/api/src/deploy/targets/*-managed/**", "!**/*.test.*",
         "apps/api/drizzle/**", "apps/api/wrangler.jsonc", "apps/api/scripts/build-public*",
         "apps/api/vite.config.mts", "apps/api/metadata.json"
@@ -217,7 +217,7 @@
     },
     "@synch/sync-tests#integration:wasm": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:fixtures", "vault-crypto#build"],
-      "inputs": ["integration/wasm/**"],
+      "inputs": ["integration/clients/wasm/**"],
       "cache": false
     },
     "@synch/sync-tests#e2e:cli": {
@@ -228,7 +228,7 @@
     "@synch/sync-tests#integration:obsidian": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
       "inputs": [
-        "integration/obsidian/**", "harness/clients/**",
+        "integration/clients/obsidian/**", "harness/clients/**",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/{app,settings,i18n}/**",
         "$TURBO_ROOT$/apps/obsidian-plugin/src/config.ts",
         "!$TURBO_ROOT$/apps/obsidian-plugin/src/**/*.test.*",
@@ -254,7 +254,7 @@
     },
     "@synch/sync-tests#integration:cli": {
       "dependsOn": ["//#sync-hosts", "sync-runtime-wasm#build:adaptive", "synch-cli#build:adaptive"],
-      "inputs": ["integration/cli/**", "harness/clients/**"],
+      "inputs": ["integration/clients/cli/**", "harness/clients/**"],
       "cache": false
     }
   }
