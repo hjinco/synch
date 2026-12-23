@@ -4,6 +4,8 @@
 
 ## Changed
 
+- Reduced the plugin download size by shrinking the sync engine.
+
 ## Fixed
 
 - Files deleted before a sync upgrade now reappear when another device restores them. If a new file already uses the same name, Synch keeps both files.
