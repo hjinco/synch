@@ -321,3 +321,57 @@ fn an_append_before_install_merges_against_the_previous_note_after_restart() -> 
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn joining_with_identical_files_keeps_remote_history_and_syncs_later_edits() -> Result<()> {
+    let mut world = World::replicas(1)?;
+    let files: &[(&str, &[u8])] = &[(NOTE, BASE), ("image.png", b"\0\xff"), ("empty.md", b"")];
+    let original = world.seed(files)?;
+    let before = world.writes();
+    let peer = world.join()?;
+    for &(path, bytes) in files {
+        world.write_unnoticed(peer, path, bytes);
+    }
+    world.sync_once(peer)?;
+    assert_eq!(world.expect_files(files)?, original);
+    assert_eq!(world.writes(), before);
+
+    world.reopen(peer)?;
+    for (writer, reader, content) in [(0, peer, REMOTE), (peer, 0, LOCAL)] {
+        world.write(writer, NOTE, content)?;
+        world.sync_once(writer)?;
+        world.sync_once(reader)?;
+        assert_eq!(
+            world.expect_files(&[(NOTE, content), files[1], files[2]])?,
+            original
+        );
+    }
+    assert_eq!(world.expect_stable()?, original);
+    Ok(())
+}
+
+#[test]
+fn joining_with_a_different_file_at_the_same_path_respects_conflict_policy() -> Result<()> {
+    for prefer_remote in [false, true] {
+        let mut world = World::replicas(1)?;
+        let original = world.seed(&[(NOTE, REMOTE)])?;
+        let peer = world.join()?;
+        world.set_prefer_remote(peer, prefer_remote)?;
+        world.write_unnoticed(peer, NOTE, LOCAL);
+        world.write_unnoticed(peer, "extra.md", BASE);
+        world.sync_once(peer)?;
+        assert_eq!(world.files(peer)[NOTE], REMOTE);
+        world.sync_once(0)?;
+        let mut expected = vec![(NOTE, REMOTE), ("extra.md", BASE)];
+        let copy;
+        if !prefer_remote {
+            copy = conflict_path(&world)?;
+            expected.push((&copy, LOCAL));
+        }
+        let ids = world.expect_files(&expected)?;
+        assert_eq!(ids[NOTE], original[NOTE]);
+        assert_eq!(world.cursor(), expected.len() as u64);
+        assert_eq!(world.expect_stable()?, ids);
+    }
+    Ok(())
+}

@@ -1,5 +1,6 @@
 use super::*;
 mod attempts;
+mod collisions;
 mod conversion;
 mod deferred;
 mod keys;

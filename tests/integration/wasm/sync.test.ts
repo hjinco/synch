@@ -461,19 +461,24 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
   it("preserves different files independently created at the same path", async ({ world }) => {
     const { a, b } = world;
     await a.write("same.md", "left\n"); await b.write("same.md", "right\n");
-    if (!legacy) {
-      // A different entry ID cannot claim an occupied name. Resume once it is free.
-      await a.connect(); await syncAndSettle(a);
-      await b.connect(); await b.runtime.syncNow();
-      expect(await b.vault.readText("same.md")).toBe("right\n");
-      expect(await b.runtime.hasPendingMutations()).toBe(true);
-      await b.rename("same.md", "other.md");
-      await syncAndSettle(b, a);
-    } else {
+    if (legacy) {
       await world.syncInOrder(a, b);
+      const contents = await Promise.all((await b.vault.listFiles()).map(file => b.vault.readText(file.path)));
+      expect(contents.sort()).toEqual(["left\n", "right\n"]);
+    } else {
+      await a.connect(); await syncAndSettle(a);
+      const original = await a.runtime.getEntryIdForPath("same.md");
+      if (!original) throw new Error("Missing original file identity");
+      await b.connect(); await b.runtime.syncNow();
+      const copy = (await b.vault.listFiles()).find(file => file.path.startsWith("same (conflict "));
+      if (!copy) throw new Error("Missing local conflict copy");
+      expect(await b.vault.readText("same.md")).toBe("left\n");
+      expect(await b.vault.readText(copy.path)).toBe("right\n");
+      expect(await b.runtime.hasPendingMutations()).toBe(false);
+      await syncAndSettle(a);
+      const ids = await world.expectFiles({ "same.md": "left\n", [copy.path]: "right\n" }, 2);
+      expect(ids.get("same.md")).toBe(original);
     }
-    const contents = await Promise.all((await b.vault.listFiles()).map(file => b.vault.readText(file.path)));
-    expect(contents.sort()).toEqual(["left\n", "right\n"]);
     await world.resyncAndExpectStable();
   });
 

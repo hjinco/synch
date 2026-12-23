@@ -4,7 +4,7 @@ use super::*;
 use crate::pull::PathFilter;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
-    pub(super) async fn recover_install(
+    pub(in super::super) async fn recover_install(
         &self,
         state: &StateRow,
         old: &RemoteRow,
@@ -96,9 +96,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             blocks.pending_append(state, old).await?
         };
-        let required = append
+        let mut required = append
             .as_ref()
             .map_or(length.max(previous), |note| note.size);
+        // A save can grow the uninstalled draft after the journal commit.
+        if state.base.revision == 0 && candidate.is_some() {
+            blocks.admit(path, false).await?;
+            if let Some(size) = host.verification_size(path).await? {
+                required = required.max(size);
+            }
+        }
         let Some(bytes) = blocks.move_cost(required) else {
             return Ok(false);
         };
@@ -143,6 +150,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Some(name) => writer.exists(name).await?,
                 None => false,
             };
+            if state.base.revision == 0
+                && let Some((copy, id)) = candidate.zip(copy_id)
+            {
+                if present && !writer.exists(copy).await? {
+                    return attempt.recover_draft(state, head, path, id, bytes).await;
+                }
+                // A move already in progress needs the original capture
+                // and copy name. The ordinary replay handles the same head.
+                if old == head {
+                    return Ok(true);
+                }
+            }
             let moved_conflict =
                 candidate.is_some() && !old.deleted && base == Some(path) && source != base;
             // The separate draft may have disappeared during a rollback.

@@ -40,6 +40,34 @@ describe("plugin lifecycle", () => {
   const initial = [{ path: "note.md", content: "before" }];
   const bytes = (value: string) => new TextEncoder().encode(value);
 
+  it("counts existing notes as synced on first connection and after reload", async () => {
+    // Reproduce #89 across a page boundary. Only the four local additions need uploading.
+    const existing = Array.from({ length: 103 }, (_, i) => ({ path: `note-${i}.md`, content: `shared-${i}` }));
+    const extra = Array.from({ length: 4 }, (_, i) => ({ path: `extra-${i}.md`, content: `local-${i}` }));
+    const expected = [...existing, ...extra];
+    const { plugin, before, originals, freshPeer } = await setupPluginVault(existing);
+    const reader = await freshPeer();
+    for (const { path, content } of expected) await reader.vault.storage.writeBinary(path, bytes(content).buffer);
+    await reader.connect();
+    const cursor = before + extra.length;
+    await Promise.all([plugin.waitForSync(cursor), reader.waitForSync(cursor)]);
+    const ids = await expectPluginFiles(reader, expected, cursor);
+    for (const [path, id] of originals) expect(ids.get(path)).toBe(id);
+    expect(reader.network.uploads).toHaveLength(extra.length);
+    expect(reader.network.downloads).toHaveLength(0);
+    expect(await expectPluginFiles(plugin, expected, cursor)).toEqual(ids);
+    const progress = { completedEntries: expected.length, totalEntries: expected.length };
+    expect(await reader.store.countSyncProgress()).toEqual(progress);
+
+    const reopened = await reader.restart();
+    await reopened.connect();
+    await reopened.waitForSync(cursor);
+    expect(await expectPluginFiles(reopened, expected, cursor)).toEqual(ids);
+    expect(await reopened.store.countSyncProgress()).toEqual(progress);
+    expect(reopened.network.uploads).toHaveLength(0);
+    expect(reopened.network.downloads).toHaveLength(0);
+  });
+
   it("detects an unreported save without repairing it during observation", async () => {
     const { plugin, before, originals, freshPeer } = await setupPluginVault(initial);
     const reader = await freshPeer();

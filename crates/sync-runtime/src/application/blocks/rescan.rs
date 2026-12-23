@@ -8,6 +8,7 @@ pub(super) enum Installation {
     Applied,
     Deferred,
     Recheck(Box<Rescan>),
+    Collision(Box<StateRow>),
 }
 
 impl Installation {

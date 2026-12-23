@@ -10,6 +10,7 @@ enum Overlap {
     ReplacedByMove(Box<StateRow>),
     WaitingForRename,
     QueuedReplacement(Box<StateRow>),
+    LocalDraft(Box<StateRow>),
     Other,
 }
 
@@ -19,6 +20,13 @@ pub(super) struct Ownership {
 }
 
 impl Ownership {
+    pub(super) fn local_draft(&self) -> Option<&StateRow> {
+        match &self.overlap {
+            Overlap::LocalDraft(draft) => Some(draft),
+            _ => None,
+        }
+    }
+
     pub(super) fn exclusive(&self) -> bool {
         matches!(self.overlap, Overlap::None)
     }
@@ -233,10 +241,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // Source, target and installed base may share a spelling. Repeated
         // lookups must describe exactly the same competing record.
-        let Some(state) = state.filter(|_| others.all(|r| r == other)) else {
+        if others.any(|r| r != other) {
+            return Overlap::Other;
+        }
+        let competing = other.state();
+        let Some(state) = state else {
+            // A first scan can assign an independent ID before the first pull.
+            // Never absorb a published owner, a move or a possible dispatch.
+            // A validated planning attempt is still queued. Sending and
+            // committing attempts cannot pass queued_create.
+            let legacy = competing.base.revision == 0
+                && competing.base.path.is_none()
+                && competing.remote.is_none()
+                && !competing.has_v3()
+                && competing.dirty.as_ref().is_some_and(|p| {
+                    p.queued_v2()
+                        && p.op == Operation::Upsert
+                        && !p.deleted_after_v2()
+                        && p.blocked.is_none()
+                });
+            if let Some(path) = competing.local.as_ref().and_then(Row::live_path)
+                && (self.queued_create(&competing, path) || legacy)
+            {
+                return Overlap::LocalDraft(Box::new(competing));
+            }
             return Overlap::Other;
         };
-        let competing = other.state();
         if self.shares_source(state, &competing) {
             Overlap::RecreatedSource(Box::new(other))
         } else if Self::source_was_published(state, &competing) {

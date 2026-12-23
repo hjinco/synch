@@ -92,7 +92,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         .await
     }
 
-    async fn pending_digest(
+    pub(super) async fn pending_digest(
         &self,
         entry: Id,
         path: &str,

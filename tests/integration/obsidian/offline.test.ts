@@ -18,6 +18,29 @@ function setup(mobile: boolean, remote: TestVault) {
   return offlinePeer(server.baseUrl, cookie, mobile, remote);
 }
 
+it("joins an existing V3 vault after queuing local notes before protocol negotiation", async () => {
+  const remote = await createVault(server.baseUrl, cookie);
+  const reader = await offlinePeer(server.baseUrl, cookie, true, remote, true);
+  await reader.vault.save("note.md", encode("shared"));
+  await reader.runtime.reconcileOnce();
+  const [[draft]] = await reader.store.readEntries(["all"]);
+  expect(draft?.pendingEncryptedMetadata).toBeTruthy();
+  expect(draft?.pendingV3).toBeUndefined();
+
+  const writer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await writer.vault.save("note.md", encode("shared"));
+  await writer.sync();
+  const original = await writer.store.getEntryByPath("note.md");
+  expect(original?.v3).toBeDefined();
+  expect(original?.entryId).not.toBe(draft?.entryId);
+  await reader.sync();
+  expect((await reader.store.getEntryByPath("note.md"))?.entryId).toBe(original?.entryId);
+  expect(await reader.store.getCursor()).toBe(1);
+  expect(reader.network.uploads).toHaveLength(0);
+  expect(reader.network.downloads).toHaveLength(0);
+  expect(await reader.adapter.readBytes("note.md")).toEqual(encode("shared"));
+});
+
 describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platform => {
   const mobile = platform === "mobile";
   it("reopens sealed edits with an expired token and commits only the latest intent once", async () => {

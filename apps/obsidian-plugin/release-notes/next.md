@@ -6,6 +6,7 @@
 
 ## Fixed
 
+- Fixed a sync stall when connecting a vault that already contains files at the same paths as the remote vault. Identical files now keep their remote history. Different versions follow your conflict settings.
 - Fixed a sync failure when you excluded a folder containing a new note before its first upload. Other notes now sync while the draft stays local.
 - Fixed a loss of note history when you deleted a note, moved another note to its path, and edited it before sync finished starting. The moved note now keeps its own history after a reload.
 - A note now keeps its history if you rename it back and edit it before sync confirms the first rename. A note you create or move into its place keeps its own history.

@@ -1256,7 +1256,7 @@ fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() 
     assert_eq!(
         block_on(blocks.install_authenticated(
             &remote,
-            target,
+            &target,
             true,
             download::InstallBase::Lookup
         ))
