@@ -11,6 +11,10 @@ export interface StorageRowSettingControls {
   dispose(): void;
 }
 
+export interface ConflictRowSettingControls {
+  refreshConflictCount(): void;
+}
+
 export interface BlockedFileWarningControls {
   refreshBlockedFileWarning(): void;
 }

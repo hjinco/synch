@@ -20,7 +20,9 @@ import type { SynchEntryVersion, SynchVersionPreview } from "../contracts";
 import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
 import {
-  SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView, type VersionHistoryViewController,
+  SYNCH_VERSION_HISTORY_VIEW_TYPE,
+  SynchVersionHistoryView,
+  type VersionHistoryViewController,
 } from "./version-history-view";
 import { VersionPreviewModal } from "./version-preview-modal";
 
@@ -120,7 +122,10 @@ describe("SynchVersionHistoryController", () => {
     controller.updateStoreAvailability("unavailable");
     controller.updateStoreAvailability("ready");
 
-    expect(listVersions.mock.calls).toEqual([[file.path, null, 25], [file.path, cursor, 25]]);
+    expect(listVersions.mock.calls).toEqual([
+      [file.path, null, 25],
+      [file.path, cursor, 25],
+    ]);
     await controller.restoreActiveFileVersion(olderVersion.versionId);
     expect(restoreVersion).toHaveBeenCalledWith(file.path, olderVersion);
   });
@@ -131,7 +136,8 @@ describe("SynchVersionHistoryController", () => {
     const workspace = createWorkspaceMock([leaf]);
     const file = Object.assign(new TFile(), { path: "offline.md" });
     workspace.getActiveFile.mockReturnValue(file);
-    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>()
+    const listVersions = vi
+      .fn<VersionHistorySyncPort["listEntryVersionsForPath"]>()
       .mockResolvedValue(null);
     const controller = createController(workspace, {
       syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
@@ -143,7 +149,9 @@ describe("SynchVersionHistoryController", () => {
     const refresh = vi.spyOn(view, "refresh");
     controller.updateStoreAvailability("unavailable");
     await refresh.mock.results[0].value;
-    expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
+    expect(getCreatedElementTexts()).toContain(
+      "Connect and sign in before viewing version history.",
+    );
     expect(listVersions).not.toHaveBeenCalled();
 
     controller.updateStoreAvailability("ready");
@@ -152,40 +160,61 @@ describe("SynchVersionHistoryController", () => {
     expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
   });
 
-  it.each(["delete", "upsert"] as const)("confirms the effect of a %s version before restoring", async op => {
-    resetObsidianMocks();
-    const deleted = op === "delete";
-    const version: SynchEntryVersion = {
-      versionId: "version-1", sourceRevision: 1, op, hasBlob: !deleted, reason: "before_restore", capturedAt: 1,
-    };
-    const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(async () => {});
-    const view = new SynchVersionHistoryView(createLeaf("history"), {
-      listActiveFileVersions: async () => ({
-        status: "ready", path: "note.md", dirty: false, versions: [version], hasMore: false, nextBefore: null,
-      }),
-      previewActiveFileVersion: vi.fn<VersionHistoryViewController["previewActiveFileVersion"]>(),
-      restoreActiveFileVersion,
-    });
-    await view.onOpen();
-    const action = t(deleted ? "version.deleteFile" : "version.restore");
-    const capturedAt = new Date(version.capturedAt).toLocaleString();
-    expect(getCreatedElementTexts()).toContain(t(deleted ? "version.deletedState" : "version.beforeRestore"));
-    expect(getCreatedElementTexts()).toContain(action);
+  it.each(["delete", "upsert"] as const)(
+    "confirms the effect of a %s version before restoring",
+    async (op) => {
+      resetObsidianMocks();
+      const deleted = op === "delete";
+      const version: SynchEntryVersion = {
+        versionId: "version-1",
+        sourceRevision: 1,
+        op,
+        hasBlob: !deleted,
+        reason: "before_restore",
+        capturedAt: 1,
+      };
+      const restoreActiveFileVersion = vi.fn<
+        VersionHistoryViewController["restoreActiveFileVersion"]
+      >(async () => {});
+      const view = new SynchVersionHistoryView(createLeaf("history"), {
+        listActiveFileVersions: async () => ({
+          status: "ready",
+          path: "note.md",
+          dirty: false,
+          versions: [version],
+          hasMore: false,
+          nextBefore: null,
+        }),
+        previewActiveFileVersion: vi.fn<VersionHistoryViewController["previewActiveFileVersion"]>(),
+        restoreActiveFileVersion,
+      });
+      await view.onOpen();
+      const action = t(deleted ? "version.deleteFile" : "version.restore");
+      const capturedAt = new Date(version.capturedAt).toLocaleString();
+      expect(getCreatedElementTexts()).toContain(
+        t(deleted ? "version.deletedState" : "version.beforeRestore"),
+      );
+      expect(getCreatedElementTexts()).toContain(action);
 
-    const cancelled = view["restoreVersion"](version);
-    const prompt = t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", { capturedAt });
-    expect(getCreatedElementTexts()).toContain(prompt);
-    expect(buttonTexts()).toEqual([t("cancel"), action]);
-    await findLatestButton(t("cancel"))!.click();
-    await cancelled;
-    expect(restoreActiveFileVersion).not.toHaveBeenCalled();
+      const cancelled = view["restoreVersion"](version);
+      const prompt = t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", {
+        capturedAt,
+      });
+      expect(getCreatedElementTexts()).toContain(prompt);
+      expect(buttonTexts()).toEqual([t("cancel"), action]);
+      await findLatestButton(t("cancel"))!.click();
+      await cancelled;
+      expect(restoreActiveFileVersion).not.toHaveBeenCalled();
 
-    const confirmed = view["restoreVersion"](version);
-    await findLatestButton(action)!.click();
-    await confirmed;
-    expect(restoreActiveFileVersion).toHaveBeenCalledExactlyOnceWith(version.versionId);
-    expect(getNotices()[0]?.message).toBe(t(deleted ? "version.fileDeleted" : "version.restored"));
-  });
+      const confirmed = view["restoreVersion"](version);
+      await findLatestButton(action)!.click();
+      await confirmed;
+      expect(restoreActiveFileVersion).toHaveBeenCalledExactlyOnceWith(version.versionId);
+      expect(getNotices()[0]?.message).toBe(
+        t(deleted ? "version.fileDeleted" : "version.restored"),
+      );
+    },
+  );
 
   it("includes current file text when previewing an active text version", async () => {
     const cachedRead = vi.fn(async () => "current body\n");
@@ -204,7 +233,9 @@ describe("SynchVersionHistoryController", () => {
   });
 
   it("falls back to plain preview when current file text cannot be read", async () => {
-    const { preview, activeFile } = await previewTextVersion(vi.fn().mockRejectedValue(new Error("read failed")));
+    const { preview, activeFile } = await previewTextVersion(
+      vi.fn().mockRejectedValue(new Error("read failed")),
+    );
 
     expect(preview).toEqual({
       status: "text",
@@ -525,7 +556,9 @@ describe("SynchVersionHistoryController", () => {
         expect(getCreatedElementTexts()).toContain("startup.md");
       } else {
         expect(listVersions).not.toHaveBeenCalled();
-        expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
+        expect(getCreatedElementTexts()).toContain(
+          "Connect and sign in before viewing version history.",
+        );
       }
     },
   );
@@ -600,7 +633,10 @@ describe("SynchVersionHistoryController", () => {
     const leaf = createLeaf("closing");
     const workspace = createWorkspaceMock([leaf]);
     workspace.getActiveFile.mockReturnValue(Object.assign(new TFile(), { path: "closing.md" }));
-    const deferred = Promise.withResolvers<Awaited<ReturnType<VersionHistorySyncPort["listEntryVersionsForPath"]>>>();
+    const deferred =
+      Promise.withResolvers<
+        Awaited<ReturnType<VersionHistorySyncPort["listEntryVersionsForPath"]>>
+      >();
     const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
       () => deferred.promise,
     );
@@ -634,6 +670,98 @@ describe("SynchVersionHistoryController", () => {
     expect(listVersions).toHaveBeenCalledTimes(1);
     expect(emptySpy).toHaveBeenCalledTimes(1);
   });
+
+  it("shows loading state on the active preview button, blocks duplicate requests, and restores on completion", async () => {
+    resetObsidianMocks();
+    const version1: SynchEntryVersion = {
+      versionId: "version-1",
+      sourceRevision: 1,
+      op: "upsert",
+      hasBlob: true,
+      reason: "auto",
+      capturedAt: 1,
+    };
+    const version2: SynchEntryVersion = {
+      versionId: "version-2",
+      sourceRevision: 2,
+      op: "upsert",
+      hasBlob: true,
+      reason: "manual",
+      capturedAt: 2,
+    };
+    let resolvePreview!: (preview: {
+      status: "text";
+      path: string;
+      reason: "auto";
+      capturedAt: number;
+      text: string;
+    }) => void;
+    const previewActiveFileVersion = vi.fn<
+      VersionHistoryViewController["previewActiveFileVersion"]
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        }),
+    );
+    const view = new SynchVersionHistoryView(createLeaf("history"), {
+      listActiveFileVersions: async () => ({
+        status: "ready",
+        path: "note.md",
+        dirty: false,
+        versions: [version1, version2],
+        hasMore: false,
+        nextBefore: null,
+      }),
+      previewActiveFileVersion,
+      restoreActiveFileVersion: vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(),
+    });
+
+    await view.onOpen();
+
+    const previewButton1 = view["previewButtons"].get(version1.versionId) as unknown as {
+      text: string;
+      disabled: boolean;
+    };
+    const previewButton2 = view["previewButtons"].get(version2.versionId) as unknown as {
+      text: string;
+      disabled: boolean;
+    };
+    expect(previewButton1.text).toBe(t("preview"));
+    expect(previewButton1.disabled).toBe(false);
+
+    const firstPreview = view["previewVersion"](version1);
+    expect(previewButton1.text).toBe(t("preview.loading"));
+    expect(previewButton1.disabled).toBe(true);
+    expect(previewButton2.text).toBe(t("preview"));
+
+    // Duplicate click on the same or another row is blocked while previewing.
+    await view["previewVersion"](version1);
+    await view["previewVersion"](version2);
+    expect(previewActiveFileVersion).toHaveBeenCalledTimes(1);
+
+    resolvePreview({
+      status: "text",
+      path: "note.md",
+      reason: "auto",
+      capturedAt: 1,
+      text: "body",
+    });
+    await firstPreview;
+
+    expect(previewButton1.text).toBe(t("preview"));
+    expect(previewButton1.disabled).toBe(false);
+
+    // Restores button label and shows notice if preview fails.
+    previewActiveFileVersion.mockRejectedValueOnce(new Error("decryption failed"));
+    await view["previewVersion"](version2);
+    expect(previewButton2.text).toBe(t("preview"));
+    expect(previewButton2.disabled).toBe(false);
+    expect(getNotices()).toContainEqual({
+      message: t("version.previewFailed", { message: "decryption failed" }),
+      timeout: undefined,
+    });
+  });
 });
 
 describe("VersionPreviewModal", () => {
@@ -652,8 +780,12 @@ describe("VersionPreviewModal", () => {
 
     // Starts in Diff mode with Diff/Full text toggle and Copy button, no Restore button.
     expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(true);
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(false);
-    expect(getCreatedElements().find((el) => el.classes.includes("synch-preview-meta"))?.text).toContain("4.2 KB");
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(
+      false,
+    );
+    expect(
+      getCreatedElements().find((el) => el.classes.includes("synch-preview-meta"))?.text,
+    ).toContain("4.2 KB");
     expect(getMarkdownRenderCalls()).toHaveLength(0);
 
     const fullButton = findCreatedElement(
@@ -672,7 +804,9 @@ describe("VersionPreviewModal", () => {
       markdown: "# Old Heading\n",
       sourcePath: "Projects/Roadmap.md",
     });
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(
+      false,
+    );
 
     // Switch back to Diff -> renders line diff again.
     diffButton!.click();
@@ -696,7 +830,10 @@ describe("VersionPreviewModal", () => {
     expect(getMarkdownRenderCalls()).toHaveLength(0);
     expect(
       getCreatedElements().some(
-        (el) => el.tag === "pre" && el.classes.includes("synch-preview-raw") && el.text === "old plain text",
+        (el) =>
+          el.tag === "pre" &&
+          el.classes.includes("synch-preview-raw") &&
+          el.text === "old plain text",
       ),
     ).toBe(true);
     txtModal.close();
@@ -716,9 +853,15 @@ describe("VersionPreviewModal", () => {
       bytes: new Uint8Array([1, 2, 3]),
     });
     imageModal.open();
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-toolbar"))).toBe(false);
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(false);
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle"))).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-toolbar"))).toBe(
+      false,
+    );
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(
+      false,
+    );
+    expect(
+      getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle")),
+    ).toBe(false);
     imageModal.close();
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:preview");
@@ -736,9 +879,15 @@ describe("VersionPreviewModal", () => {
       { onRestore: vi.fn() },
     );
     unavailableModal.open();
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle"))).toBe(false);
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(false);
-    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(true);
+    expect(
+      getCreatedElements().some((el) => el.classes.includes("synch-preview-mode-toggle")),
+    ).toBe(false);
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-copy"))).toBe(
+      false,
+    );
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(
+      true,
+    );
     unavailableModal.close();
   });
 
@@ -797,9 +946,9 @@ describe("VersionPreviewModal", () => {
       capturedAt: 1,
       sizeBytes: 2048,
     };
-    const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(
-      async () => {},
-    );
+    const restoreActiveFileVersion = vi.fn<
+      VersionHistoryViewController["restoreActiveFileVersion"]
+    >(async () => {});
     const preview: SynchVersionPreview = {
       status: "text",
       path: "note.md",
@@ -920,13 +1069,15 @@ async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {
       hasMore: false,
       nextBefore: null,
     })),
-    previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(async () => ({
-      status: "text",
-      path: activeFile.path,
-      reason: "auto",
-      capturedAt: 1,
-      text: "old body\n",
-    })),
+    previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(
+      async () => ({
+        status: "text",
+        path: activeFile.path,
+        reason: "auto",
+        capturedAt: 1,
+        text: "old body\n",
+      }),
+    ),
   });
   const controller = createController(workspace, { syncController, vault: { cachedRead } });
   controller.updateStoreAvailability("ready");
@@ -1023,9 +1174,7 @@ function createSyncControllerMock(
   return overrides as VersionHistorySyncPort;
 }
 
-function createEntryVersion(): Parameters<
-  VersionHistorySyncPort["restoreEntryVersionForPath"]
->[1] {
+function createEntryVersion(): Parameters<VersionHistorySyncPort["restoreEntryVersionForPath"]>[1] {
   return {
     versionId: "version-1",
     sourceRevision: 1,

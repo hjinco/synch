@@ -14,7 +14,16 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, TFile, TFolder, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setRequestUrlMock,
+  Notice,
+  TFile,
+  TFolder,
+  createMockPlugin,
+  findLatestButton,
+  getCreatedElements,
+  getNotices,
+  getOpenModals,
+  resetObsidianMocks,
+  setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import { DeletedFilesModal } from "./ui/settings/modals";
 import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
@@ -59,6 +68,11 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
+
+  plugin["handleUiEvent"]({ type: "conflict-count-changed" });
+  expect(desktop).toHaveBeenCalledTimes(3);
+  expect(mobile).toHaveBeenCalledTimes(3);
+  expect(handleUiEvent).toHaveBeenLastCalledWith({ type: "conflict-count-changed" });
 });
 
 it("wires file-open, active-leaf-change, and layout-change to version history refresh handlers", () => {
@@ -99,13 +113,22 @@ it("wires file-open, active-leaf-change, and layout-change to version history re
 });
 
 async function loadPlugin({
-  syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0,
-  apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787", deferToken = false,
+  syncEnabled = true,
+  connected = true,
+  plugin = createPlugin(),
+  cursor = 0,
+  apiVersion = "2026.12.13",
+  apiBaseUrl = "http://127.0.0.1:8787",
+  deferToken = false,
 } = {}) {
-  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
+  vi.spyOn(plugin, "loadData").mockResolvedValue({
+    [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl },
+  });
   const layout = Promise.withResolvers<void>();
   const workspace = {
-    onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
+    onLayoutReady: (callback: () => void) => {
+      void layout.promise.then(callback);
+    },
     on: vi.fn(),
     getLeavesOfType: () => [],
     ensureSideLeaf: vi.fn(),
@@ -115,17 +138,27 @@ async function loadPlugin({
   const statusBar = createEl("div");
   const addStatusBarItem = vi.fn(() => statusBar);
   const settingTabs: SynchSettingTab[] = [];
-  const addSettingTab = (tab: SynchSettingTab) => { settingTabs.push(tab); };
+  const addSettingTab = (tab: SynchSettingTab) => {
+    settingTabs.push(tab);
+  };
   const commands = new Map<string, Command>();
   const addCommand = (command: Command) => {
     commands.set(command.id, command);
     return command;
   };
-  let online: () => void = () => { throw new Error("Missing online listener"); };
+  let online: () => void = () => {
+    throw new Error("Missing online listener");
+  };
   const registerDomEvent = (target: unknown, name: string, listener: () => void) => {
     if (target === window && name === "online") online = listener;
   };
-  Object.assign(plugin, { registerView: vi.fn(), registerDomEvent, addStatusBarItem, addSettingTab, addCommand });
+  Object.assign(plugin, {
+    registerView: vi.fn(),
+    registerDomEvent,
+    addStatusBarItem,
+    addSettingTab,
+    addCommand,
+  });
   vi.stubGlobal("activeDocument", { visibilityState: "visible" });
 
   await new ObsidianAuthSessionTokenStore(plugin).write("stored-token");
@@ -151,7 +184,12 @@ async function loadPlugin({
   });
   const issued = {
     status: 200,
-    json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
+    json: {
+      token: "test-token",
+      expiresAt: Math.floor(Date.now() / 1000) + 120,
+      vaultId: "vault-1",
+      localVaultId,
+    },
   };
   const tokenRequested = Promise.withResolvers<void>();
   const token = Promise.withResolvers<unknown>();
@@ -160,11 +198,13 @@ async function loadPlugin({
     const path = new URL((input as { url: string }).url).pathname;
     paths.push(path);
     switch (path) {
-      case "/v1/auth/get-session": return auth.promise;
+      case "/v1/auth/get-session":
+        return auth.promise;
       case "/v1/sync/token":
         tokenRequested.resolve();
         return deferToken && paths.length === 1 ? token.promise : issued;
-      default: throw new Error(`Unexpected startup request: ${path}`);
+      default:
+        throw new Error(`Unexpected startup request: ${path}`);
     }
   });
 
@@ -178,8 +218,20 @@ async function loadPlugin({
   ]);
   expect(paths).toEqual([syncEnabled && connected ? "/v1/sync/token" : "/v1/auth/get-session"]);
   return {
-    plugin, settings: settingTabs[0]!, statusBar, commands, layout, auth, token, issued, paths, peer, syncNow, online,
-    noticeHidden: noticeHidden.promise, tokenRequested: tokenRequested.promise,
+    plugin,
+    settings: settingTabs[0]!,
+    statusBar,
+    commands,
+    layout,
+    auth,
+    token,
+    issued,
+    paths,
+    peer,
+    syncNow,
+    online,
+    noticeHidden: noticeHidden.promise,
+    tokenRequested: tokenRequested.promise,
   };
 }
 
@@ -191,8 +243,10 @@ it("shows the startup notice before layout and hides it when the first sync fini
   const app = await loadPlugin();
   try {
     expect(getNotices()).toEqual([startupNotice]);
-    expect(getCreatedElements().filter(el => el.classes.includes("synch-sync-spinner"))).toEqual([
-      expect.objectContaining({ attributes: { "aria-hidden": "true", "data-icon": "loader-circle" } }),
+    expect(getCreatedElements().filter((el) => el.classes.includes("synch-sync-spinner"))).toEqual([
+      expect.objectContaining({
+        attributes: { "aria-hidden": "true", "data-icon": "loader-circle" },
+      }),
     ]);
     app.layout.resolve();
     await app.peer.helloSent;
@@ -210,37 +264,40 @@ it("shows the startup notice before layout and hides it when the first sync fini
   }
 });
 
-it.each(["during layout", "after startup"])("retries a network failure once when online %s", async timing => {
-  const app = await loadPlugin({ deferToken: true });
-  try {
-    app.auth.resolve(verified);
-    app.token.reject(new Error("Failed to fetch"));
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
-    if (timing === "during layout") app.online();
-    expect(app.paths).toEqual(["/v1/sync/token"]);
-    app.layout.resolve();
-    if (timing === "after startup") {
-      await app.noticeHidden;
+it.each(["during layout", "after startup"])(
+  "retries a network failure once when online %s",
+  async (timing) => {
+    const app = await loadPlugin({ deferToken: true });
+    try {
+      app.auth.resolve(verified);
+      app.token.reject(new Error("Failed to fetch"));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (timing === "during layout") app.online();
       expect(app.paths).toEqual(["/v1/sync/token"]);
-      expect(app.peer.sockets).toHaveLength(0);
-      app.online();
+      app.layout.resolve();
+      if (timing === "after startup") {
+        await app.noticeHidden;
+        expect(app.paths).toEqual(["/v1/sync/token"]);
+        expect(app.peer.sockets).toHaveLength(0);
+        app.online();
+      }
+      await app.peer.helloSent;
+      expect(app.paths).toEqual(["/v1/sync/token", "/v1/auth/get-session", "/v1/sync/token"]);
+      expect(app.peer.sockets).toHaveLength(1);
+    } finally {
+      app.peer.hello.resolve();
+      app.peer.page.resolve();
+      app.plugin.onunload();
     }
-    await app.peer.helloSent;
-    expect(app.paths).toEqual(["/v1/sync/token", "/v1/auth/get-session", "/v1/sync/token"]);
-    expect(app.peer.sockets).toHaveLength(1);
-  } finally {
-    app.peer.hello.resolve();
-    app.peer.page.resolve();
-    app.plugin.onunload();
-  }
-});
+  },
+);
 
 it("waits for a pending token after layout, then loads identity only for the account command", async () => {
   const app = await loadPlugin({ deferToken: true });
   try {
     await app.tokenRequested;
     app.layout.resolve();
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(app.peer.sockets).toHaveLength(0);
     expect(app.commands.has("disconnect-vault")).toBe(false);
     app.token.resolve(app.issued);
@@ -279,7 +336,9 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
   try {
     app.layout.resolve();
     await app.peer.pageRequested;
-    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(
+      t("sync.downloading"),
+    );
     expect(getNotices()).toEqual([startupNotice]);
 
     app.peer.sockets[0]!.emit("close", { code: 1006, reason: "network lost" });
@@ -290,14 +349,17 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
   }
 });
 
-it.each([{ syncEnabled: false }, { connected: false }])("skips the startup notice with %o", async (options) => {
-  const app = await loadPlugin(options);
-  try {
-    expect(getNotices()).toEqual([]);
-  } finally {
-    app.plugin.onunload();
-  }
-});
+it.each([{ syncEnabled: false }, { connected: false }])(
+  "skips the startup notice with %o",
+  async (options) => {
+    const app = await loadPlugin(options);
+    try {
+      expect(getNotices()).toEqual([]);
+    } finally {
+      app.plugin.onunload();
+    }
+  },
+);
 
 it("captures vault renames when the layout is ready even while local settings are loading", async () => {
   const plugin = createPlugin();
@@ -329,7 +391,9 @@ it("loads the UI during authentication and shares vault restoration with a queue
   await closing;
   try {
     let manualFinished = false;
-    const manual = Promise.resolve(app.syncNow()).then(() => { manualFinished = true; });
+    const manual = Promise.resolve(app.syncNow()).then(() => {
+      manualFinished = true;
+    });
     // The vault index is still loading. Neither sync can start yet.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(app.paths).toEqual(["/v1/sync/token"]);
@@ -354,39 +418,50 @@ it("sends the plugin version in hello and surfaces 4406 without an HTTP version 
     app.layout.resolve();
     await app.peer.helloSent;
     expect(app.peer.sockets[0]?.sentMessageAt(0)).toEqual({
-      type: "hello", lastKnownCursor: 0, requestId: expect.any(String),
-      clientType: "obsidian-plugin", clientVersion: app.plugin.manifest.version,
+      type: "hello",
+      lastKnownCursor: 0,
+      requestId: expect.any(String),
+      clientType: "obsidian-plugin",
+      clientVersion: app.plugin.manifest.version,
     });
     app.peer.sockets[0]!.emit("close", { code: 4406, reason: "update_required" });
     await app.noticeHidden;
     expect(getNotices()).toEqual([{ message: t("plugin.latestAvailable"), timeout: 0 }]);
-    expect(app.paths.some(path => path.endsWith("/version-check"))).toBe(false);
+    expect(app.paths.some((path) => path.endsWith("/version-check"))).toBe(false);
     expect(app.peer.sockets).toHaveLength(1);
   } finally {
     app.plugin.onunload();
   }
 });
 
-it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack API version %s", async apiVersion => {
-  const app = await loadPlugin();
-  try {
-    app.layout.resolve();
-    await app.peer.helloSent;
-    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
-    const socket = app.peer.sockets[0]!;
-    socket.emitMessage({
-      type: "hello_ack", requestId: socket.sentMessageAt(0).requestId, apiVersion, cursor: 1,
-      policy: { storageLimitBytes: 1000000 },
-      storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
-    });
-    await app.peer.pageRequested;
-    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
-    expect(socket.closed).toBe(false);
-  } finally {
-    app.peer.page.resolve();
-    app.plugin.onunload();
-  }
-});
+it.each([undefined, "2026.12.12"])(
+  "syncs without a server minimum for hello_ack API version %s",
+  async (apiVersion) => {
+    const app = await loadPlugin();
+    try {
+      app.layout.resolve();
+      await app.peer.helloSent;
+      expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
+      const socket = app.peer.sockets[0]!;
+      socket.emitMessage({
+        type: "hello_ack",
+        requestId: socket.sentMessageAt(0).requestId,
+        apiVersion,
+        cursor: 1,
+        policy: { storageLimitBytes: 1000000 },
+        storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+      });
+      await app.peer.pageRequested;
+      expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(
+        t("sync.downloading"),
+      );
+      expect(socket.closed).toBe(false);
+    } finally {
+      app.peer.page.resolve();
+      app.plugin.onunload();
+    }
+  },
+);
 
 it("asks for the latest server version without exposing the minimum sent by the server", async () => {
   const app = await loadPlugin();
@@ -395,11 +470,18 @@ it("asks for the latest server version without exposing the minimum sent by the 
     await app.peer.helloSent;
     expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     const socket = app.peer.sockets[0]!;
-    socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server to 2026.12.13" });
+    socket.emitMessage({
+      type: "session_error",
+      code: "server_update_required",
+      message: "Update server to 2026.12.13",
+    });
     await app.noticeHidden;
-    expect(getNotices()).toEqual([{
-      message: t("plugin.serverUpdateRequired"), timeout: 0,
-    }]);
+    expect(getNotices()).toEqual([
+      {
+        message: t("plugin.serverUpdateRequired"),
+        timeout: 0,
+      },
+    ]);
     expect(socket.sent).toHaveLength(1);
     expect(socket.closed).toBe(true);
   } finally {
@@ -415,7 +497,11 @@ it.each([
   try {
     app.layout.resolve();
     await app.peer.helloSent;
-    app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    app.peer.sockets[0]!.emitMessage({
+      type: "session_error",
+      code: "server_update_required",
+      message: "Update server",
+    });
     await app.noticeHidden;
     expect(getNotices()).toEqual([{ message, timeout: 0 }]);
     app.peer.hello.resolve();
@@ -431,24 +517,35 @@ it.each([
 
 it.each(["https://api.synch.run", "https://self-hosted.example.org"])(
   "offers vault creation and connection after disconnecting a blocked vault on %s",
-  async apiBaseUrl => {
-    vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockRejectedValue(new Error("Offline"));
+  async (apiBaseUrl) => {
+    vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockRejectedValue(
+      new Error("Offline"),
+    );
     const app = await loadPlugin({ apiBaseUrl });
     try {
       await confirmDeployment(apiBaseUrl, "v3");
       app.layout.resolve();
       await app.peer.helloSent;
-      app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+      app.peer.sockets[0]!.emitMessage({
+        type: "session_error",
+        code: "server_update_required",
+        message: "Update server",
+      });
       await app.noticeHidden;
-      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({ name: t("sync.paused") }));
+      expect(app.settings.getSettingDefinitions()).toContainEqual(
+        expect.objectContaining({ name: t("sync.paused") }),
+      );
       const disconnect = app.commands.get("disconnect-vault")!.callback!;
       const pendingDisconnect = disconnect();
       await findLatestButton(t("vault.disconnect"))?.click();
       await pendingDisconnect;
-      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({
-        name: t("sync.label"), aliases: [t("vault.create"), t("vault.connect")],
-      }));
-      expect(getNotices().some(notice => notice.timeout === 0)).toBe(false);
+      expect(app.settings.getSettingDefinitions()).toContainEqual(
+        expect.objectContaining({
+          name: t("sync.label"),
+          aliases: [t("vault.create"), t("vault.connect")],
+        }),
+      );
+      expect(getNotices().some((notice) => notice.timeout === 0)).toBe(false);
       expect(await readDeployment(apiBaseUrl)).toBe("v3");
     } finally {
       app.plugin.onunload();
@@ -470,7 +567,9 @@ it("ignores a sync token denial received after unload", async () => {
 
 it("registers workspace file-menu actions to toggle folder and file exclusions with notices", async () => {
   const plugin = createPlugin();
-  let fileMenuHandler: ((menu: { addItem: (cb: (item: unknown) => void) => void }, file: unknown) => void) | null = null;
+  let fileMenuHandler:
+    | ((menu: { addItem: (cb: (item: unknown) => void) => void }, file: unknown) => void)
+    | null = null;
   Object.assign(plugin.app, {
     workspace: {
       on: (name: string, cb: (...args: unknown[]) => void) => {
@@ -554,9 +653,7 @@ it("registers workspace file-menu actions to toggle folder and file exclusions w
   expect(folderItems.map((i) => i.title)).toEqual([t("fileMenu.exclude")]);
   await folderItems[0]!.onClick?.();
   expect(updateExcludedFolders).toHaveBeenCalledWith(["Archive"]);
-  expect(getNotices().at(-1)?.message).toBe(
-    t("fileMenu.excludedNotice", { path: "Archive" }),
-  );
+  expect(getNotices().at(-1)?.message).toBe(t("fileMenu.excludedNotice", { path: "Archive" }));
 
   // Nested folder covered by excluded parent gets no misleading menu item
   const nestedFolder = new TFolder("Archive/2025");
@@ -571,9 +668,7 @@ it("registers workspace file-menu actions to toggle folder and file exclusions w
   expect(includeFolderItems.map((i) => i.title)).toEqual([t("fileMenu.include")]);
   await includeFolderItems[0]!.onClick?.();
   expect(updateExcludedFolders).toHaveBeenLastCalledWith([]);
-  expect(getNotices().at(-1)?.message).toBe(
-    t("fileMenu.includedNotice", { path: "Archive" }),
-  );
+  expect(getNotices().at(-1)?.message).toBe(t("fileMenu.includedNotice", { path: "Archive" }));
 
   // File toggle: exclude exact path -> include
   const file = new TFile("notes/scratch.md");

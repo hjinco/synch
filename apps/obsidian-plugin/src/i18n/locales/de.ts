@@ -9,6 +9,9 @@ export const de = {
   "vault.accessApproved":
     "Zugriff genehmigt. Lege dein eigenes Passwort fest, um dich zu verbinden.",
   "vault.copyCode": "Code kopieren",
+  "vault.codeCopied": "Bestätigungscode in die Zwischenablage kopiert.",
+  "vault.codeCopyFailed":
+    "Bestätigungscode konnte nicht kopiert werden. Markiere den Code und kopiere ihn manuell.",
   "vault.checkApproval": "Genehmigung prüfen",
   "vault.requestHelp": "Neue Anfrage nötig?",
   "vault.invitedNeedsEmpty":
@@ -422,6 +425,13 @@ export const de = {
   "error.vaultRestore": "Vault-Wiederherstellung fehlgeschlagen",
   "conflict.viewName": "Konflikte",
   "conflict.header": "Sync-Konflikte",
+  "status.conflicts": ({ count }: { count: number }) =>
+    `${count} Konflikt${count === 1 ? "" : "e"}`,
+  "vault.openVersionHistory": "Versionsverlauf öffnen",
+  "vault.versionHistoryDesc": "Frühere Versionen der aktiven Notiz prüfen und wiederherstellen.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `${count} ungelöste Konfliktkopie${count === 1 ? "" : "n"}`,
+  "conflict.settingsEmpty": "Keine ungelösten Konfliktkopien.",
   "conflict.openPane": "Konfliktansicht öffnen",
   "conflict.empty":
     "Keine Konfliktkopien gefunden. Synch speichert Konfliktkopien im selben Ordner wie die Originaldateien.",

@@ -33,10 +33,7 @@ async function setSyncEnabledWithNotice(
   }
 }
 
-export function registerSynchCommands(
-  plugin: Plugin,
-  controller: SynchCommandController,
-): void {
+export function registerSynchCommands(plugin: Plugin, controller: SynchCommandController): void {
   plugin.addCommand({
     id: "sync-now",
     name: t("sync.now"),
@@ -102,7 +99,10 @@ export function registerSynchCommands(
 }
 
 /** Account mutations become available once the saved session has been checked. */
-export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCommandController): void {
+export function registerSynchAccountCommands(
+  plugin: Plugin,
+  controller: SynchCommandController,
+): void {
   plugin.addCommand({
     id: "sign-in-on-this-device",
     name: t("auth.signInOnThisDevice"),

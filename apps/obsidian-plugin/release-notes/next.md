@@ -18,10 +18,13 @@
 - Read-only active server summary row in Synch settings after sign-in showing the server URL, self-hosted server version, and an **Export device setup** action when a remote vault is connected.
 - Add show/hide password toggles to vault creation and connection dialogs.
 - Add a Create vault button to the empty remote vault picker.
-
 - Added glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
 - Added **Exclude from Synch** / **Include in Synch** actions to the file explorer context menu for folders and files.
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
+- Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
+- Interactive per-hunk conflict merge in the conflict preview modal (`Keep original`, `Keep copy`, `Keep both`), with a merged preview toggle and one-step apply.
+- Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view.
+- Unresolved conflict count badge in the status bar and mobile status indicator, actionable 10-second sync conflict notices with an **Open conflict view** button, and **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.
 
 ## Changed
 
@@ -47,6 +50,7 @@
 - Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 - Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
 - Pipeline large v3 manifest block uploads and downloads with a bounded concurrency window on desktop to reduce high-RTT transfer latency while keeping mobile sequential and preserving memory ceilings.
+- Added a loading state and duplicate-click guard on **Resolve…** while conflict previews load.
 
 ## Fixed
 
@@ -59,3 +63,7 @@
 - Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
 - Preserve keyboard focus and scroll position across rerenders and screen transitions in folder selection, deleted files, conflicts, version history, and vault connection views.
 - Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals.
+- Show loading state and prevent duplicate requests when previewing versions in version history.
+- Keep loaded rows and scroll position intact when paginating, toggling items, or previewing in Deleted files and folder selection modals.
+- Show clipboard confirmation or manual copy fallback notice when copying a vault verification code.
+- Keyboard accessibility (`Enter` and `Space`) for the refresh, file link, and dismiss controls in the Sync conflicts view.

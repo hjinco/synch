@@ -103,7 +103,7 @@ export function createSettingsTab(
     getSyncState: () => "not_ready",
     getSyncPercent: () => 0,
     getSyncProgress: () => ({ completedEntries: 0, totalEntries: 0 }),
-    getSyncLogs: () => ({ count: 0, text: "Synch sync diagnostics" }),
+    getSyncLogs: () => ({ count: 0, text: "Synch sync diagnostics", records: [] }),
     clearSyncLogs: vi.fn(() => {}),
     subscribeSyncLogs: () => () => {},
     listBlockedSyncFiles: vi.fn(async () => []),
@@ -169,6 +169,9 @@ export function createSettingsTab(
     listVaultFilePaths: () => [],
     updateIncludedHiddenFolders: vi.fn(async () => {}),
     listSelectableIncludedHiddenFolderPaths: vi.fn(async () => []),
+    openConflictPane: vi.fn(async () => {}),
+    openVersionHistoryPane: vi.fn(async () => {}),
+    getConflictCount: () => 0,
     listDeletedFiles: vi.fn(async () => ({ files: [], hasMore: false, nextBefore: null })),
     previewDeletedFile: vi.fn(async () => ({
       status: "unavailable" as const,

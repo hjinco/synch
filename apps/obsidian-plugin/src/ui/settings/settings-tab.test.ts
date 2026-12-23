@@ -191,6 +191,16 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).toHaveBeenCalledWith("https://new.sync.example.com");
   });
 
+  it("shows sync diagnostics when signed in without a connected remote vault", () => {
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+    });
+
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
+    expect(buttonTexts()).toContain(t("diagnostics.open"));
+  });
+
   it("shows a first-row update notice that opens Community plugins when an update is available", async () => {
     const ensureCommunityPluginUpdateCheck = vi.fn(async () => {});
     const tab = createSettingsTab({

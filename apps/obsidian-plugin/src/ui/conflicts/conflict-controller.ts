@@ -10,11 +10,7 @@ import {
 } from "./conflict-preview";
 
 import type { SynchConflictFile } from "../contracts";
-import {
-  findConflictFiles,
-  type ConflictAction,
-  type ConflictVaultFile,
-} from "./conflict-files";
+import { findConflictFiles, type ConflictAction, type ConflictVaultFile } from "./conflict-files";
 import {
   SYNCH_CONFLICT_VIEW_TYPE,
   SynchConflictView,
@@ -49,7 +45,10 @@ function mergeSides(original: string, copy: string): string | null {
 
 export interface SynchConflictControllerDeps {
   plugin: Plugin;
+  onConflictCountChange?: (count: number) => void;
 }
+
+const CONFLICT_COUNT_REFRESH_DEBOUNCE_MS = 100;
 
 /**
  * Lists conflict copies and applies a resolution to the vault.
@@ -60,8 +59,46 @@ export interface SynchConflictControllerDeps {
 export class SynchConflictController implements ConflictViewController {
   /** Copies the user has hidden for this session, keyed by path. */
   private readonly hidden = new Set<string>();
+  private conflictCount = 0;
+  private trackedPaths = new Set<string>();
+  private countRefreshTimer: number | null = null;
 
   constructor(private readonly deps: SynchConflictControllerDeps) {}
+
+  dispose(): void {
+    if (this.countRefreshTimer !== null) {
+      window.clearTimeout(this.countRefreshTimer);
+      this.countRefreshTimer = null;
+    }
+  }
+
+  getConflictCount(): number {
+    return this.conflictCount;
+  }
+
+  refreshConflictCount(): number {
+    this.dispose();
+    const conflicts = this.scanConflicts();
+    this.updateTrackedConflicts(conflicts);
+    return this.conflictCount;
+  }
+
+  queueConflictCountRefresh(paths?: readonly string[]): void {
+    // Folder events omit paths because they can move whole conflict subtrees.
+    if (
+      paths &&
+      !paths.some((path) => getConflictOriginalPath(path) !== null || this.trackedPaths.has(path))
+    ) {
+      return;
+    }
+    if (this.countRefreshTimer !== null) {
+      return;
+    }
+    this.countRefreshTimer = window.setTimeout(() => {
+      this.countRefreshTimer = null;
+      this.refreshConflictCount();
+    }, CONFLICT_COUNT_REFRESH_DEBOUNCE_MS);
+  }
 
   /**
    * Opens the pane on user request, following Obsidian's documented
@@ -76,8 +113,7 @@ export class SynchConflictController implements ConflictViewController {
    */
   async openPane(): Promise<void> {
     const { workspace } = this.deps.plugin.app;
-    let leaf: WorkspaceLeaf | null =
-      workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)[0] ?? null;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)[0] ?? null;
 
     if (!leaf) {
       leaf = workspace.getRightLeaf(false);
@@ -91,6 +127,12 @@ export class SynchConflictController implements ConflictViewController {
 
   /** Vault files that look like conflict copies, newest first. */
   async listConflicts(): Promise<SynchConflictFile[]> {
+    const conflicts = this.scanConflicts();
+    this.updateTrackedConflicts(conflicts);
+    return conflicts;
+  }
+
+  private scanConflicts(): SynchConflictFile[] {
     const files: ConflictVaultFile[] = [];
     for (const file of this.deps.plugin.app.vault.getFiles()) {
       if (!(file instanceof TFile)) {
@@ -109,9 +151,21 @@ export class SynchConflictController implements ConflictViewController {
       });
     }
 
-    return findConflictFiles(files).filter(
-      (conflict) => !this.hidden.has(conflict.copyPath),
-    );
+    return findConflictFiles(files).filter((conflict) => !this.hidden.has(conflict.copyPath));
+  }
+
+  private updateTrackedConflicts(conflicts: SynchConflictFile[]): void {
+    const nextTracked = new Set<string>();
+    for (const conflict of conflicts) {
+      nextTracked.add(conflict.originalPath);
+      nextTracked.add(conflict.copyPath);
+    }
+    this.trackedPaths = nextTracked;
+
+    if (conflicts.length !== this.conflictCount) {
+      this.conflictCount = conflicts.length;
+      this.deps.onConflictCountChange?.(this.conflictCount);
+    }
   }
 
   /** Capture the exact bytes to compare and later validate, even for images. */
@@ -125,9 +179,10 @@ export class SynchConflictController implements ConflictViewController {
       copyFile: { path: copy.path, bytes: copy.bytes },
       original: originalText,
       copy: copyText,
-      merged: originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null,
+      merged:
+        originalText !== null && copyText !== null && !isImagePath(originalPath)
+          ? mergeSides(originalText, copyText)
+          : null,
     };
   }
 
@@ -155,12 +210,34 @@ export class SynchConflictController implements ConflictViewController {
 
     if (action === "keep-original") {
       if (!current.original) throw filesChanged();
+    } else if (typeof action === "object" && action.type === "merge-custom") {
+      const originalText = current.original ? decodeConflictText(current.original.bytes) : null;
+      const copyText = decodeConflictText(current.copy.bytes);
+      if (
+        !current.original ||
+        originalText === null ||
+        copyText === null ||
+        isImagePath(originalPath)
+      ) {
+        throw new Error("These versions cannot be merged as text.");
+      }
+      const replacementText = action.mergedText;
+      expectedOriginal = new TextEncoder().encode(replacementText);
+      const { vault } = this.deps.plugin.app;
+      const original = current.original;
+      await vault.process(original.file, (content) => {
+        this.assertCurrent(original);
+        this.assertCurrent(current.copy);
+        if (content !== originalText) throw filesChanged();
+        return replacementText;
+      });
     } else {
       const originalText = current.original ? decodeConflictText(current.original.bytes) : null;
       const copyText = decodeConflictText(current.copy.bytes);
-      const merged = originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null;
+      const merged =
+        originalText !== null && copyText !== null && !isImagePath(originalPath)
+          ? mergeSides(originalText, copyText)
+          : null;
       if (action === "merge" && merged === null) {
         throw new Error("These versions cannot be merged automatically.");
       }
@@ -197,9 +274,8 @@ export class SynchConflictController implements ConflictViewController {
 
     // A copy can be edited while the original's write is pending. Never trash
     // those newer bytes; likewise preserve it if the original changed/disappeared.
-    const finalPair = action === "keep-original"
-      ? current
-      : await this.readPair(originalPath, copyPath);
+    const finalPair =
+      action === "keep-original" ? current : await this.readPair(originalPath, copyPath);
     this.assertPairMatches(
       finalPair,
       expectedOriginal ? { path: originalPath, bytes: expectedOriginal } : null,
@@ -212,27 +288,29 @@ export class SynchConflictController implements ConflictViewController {
     // trash operation, so keep the final checks adjacent to the call.
     await this.deps.plugin.app.fileManager.trashFile(finalPair.copy.file);
     this.hidden.delete(copyPath);
+    this.refreshConflictCount();
   }
 
   hideConflict(copyPath: string): void {
     this.hidden.add(copyPath);
+    this.refreshConflictCount();
   }
 
   refreshViews(paths?: readonly string[]): void {
-    for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(
-      SYNCH_CONFLICT_VIEW_TYPE,
-    )) {
+    for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)) {
       const view = leaf.view;
       if (view instanceof SynchConflictView) {
         view.queueRefresh(paths);
       }
     }
+    this.queueConflictCountRefresh(paths);
   }
 
   private originalPathFor(copyPath: string): string {
     const originalPath = getConflictOriginalPath(copyPath);
     if (
-      !originalPath || this.hidden.has(copyPath) ||
+      !originalPath ||
+      this.hidden.has(copyPath) ||
       copyPath.split("/").some((part) => part.startsWith(".")) ||
       !(this.deps.plugin.app.vault.getAbstractFileByPath(copyPath) instanceof TFile)
     ) {
@@ -266,9 +344,13 @@ export class SynchConflictController implements ConflictViewController {
   private assertCurrent(snapshot: CapturedFile): void {
     const file = this.deps.plugin.app.vault.getAbstractFileByPath(snapshot.path);
     if (
-      !(file instanceof TFile) || file !== snapshot.file || file.path !== snapshot.path ||
-      file.stat.mtime !== snapshot.stat.mtime || file.stat.size !== snapshot.stat.size
-    ) throw filesChanged();
+      !(file instanceof TFile) ||
+      file !== snapshot.file ||
+      file.path !== snapshot.path ||
+      file.stat.mtime !== snapshot.stat.mtime ||
+      file.stat.size !== snapshot.stat.size
+    )
+      throw filesChanged();
   }
 
   private assertPairMatches(
@@ -280,7 +362,8 @@ export class SynchConflictController implements ConflictViewController {
       Boolean(pair.original) !== Boolean(original) ||
       (pair.original && original && !sameConflictBytes(pair.original.bytes, original.bytes)) ||
       !sameConflictBytes(pair.copy.bytes, copy.bytes)
-    ) throw filesChanged();
+    )
+      throw filesChanged();
   }
 
   private async ensureParentFolders(path: string): Promise<void> {

@@ -1,9 +1,9 @@
-import { App, Setting } from "obsidian";
+import { App, ButtonComponent, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import { confirmDisconnectVault } from "../../modals/confirm-modal";
 import type { SynchSettingsController } from "../controller";
 import { DeletedFilesModal } from "../modals";
-import { RefreshSettings } from "./shared";
+import type { ConflictRowSettingControls, RefreshSettings } from "./shared";
 
 export function populateVaultManageSetting(
   setting: Setting,
@@ -91,6 +91,57 @@ export function openDeletedFilesModal(
       return result;
     },
   }).open();
+}
+
+export function populateSyncConflictsSetting(
+  setting: Setting,
+  controller: SynchSettingsController,
+): ConflictRowSettingControls {
+  let countBadgeEl: HTMLElement | null = null;
+  let openButton: ButtonComponent | null = null;
+
+  setting.setName(t("conflict.header")).addButton((button) => {
+    openButton = button;
+    button.setButtonText(t("conflict.openPane")).onClick(() => {
+      void controller.openConflictPane();
+    });
+  });
+
+  const refreshConflictCount = (): void => {
+    const count = Math.max(0, controller.getConflictCount());
+    setting.setDesc(
+      count > 0 ? t("conflict.settingsCount", { count }) : t("conflict.settingsEmpty"),
+    );
+    if (count > 0) {
+      if (!countBadgeEl) {
+        countBadgeEl = setting.nameEl.createSpan({
+          cls: "synch-settings-conflict-count",
+        });
+      }
+      countBadgeEl.setText(String(count));
+    } else if (countBadgeEl) {
+      countBadgeEl.remove();
+      countBadgeEl = null;
+    }
+    openButton?.buttonEl.toggleClass("mod-cta", count > 0);
+  };
+
+  refreshConflictCount();
+  return { refreshConflictCount };
+}
+
+export function populateVersionHistorySetting(
+  setting: Setting,
+  controller: SynchSettingsController,
+): void {
+  setting
+    .setName(t("version.header"))
+    .setDesc(t("vault.versionHistoryDesc"))
+    .addButton((button) =>
+      button.setButtonText(t("vault.openVersionHistory")).onClick(() => {
+        void controller.openVersionHistoryPane();
+      }),
+    );
 }
 
 export function populateDeletedFilesSetting(

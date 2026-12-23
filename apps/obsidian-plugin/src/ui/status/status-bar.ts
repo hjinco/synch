@@ -4,7 +4,7 @@ import { setIcon, type Plugin } from "obsidian";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
 import type { AppWithSettings, SynchStorageDisplayState, SynchSyncState } from "../contracts";
-import { createNativeIconButton } from "../native-button";
+import { createNativeButton, createNativeIconButton } from "../native-button";
 
 import { openSynchStatusMenu } from "./status-menu";
 
@@ -13,6 +13,7 @@ export interface SynchStatusBarState {
   getSyncPercent(): number;
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
+  getConflictCount?(): number;
 }
 
 export interface SynchStatusBarActions {
@@ -22,7 +23,7 @@ export interface SynchStatusBarActions {
   syncNow(): Promise<void>;
   openSyncLogs(): void;
   openDeletedFiles(): void;
-  openConflictPane(): Promise<void>;
+  openConflictPane(): void | Promise<void>;
 }
 
 export interface SynchStatusBarController extends SynchStatusBarState, SynchStatusBarActions {}
@@ -103,7 +104,9 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
+  const conflictCount = Math.max(0, source.getConflictCount?.() ?? 0);
   const hasStorageWarning = storage !== "normal";
+  const hasConflicts = conflictCount > 0;
   const label =
     storage === "needs_more_storage"
       ? t("storage.needsMore")
@@ -113,7 +116,7 @@ export function getStatusSummary(source: SynchStatusBarState) {
           ? t("status.storageApproachingLimit")
           : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
   const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
-  return { state, percent, storage, hasStorageWarning, label, icon };
+  return { state, percent, storage, hasStorageWarning, conflictCount, hasConflicts, label, icon };
 }
 
 export function updateStatusAttributes(
@@ -126,11 +129,14 @@ export function updateStatusAttributes(
   element.toggleClass("synch-status-storage-approaching", summary.storage === "approaching_limit");
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
+  element.toggleClass("synch-status-has-conflicts", summary.hasConflicts);
+  element.toggleClass("synch-status-conflicts", summary.hasConflicts);
   labelTarget.setAttribute("aria-label", summary.label);
   element.setAttribute("data-synch-sync-state", summary.state);
   element.setAttribute("data-synch-sync-percent", String(summary.percent));
   element.setAttribute("data-synch-storage-warning", String(summary.hasStorageWarning));
   element.setAttribute("data-synch-storage-state", summary.storage);
+  element.setAttribute("data-synch-conflict-count", String(summary.conflictCount));
   return summary;
 }
 
@@ -138,6 +144,7 @@ export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
   private button: HTMLButtonElement | null = null;
   private icon: HTMLElement | null = null;
+  private conflictBadge: HTMLButtonElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
@@ -176,7 +183,11 @@ export class SynchStatusBar {
       return;
     }
 
-    const { state, icon } = updateStatusAttributes(this.statusBar, this.state, this.button);
+    const { state, icon, conflictCount, hasConflicts } = updateStatusAttributes(
+      this.statusBar,
+      this.state,
+      this.button,
+    );
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
@@ -185,6 +196,37 @@ export class SynchStatusBar {
     this.button.removeAttribute("title");
     if (this.icon) {
       setIcon(this.icon, icon);
+    }
+
+    if (hasConflicts) {
+      const badgeLabel = t("status.conflicts", { count: conflictCount });
+      if (!this.conflictBadge) {
+        const openConflicts = (event: Event) => {
+          event.stopPropagation();
+          void this.state.openConflictPane();
+        };
+        const badge = createNativeButton(this.statusBar, {
+          ariaLabel: badgeLabel,
+          cls: "synch-status-bar-conflicts",
+          text: badgeLabel,
+          onClick: openConflicts,
+        });
+        this.plugin.registerDomEvent(badge, "keydown", (event: KeyboardEvent) => {
+          if (event.isComposing) {
+            return;
+          }
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openConflicts(event);
+          }
+        });
+        this.conflictBadge = badge;
+      }
+      this.conflictBadge.setText(badgeLabel);
+      this.conflictBadge.setAttribute("aria-label", badgeLabel);
+    } else if (this.conflictBadge) {
+      this.conflictBadge.remove();
+      this.conflictBadge = null;
     }
   }
 }

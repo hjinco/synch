@@ -176,6 +176,27 @@ export const en = {
   "diagnostics.desc": "Inspect recent sync events and copy logs for support.",
   "diagnostics.open": "View and copy logs",
   "diagnostics.title": "Sync diagnostics",
+  "diagnostics.searchLabel": "Filter logs",
+  "diagnostics.searchPlaceholder": "Filter logs...",
+  "diagnostics.clearSearch": "Clear search",
+  "diagnostics.filterAll": "All",
+  "diagnostics.filterErrors": "Errors",
+  "diagnostics.filterWarnings": "Warnings",
+  "diagnostics.filterFiles": "Files",
+  "diagnostics.pause": "Pause",
+  "diagnostics.resume": "Resume",
+  "diagnostics.matchCount": ({ shown, total }: { shown: number; total: number }) =>
+    `${shown} matching of ${total}`,
+  "diagnostics.totalCount": ({ count }: { count: number }) =>
+    `${count} ${count === 1 ? "event" : "events"}`,
+  "diagnostics.pausedBanner": "Live updates paused",
+  "diagnostics.pausedBuffered": ({ count }: { count: number }) =>
+    `Live updates paused — ${count} new ${count === 1 ? "event" : "events"} buffered`,
+  "diagnostics.jumpToLatest": "Jump to latest",
+  "diagnostics.noMatches": "No sync logs match your filter.",
+  "diagnostics.export": "Export",
+  "diagnostics.exported": "Sync logs exported.",
+  "diagnostics.exportFailed": "Could not export sync logs.",
   "diagnostics.copy": "Copy logs",
   "diagnostics.copied": "Sync logs copied to the clipboard.",
   "diagnostics.copyFailed": "Could not copy sync logs. Select the text and copy it manually.",
@@ -541,6 +562,13 @@ export const en = {
   "version.viewHistory": "View version history",
   "conflict.viewName": "Conflicts",
   "conflict.header": "Sync conflicts",
+  "status.conflicts": ({ count }: { count: number }) =>
+    `${count} ${count === 1 ? "conflict" : "conflicts"}`,
+  "vault.openVersionHistory": "Open version history",
+  "vault.versionHistoryDesc": "Inspect and restore previous versions of the active note.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `${count} unresolved conflict ${count === 1 ? "copy" : "copies"}`,
+  "conflict.settingsEmpty": "No unresolved conflict copies.",
   "conflict.openPane": "Open conflict view",
   "conflict.empty":
     "No conflict copies found. Synch saves conflict copies next to the original files.",
@@ -563,6 +591,46 @@ export const en = {
   "conflict.mergeUnavailable":
     "The two versions rewrite the same lines, so they cannot be combined automatically. Choose one to keep.",
   "conflict.mergeAvailable": "This copy only adds to the original, so it can be combined safely.",
+  "conflict.keepBoth": "Keep both",
+  "conflict.applyMerged": "Apply merged result",
+  "conflict.previewMerged": "Preview merged",
+  "conflict.hunkLabel": ({
+    index,
+    startLine,
+    endLine,
+  }: {
+    index: number;
+    startLine: number;
+    endLine: number;
+  }) =>
+    startLine === endLine
+      ? `Hunk ${index} · Line ${startLine}`
+      : `Hunk ${index} · Lines ${startLine}–${endLine}`,
+  "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+    `${chosen} of ${total} ${total === 1 ? "hunk" : "hunks"} chosen`,
+  "conflict.selectAll": "Select all",
+  "conflict.selectFile": ({ name }: { name: string }) => `Select ${name}`,
+  "conflict.selectedCount": ({ count }: { count: number }) => `${count} selected`,
+  "conflict.keepOriginalCount": ({ count }: { count: number }) => `Keep original (${count})`,
+  "conflict.keepCopyCount": ({ count }: { count: number }) => `Keep copy (${count})`,
+  "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+    `Keep the original for ${count} selected ${count === 1 ? "conflict" : "conflicts"} and discard ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+  "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+    `Replace ${count} selected ${count === 1 ? "original" : "originals"} with ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+  "conflict.bulkResolved": ({ count }: { count: number }) =>
+    `Resolved ${count} ${count === 1 ? "conflict" : "conflicts"}.`,
+  "conflict.bulkSummary": ({
+    resolved,
+    skipped,
+    details,
+  }: {
+    resolved: number;
+    skipped: number;
+    details: string;
+  }) =>
+    `Resolved ${resolved} ${resolved === 1 ? "conflict" : "conflicts"}. ${skipped} skipped: ${details}`,
+  "conflict.badge": ({ count }: { count: number }) =>
+    `${count} ${count === 1 ? "conflict" : "conflicts"}`,
   "conflict.resolve": "Resolve",
   "conflict.resolveKeepOriginal": ({ path }: { path: string }) =>
     `Keep the original “${path}” and discard this conflict copy?`,

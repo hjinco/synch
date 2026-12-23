@@ -370,10 +370,21 @@ describe("live region announcements across plugin surfaces", () => {
   it("announces empty, clear, and copy states in SyncLogsModal", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     stubNavigator({ clipboard: { writeText } });
-    let snapshot = { count: 1, text: "2026-12-22 INFO synced" };
+    let snapshot = {
+      count: 1,
+      text: "2026-12-22 INFO synced",
+      records: [
+        {
+          timestamp: "2026-12-22T00:00:00.000Z",
+          level: "info" as const,
+          event: "sync_completed",
+          details: {},
+        },
+      ],
+    };
     const listeners = new Set<() => void>();
     const clearSyncLogs = vi.fn(async () => {
-      snapshot = { count: 0, text: "" };
+      snapshot = { count: 0, text: "", records: [] };
       for (const listener of listeners) {
         listener();
       }

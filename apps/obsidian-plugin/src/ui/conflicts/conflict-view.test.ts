@@ -34,12 +34,19 @@ type ViewHandlers = {
   render(): void;
   openPreview(conflict: SynchConflictFile): Promise<void>;
   renderRow(container: HTMLElement, conflict: SynchConflictFile): void;
-  addButton(container: HTMLElement, label: string, onClick: () => void | Promise<void>, primary?: boolean): HTMLButtonElement;
+  addButton(
+    container: HTMLElement,
+    label: string,
+    onClick: () => void | Promise<void>,
+    primary?: boolean,
+  ): HTMLButtonElement;
 };
 
 function fixture() {
   const displayed = {
-    original: "one\n", copy: "one\ncopy\n", merged: "one\ncopy\n",
+    original: "one\n",
+    copy: "one\ncopy\n",
+    merged: "one\ncopy\n",
     originalFile: { path: "note.md", bytes: new TextEncoder().encode("one\n") },
     copyFile: { path: conflict.copyPath, bytes: new TextEncoder().encode("one\ncopy\n") },
   };
@@ -57,34 +64,44 @@ function fixture() {
 }
 
 describe("SynchConflictView merge confirmation", () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it.each(["keep-original", "keep-copy", "merge"] as const)("passes the exact displayed snapshot through confirmation for %s", async (action) => {
-    const { displayed, controller, handlers } = fixture();
-    let confirm!: (accepted: boolean) => void;
-    vi.mocked(openConfirmModal).mockReturnValueOnce(
-      new Promise<boolean>((resolve) => { confirm = resolve; }),
-    );
-
-    await handlers.openPreview(conflict);
-    const options = showComparison.mock.calls[0][0] as ConflictPreviewModalOptions;
-    expect(options.preview).toBe(displayed);
-    options.onChoose(action);
-    expect(controller.resolveConflict).not.toHaveBeenCalled();
-    // A later preview must not replace what the user saw while confirming.
-    vi.mocked(controller.previewConflict).mockResolvedValue({
-      ...displayed, original: "other\n", copy: "other\ncopy\n", merged: "other\ncopy\n",
-    });
-    const resolved = Promise.withResolvers<void>();
-    vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
-    confirm(true);
-
-    await resolved.promise;
-    expect(controller.resolveConflict).toHaveBeenCalledOnce();
-    expect(controller.resolveConflict).toHaveBeenCalledWith(conflict.copyPath, action, displayed);
-    expect(vi.mocked(controller.resolveConflict).mock.calls[0][2]).toBe(displayed);
-    expect(controller.previewConflict).toHaveBeenCalledOnce();
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
+
+  it.each(["keep-original", "keep-copy", "merge"] as const)(
+    "passes the exact displayed snapshot through confirmation for %s",
+    async (action) => {
+      const { displayed, controller, handlers } = fixture();
+      let confirm!: (accepted: boolean) => void;
+      vi.mocked(openConfirmModal).mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          confirm = resolve;
+        }),
+      );
+
+      await handlers.openPreview(conflict);
+      const options = showComparison.mock.calls[0][0] as ConflictPreviewModalOptions;
+      expect(options.preview).toBe(displayed);
+      options.onChoose(action);
+      expect(controller.resolveConflict).not.toHaveBeenCalled();
+      // A later preview must not replace what the user saw while confirming.
+      vi.mocked(controller.previewConflict).mockResolvedValue({
+        ...displayed,
+        original: "other\n",
+        copy: "other\ncopy\n",
+        merged: "other\ncopy\n",
+      });
+      const resolved = Promise.withResolvers<void>();
+      vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
+      confirm(true);
+
+      await resolved.promise;
+      expect(controller.resolveConflict).toHaveBeenCalledOnce();
+      expect(controller.resolveConflict).toHaveBeenCalledWith(conflict.copyPath, action, displayed);
+      expect(vi.mocked(controller.resolveConflict).mock.calls[0][2]).toBe(displayed);
+      expect(controller.previewConflict).toHaveBeenCalledOnce();
+    },
+  );
 
   it("opens the comparison from the list without preloading file contents", async () => {
     const { controller, view, handlers } = fixture();
@@ -101,11 +118,31 @@ describe("SynchConflictView merge confirmation", () => {
     expect(controller.previewConflict).not.toHaveBeenCalled();
     expect(controller.resolveConflict).not.toHaveBeenCalled();
   });
+
+  it("applies custom hunk merge in one step without opening a second confirmation modal", async () => {
+    const { displayed, controller, handlers } = fixture();
+    const resolved = Promise.withResolvers<void>();
+    vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
+
+    await handlers.openPreview(conflict);
+    const options = showComparison.mock.calls[0][0] as ConflictPreviewModalOptions;
+    options.onChoose({ type: "merge-custom", mergedText: "combined\n" });
+
+    await resolved.promise;
+    expect(openConfirmModal).not.toHaveBeenCalled();
+    expect(controller.resolveConflict).toHaveBeenCalledOnce();
+    expect(controller.resolveConflict).toHaveBeenCalledWith(
+      conflict.copyPath,
+      { type: "merge-custom", mergedText: "combined\n" },
+      displayed,
+    );
+  });
 });
 
-
 describe("conflict list refresh scheduling", () => {
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   function refreshFixture() {
     const result = fixture();
@@ -131,7 +168,11 @@ describe("conflict list refresh scheduling", () => {
     vi.useFakeTimers();
     const { controller, view } = refreshFixture();
     await view.refresh();
-    for (const paths of [["new.sync-conflict-20261029-121000.md"], ["moved.md", conflict.originalPath], undefined]) {
+    for (const paths of [
+      ["new.sync-conflict-20261029-121000.md"],
+      ["moved.md", conflict.originalPath],
+      undefined,
+    ]) {
       vi.mocked(controller.listConflicts).mockClear();
       view.queueRefresh(paths);
       await vi.advanceTimersByTimeAsync(100);
@@ -150,8 +191,12 @@ describe("conflict list refresh scheduling", () => {
 
   it("does not publish a stale refresh after the pane closes", async () => {
     const { controller, view, handlers } = refreshFixture();
-    let complete!: (files: typeof conflict[]) => void;
-    vi.mocked(controller.listConflicts).mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+    let complete!: (files: (typeof conflict)[]) => void;
+    vi.mocked(controller.listConflicts).mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+    );
     const pending = view.refresh();
     vi.mocked(handlers.render).mockClear();
     await view.onClose();
@@ -248,7 +293,10 @@ describe("SynchConflictView accessible native buttons", () => {
 
       let resolveRefresh!: (files: SynchConflictFile[]) => void;
       vi.mocked(controller.listConflicts).mockImplementationOnce(
-        () => new Promise((resolve) => { resolveRefresh = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve;
+          }),
       );
 
       const initialRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
@@ -259,7 +307,8 @@ describe("SynchConflictView accessible native buttons", () => {
       initialRefresh.click();
 
       const loadingRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
-      if (!(loadingRefresh instanceof HTMLButtonElement)) throw new Error("Missing loading refresh button");
+      if (!(loadingRefresh instanceof HTMLButtonElement))
+        throw new Error("Missing loading refresh button");
       expect(loadingRefresh.disabled).toBe(true);
       expect(loadingRefresh.hasAttribute("disabled")).toBe(true);
 
@@ -272,7 +321,8 @@ describe("SynchConflictView accessible native buttons", () => {
       await Promise.resolve();
 
       const completedRefresh = view.contentEl.querySelector(".synch-conflict-refresh");
-      if (!(completedRefresh instanceof HTMLButtonElement)) throw new Error("Missing completed refresh button");
+      if (!(completedRefresh instanceof HTMLButtonElement))
+        throw new Error("Missing completed refresh button");
       expect(completedRefresh.disabled).toBe(false);
       expect(document.activeElement).toBe(completedRefresh);
     } finally {

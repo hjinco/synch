@@ -90,6 +90,9 @@ export interface SynchSettingsController {
     key: K,
     value: VaultConfigSyncRules[K],
   ): Promise<void>;
+  openConflictPane(): Promise<void>;
+  openVersionHistoryPane(): Promise<void>;
+  getConflictCount(): number;
   listDeletedFiles(
     before: SynchDeletedFileCursor | null,
     limit: number,

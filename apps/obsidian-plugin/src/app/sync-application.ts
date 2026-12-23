@@ -17,23 +17,33 @@ import { SynchSettingsStore } from "../settings/store";
 import { SynchPluginUpdateService } from "./update-service";
 import { recoverReplacements } from "../adapters/replacements";
 import { defaultSyncTransport, type ObsidianSyncTransport } from "../adapters/sync-runtime";
-import { SynchReadinessCoordinator, type SynchReadinessCoordinatorDeps } from "./readiness-coordinator";
+import {
+  SynchReadinessCoordinator,
+  type SynchReadinessCoordinatorDeps,
+} from "./readiness-coordinator";
 import { SynchPluginSessionStore } from "./session-store";
 import { SynchStartupCoordinator } from "./startup-coordinator";
 import { SyncController, type SyncControllerDeps } from "./sync-controller";
 
-export interface SyncApplicationDeps extends Pick<SynchReadinessCoordinatorDeps,
+export interface SyncApplicationDeps extends Pick<
+  SynchReadinessCoordinatorDeps,
   "onStoreReady" | "notifyError" | "emitUiEvent"
 > {
   plugin: Plugin;
   transport?: ObsidianSyncTransport;
   auth: Pick<AuthManagerDeps, "getLocale" | "deviceLoginReturnUri" | "openExternalUrl" | "notify">;
   vault: Pick<RemoteVaultManagerDeps, "getCachedVaultName" | "notify">;
-  sync: Omit<SyncControllerDeps,
-    "plugin" | "runtime" | "hasAuthenticatedSession" | "hasConnectedRemoteVault" | "onRemoteVaultUnavailable"
-    | "compatibility" | "notify"
+  sync: Omit<
+    SyncControllerDeps,
+    | "plugin"
+    | "runtime"
+    | "hasAuthenticatedSession"
+    | "hasConnectedRemoteVault"
+    | "onRemoteVaultUnavailable"
+    | "compatibility"
+    | "notify"
   >;
-  notify: (message: string, timeout?: number) => { hide(): void };
+  notify: (message: string | DocumentFragment, timeout?: number) => { hide(): void };
   pauseRequested: () => boolean;
   refreshUi: () => void;
   onVaultChanged: () => void;
@@ -134,7 +144,7 @@ export class ObsidianSyncApplication {
       },
       hasConnectedRemoteVault: () => this.vault.hasConnectedRemoteVault(),
       hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
-      onRemoteVaultUnavailable: async error => {
+      onRemoteVaultUnavailable: async (error) => {
         deps.onVaultUnavailable();
         await this.readiness.disconnectUnavailableRemoteVault(error);
       },
@@ -160,9 +170,11 @@ export class ObsidianSyncApplication {
       tokens: this.tokens,
       sync: this.sync,
       readiness: this.readiness,
-      canStartSync: () => this.isSyncEnabled() && this.vault.hasConnectedRemoteVault()
-        && !this.updates.isSyncBlocked(),
-      notifyError: error => deps.notifyError(error, "error.vaultRestore"),
+      canStartSync: () =>
+        this.isSyncEnabled() &&
+        this.vault.hasConnectedRemoteVault() &&
+        !this.updates.isSyncBlocked(),
+      notifyError: (error) => deps.notifyError(error, "error.vaultRestore"),
       refreshUi: deps.refreshUi,
     });
   }
@@ -203,7 +215,11 @@ export class ObsidianSyncApplication {
     const source = this.settings.getSnapshot().fileRules;
     const configDir = this.deps.plugin.app.vault.configDir;
     if (this.cachedFileRules?.source !== source || this.cachedFileRules.configDir !== configDir) {
-      this.cachedFileRules = { source, configDir, normalized: normalizeSyncFileRules(source, configDir) };
+      this.cachedFileRules = {
+        source,
+        configDir,
+        normalized: normalizeSyncFileRules(source, configDir),
+      };
     }
     return this.cachedFileRules.normalized;
   }

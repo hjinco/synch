@@ -5,6 +5,8 @@ export const ko = {
   "vault.allVaults": "모든 vault",
   "vault.accessApproved": "접근이 승인되었습니다. 연결할 비밀번호를 설정하세요.",
   "vault.copyCode": "코드 복사",
+  "vault.codeCopied": "확인 코드를 클립보드에 복사했습니다.",
+  "vault.codeCopyFailed": "확인 코드를 복사하지 못했습니다. 코드를 선택해 직접 복사하세요.",
   "vault.checkApproval": "승인 확인",
   "vault.requestHelp": "새 요청이 필요한가요?",
   "vault.invitedNeedsEmpty":
@@ -365,6 +367,12 @@ export const ko = {
   "version.previewFailed": ({ message }: { message: string }) => `버전 미리보기 실패: ${message}`,
   "conflict.viewName": "충돌",
   "conflict.header": "동기 충돌",
+  "status.conflicts": ({ count }: { count: number }) => `충돌 ${count}개`,
+  "vault.openVersionHistory": "버전 기록 열기",
+  "vault.versionHistoryDesc": "현재 노트의 이전 버전을 확인하고 복원합니다.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `해결되지 않은 충돌 복사본 ${count}개`,
+  "conflict.settingsEmpty": "해결되지 않은 충돌 복사본이 없습니다.",
   "conflict.openPane": "충돌 보기 열기",
   "conflict.empty":
     "충돌 복사본을 찾지 못했습니다. 충돌 복사본은 원본 파일과 같은 폴더에 저장됩니다.",

@@ -19,7 +19,7 @@ const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
 const openedMenus: Menu[] = [];
-const notices: Array<{ message: string; timeout?: number }> = [];
+const notices: Array<{ message: string | DocumentFragment; timeout?: number }> = [];
 
 interface CreatedElementRecord {
   tag: string;
@@ -845,9 +845,9 @@ export class Menu {
 
 export class Notice {
   readonly messageEl = new MockElement();
-  private readonly notice: { message: string; timeout?: number };
+  private readonly notice: { message: string | DocumentFragment; timeout?: number };
 
-  constructor(message: string, timeout?: number) {
+  constructor(message: string | DocumentFragment, timeout?: number) {
     this.notice = { message, timeout };
     notices.push(this.notice);
   }
@@ -984,7 +984,7 @@ export function getSettings(): Setting[] {
   return [...settings];
 }
 
-export function getNotices(): Array<{ message: string; timeout?: number }> {
+export function getNotices(): Array<{ message: string | DocumentFragment; timeout?: number }> {
   return notices.map((notice) => ({ ...notice }));
 }
 

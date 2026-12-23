@@ -1,3 +1,4 @@
+import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import {
@@ -15,7 +16,6 @@ import {
   getSettingClasses,
   getSettingDescriptions,
   getSettingNames,
-  getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -252,17 +252,28 @@ describe("SynchSettingTab sync status", () => {
       vi.useRealTimers();
     });
     let logText = "Synch sync diagnostics\nentry";
-    let logCount = 1;
+    let logRecords: SyncDiagnosticRecord[] = [
+      {
+        timestamp: "2026-12-20T14:21:35.000Z",
+        level: "info",
+        event: "session_started",
+        details: { pluginVersion: "0.8.2" },
+      },
+    ];
     const logListeners = new Set<() => void>();
     const notifyLogChanged = () => {
       for (const listener of logListeners) listener();
     };
     const clearSyncLogs = vi.fn(() => {
-      logCount = 0;
+      logRecords = [];
       logText = "Synch sync diagnostics";
       notifyLogChanged();
     });
-    const getSyncLogs = vi.fn(() => ({ count: logCount, text: logText }));
+    const getSyncLogs = vi.fn(() => ({
+      count: logRecords.length,
+      text: logText,
+      records: logRecords.slice(),
+    }));
     openConnectedSettingsTab({
       getSyncLogs,
       clearSyncLogs,
@@ -282,10 +293,20 @@ describe("SynchSettingTab sync status", () => {
       "Warning: Logs include file names and vault-relative folder paths. Review them before sharing. File contents, keys, and tokens are not included.",
     );
     logText = "Synch sync diagnostics\nentry\nfile_sync_completed";
+    logRecords = [
+      ...logRecords,
+      {
+        timestamp: "2026-12-20T14:22:08.000Z",
+        level: "info" as const,
+        event: "file_sync_completed",
+        details: { direction: "upload", operation: "upsert", path: "Notes/Today.md" },
+      },
+    ];
     for (let i = 0; i < 10; i++) notifyLogChanged();
     expect(getSyncLogs).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(50);
-    expect(getTextComponents().at(-1)?.inputEl.value).toBe(logText);
+    expect(getCreatedElements().map((element) => element.text)).toContain("file_sync_completed");
+    expect(getCreatedElements().map((element) => element.text)).toContain("Notes/Today.md");
     expect(getSyncLogs).toHaveBeenCalledTimes(2);
     const copyButton = findButton(t("diagnostics.copy"));
     await copyButton?.click();

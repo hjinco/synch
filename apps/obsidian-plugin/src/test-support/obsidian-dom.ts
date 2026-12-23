@@ -1,12 +1,15 @@
 // jsdom returns the tag-specific HTML element, but lib.dom types createElementNS
 // as HTMLElement for every XHTML tag.
-function htmlElement<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K): HTMLElementTagNameMap[K];
+function htmlElement<K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K,
+): HTMLElementTagNameMap[K];
 function htmlElement(doc: Document, tag: keyof HTMLElementTagNameMap): HTMLElement {
   return doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
 }
 
 function options(info?: DomElementInfo | string): DomElementInfo {
-  return typeof info === "string" ? { cls: info } : info ?? {};
+  return typeof info === "string" ? { cls: info } : (info ?? {});
 }
 
 // Implement the subset of Obsidian's DOM helpers used by the plugin UI tests.
@@ -29,17 +32,20 @@ export function installObsidianDom(): void {
     createEl(this: Node, tag, info, callback) {
       return createTestElement(tag, { ...options(info), parent: this }, callback);
     },
-    createSpan(this: Node, info, callback) {
-      return createTestElement("span", { ...options(info), parent: this }, callback);
-    },
     createDiv(this: Node, info, callback) {
       return createTestElement("div", { ...options(info), parent: this }, callback);
+    },
+    createSpan(this: Node, info, callback) {
+      return createTestElement("span", { ...options(info), parent: this }, callback);
     },
     empty(this: Node) {
       while (this.firstChild) this.removeChild(this.firstChild);
     },
-  } satisfies Pick<Node, "createEl" | "createSpan" | "createDiv" | "empty">);
+  } satisfies Pick<Node, "createEl" | "createDiv" | "createSpan" | "empty">);
   Object.assign(Element.prototype, {
+    setText(this: Element, value: string | DocumentFragment) {
+      this.textContent = typeof value === "string" ? value : (value.textContent ?? "");
+    },
     addClass(this: Element, ...classes) {
       this.classList.add(...classes);
     },
@@ -51,8 +57,5 @@ export function installObsidianDom(): void {
         this.classList.toggle(cls, enabled);
       }
     },
-    setText(this: Element, value: string | DocumentFragment) {
-      this.textContent = typeof value === "string" ? value : value.textContent ?? "";
-    },
-  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass" | "setText">);
+  } satisfies Pick<Element, "setText" | "addClass" | "removeClass" | "toggleClass">);
 }
