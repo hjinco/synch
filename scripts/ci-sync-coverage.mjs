@@ -26,7 +26,7 @@ const samples = new Map([
 ]);
 const suites = {
   runtime: ["rust"],
-  wasm: ["self-host", "cloudflare", "legacy"],
+  wasm: ["self-host", "cloudflare"],
   cli: ["native-self-host", "native-cloudflare"],
   obsidian: ["plugin"],
   interop: ["native-plugin"],

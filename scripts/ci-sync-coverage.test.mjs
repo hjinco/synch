@@ -18,13 +18,12 @@ const cases = [{ name, legacy: true }, { name: "automatic-save" }];
 test("a skipped shared case fails only its required hosts", () => {
   const results = [
     { name, host: "self-host" },
-    { name, host: "legacy" },
     { name: "automatic-save", host: "self-host" },
     { name: "automatic-save", host: "cloudflare" },
   ];
   const { missing, table } = coverage("wasm", cases, results);
   assert.deepEqual(missing, ["cloudflare/" + name]);
-  assert.match(table, /unsupported/);
+  assert.match(table, /\*\*missing\*\*/);
   assert.deepEqual(coverage("wasm", cases, [...results, { name, host: "cloudflare" }]).missing, []);
   assert.deepEqual(coverage("runtime", cases, []).missing, ["rust/" + name, "rust/automatic-save"]);
 });

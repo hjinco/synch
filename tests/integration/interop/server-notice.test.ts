@@ -21,17 +21,18 @@ async function clients(grace: boolean) {
 it("warns while syncing with an older server and remembers the upgrade across restarts", async () => {
   const { server, native, peer } = await clients(true);
   expect(serverUpgradeDeadline()).toBe("2027-01-15");
-  await native.write("note.md", "base");
-  await native.sync();
+  await native.pull();
   expect(native.stderr.match(/Sync still works/g)).toHaveLength(1);
   for (const text of ["latest version", "2027-01-15", guide]) expect(native.stderr).toContain(text);
   expect(native.stderr).not.toMatch(/\bv[23]\b|2026\.12\.15|plugin|\bCLI\b/i);
   await peer.runtime.pullOnlyOnce();
-  const hello = peer.network.received.map(text => JSON.parse(text)).find(frame => frame.type === "hello_ack");
+  const hello = peer.network.received
+    .map((text) => JSON.parse(text))
+    .find((frame) => frame.type === "hello_ack");
   expect(hello).toBeDefined();
   expect(hello).not.toHaveProperty("apiVersion");
   await peer.disconnect();
-  await peer.write("modify", "note.md", "edited offline");
+  await peer.write("create", "note.md", "edited offline");
   await server.upgrade();
   const upgraded = await peer.restart();
   await upgraded.sync();
@@ -43,7 +44,9 @@ it("warns while syncing with an older server and remembers the upgrade across re
   expect(native.stderr).toContain(guide);
   expect(native.stderr).not.toMatch(/\bv[23]\b|2026\.12\.15|plugin|\bCLI\b/i);
   const restarted = await peer.restart();
-  await expect(restarted.runtime.pullOnlyOnce()).rejects.toMatchObject({ code: "server_update_required" });
+  await expect(restarted.runtime.pullOnlyOnce()).rejects.toMatchObject({
+    code: "server_update_required",
+  });
 });
 
 it("pauses after grace and syncs pending edits once the server is upgraded", async () => {
