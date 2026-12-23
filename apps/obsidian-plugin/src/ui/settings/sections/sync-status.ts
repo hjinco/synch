@@ -1,10 +1,24 @@
-import { Notice, setIcon, Setting } from "obsidian";
+import { App, ButtonComponent, Notice, setIcon, Setting } from "obsidian";
+import { isStorageFullStatus } from "../../../adapters/storage-warning";
+import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
-import type { SynchBlockedSyncFile, SynchStorageDisplayState, SynchSyncState } from "../../contracts";
+import type {
+  SynchBlockedSyncFile,
+  SynchStorageDisplayState,
+  SynchStorageStatus,
+  SynchSyncState,
+} from "../../contracts";
 import { createBlockedFileWarningButton } from "../../blocked-files/blocked-file-warning";
 import { LiveRegionAnnouncer } from "../../live-region";
-import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
+import {
+  formatStorageDescription,
+  formatSyncDescription,
+  getStoragePercent,
+  isBillingManagerRole,
+  shouldShowSyncSpinner,
+} from "../format";
+import { openDeletedFilesModal } from "./remote-vault";
 import {
   BlockedFileWarningControls,
   ProgressBarControl,
@@ -106,6 +120,13 @@ export function populateSyncStatusSetting(
       spinnerEl = null;
     }
   };
+  const refreshSyncDisplayState = (): void => {
+    syncSetting.settingEl.toggleClass(
+      "synch-sync-server-paused",
+      controller.getSyncState() === "server_paused",
+    );
+  };
+  refreshSyncDisplayState();
   refreshSyncSpinner();
   const setSyncEnabled = async (enabled: boolean): Promise<void> => {
     try {
@@ -114,6 +135,17 @@ export function populateSyncStatusSetting(
       new Notice(t(enabled ? "error.autoSyncResume" : "sync.pauseSaveFailed"));
     }
   };
+  if (controller.getSyncState() === "server_paused") {
+    syncSetting.addButton((button) =>
+      button.setButtonText(t("plugin.retryServer")).onClick(async () => {
+        if (controller.isSyncEnabled()) {
+          await controller.syncNow();
+        } else {
+          await setSyncEnabled(true);
+        }
+      }),
+    );
+  }
   if (controller.hasUnsavedPause()) {
     syncSetting.addButton((button) =>
       button.setButtonText(t("sync.retryPauseSave")).onClick(() => setSyncEnabled(false)),
@@ -141,6 +173,7 @@ export function populateSyncStatusSetting(
   return {
     refreshSyncStatus(): void {
       refreshSyncDescription();
+      refreshSyncDisplayState();
       refreshSyncSpinner();
     },
     refreshBlockedFileWarning: () => {
@@ -154,19 +187,125 @@ export function populateSyncStatusSetting(
 
 export function populateStorageStatusSetting(
   storageSetting: Setting,
+  app: App,
   controller: SynchSettingsController,
+  refresh: RefreshSettings = () => {},
 ): StorageRowSettingControls {
+  let storageProgressBar: ProgressBarControl | null = null;
+  let actionButtons: ButtonComponent[] = [];
+  let resumeButton: ButtonComponent | null = null;
+  let actionSignature = "";
+
+  const formatRowDescription = (
+    storageStatus: SynchStorageStatus | null,
+    storageDisplayState: SynchStorageDisplayState,
+  ): string => {
+    const base = formatStorageDescription(storageStatus, storageDisplayState);
+    const isOfficialCloud = getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
+    const isBillingManager = isBillingManagerRole(controller.getOrganizationRole());
+    if (storageDisplayState !== "normal" && isOfficialCloud && !isBillingManager) {
+      return `${base} ${t("storage.askAdminToUpgrade")}`;
+    }
+    return base;
+  };
+
+  const syncActionButtons = (
+    storageStatus: SynchStorageStatus | null,
+    storageDisplayState: SynchStorageDisplayState,
+  ): void => {
+    const showActions = storageDisplayState !== "normal";
+    const isOfficialCloud = getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
+    const canManageBilling =
+      showActions && isOfficialCloud && isBillingManagerRole(controller.getOrganizationRole());
+    const subscription = controller.getSubscriptionStatus();
+    const billingAction = !canManageBilling
+      ? "none"
+      : subscription.state === "loaded" && subscription.active
+        ? "manage"
+        : "upgrade";
+    const showDeletedFiles = showActions;
+    const showResumeSync =
+      storageDisplayState === "needs_more_storage" || (showActions && !controller.isSyncEnabled());
+    const isOverLimit = storageStatus !== null && isStorageFullStatus(storageStatus);
+
+    const nextSignature = `${billingAction}:${showDeletedFiles}:${showResumeSync}`;
+    if (nextSignature !== actionSignature) {
+      for (const button of actionButtons) {
+        button.buttonEl.remove();
+      }
+      actionButtons = [];
+      resumeButton = null;
+      actionSignature = nextSignature;
+
+      if (canManageBilling && subscription.state === "idle") {
+        void controller.ensureSubscriptionStatusCheck();
+      }
+
+      if (billingAction === "manage") {
+        storageSetting.addButton((button) => {
+          button.setButtonText(t("subscription.manage")).onClick(() => {
+            controller.openBillingManagementPage();
+          });
+          actionButtons.push(button);
+        });
+      } else if (billingAction === "upgrade") {
+        storageSetting.addButton((button) => {
+          button
+            .setButtonText(t("subscription.upgrade"))
+            .setCta()
+            .onClick(() => {
+              controller.openUpgradePage();
+            });
+          actionButtons.push(button);
+        });
+      }
+
+      if (showDeletedFiles) {
+        storageSetting.addButton((button) => {
+          button.setButtonText(t("storage.deletedFiles")).onClick(() => {
+            openDeletedFilesModal(app, controller, refresh);
+          });
+          actionButtons.push(button);
+        });
+      }
+
+      if (showResumeSync) {
+        storageSetting.addButton((button) => {
+          button
+            .setButtonText(t("storage.resumeSync"))
+            .setDisabled(isOverLimit)
+            .onClick(async () => {
+              try {
+                if (controller.isSyncEnabled()) {
+                  await controller.syncNow();
+                } else {
+                  await controller.setSyncEnabled(true);
+                }
+              } catch {
+                new Notice(t("error.autoSyncResume"));
+              }
+            });
+          actionButtons.push(button);
+          resumeButton = button;
+        });
+      }
+      return;
+    }
+
+    resumeButton?.setDisabled(isOverLimit);
+  };
+
   const storageStatus = controller.getStorageStatus();
   const storageDisplayState = controller.getStorageDisplayState();
-  let storageProgressBar: ProgressBarControl | null = null;
   storageSetting
     .setName(t("storage.label"))
-    .setDesc(formatStorageDescription(storageStatus, storageDisplayState))
+    .setDesc(formatRowDescription(storageStatus, storageDisplayState))
     .addProgressBar((progressBar) => {
       storageProgressBar = progressBar;
       progressBar.setValue(storageStatus ? getStoragePercent(storageStatus) : 0);
     });
   applyStorageDisplayState(storageSetting, storageDisplayState);
+  syncActionButtons(storageStatus, storageDisplayState);
   const announcer = new LiveRegionAnnouncer(storageSetting.settingEl);
   let lastAnnouncedDisplayState = storageDisplayState;
 
@@ -174,15 +313,11 @@ export function populateStorageStatusSetting(
     refreshStorageStatus(): void {
       const nextStorageStatus = controller.getStorageStatus();
       const nextStorageDisplayState = controller.getStorageDisplayState();
-      const nextDescription = formatStorageDescription(
-        nextStorageStatus,
-        nextStorageDisplayState,
-      );
+      const nextDescription = formatRowDescription(nextStorageStatus, nextStorageDisplayState);
       storageSetting.setDesc(nextDescription);
-      storageProgressBar?.setValue(
-        nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
-      );
+      storageProgressBar?.setValue(nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0);
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
+      syncActionButtons(nextStorageStatus, nextStorageDisplayState);
       if (nextStorageDisplayState !== lastAnnouncedDisplayState) {
         lastAnnouncedDisplayState = nextStorageDisplayState;
         announcer.polite(`${t("storage.label")}: ${nextDescription}`);
@@ -195,9 +330,8 @@ export function populateStorageStatusSetting(
 }
 
 function formatSyncStateAnnouncement(state: SynchSyncState): string {
-  const label = state === "update_required"
-    ? t("plugin.updateRequiredStatus")
-    : t(`sync.state.${state}`);
+  const label =
+    state === "update_required" ? t("plugin.updateRequiredStatus") : t(`sync.state.${state}`);
   return `${t("sync.label")}: ${label}`;
 }
 
@@ -205,6 +339,10 @@ function applyStorageDisplayState(
   storageSetting: Setting,
   storageDisplayState: SynchStorageDisplayState,
 ): void {
+  storageSetting.settingEl.toggleClass(
+    "synch-storage-approaching",
+    storageDisplayState === "approaching_limit",
+  );
   storageSetting.settingEl.toggleClass(
     "synch-storage-warning",
     storageDisplayState === "near_limit",
@@ -214,7 +352,6 @@ function applyStorageDisplayState(
     storageDisplayState === "needs_more_storage",
   );
 }
-
 
 function createBlockedFileWarningControls(
   syncSetting: Setting,

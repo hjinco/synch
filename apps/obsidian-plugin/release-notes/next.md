@@ -2,6 +2,13 @@
 
 ## Added
 
+- Add an early 80% storage warning tier before the 95% near-limit warning and over-quota pause.
+- Add inline Upgrade / Manage subscription, Deleted files, and Resume sync recovery actions to the Storage settings row and interactive actions to the over-quota notice.
+- Add an Upgrade to Plus button and plan storage limits in the Subscription settings row.
+- Added a distinct server-repair pause status with a `Retry connection` action and localized notice when the server pauses vault sync.
+- Added a **Change vault password** setting for connected vaults so you can rotate your vault password without changing the vault encryption key.
+- Added a live seven-rule password checklist and plain-language warnings when setting or changing vault passwords.
+
 - Added a native status menu on desktop status bar and mobile status indicator with quick actions to pause or resume sync, run `Sync now`, view and copy logs, open deleted files, open conflicts, and open Synch settings.
 - Added keyboard activation (`Tab`, `Enter`, `Space`) for the desktop status bar item.
 - Added Command Palette commands to stop/start sync, view and copy sync logs, and open deleted files.
@@ -18,6 +25,13 @@
 
 ## Changed
 
+- Keep exact storage usage (bytes, limit, and percentage) visible when storage quota is exceeded.
+- Show the Subscription settings row to organization admins as well as owners.
+- Refresh storage usage after purging items in Deleted files so Resume sync activates once usage drops below the limit.
+- Localized backend sync and vault policy errors across all 6 supported languages (`en`, `ko`, `ja`, `de`, `zh-tw`, `zh-cn`).
+- Replaced the second confirmation dialog during remote vault creation with an inline backup acknowledgment and kept the modal open with your entered inputs if creation fails.
+- Updated vault password guidance and recovery notices to explain plainly when password recovery is unavailable.
+
 - Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
 - Kept the `Sync now` button available in Settings when Real-time sync is selected.
 - Moved vault disconnect out of the connected Sync row into a dedicated Account group alongside Authentication and Sign out, and added confirmation modals with destructive button styling for disconnecting a vault or signing out.
@@ -32,6 +46,7 @@
 - Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
 - Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 - Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
+- Pipeline large v3 manifest block uploads and downloads with a bounded concurrency window on desktop to reduce high-RTT transfer latency while keeping mobile sequential and preserving memory ceilings.
 
 ## Fixed
 

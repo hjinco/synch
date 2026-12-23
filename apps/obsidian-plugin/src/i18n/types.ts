@@ -15,4 +15,5 @@ export type SynchErrorContextKey =
   | "error.vaultConnection"
   | "error.vaultCreation"
   | "error.vaultDisconnect"
+  | "error.vaultPasswordChange"
   | "error.vaultRestore";

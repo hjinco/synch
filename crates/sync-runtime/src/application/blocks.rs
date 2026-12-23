@@ -590,6 +590,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
         let hold = self.http_hold(request, body)?;
+        self.execute_held(path, upload, request, body, hold).await
+    }
+
+    async fn execute_held(
+        &self,
+        path: &str,
+        upload: bool,
+        request: &http::Request,
+        body: Option<&H::Bytes>,
+        hold: Hold,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
         self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
             .await
     }

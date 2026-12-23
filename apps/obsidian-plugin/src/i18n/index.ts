@@ -11,8 +11,21 @@ export function getSynchLocale(): SynchLocale {
   if (language === "ko" || language.startsWith("ko-")) return "ko";
   if (language === "ja" || language.startsWith("ja-")) return "ja";
   if (language === "de" || language.startsWith("de-")) return "de";
-  if (language === "zh-tw" || language === "zh-hk" || language === "zh-hant" || language.startsWith("zh-hant-")) return "zh-tw";
-  if (language === "zh" || language === "zh-cn" || language === "zh-sg" || language === "zh-hans" || language.startsWith("zh-hans-")) return "zh-cn";
+  if (
+    language === "zh-tw" ||
+    language === "zh-hk" ||
+    language === "zh-hant" ||
+    language.startsWith("zh-hant-")
+  )
+    return "zh-tw";
+  if (
+    language === "zh" ||
+    language === "zh-cn" ||
+    language === "zh-sg" ||
+    language === "zh-hans" ||
+    language.startsWith("zh-hans-")
+  )
+    return "zh-cn";
   return "en";
 }
 
@@ -30,17 +43,31 @@ export function t<K extends SynchMessageKey>(
   return value;
 }
 
-export function formatErrorNotice(
-  error: unknown,
-  contextKey: SynchErrorContextKey,
-): string {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    error.code === "cursor_ahead_of_server"
-  ) {
-    return t("sync.cursorMismatch");
+const ERROR_CODE_KEYS: Readonly<Record<string, SynchMessageKey>> = {
+  cursor_ahead_of_server: "sync.cursorMismatch",
+  sync_paused: "error.code.sync_paused",
+  sharing_suspended: "error.code.sharing_suspended",
+  quota_exceeded: "error.code.quota_exceeded",
+  vault_limit_exceeded: "error.code.vault_limit_exceeded",
+  vault_access_denied: "error.code.vault_access_denied",
+};
+
+function extractErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error)) {
+    return null;
+  }
+  const { code } = error as { code?: unknown };
+  return typeof code === "string" && code.trim() ? code.trim() : null;
+}
+
+export function formatErrorNotice(error: unknown, contextKey: SynchErrorContextKey): string {
+  const code = extractErrorCode(error);
+  if (code) {
+    const key = ERROR_CODE_KEYS[code];
+    if (key) {
+      return t(key);
+    }
+    return t("error.unknownCode", { context: t(contextKey), code });
   }
 
   const message = error instanceof Error ? error.message : String(error);

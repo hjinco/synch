@@ -4,14 +4,8 @@ import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { t } from "../../i18n";
 import { getNotices, getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
-import {
-  getStatusBarIcon,
-  getStatusBarStateClass,
-  SynchStatusBar,
-} from "./status-bar";
-import type {
-  SynchSyncState,
-} from "../contracts";
+import { getStatusBarIcon, getStatusBarStateClass, SynchStatusBar } from "./status-bar";
+import type { SynchSyncState } from "../contracts";
 
 function getStatusButton(item: HTMLElement): HTMLButtonElement {
   const button = item.firstElementChild;
@@ -30,11 +24,7 @@ function getStatusIcon(item: HTMLElement): HTMLElement {
   return icon;
 }
 
-function expectElementState(
-  item: HTMLElement,
-  syncState: SynchSyncState,
-  percent: number,
-): void {
+function expectElementState(item: HTMLElement, syncState: SynchSyncState, percent: number): void {
   const button = getStatusButton(item);
   const icon = getStatusIcon(item);
 
@@ -106,10 +96,13 @@ describe("SynchStatusBar", () => {
     const plugin = createStatusPlugin();
     let percent = 10;
     let warning = true;
-    const bar = new SynchStatusBar(plugin, createState("syncing", 10, null, undefined, {
-      getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => warning ? "near_limit" : "normal",
-    }));
+    const bar = new SynchStatusBar(
+      plugin,
+      createState("syncing", 10, null, undefined, {
+        getSyncPercent: () => ++percent,
+        getStorageDisplayState: () => (warning ? "near_limit" : "normal"),
+      }),
+    );
     bar.initialize();
     const item = plugin.addedStatusBarItems[0];
     expect(item.getAttribute("data-synch-sync-percent")).toBe("11");
@@ -121,7 +114,12 @@ describe("SynchStatusBar", () => {
 
   it("opens a native status menu on click with status header and all six actions", async () => {
     const plugin = renderStatusBar("syncing", 64, null, undefined, {
-      getSyncProgress: () => ({ direction: "pull", completedEntries: 8, totalEntries: 12, totalKnown: true }),
+      getSyncProgress: () => ({
+        direction: "pull",
+        completedEntries: 8,
+        totalEntries: 12,
+        totalKnown: true,
+      }),
     });
     getStatusButton(plugin.addedStatusBarItems[0]).click();
 
@@ -232,8 +230,29 @@ describe("SynchStatusBar", () => {
     },
   );
 
+  it("shows an approaching storage warning at 80 percent usage", () => {
+    const plugin = renderStatusBar("up_to_date", 100, {
+      storageUsedBytes: 80,
+      storageLimitBytes: 100,
+    });
+
+    const item = plugin.addedStatusBarItems[0];
+    const button = getStatusButton(item);
+    const icon = getStatusIcon(item);
+    expect(item.classList).toContain("synch-status-up-to-date");
+    expect(item.classList).toContain("synch-status-storage-approaching");
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+    expect(button.getAttribute("aria-label")).toBe(t("status.storageApproachingLimit"));
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("approaching_limit");
+    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
   it("shows a storage warning without changing the sync state", () => {
-    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
+    const plugin = renderStatusBar("up_to_date", 100, {
+      storageUsedBytes: 95,
+      storageLimitBytes: 100,
+    });
 
     const item = plugin.addedStatusBarItems[0];
     const button = getStatusButton(item);

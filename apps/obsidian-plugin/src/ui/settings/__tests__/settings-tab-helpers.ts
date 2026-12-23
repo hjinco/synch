@@ -1,5 +1,14 @@
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { App, Setting, type SettingControl, type SettingDefinitionItem, type SettingGroup } from "obsidian";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-runtime/rules";
+import {
+  App,
+  Setting,
+  type SettingControl,
+  type SettingDefinitionItem,
+  type SettingGroup,
+} from "obsidian";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
 import { vi } from "bun:test";
 
@@ -58,10 +67,7 @@ export class DeclarativeTestSettingTab extends SynchSettingTab {
     }
   }
 
-  private bindControl(
-    setting: Setting,
-    control: SettingControl,
-  ): void {
+  private bindControl(setting: Setting, control: SettingControl): void {
     const value = this.getControlValue(control.key);
     if (control.type === "toggle") {
       setting.addToggle((toggle) =>
@@ -74,7 +80,9 @@ export class DeclarativeTestSettingTab extends SynchSettingTab {
         for (const [optionValue, label] of Object.entries(control.options)) {
           dropdown.addOption(optionValue, label);
         }
-        dropdown.setValue(String(value)).onChange((next) => this.setControlValue(control.key, next));
+        dropdown
+          .setValue(String(value))
+          .onChange((next) => this.setControlValue(control.key, next));
       });
     }
   }
@@ -125,7 +133,8 @@ export function createSettingsTab(
     openBillingManagementPage: vi.fn(() => {}),
     openUpgradePage: vi.fn(() => {}),
     getStorageStatus: () => null,
-    getStorageDisplayState: () => resolveStorageDisplayState(overrides.getStorageStatus?.() ?? null, false),
+    getStorageDisplayState: () =>
+      resolveStorageDisplayState(overrides.getStorageStatus?.() ?? null, false),
     watchStorageStatus: vi.fn(),
     unwatchStorageStatus: vi.fn(),
     getRemoteVaultName: () => null,
@@ -142,6 +151,7 @@ export function createSettingsTab(
     openVaultSharing: vi.fn(async () => {}),
     openExportDeviceSetup: vi.fn(async () => {}),
     openImportSetupUri: vi.fn(async () => {}),
+    changeVaultPassword: vi.fn(async () => {}),
     openRemoteVaultManagementPage: vi.fn(() => {}),
     disconnectRemoteVault: vi.fn(async () => {}),
     updateApiBaseUrl: vi.fn(async () => {}),
@@ -171,7 +181,10 @@ export function createSettingsTab(
       restored: files.length,
       failures: [],
     })),
-    purgeDeletedFiles: vi.fn(async (files: SynchDeletedFile[]) => ({ purged: files.length, failures: [] })),
+    purgeDeletedFiles: vi.fn(async (files: SynchDeletedFile[]) => ({
+      purged: files.length,
+      failures: [],
+    })),
     ...overrides,
   };
 
