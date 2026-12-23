@@ -139,3 +139,51 @@ fn a_second_move_waits_while_its_intermediate_folder_is_excluded() -> Result<()>
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn excluding_an_unsent_draft_still_allows_other_notes_to_sync() -> Result<()> {
+    let mut world = World::pair()?;
+    world.write(0, NOTE, b"private")?;
+    world.write(0, "visible.md", b"public")?;
+    world.reopen_excluding(0, &["notes"])?;
+    world.push(0)?;
+    world.pull(1)?;
+    assert_eq!(world.files(1).len(), 1);
+    assert_eq!(world.files(1)["visible.md"], b"public");
+    assert_eq!(world.files(0)[NOTE], b"private");
+    assert_eq!(world.cursor(), 1);
+
+    world.reopen_excluding(0, &[])?;
+    world.push(0)?;
+    world.pull_all()?;
+    world.expect_files(&[(NOTE, b"private"), ("visible.md", b"public")])?;
+    assert_eq!(world.cursor(), 2);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn re_including_drafts_publishes_only_the_latest_surviving_files() -> Result<()> {
+    let mut world = World::pair()?;
+    let removed = "notes/removed.md";
+    world.write(0, NOTE, b"first")?;
+    world.write(0, removed, b"discard")?;
+    let before = world.writes();
+    world.reopen_excluding(0, &["notes"])?;
+    world.scan(0)?;
+    world.push(0)?;
+    world.write_unnoticed(0, NOTE, b"latest");
+    world.delete_unnoticed(0, removed)?;
+    world.reopen(0)?;
+    world.scan(0)?;
+    world.push(0)?;
+    assert_eq!(world.writes(), before);
+    assert_eq!(world.files(0)[NOTE], b"latest");
+
+    world.reopen_excluding(0, &[])?;
+    world.sync_in_order(0, 1)?;
+    world.expect_files(&[(NOTE, b"latest")])?;
+    assert_eq!(world.cursor(), before.0 + 1);
+    world.expect_stable()?;
+    Ok(())
+}

@@ -10,6 +10,16 @@ fn draft(client: &Client, bytes: &[u8]) {
 }
 
 #[test]
+fn excluding_a_v3_draft_preserves_the_exact_queued_mutation() {
+    let client = Client::new(&Rc::default());
+    draft(&client, b"private");
+    let before = client.state();
+    client.0.excluded.replace(vec!["notes/".into()]);
+    super::scan::scan(&client);
+    assert_eq!(client.state(), before);
+}
+
+#[test]
 fn a_new_direct_file_only_needs_the_two_live_digest_checks() {
     use sync_content::v3::MIN_BLOCK;
     for length in [0, 4096, MIN_BLOCK, MIN_BLOCK + 1] {
