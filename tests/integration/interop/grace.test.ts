@@ -1,4 +1,5 @@
 import { createVault, signUp, signUpSession } from "@synch/sync-testkit/account";
+import { createSyncCryptoContext } from "@synch/sync-runtime/testing/crypto";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { expect, it, onTestFinished } from "bun:test";
 import { cli } from "../../harness/clients/cli";
@@ -183,6 +184,20 @@ it.each([
               localMtime: null,
               localSize: bytes.length,
             });
+            const cipher = createSyncCryptoContext(remote.key);
+            try {
+              const encryptedBytes = await cipher.encryptBlob(bytes, { blobId: pending.blobId! });
+              await author.store.putBlob({
+                blobId: pending.blobId!,
+                hash: pending.hash,
+                encryptedBytes,
+                cachedAt: 1,
+                role: "base",
+                refEntryId: pending.entryId,
+              });
+            } finally {
+              cipher.dispose();
+            }
             await author.store.setCursor(3);
           },
         });
@@ -192,7 +207,7 @@ it.each([
       else await author.write("create", path, "private");
       await author.expectOffline();
       const [before] = await author.store.readEntries(["all"]);
-      const pending = before.find((row) => row.localPath === path)!;
+      const pending = before.find((row) => row.localPath === path && row.dirty)!;
       expect(pending.pendingMutationId).toBeTruthy();
       expect(pending).toMatchObject({
         queuedV2MutationId: pending.pendingMutationId,
