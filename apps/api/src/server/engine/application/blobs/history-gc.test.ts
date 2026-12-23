@@ -1,3 +1,4 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
@@ -20,20 +21,34 @@ afterEach(() => {
 
 it("keeps ciphertext referenced only by unexpired history, then collects it after expiry", async () => {
   const clock = createTestRuntime();
-  const { engine, objects, upload } = await createTestEngine({ runtime: clock });
+  const { engine, sqlite, objects, upload } = await createTestEngine({ runtime: clock });
   await upload(testId("blob"), 7);
-  const mutation = {
-    entryId: testId("entry"),
-    mutationId: testId("add"),
-    op: "upsert" as const,
-    baseRevision: 0,
-    blobId: testId("blob"),
-    encryptedMetadata: "add",
-  };
-  await engine.entries.commit(author, { mutations: [mutation] });
-  await engine.entries.commit(author, {
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("blob"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("entry"),
+      revision: 1,
+      blobId: testId("blob"),
+      encryptedMetadata: "add",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("add"),
+    });
+    state.saveCommit(1, clock.now());
+  });
+  await engine.entries.commitV3(author, {
     mutations: [
-      { ...mutation, mutationId: testId("del"), op: "delete", baseRevision: 1, blobId: null },
+      {
+        entryId: testId("entry"),
+        mutationId: testId("del"),
+        op: "delete",
+        baseRevision: 1,
+        contentRef: null,
+        encryptedMetadata: envelope("add"),
+      },
     ],
   });
   const expiry = await engine.blobs.runGc();
@@ -50,18 +65,35 @@ it("reclaims a shared blob when the remaining history expires after purging the 
   await limit(32);
   await upload(testId("shared"), 32);
   const firstExpiry = clock.now() + 86_400_000;
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("shared"), "live", null);
+    for (const [index, entryId] of [testId("first"), testId("second")].entries()) {
+      entries.upsertEntry({
+        entryId,
+        revision: 1,
+        blobId: testId("shared"),
+        encryptedMetadata: "meta",
+        deleted: false,
+        updatedSeq: index + 1,
+        updatedAt: clock.now(),
+        updatedByUserId: author.userId,
+        updatedByLocalVaultId: author.localVaultId,
+        lastMutationId: testId(`add-${index}`),
+      });
+    }
+    state.saveCommit(2, clock.now());
+  });
   for (const entryId of [testId("first"), testId("second")]) {
-    const entry = { entryId, encryptedMetadata: "meta" };
-    await engine.entries.commit(author, {
+    await engine.entries.commitV3(author, {
       mutations: [
         {
-          ...entry,
-          mutationId: testId("add"),
-          op: "upsert",
-          baseRevision: 0,
-          blobId: testId("shared"),
+          entryId,
+          mutationId: testId("remove-" + entryId),
+          op: "delete",
+          baseRevision: 1,
+          contentRef: null,
+          encryptedMetadata: envelope("meta"),
         },
-        { ...entry, mutationId: testId("remove"), op: "delete", baseRevision: 1, blobId: null },
       ],
     });
     clock.advanceTo(clock.now() + 60_000);
@@ -85,63 +117,95 @@ async function deletedNote(size = 7) {
   const expiry = clock.now() + 86_400_000;
   const fixture = await createTestEngine({ runtime: clock });
   await fixture.upload(testId("history"), size);
-  const note = { entryId: testId("note"), encryptedMetadata: "note" };
-  await fixture.engine.entries.commit(author, {
+  fixture.sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("history"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("note"),
+      revision: 1,
+      blobId: testId("history"),
+      encryptedMetadata: "note",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("add"),
+    });
+    state.saveCommit(1, clock.now());
+  });
+  await fixture.engine.entries.commitV3(author, {
     mutations: [
       {
-        ...note,
-        op: "upsert",
-        mutationId: testId("add"),
-        baseRevision: 0,
-        blobId: testId("history"),
+        entryId: testId("note"),
+        op: "delete",
+        mutationId: testId("del"),
+        baseRevision: 1,
+        contentRef: null,
+        encryptedMetadata: envelope("note"),
       },
-      { ...note, op: "delete", mutationId: testId("del"), baseRevision: 1, blobId: null },
     ],
   });
+  const [version] = fixture.sqlite.historyStore.listEntryVersions(testId("note"), null, 0, 10);
   // Put the candidate aside until its original retention deadline.
   clock.advanceTo(30_100);
   await fixture.engine.maintenance.run();
   const purge = () =>
     fixture.engine.entries.purge(author, { entries: [{ entryId: testId("note"), revision: 2 }] });
-  return { ...fixture, clock, purge, expiry };
+  return { ...fixture, clock, purge, expiry, versionId: version.versionId };
 }
 
-it("cancels retirement on reuse and keeps the new reference through a purge and the old expiry", async () => {
-  const { engine, clock, sqlite, objects, purge, upload, expiry } = await deletedNote();
+it("cancels retirement on restore and keeps the revived reference past the old expiry", async () => {
+  const { engine, clock, sqlite, objects, expiry, versionId } = await deletedNote();
   const id = testId("history");
   expect(sqlite.blobStore.readBlob(id)).toMatchObject({
     state: "pending_delete",
     deleteAfter: expiry,
   });
-  const copy = { entryId: testId("copy"), op: "upsert" as const, encryptedMetadata: "copy" };
   await expect(
-    engine.entries.commit(author, {
-      mutations: [{ ...copy, mutationId: testId("reuse"), baseRevision: 0, blobId: id }],
+    engine.entries.commitV3(author, {
+      mutations: [
+        {
+          entryId: testId("note"),
+          op: "upsert",
+          mutationId: testId("reuse"),
+          baseRevision: 2,
+          versionId,
+          contentRef: { rootKind: "whole", rootId: id },
+          encryptedMetadata: envelope("restored"),
+        },
+      ],
     }),
   ).resolves.toMatchObject({ results: [{ status: "accepted" }] });
-  expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "live", deleteAfter: null });
-  await expect(purge()).resolves.toMatchObject({ results: [{ status: "accepted" }] });
   expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "live", deleteAfter: null });
   clock.advanceTo(expiry);
   await engine.blobs.runGc();
   expect([...objects]).toEqual([testBlobKey("history")]);
   expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 
-  await upload(testId("replacement"), 3);
   await expect(
-    engine.entries.commit(author, {
+    engine.entries.commitV3(author, {
       mutations: [
-        { ...copy, mutationId: testId("edit"), baseRevision: 1, blobId: testId("replacement") },
+        {
+          entryId: testId("note"),
+          op: "delete",
+          mutationId: testId("remove-again"),
+          baseRevision: 3,
+          contentRef: null,
+          encryptedMetadata: envelope("deleted"),
+        },
       ],
     }),
+  ).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+  await expect(
+    engine.entries.purge(author, { entries: [{ entryId: testId("note"), revision: 4 }] }),
   ).resolves.toMatchObject({ results: [{ status: "accepted" }] });
   expect(sqlite.blobStore.readBlob(id)).toMatchObject({
     state: "pending_delete",
     deleteAfter: clock.now(),
   });
   await engine.blobs.runGc();
-  expect([...objects]).toEqual([testBlobKey("replacement")]);
-  expect(engine.vault.storageStatus().storageUsedBytes).toBe(3);
+  expect([...objects]).toEqual([]);
+  expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
 });
 
 it.each(["repair", "gc"] as const)(
@@ -171,23 +235,24 @@ it.each(["repair", "gc"] as const)(
 );
 
 it("blocks access to purged history until its object is removed and a new upload is staged", async () => {
-  const { engine, purge, objects, upload, sqlite } = await deletedNote();
+  const { engine, purge, objects, upload, sqlite, versionId } = await deletedNote();
   await purge();
-  const copy = () =>
-    engine.entries.commit(author, {
+  const restore = () =>
+    engine.entries.commitV3(author, {
       mutations: [
         {
-          entryId: testId("copy"),
+          entryId: testId("note"),
           op: "upsert",
           mutationId: testId("copy"),
-          baseRevision: 0,
-          blobId: testId("history"),
-          encryptedMetadata: "copy",
+          baseRevision: 2,
+          versionId,
+          contentRef: { rootKind: "whole", rootId: testId("history") },
+          encryptedMetadata: envelope("copy"),
         },
       ],
     });
-  await expect(copy()).resolves.toMatchObject({
-    results: [{ status: "rejected", code: "blob_not_found" }],
+  await expect(restore()).resolves.toMatchObject({
+    results: [{ status: "rejected", code: "not_found" }],
   });
   expect(objects.has(testBlobKey("history"))).toBe(true);
   expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
@@ -228,44 +293,46 @@ it("reclaims a purged file under quota pressure before the idle deadline", async
 });
 
 it("blocks an expired reference before the maintenance alarm removes its row", async () => {
-  const { engine, clock, objects, expiry } = await deletedNote();
+  const { engine, clock, objects, expiry, versionId } = await deletedNote();
   clock.advanceTo(expiry);
-  const result = await engine.entries.commit(author, {
+  const result = await engine.entries.commitV3(author, {
     mutations: [
       {
-        entryId: testId("copy"),
+        entryId: testId("note"),
         op: "upsert",
         mutationId: testId("copy"),
-        baseRevision: 0,
-        blobId: testId("history"),
-        encryptedMetadata: "meta",
+        baseRevision: 2,
+        versionId,
+        contentRef: { rootKind: "whole", rootId: testId("history") },
+        encryptedMetadata: envelope("meta"),
       },
     ],
   });
-  expect(result.results).toMatchObject([{ status: "rejected", code: "blob_not_found" }]);
+  expect(result.results).toMatchObject([{ status: "rejected", code: "not_found" }]);
   expect(objects.has(testBlobKey("history"))).toBe(true);
 });
 
 it("rechecks a commit that started before the last history reference was purged", async () => {
-  const { engine, purge, holdNextPreflight } = await deletedNote();
+  const { engine, purge, holdNextPreflight, versionId } = await deletedNote();
   const preflight = holdNextPreflight();
-  const copy = engine.entries.commit(author, {
+  const restore = engine.entries.commitV3(author, {
     mutations: [
       {
-        entryId: testId("copy"),
+        entryId: testId("note"),
         op: "upsert",
         mutationId: testId("copy"),
-        baseRevision: 0,
-        blobId: testId("history"),
-        encryptedMetadata: "copy",
+        baseRevision: 2,
+        versionId,
+        contentRef: { rootKind: "whole", rootId: testId("history") },
+        encryptedMetadata: envelope("copy"),
       },
     ],
   });
   await preflight.started;
   await purge();
   preflight.release();
-  await expect(copy).resolves.toMatchObject({
-    results: [{ status: "rejected", code: "blob_not_found" }],
+  await expect(restore).resolves.toMatchObject({
+    results: [{ status: "rejected", code: "not_found" }],
   });
   await engine.blobs.runGc();
   expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
@@ -344,19 +411,34 @@ it("purges long history with no storage calls and deletes its objects in bounded
 });
 
 it("rejects a misrouted purge before removing restorable history", async () => {
-  const { engine, upload, objects } = await createTestEngine();
+  const { engine, sqlite, upload, objects } = await createTestEngine();
   await upload(testId("blob"), 7);
-  const entry = { entryId: testId("note"), encryptedMetadata: "note" };
-  await engine.entries.commit(author, {
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("blob"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("note"),
+      revision: 1,
+      blobId: testId("blob"),
+      encryptedMetadata: "note",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: Date.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("add"),
+    });
+    state.saveCommit(1, Date.now());
+  });
+  await engine.entries.commitV3(author, {
     mutations: [
       {
-        ...entry,
-        op: "upsert",
-        mutationId: testId("add"),
-        baseRevision: 0,
-        blobId: testId("blob"),
+        entryId: testId("note"),
+        op: "delete",
+        mutationId: testId("delete"),
+        baseRevision: 1,
+        contentRef: null,
+        encryptedMetadata: envelope("note"),
       },
-      { ...entry, op: "delete", mutationId: testId("delete"), baseRevision: 1, blobId: null },
     ],
   });
   const input = { entries: [{ entryId: testId("note"), revision: 2 }] };

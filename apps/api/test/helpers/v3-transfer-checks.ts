@@ -1,4 +1,4 @@
-import { commit, hello, type SyncFixture } from "./v3-socket";
+import { commit, hello, type LifecycleFixture, type SyncFixture } from "./v3-socket";
 import { expect, it } from "vitest";
 import {
   beginHeaders,
@@ -11,7 +11,7 @@ import {
   plan,
 } from "./v3-client";
 
-export function transferChecks(setup: SyncFixture) {
+export function transferChecks(setup: SyncFixture, withMaintenance: LifecycleFixture) {
   it("routes identical transfer and root IDs to independent vaults using only the sync token", async () => {
     const { owner, otherVault } = await setup();
     const other = await otherVault();
@@ -49,8 +49,8 @@ export function transferChecks(setup: SyncFixture) {
     ).toBe(404);
   });
 
-  it("streams current and historical whole objects by exact revision after real legacy commits", async () => {
-    const { owner, peer, seedLegacyWholeBlob } = await setup();
+  it("streams current and historical whole objects by exact revision from seeded legacy rows", async () => {
+    const { owner, peer, seedLegacyWholeBlob, maintenance } = await withMaintenance();
     const socket = await owner.connect();
     expect(await socket.request("hello", { lastKnownCursor: 0 })).toMatchObject({
       type: "hello_ack",
@@ -60,23 +60,23 @@ export function transferChecks(setup: SyncFixture) {
     for (const [index, root] of roots.entries()) {
       root.bytes.fill(index);
       await seedLegacyWholeBlob(root.blobId, root.bytes);
-      const reply = await socket.request("commit_mutations", {
-        mutations: [
-          {
-            mutationId: id(),
-            entryId,
-            baseRevision: index,
-            op: "upsert",
-            blobId: root.blobId,
-            encryptedMetadata: "opaque",
-          },
-        ],
-      });
-      expect(reply).toMatchObject({
-        type: "commit_mutations_committed",
-        results: [{ status: "accepted", revision: index + 1 }],
-      });
     }
+    const hex = (uuid: string) => uuid.replaceAll("-", "");
+    const now = Date.now();
+    const expiresAt = now + 86_400_000;
+    const localId = hex(id());
+    await maintenance.sql(
+      `UPDATE blobs SET state = 'live', delete_after = NULL WHERE blob_id IN (X'${hex(roots[1].blobId)}', X'${hex(roots[2].blobId)}')`,
+    );
+    await maintenance.sql(`
+			INSERT INTO entries (entry_id, revision, blob_id, encrypted_metadata, deleted, updated_seq, updated_at, updated_by_user_id, updated_by_local_vault_id)
+			VALUES (X'${hex(entryId)}', 3, X'${hex(roots[2].blobId)}', 'opaque', 0, 3, ${now}, 'legacy-user', X'${localId}')
+		`);
+    await maintenance.sql(`
+			INSERT INTO entry_versions (version_id, entry_id, source_revision, op_type, blob_id, encrypted_metadata, reason, captured_at, expires_at, created_by_user_id, created_by_local_vault_id)
+			VALUES (X'${hex(id())}', X'${hex(entryId)}', 2, 'upsert', X'${hex(roots[1].blobId)}', 'opaque', 'auto', ${now}, ${expiresAt}, 'legacy-user', X'${localId}')
+		`);
+    await maintenance.sql(`UPDATE coordinator_state SET current_cursor = 3 WHERE id = 1`);
     for (const revision of [2, 3]) {
       const { blobId, bytes } = roots[revision - 1];
       expect(

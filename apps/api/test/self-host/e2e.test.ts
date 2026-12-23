@@ -491,14 +491,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
             op: "upsert",
             mutationId: testId("copy"),
             baseRevision: 0,
-            blobId: testId("reading"),
-            encryptedMetadata: "meta",
+            contentRef: { rootKind: "block", rootId: testId("reading") },
+            encryptedMetadata: envelope("meta"),
           },
         ],
       }),
     );
     expect(await nextMessage(second, (m) => m.requestId === "reuse")).toMatchObject({
-      results: [{ status: "rejected", code: "blob_not_found" }],
+      results: [{ status: "rejected", code: "not_found" }],
     });
     resume.resolve();
     expect(new Uint8Array(await (await active).arrayBuffer())).toEqual(files[0].root.bytes);
@@ -688,14 +688,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
               mutationId: testId("late"),
               op: "upsert",
               baseRevision: 0,
-              blobId: testId("abandoned"),
-              encryptedMetadata: "late",
+              contentRef: { rootKind: "block", rootId: testId("abandoned") },
+              encryptedMetadata: envelope("late"),
             },
           ],
         }),
       );
       expect(await nextMessage(socket, (m) => m.requestId === "late")).toMatchObject({
-        results: [{ status: "rejected", code: "blob_not_found" }],
+        results: [{ status: "rejected", code: "not_found" }],
       });
       socket.send(
         JSON.stringify({

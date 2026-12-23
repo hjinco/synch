@@ -45,19 +45,18 @@ describe("sqlite backend: health summary", () => {
   });
 
   it("reports entry/blob counts and defers to the injected socket counter", async () => {
-    const { handle, commitEntries } = await createSqliteCoordinator();
+    const { handle, commitV3, sealBlock } = await createSqliteCoordinator();
     const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
+    const session = testSession();
 
-    await commitEntries(testSession(), {
+    await commitV3(session, {
       mutations: [
-        {
+        sealBlock(session, {
           mutationId: testId("m1"),
           entryId: testId("entry-1"),
-          op: "upsert",
           baseRevision: 0,
-          blobId: null,
-          encryptedMetadata: "ciphertext",
-        },
+          metadata: "ciphertext",
+        }),
       ],
     });
 

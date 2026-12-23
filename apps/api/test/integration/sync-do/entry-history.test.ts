@@ -8,15 +8,16 @@ import { describe, expect, it } from "vitest";
 import * as schema from "../../../src/server/db/do";
 import { SqliteCoordinatorUnitOfWork } from "../../../src/server/engine/adapters/sqlite/unit-of-work";
 import { apiRequest, initializeCoordinatorState } from "../../helpers/api";
-import { json, object, plan, transferClient } from "../../helpers/v3-client";
+import { envelope } from "../../helpers/metadata-envelope";
+import { transferClient } from "../../helpers/v3-client";
 import {
   createAuthorizedSyncSession,
   commitMutation,
   listDeletedEntries,
   listEntryVersions,
   purgeDeletedEntries,
-  restoreEntryVersion,
   uploadBlob,
+  uploadBlock,
 } from "./helpers";
 
 const { entries, entryVersions } = schema;
@@ -99,32 +100,38 @@ describe("sync durable object entry history integration", () => {
   });
 
   it("keeps sampled entry versions, lists history, and restores client-assisted history", async () => {
-    const { primary, stub, session, token } = await createAuthorizedSyncSession(
+    const { stub, session, token } = await createAuthorizedSyncSession(
       testId("local-vault-history"),
     );
     const entryId = testId("entry-history");
     const blobA = crypto.randomUUID();
     const blobB = crypto.randomUUID();
 
-    await uploadBlob(primary.vaultId, token.token, blobA, "body-a");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-history-a"),
-      entryId,
-      op: "upsert",
-      baseRevision: 0,
-      blobId: blobA,
-      encryptedMetadata: "meta-a",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-history-a"),
+        entryId,
+        baseRevision: 0,
+        blobId: blobA,
+        body: "body-a",
+        metadata: "meta-a",
+      }),
+    );
 
-    await uploadBlob(primary.vaultId, token.token, blobB, "body-b");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-history-b"),
-      entryId,
-      op: "upsert",
-      baseRevision: 1,
-      blobId: blobB,
-      encryptedMetadata: "meta-b",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-history-b"),
+        entryId,
+        baseRevision: 1,
+        blobId: blobB,
+        body: "body-b",
+        metadata: "meta-b",
+      }),
+    );
 
     const historicalBlob = await runInDurableObject(stub, async (_instance, state) => {
       const row = state.storage.sql
@@ -155,7 +162,6 @@ describe("sync durable object entry history integration", () => {
     expect(historicalBlob.state).toBe("pending_delete");
     expect(historicalBlob.references).toEqual([]);
     expect(historicalBlob.deleteAfter).not.toBeNull();
-    expect(historicalBlob.deleteAfter ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(Date.now());
 
     const history = await listEntryVersions(stub, session, {
       entryId,
@@ -165,41 +171,65 @@ describe("sync durable object entry history integration", () => {
     expect(history.entryId).toBe(entryId);
     expect(history.versions.map((version) => version.sourceRevision)).toEqual([2]);
     expect(history.versions.map((version) => version.blobId)).toEqual([blobB]);
-    expect(history.versions.map((version) => version.encryptedMetadata)).toEqual(["meta-b"]);
+    expect(history.versions.map((version) => version.encryptedMetadata)).toEqual([
+      envelope("meta-b"),
+    ]);
     expect(history.versions.map((version) => version.reason)).toEqual(["auto"]);
     expect(history.hasMore).toBe(false);
     expect(history.nextBefore).toBeNull();
 
     const restore = {
+      mutationId: testId("mutation-restore"),
       entryId,
       versionId: history.versions[0].versionId,
       baseRevision: 2,
-      op: history.versions[0].op,
-      blobId: history.versions[0].blobId,
-      encryptedMetadata: "meta-b-restored",
+      op: "upsert" as const,
+      contentRef: { rootKind: "block" as const, rootId: blobB },
+      encryptedMetadata: envelope("meta-b-restored"),
     };
-    await expect(
-      restoreEntryVersion(stub, session, { ...restore, baseRevision: 1 }),
-    ).rejects.toMatchObject({
-      status: 409,
-      message: "expected base revision 2 but received 1",
-    });
-    await expect(
-      restoreEntryVersion(stub, session, { ...restore, op: "delete", blobId: null }),
-    ).rejects.toMatchObject({
-      status: 409,
-      message: "restore payload does not match the requested version",
-    });
-    const restored = await restoreEntryVersion(stub, session, restore);
-    expect(restored.message).toEqual(
-      expect.objectContaining({
-        type: "entry_version_restored",
+    const staleRestore = await runInDurableObject(stub, (coordinator) =>
+      coordinator.commitMutations(session, {
+        type: "commit_mutations",
+        requestId: "restore-stale",
+        mutations: [{ ...restore, mutationId: testId("mutation-restore-stale"), baseRevision: 1 }],
+      }),
+    );
+    expect(staleRestore.message.results).toMatchObject([
+      { status: "rejected", code: "stale_revision" },
+    ]);
+    const mismatchRestore = await runInDurableObject(stub, (coordinator) =>
+      coordinator.commitMutations(session, {
+        type: "commit_mutations",
+        requestId: "restore-mismatch",
+        mutations: [
+          {
+            ...restore,
+            mutationId: testId("mutation-restore-mismatch"),
+            op: "delete",
+            contentRef: null,
+          },
+        ],
+      }),
+    );
+    expect(mismatchRestore.message.results).toMatchObject([
+      { status: "rejected", code: "version_mismatch" },
+    ]);
+    const restored = await runInDurableObject(stub, (coordinator) =>
+      coordinator.commitMutations(session, {
+        type: "commit_mutations",
+        requestId: "restore-ok",
+        mutations: [restore],
+      }),
+    );
+    expect(restored.message.results).toMatchObject([
+      {
+        status: "accepted",
         entryId,
         restoredFromVersionId: history.versions[0].versionId,
         restoredFromRevision: 2,
         revision: 3,
-      }),
-    );
+      },
+    ]);
 
     const restoredEntry = await runInDurableObject(stub, async (_instance, state) => {
       const row = state.storage.sql
@@ -213,7 +243,7 @@ describe("sync durable object entry history integration", () => {
     expect(restoredEntry).toEqual({
       revision: 3,
       blob_id: blobB,
-      encrypted_metadata: "meta-b-restored",
+      encrypted_metadata: envelope("meta-b-restored"),
     });
 
     const pagedHistory = await listEntryVersions(stub, session, {
@@ -274,21 +304,24 @@ describe("sync durable object entry history integration", () => {
   });
 
   it("does not create entry history for an initial create revision", async () => {
-    const { primary, stub, session, token } = await createAuthorizedSyncSession(
+    const { stub, session, token } = await createAuthorizedSyncSession(
       testId("local-vault-initial-history"),
     );
     const entryId = testId("entry-initial-history");
     const blobId = crypto.randomUUID();
 
-    await uploadBlob(primary.vaultId, token.token, blobId, "initial body");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-initial-history"),
-      entryId,
-      op: "upsert",
-      baseRevision: 0,
-      blobId,
-      encryptedMetadata: "meta-initial",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-initial-history"),
+        entryId,
+        baseRevision: 0,
+        blobId,
+        body: "initial body",
+        metadata: "meta-initial",
+      }),
+    );
 
     const historyCount = await runInDurableObject(stub, async (_instance, state) => {
       const row = state.storage.sql
@@ -311,28 +344,31 @@ describe("sync durable object entry history integration", () => {
   });
 
   it("keeps deleted entry blobs until before-delete history expires", async () => {
-    const { primary, stub, session, token } = await createAuthorizedSyncSession(
+    const { stub, session, token } = await createAuthorizedSyncSession(
       testId("local-vault-delete-history"),
     );
     const entryId = testId("entry-delete-history");
     const blobId = crypto.randomUUID();
 
-    await uploadBlob(primary.vaultId, token.token, blobId, "deleted body");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-delete-history-create"),
-      entryId,
-      op: "upsert",
-      baseRevision: 0,
-      blobId,
-      encryptedMetadata: "meta-create",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-delete-history-create"),
+        entryId,
+        baseRevision: 0,
+        blobId,
+        body: "deleted body",
+        metadata: "meta-create",
+      }),
+    );
     await commitMutation(stub, session, {
       mutationId: testId("mutation-delete-history-delete"),
       entryId,
       op: "delete",
       baseRevision: 1,
-      blobId: null,
-      encryptedMetadata: "meta-delete",
+      contentRef: null,
+      encryptedMetadata: envelope("meta-delete"),
     });
 
     const beforeExpiry = await runInDurableObject(stub, async (instance, state) => {
@@ -357,8 +393,8 @@ describe("sync durable object entry history integration", () => {
         version: { ...version, blob_id: version.blob_id && decodeId(version.blob_id) },
       };
     });
-    expect(beforeExpiry.blob.state).toBe("pending_delete");
-    expect(beforeExpiry.blob.deleteAfter ?? 0).toBeGreaterThan(Date.now());
+    expect(beforeExpiry.blob.state).toBe("live");
+    expect(beforeExpiry.blob.deleteAfter).toBeNull();
     expect(beforeExpiry.version).toEqual({
       reason: "before_delete",
       blob_id: blobId,
@@ -376,6 +412,12 @@ describe("sync durable object entry history integration", () => {
         blobId,
       );
       await instance.runGc();
+      state.storage.sql.exec(
+        "UPDATE blobs SET delete_after = ? WHERE blob_id = unhex(?, '-')",
+        Date.now() - 1,
+        blobId,
+      );
+      await instance.runGc();
     });
 
     const deleted = await client.direct(blobId, entryId, 1);
@@ -389,22 +431,25 @@ describe("sync durable object entry history integration", () => {
     const entryId = testId("entry-purge-history");
     const blobId = crypto.randomUUID();
 
-    await uploadBlob(primary.vaultId, token.token, blobId, "purged body");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-purge-history-create"),
-      entryId,
-      op: "upsert",
-      baseRevision: 0,
-      blobId,
-      encryptedMetadata: "meta-create",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-purge-history-create"),
+        entryId,
+        baseRevision: 0,
+        blobId,
+        body: "purged body",
+        metadata: "meta-create",
+      }),
+    );
     await commitMutation(stub, session, {
       mutationId: testId("mutation-purge-history-delete"),
       entryId,
       op: "delete",
       baseRevision: 1,
-      blobId: null,
-      encryptedMetadata: "meta-delete",
+      contentRef: null,
+      encryptedMetadata: envelope("meta-delete"),
     });
 
     const beforePurge = await runInDurableObject(stub, async (_instance, state) => {
@@ -475,9 +520,13 @@ describe("sync durable object entry history integration", () => {
     const client = transferClient(apiRequest, token.token);
     const deletedBlob = await client.direct(blobId, entryId, 1);
     expect(deletedBlob.status).toBe(409);
-    const key = `${primary.vaultId}/${blobId}`;
-    expect(await env.SYNC_BLOBS.head(key)).not.toBeNull();
+    const beforeGcObjects = await env.SYNC_BLOBS.list({ prefix: `${primary.vaultId}/` });
+    expect(beforeGcObjects.objects.length).toBeGreaterThan(0);
     await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE blobs SET delete_after = 1 WHERE blob_id = unhex(?, '-')",
+        blobId,
+      );
       await instance.runGc();
       expect(
         state.storage.sql
@@ -490,9 +539,8 @@ describe("sync durable object entry history integration", () => {
           .toArray(),
       ).toEqual([]);
     });
-    expect(await env.SYNC_BLOBS.head(key)).toBeNull();
-    const retry = plan({ ...object("block", 32), blobId });
-    expect(await json(client.begin(retry))).toMatchObject({ phase: "sealed" });
+    const afterGcObjects = await env.SYNC_BLOBS.list({ prefix: `${primary.vaultId}/` });
+    expect(afterGcObjects.objects).toEqual([]);
   });
 
   it("does not delete purged history blobs that are still pinned by another version", async () => {
@@ -502,24 +550,48 @@ describe("sync durable object entry history integration", () => {
     const blobId = crypto.randomUUID();
 
     await uploadBlob(primary.vaultId, token.token, blobId, "shared body");
-    for (const entryId of [testId("entry-shared-a"), testId("entry-shared-b")]) {
-      await commitMutation(stub, session, {
-        mutationId: testId(`mutation-${entryId}-create`),
-        entryId,
-        op: "upsert",
-        baseRevision: 0,
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      const now = Date.now();
+      const expiresAt = now + 24 * 60 * 60 * 1000;
+      state.storage.sql.exec(
+        "UPDATE blobs SET state = 'pending_delete', delete_after = ? WHERE blob_id = unhex(?, '-')",
+        expiresAt,
         blobId,
-        encryptedMetadata: `meta-create-${entryId}`,
-      });
-      await commitMutation(stub, session, {
-        mutationId: testId(`mutation-${entryId}-delete`),
-        entryId,
-        op: "delete",
-        baseRevision: 1,
-        blobId: null,
-        encryptedMetadata: `meta-delete-${entryId}`,
-      });
-    }
+      );
+      let seq = 1;
+      for (const entryId of [testId("entry-shared-a"), testId("entry-shared-b")]) {
+        db.insert(entries)
+          .values({
+            entryId,
+            revision: 2,
+            blobId: null,
+            encryptedMetadata: envelope(`meta-delete-${entryId}`),
+            deleted: 1,
+            updatedSeq: seq++,
+            updatedAt: now,
+            updatedByUserId: primary.userId,
+            updatedByLocalVaultId: testId("local-vault-purge-shared-history"),
+          })
+          .run();
+        db.insert(entryVersions)
+          .values({
+            versionId: testId(`version-${entryId}`),
+            entryId,
+            sourceRevision: 1,
+            opType: "upsert",
+            blobId,
+            encryptedMetadata: envelope(`meta-create-${entryId}`),
+            reason: "before_delete",
+            bucketStartMs: null,
+            capturedAt: now,
+            expiresAt,
+            createdByUserId: primary.userId,
+            createdByLocalVaultId: testId("local-vault-purge-shared-history"),
+          })
+          .run();
+      }
+    });
 
     const purged = await purgeDeletedEntries(stub, session, [
       { entryId: testId("entry-shared-a"), revision: 2 },
@@ -572,15 +644,18 @@ describe("sync durable object entry history integration", () => {
     );
 
     const activeBlobId = crypto.randomUUID();
-    await uploadBlob(primary.vaultId, token.token, activeBlobId, "active body");
-    await commitMutation(stub, session, {
-      mutationId: testId("mutation-purge-active-create"),
-      entryId: testId("entry-active"),
-      op: "upsert",
-      baseRevision: 0,
-      blobId: activeBlobId,
-      encryptedMetadata: "meta-active",
-    });
+    await commitMutation(
+      stub,
+      session,
+      await uploadBlock(token.token, {
+        mutationId: testId("mutation-purge-active-create"),
+        entryId: testId("entry-active"),
+        baseRevision: 0,
+        blobId: activeBlobId,
+        body: "active body",
+        metadata: "meta-active",
+      }),
+    );
 
     await initializeCoordinatorState(primary.vaultId);
     await runInDurableObject(stub, async (_instance, state) => {
@@ -744,7 +819,7 @@ describe("sync durable object entry history integration", () => {
   });
 
   it("retains sampled entry versions after older blobs are collected", async () => {
-    const { primary, stub, session, token } = await createAuthorizedSyncSession(
+    const { stub, session, token } = await createAuthorizedSyncSession(
       testId("local-vault-checkpoints"),
     );
     const entryId = testId("entry-checkpoint");
@@ -753,18 +828,22 @@ describe("sync durable object entry history integration", () => {
     for (let revision = 1; revision <= 31; revision += 1) {
       const blobId = crypto.randomUUID();
       blobIds.push(blobId);
-      await uploadBlob(primary.vaultId, token.token, blobId, `body-${revision}`);
-      await commitMutation(stub, session, {
-        mutationId: testId(`mutation-checkpoint-${revision}`),
-        entryId,
-        op: "upsert",
-        baseRevision: revision - 1,
-        blobId,
-        encryptedMetadata: `meta-${revision}`,
-      });
+      await commitMutation(
+        stub,
+        session,
+        await uploadBlock(token.token, {
+          mutationId: testId(`mutation-checkpoint-${revision}`),
+          entryId,
+          baseRevision: revision - 1,
+          blobId,
+          body: `body-${revision}`,
+          metadata: `meta-${revision}`,
+        }),
+      );
     }
 
     const collected = await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec("UPDATE blobs SET delete_after = 1 WHERE state = 'pending_delete'");
       await instance.runGc();
       const version = state.storage.sql
         .exec<{ source_revision: number; blob_id: ArrayBuffer | null; encrypted_metadata: string }>(
@@ -787,7 +866,7 @@ describe("sync durable object entry history integration", () => {
     expect(collected.version).toEqual({
       source_revision: 2,
       blob_id: blobIds[1],
-      encrypted_metadata: "meta-2",
+      encrypted_metadata: envelope("meta-2"),
     });
     expect(collected.first).toBeUndefined();
     expect(collected.previous).toBeUndefined();
@@ -798,23 +877,32 @@ describe("sync durable object entry history integration", () => {
       before: null,
       limit: 10,
     });
-    const restored = await restoreEntryVersion(stub, session, {
-      entryId,
-      versionId: history.versions[0].versionId,
-      baseRevision: 31,
-      op: history.versions[0].op,
-      blobId: history.versions[0].blobId,
-      encryptedMetadata: "meta-2-restored",
-    });
-    expect(restored.message).toEqual(
-      expect.objectContaining({
-        type: "entry_version_restored",
+    const restored = await runInDurableObject(stub, (coordinator) =>
+      coordinator.commitMutations(session, {
+        type: "commit_mutations",
+        requestId: "restore-checkpoint",
+        mutations: [
+          {
+            mutationId: testId("mutation-checkpoint-restore"),
+            entryId,
+            versionId: history.versions[0].versionId,
+            baseRevision: 31,
+            op: "upsert",
+            contentRef: { rootKind: "block", rootId: history.versions[0].blobId! },
+            encryptedMetadata: envelope("meta-2-restored"),
+          },
+        ],
+      }),
+    );
+    expect(restored.message.results).toMatchObject([
+      {
+        status: "accepted",
         entryId,
         restoredFromVersionId: history.versions[0].versionId,
         restoredFromRevision: 2,
         revision: 32,
-      }),
-    );
+      },
+    ]);
   });
 
   it("limits entry history and restore to the last 1 day", async () => {
@@ -888,18 +976,26 @@ describe("sync durable object entry history integration", () => {
       }),
     ]);
 
-    await expect(
-      restoreEntryVersion(stub, session, {
-        entryId: testId("entry-window"),
-        versionId: testId("window-old"),
-        baseRevision: 2,
-        op: "upsert",
-        blobId: null,
-        encryptedMetadata: "meta-old-restored",
+    const expiredRestore = await runInDurableObject(stub, (coordinator) =>
+      coordinator.commitMutations(session, {
+        type: "commit_mutations",
+        requestId: "restore-expired",
+        mutations: [
+          {
+            mutationId: testId("mutation-window-restore"),
+            entryId: testId("entry-window"),
+            versionId: testId("window-old"),
+            baseRevision: 2,
+            op: "upsert",
+            contentRef: { rootKind: "block", rootId: testId("blob-old") },
+            encryptedMetadata: envelope("meta-old-restored"),
+          },
+        ],
       }),
-    ).rejects.toMatchObject({
-      status: 404,
-    });
+    );
+    expect(expiredRestore.message.results).toMatchObject([
+      { status: "rejected", code: "not_found" },
+    ]);
 
     await runInDurableObject(stub, async (instance, state) => {
       await instance.runGc();

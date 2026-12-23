@@ -66,16 +66,17 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
     });
     return { started: started.promise, release: release.resolve };
   }
-  // Capture the result before yielding, like a commit whose storage check
-  // completes after a concurrent purge or quota request.
+  // Pause the next commitV3 prepare() hash so tests can interleave concurrent
+  // revocation, pause, purge, or quota pressure before the transaction runs.
   function holdNextPreflight() {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    vi.spyOn(blobStorage, "exists").mockImplementationOnce(async (key) => {
-      const exists = objects.has(key);
+    const original = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (algorithm, data) => {
+      const digest = await original(algorithm, data);
       started.resolve();
       await release.promise;
-      return exists;
+      return digest;
     });
     return { started: started.promise, release: release.resolve };
   }

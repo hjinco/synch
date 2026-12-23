@@ -1,18 +1,11 @@
-import { usesContentRefs } from "./websocket/requests";
 import { createSocketFiles } from "./v3/socket-transfer";
-import {
-  SyncCoordinatorApplicationError,
-  type SocketSession,
-  type VaultOperations,
-} from "../../engine";
+import type { SocketSession, V3CommitResult, VaultOperations } from "../../engine";
 import type {
   CommitMutationsMessage,
   ListDeletedEntriesMessage,
   ListEntryStatesMessage,
   ListEntryVersionsMessage,
   PurgeDeletedEntriesMessage,
-  RestoreEntryVersionMessage,
-  RestoreEntryVersionsMessage,
 } from "./websocket/requests";
 import type {
   CommitMutationsResult,
@@ -20,19 +13,13 @@ import type {
   DeletedEntriesPurgeResult,
   EntryStatesListedMessage,
   EntryVersionsListedMessage,
-  RestoreEntryVersionResult,
-  RestoreEntryVersionsResult,
 } from "./websocket/responses";
 
 export type CoordinatorApi = ReturnType<typeof createCoordinatorApi>;
 
 function commitResponse(
   requestId: string,
-  {
-    cursor,
-    results,
-    broadcastCursor,
-  }: Awaited<ReturnType<VaultOperations["entries"]["commitV3" | "commit"]>>,
+  { cursor, results, broadcastCursor }: V3CommitResult,
 ): CommitMutationsResult {
   return {
     message: { type: "commit_mutations_committed", requestId, cursor, results },
@@ -105,7 +92,7 @@ export function createCoordinatorApi({
       };
     },
     queueCommit(session: SocketSession, { mutations, requestId }: CommitMutationsMessage) {
-      if (!usesContentRefs(mutations) || !mutations.some((m) => m.transferId)) return;
+      if (!mutations.some((m) => m.transferId)) return;
       const queued = entries.queueCommitV3(session, mutations);
       return {
         release: queued.release,
@@ -116,47 +103,7 @@ export function createCoordinatorApi({
       session: SocketSession,
       { mutations, requestId }: CommitMutationsMessage,
     ) {
-      return commitResponse(
-        requestId,
-        usesContentRefs(mutations)
-          ? await entries.commitV3(session, { mutations })
-          : await entries.commit(session, { mutations }),
-      );
-    },
-    async restoreEntryVersions(
-      session: SocketSession,
-      input: RestoreEntryVersionsMessage,
-    ): Promise<RestoreEntryVersionsResult> {
-      const { cursor, results, broadcastCursor } = await entries.restore(session, input);
-      return {
-        message: { type: "entry_versions_restored", requestId: input.requestId, cursor, results },
-        broadcastCursor,
-      };
-    },
-    async restoreEntryVersion(
-      session: SocketSession,
-      input: RestoreEntryVersionMessage,
-    ): Promise<RestoreEntryVersionResult> {
-      const {
-        results: [result],
-        broadcastCursor,
-      } = await entries.restore(session, { restores: [input] });
-      if (!result) throw new Error("restore batch returned no result");
-      if (result.status === "rejected") {
-        const details =
-          result.code === "stale_revision"
-            ? {
-                expectedBaseRevision: result.expectedBaseRevision,
-                receivedBaseRevision: result.receivedBaseRevision,
-              }
-            : { message: result.message };
-        throw new SyncCoordinatorApplicationError(result.code, details);
-      }
-      const { status: _status, ...restored } = result;
-      return {
-        message: { type: "entry_version_restored", requestId: input.requestId, ...restored },
-        broadcastCursor,
-      };
+      return commitResponse(requestId, await entries.commitV3(session, { mutations }));
     },
     async purgeDeletedEntries(
       session: SocketSession,

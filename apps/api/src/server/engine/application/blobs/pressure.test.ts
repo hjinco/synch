@@ -17,21 +17,25 @@ const listPage = { sinceCursor: 0, targetCursor: null, after: null, limit: 10 };
 const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
 
 it("retries a reservation once after reclaiming only overdue, unprotected bytes", async () => {
-  const { engine, clock, limit, usage, upload, reserveV3, objects } = await createGcFixture();
+  const { sqlite, clock, limit, usage, upload, reserveV3, objects } = await createGcFixture();
   await limit(100);
   await upload(testId("old"), 60);
   await upload(testId("pinned"), 20);
-  await engine.entries.commit(author, {
-    mutations: [
-      {
-        entryId: testId("note"),
-        mutationId: testId("m"),
-        op: "upsert",
-        baseRevision: 0,
-        blobId: testId("pinned"),
-        encryptedMetadata: "abc",
-      },
-    ],
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("pinned"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("note"),
+      revision: 1,
+      blobId: testId("pinned"),
+      encryptedMetadata: "abc",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("m"),
+    });
+    state.saveCommit(1, clock.now());
   });
   clock.advanceTo(111);
   await upload(testId("recent"), 20);
@@ -151,6 +155,7 @@ it("admits only one of two competing reservations for the same reclaimed bytes",
 it("drains an admitted commit, then holds new sync work in only the pressured vault", async () => {
   const {
     engine,
+    sqlite,
     clock,
     upload,
     reserveV3,
@@ -164,17 +169,33 @@ it("drains an admitted commit, then holds new sync work in only the pressured va
   await limit(120);
   await upload(testId("expired"), 80);
   await upload(testId("committing"), 40);
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("committing"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("a"),
+      revision: 1,
+      blobId: testId("committing"),
+      encryptedMetadata: "seed",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("seed"),
+    });
+    state.saveCommit(1, clock.now());
+  });
   clock.advanceTo(111);
   const preflight = holdNextPreflight();
   const mutation = {
     entryId: testId("a"),
     mutationId: testId("a"),
     op: "upsert" as const,
-    baseRevision: 0,
-    blobId: testId("committing"),
-    encryptedMetadata: "a",
+    baseRevision: 1,
+    contentRef: { rootKind: "whole" as const, rootId: testId("committing") },
+    encryptedMetadata: envelope("a"),
   };
-  const commit = engine.entries.commit(author, { mutations: [mutation] });
+  const commit = engine.entries.commitV3(author, { mutations: [mutation] });
   await preflight.started;
   const deletion = holdNextDeletion();
   const allocation = reserveV3(testId("new"), 48);
@@ -189,12 +210,20 @@ it("drains an admitted commit, then holds new sync work in only the pressured va
       .listVersions(author, { entryId: testId("a"), before: null, limit: 10 })
       .then(finished),
     engine.entries
-      .commit(author, {
-        mutations: [{ ...mutation, mutationId: testId("b"), entryId: testId("b") }],
+      .commitV3(author, {
+        mutations: [
+          {
+            entryId: testId("b"),
+            mutationId: testId("b"),
+            op: "delete",
+            baseRevision: 0,
+            contentRef: null,
+            encryptedMetadata: envelope("b"),
+          },
+        ],
       })
       .then(finished),
     engine.entries.purge(author, { entries: [] }).then(finished),
-    engine.entries.restore(author, { restores: [] }).then(finished),
     reserveV3(testId("small"), 32).then(finished),
   ]);
   await other.reserveV3(testId("unrelated"), 32);
@@ -207,31 +236,48 @@ it("drains an admitted commit, then holds new sync work in only the pressured va
   expect(finished).not.toHaveBeenCalled();
   deletion.release();
   await Promise.all([allocation, pending]);
-  expect(finished).toHaveBeenCalledTimes(7);
+  expect(finished).toHaveBeenCalledTimes(6);
   expect(usage()).toBe(120);
 });
 
 it("releases the gate at two seconds even when the previous commit has not drained", async () => {
-  const { engine, clock, limit, upload, reserveV3, blobStorage, holdNextPreflight } =
+  const { engine, sqlite, clock, limit, upload, reserveV3, blobStorage, holdNextPreflight } =
     await createGcFixture();
-  await limit(32);
-  await upload(testId("old"), 32);
+  await limit(64);
+  await upload(testId("old"), 48);
+  await upload(testId("live-entry"), 16);
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("live-entry"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("old"),
+      revision: 1,
+      blobId: testId("live-entry"),
+      encryptedMetadata: envelope("seed"),
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("seed"),
+    });
+    state.saveCommit(1, clock.now());
+  });
   clock.advanceTo(110);
   const preflight = holdNextPreflight();
-  const commit = engine.entries.commit(author, {
+  const commit = engine.entries.commitV3(author, {
     mutations: [
       {
         entryId: testId("old"),
         mutationId: testId("m"),
-        op: "upsert",
-        baseRevision: 0,
-        blobId: testId("old"),
-        encryptedMetadata: "a",
+        op: "delete",
+        baseRevision: 1,
+        contentRef: null,
+        encryptedMetadata: envelope("a"),
       },
     ],
   });
   await preflight.started;
-  const attempt = reserveV3(testId("new"), 32);
+  const attempt = reserveV3(testId("new"), 48);
   await turn();
   const finished = vi.fn();
   const page = engine.entries.listStates(author, listPage).then(finished);
@@ -248,22 +294,47 @@ it("releases the gate at two seconds even when the previous commit has not drain
 });
 
 it("shares two seconds between draining a commit and waiting for deletion", async () => {
-  const { clock, engine, limit, upload, reserveV3, usage, holdNextPreflight, holdNextDeletion } =
-    await createGcFixture();
+  const {
+    clock,
+    engine,
+    sqlite,
+    limit,
+    upload,
+    reserveV3,
+    usage,
+    holdNextPreflight,
+    holdNextDeletion,
+  } = await createGcFixture();
   await limit(64);
   await upload(testId("expired"), 48);
   await upload(testId("current"), 16);
+  sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+    blobs.updateState(testId("current"), "live", null);
+    entries.upsertEntry({
+      entryId: testId("note"),
+      revision: 1,
+      blobId: testId("current"),
+      encryptedMetadata: "seed",
+      deleted: false,
+      updatedSeq: 1,
+      updatedAt: clock.now(),
+      updatedByUserId: author.userId,
+      updatedByLocalVaultId: author.localVaultId,
+      lastMutationId: testId("seed"),
+    });
+    state.saveCommit(1, clock.now());
+  });
   clock.advanceTo(110);
   const preflight = holdNextPreflight();
-  const commit = engine.entries.commit(author, {
+  const commit = engine.entries.commitV3(author, {
     mutations: [
       {
         entryId: testId("note"),
         mutationId: testId("m"),
         op: "upsert",
-        baseRevision: 0,
-        blobId: testId("current"),
-        encryptedMetadata: "a",
+        baseRevision: 1,
+        contentRef: { rootKind: "whole", rootId: testId("current") },
+        encryptedMetadata: envelope("a"),
       },
     ],
   });
@@ -325,7 +396,6 @@ it("rechecks access before a held request can read or mutate a paused vault", as
   const held = [
     allocation,
     engine.entries.listStates(author, listPage),
-    engine.entries.commit(author, { mutations: [] }),
     engine.entries.commitV3(author, {
       mutations: [
         {

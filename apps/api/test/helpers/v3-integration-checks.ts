@@ -58,8 +58,8 @@ export function integrationChecks(
     gateway: SocketGateway;
   },
 ) {
-  transferChecks(setup);
-  publicationChecks(setup);
+  transferChecks(setup, runtime.withMaintenance);
+  publicationChecks(runtime.withMaintenance);
   combinedChecks(setup);
   batchChecks(setup);
   concurrencyChecks(setup, runtime.gateway);

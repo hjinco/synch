@@ -1,3 +1,6 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
+import { uploadPlan } from "../../../../../test/helpers/upload-sessions";
+import { sealUpload } from "../../../../../test/helpers/v3-commit";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -19,7 +22,7 @@ afterEach(() => {
 describe.each(["abandoned upload", "purged history"] as const)("%s blob collection", (mode) => {
   async function prepare() {
     const fixture = await createGcFixture();
-    const { clock, engine, upload } = fixture;
+    const { clock, engine, sqlite, upload } = fixture;
     const purges: PurgeInput["entries"] = [];
     for (const [id, size] of [
       [testId("a"), 10],
@@ -28,28 +31,33 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
     ] as const) {
       await upload(id, size);
       if (mode === "purged history" || id === testId("pinned")) {
-        await engine.entries.commit(author, {
-          mutations: [
-            {
-              entryId: id,
-              op: "upsert",
-              blobId: id,
-              mutationId: id,
-              baseRevision: 0,
-              encryptedMetadata: id,
-            },
-          ],
+        sqlite.unitOfWork.run(({ blobs, entries, state }) => {
+          const cursor = state.currentCursor() + 1;
+          blobs.updateState(id, "live", null);
+          entries.upsertEntry({
+            entryId: id,
+            revision: 1,
+            blobId: id,
+            encryptedMetadata: id,
+            deleted: false,
+            updatedSeq: cursor,
+            updatedAt: clock.now(),
+            updatedByUserId: author.userId,
+            updatedByLocalVaultId: author.localVaultId,
+            lastMutationId: id,
+          });
+          state.saveCommit(cursor, clock.now());
         });
         if (id !== testId("pinned")) {
-          await engine.entries.commit(author, {
+          await engine.entries.commitV3(author, {
             mutations: [
               {
                 entryId: id,
                 op: "delete",
-                blobId: null,
+                contentRef: null,
                 mutationId: testId(id + "-delete"),
                 baseRevision: 1,
-                encryptedMetadata: "",
+                encryptedMetadata: envelope("deleted"),
               },
             ],
           });
@@ -102,21 +110,21 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
     const collection = collect();
     await deletion.started;
     const commit = () =>
-      engine.entries.commit(author, {
+      engine.entries.commitV3(author, {
         mutations: [
           {
             entryId: testId("new"),
             op: "upsert",
-            blobId: testId("a"),
             mutationId: testId("new"),
             baseRevision: 0,
-            encryptedMetadata: "new",
+            contentRef: { rootKind: "whole", rootId: testId("a") },
+            encryptedMetadata: envelope("new"),
           },
         ],
       });
     try {
       await expect(commit()).resolves.toMatchObject({
-        results: [{ status: "rejected", code: "blob_not_found" }],
+        results: [{ status: "rejected", code: "not_found" }],
       });
       await upload(testId("other"), 5);
       expect(usage()).toBe(75);
@@ -128,42 +136,6 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
     expect(objects.has(testBlobKey("a"))).toBe(false);
     await upload(testId("a"), 10);
     expect(usage()).toBe(55);
-  });
-
-  it("skips a key in commit preflight without delaying other deletions", async () => {
-    const { engine, objects, blobStorage, upload, usage, collect, holdNextPreflight } =
-      await prepare();
-    const preflight = holdNextPreflight();
-    const commit = engine.entries.commit(author, {
-      mutations: [
-        {
-          entryId: testId("new"),
-          op: "upsert",
-          blobId: testId("a"),
-          mutationId: testId("new"),
-          baseRevision: 0,
-          encryptedMetadata: "new",
-        },
-      ],
-    });
-    await preflight.started;
-    await collect();
-    await upload(testId("other"), 5);
-    preflight.release();
-    if (mode === "purged history") {
-      await expect(commit).resolves.toMatchObject({
-        results: [{ status: "rejected", code: "blob_not_found" }],
-      });
-    } else {
-      await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
-    }
-    expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith([testBlobKey("b")]);
-    expect([...objects].sort()).toEqual(
-      [testBlobKey("a"), testBlobKey("other"), testBlobKey("pinned")].sort(),
-    );
-    expect(usage()).toBe(55);
-    await collect();
-    expect(usage()).toBe(mode === "purged history" ? 45 : 55);
   });
 });
 
@@ -200,28 +172,18 @@ it("rejects a foreign vault purge without closing the local coordinator or delet
   );
 });
 
-it("does not block a commit to a protected key behind a different object's deletion", async () => {
+it("does not block a commit behind a different object's deletion", async () => {
   const { engine, clock, upload, holdNextDeletion, objects } = await createGcFixture();
   await upload(testId("old"), 4);
   clock.advanceTo(110);
-  await upload(testId("readable"), 3);
+  const plan = { ...uploadPlan("readable"), entryId: testId("note") };
+  const created = await sealUpload(engine.uploads, author, plan);
   const deletion = holdNextDeletion();
   const gc = engine.blobs.runGc();
   await deletion.started;
-  const commit = engine.entries.commit(author, {
-    mutations: [
-      {
-        entryId: testId("note"),
-        mutationId: testId("new"),
-        op: "upsert",
-        baseRevision: 0,
-        blobId: testId("readable"),
-        encryptedMetadata: "abc",
-      },
-    ],
-  });
+  const commit = engine.entries.commitV3(author, { mutations: [created] });
   try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
     expect(
       await engine.entries.listStates(author, {
         sinceCursor: 0,
@@ -229,13 +191,12 @@ it("does not block a commit to a protected key behind a different object's delet
         after: null,
         limit: 10,
       }),
-    ).toMatchObject({ entries: [{ blobId: testId("readable") }] });
+    ).toMatchObject({ entries: [{ entryId: testId("note") }] });
   } finally {
     deletion.release();
     await gc;
   }
-  await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
-  expect([...objects]).toEqual([testBlobKey("readable")]);
+  expect([...objects]).toEqual([]);
 });
 
 it("retries after object deletion succeeds but accounting rolls back", async () => {

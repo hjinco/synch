@@ -109,8 +109,8 @@ impl Remote {
                         "entryId": row["entryId"],
                         "mutationId": mutation,
                         "status": "rejected",
-                        "code": "duplicate_mutation_id",
-                        "message": "duplicate mutation id"
+                        "code": "mutation_conflict",
+                        "message": "mutation ID already used for a different request"
                     });
                 }
                 self.commit(row)
@@ -130,14 +130,18 @@ impl Remote {
             );
         }
         let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
-        // The API only replays the latest mutation on this entry. Older
-        // receipts remain available for history, but their bases are stale.
-        if let Some((original, reply)) = self.receipts.borrow().get(mutation)
-            && original["entryId"] == id
-            && reply["revision"] == expected
-        {
-            assert_eq!(original, &row);
-            return reply.clone();
+        // A successful v3 retry survives subsequent edits on the same entry.
+        if let Some((original, reply)) = self.receipts.borrow().get(mutation) {
+            if original == &row {
+                return reply.clone();
+            }
+            return json!({
+                "entryId": id,
+                "mutationId": mutation,
+                "status": "rejected",
+                "code": "mutation_conflict",
+                "message": "mutation ID already used for a different request"
+            });
         }
         // Simulate a rejection whose newer revision is not yet visible to listing.
         let expected = if self.reject_stale.get() {

@@ -23,6 +23,7 @@ export type MaintainedVault = {
   owner: SyncDevice;
   peer: SyncDevice;
   maintenance: Maintenance;
+  seedLegacyWholeBlob: (blobId: string, bytes: Uint8Array) => Promise<void>;
 };
 
 export type LifecycleFixture = () => Promise<
