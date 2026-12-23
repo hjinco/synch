@@ -180,6 +180,7 @@ it.each([
               hash: pending.hash,
               deleted: false,
               updatedAt: 1,
+              localMtime: null,
               localSize: bytes.length,
             });
             await author.store.setCursor(3);
