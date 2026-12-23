@@ -504,35 +504,32 @@ fn a_save_skipped_during_dispatch_is_rescanned_when_the_upload_is_reopened() {
         if committing {
             server.reject_once.set(Some("upload_expired"));
         }
+        let scans = Cell::new(0);
+        let scan = async || {
+            assert_eq!(next.budget().usage().reserved, 0.);
+            scans.set(scans.get() + 1);
+            scan::rescan(&next).await
+        };
         if cancelled {
-            // Drop the task after the queue write but before it can report
-            // the changed source to the caller.
+            // Drop the task after reopening the upload, before the rescan.
             next.0.tables.faults.pause(Point::EntryStored, 1);
             let queue = next.queue();
             let mut push = Box::pin(queue.push(vec![], || false));
             assert!(push.as_mut().now_or_never().is_none());
             next.0.tables.faults.assert_paused(Point::EntryStored);
         } else {
+            let report = block_on(next.queue().push_with_scan(vec![], || false, scan)).unwrap();
+            assert_eq!(report.mutations_pushed, 0);
+            assert!(report.has_more);
+            assert_eq!(scans.get(), 1);
             assert_eq!(
-                block_on(next.queue().push(vec![], || false))
-                    .err()
-                    .as_deref(),
-                Some("Upload source changed")
+                next.state().dirty.unwrap().hash,
+                Some(digest(&FileDigest::of(saved).sha256))
             );
         }
         assert!(server.cancelled.get());
         assert!(next.state().dirty.unwrap().queued_block());
-        let scans = Cell::new(0);
-        let report = block_on(next.queue().push_with_scan(
-            vec![],
-            || false,
-            async || {
-                assert_eq!(next.budget().usage().reserved, 0.);
-                scans.set(scans.get() + 1);
-                scan::rescan(&next).await
-            },
-        ))
-        .unwrap();
+        let report = block_on(next.queue().push_with_scan(vec![], || false, scan)).unwrap();
         assert_eq!(scans.get(), 1);
         assert_eq!(report.mutations_pushed, 1);
         assert_eq!(

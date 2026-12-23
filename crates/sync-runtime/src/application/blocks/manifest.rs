@@ -15,6 +15,7 @@ mod source;
 mod transfer;
 pub use source::{Buffered, PagePlan, Reader, Scratch, SnapshotHost, Source};
 use transfer::Transfer;
+use upload::UploadOutcome;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn push_manifest(
@@ -24,7 +25,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         manifest: Manifest,
         origins: Vec<Origin>,
         mut source: impl Source<Error = H::Error, Bytes = H::Bytes>,
-    ) -> Result<u64, H::Error> {
+    ) -> Result<Option<u64>, H::Error> {
         let Some(ContentRef::Manifest(id)) = target.revision.content_ref else {
             return Err(H::invalid("Manifest root required"));
         };
@@ -69,16 +70,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             return Err(error);
         }
-        self.publish_upload(
-            &target,
-            transfer,
-            &sealed,
-            &mut pending,
-            &source,
-            Some(fresh),
-        )
-        .await?
-        .map_err(|e| self.host.rejected(e))
+        if !self
+            .prepare_commit(&target, transfer, &mut pending, &source, Some(fresh))
+            .await?
+        {
+            return Ok(None);
+        }
+        self.finish_upload(&target, transfer, &sealed, &pending)
+            .await?
+            .map(Some)
+            .map_err(|e| self.host.rejected(e))
     }
 
     pub(super) async fn recover_manifest(
@@ -87,7 +88,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         transfer: http::Upload,
         pending: &mut StateRow,
         scope: Scope,
-    ) -> Result<Option<u64>, H::Error> {
+    ) -> Result<UploadOutcome, H::Error> {
         let path = &target.path;
         let sealed = self.reopen_upload(target, pending).await?;
         let request = transfer.status(None, None).map_err(H::invalid)?;
@@ -154,7 +155,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Ok(true) => {}
                 Ok(false) => {
                     self.send(path, true, transfer.cancel(), None).await?;
-                    return Ok(None);
+                    return Ok(UploadOutcome::Replan);
                 }
                 Err(error) => {
                     source.release_bytes();
@@ -171,12 +172,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         source.release_bytes();
-        match self
-            .publish_upload(target, transfer, &sealed, pending, &source, rollback)
+        if !self
+            .prepare_commit(target, transfer, pending, &source, rollback)
             .await?
         {
-            Ok(cursor) => Ok(Some(cursor)),
-            Err(e) if receipt_only && self.rejected_upload(pending, &e) => Ok(None),
+            return Ok(UploadOutcome::Rescan);
+        }
+        match self
+            .finish_upload(target, transfer, &sealed, pending)
+            .await?
+        {
+            Ok(cursor) => Ok(UploadOutcome::Published(cursor)),
+            Err(e) if receipt_only && self.rejected_upload(pending, &e) => {
+                Ok(UploadOutcome::Replan)
+            }
             Err(e) => Err(self.host.rejected(e)),
         }
     }

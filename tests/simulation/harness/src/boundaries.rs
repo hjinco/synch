@@ -23,7 +23,36 @@ pub enum TransferEdit<'a> {
     Reopen,
 }
 
+impl UploadStage {
+    fn boundary(self) -> Boundary {
+        match self {
+            UploadStage::Reading => Boundary::Reading,
+            UploadStage::Upload => Boundary::Upload,
+            UploadStage::Commit => Boundary::Commit,
+        }
+    }
+}
+
 impl World {
+    /// Deliver saves while the automatic push is waiting for I/O.
+    pub fn save_during_push(
+        &self,
+        peer: usize,
+        stage: UploadStage,
+        path: &str,
+        saves: &[&[u8]],
+    ) -> Result<()> {
+        let device = self.devices.get(peer).ok_or("unknown peer")?;
+        self.clock.run(async {
+            let mut work = std::pin::pin!(device.transfer(Request::LocalChange));
+            device.until(stage.boundary(), work.as_mut()).await?;
+            for bytes in saves {
+                self.observe_write(peer, path, bytes.to_vec()).await?;
+            }
+            work.await
+        })
+    }
+
     /// Mutate disk while the ciphertext is held. A one-shot client has no
     /// watcher, so it discovers the change on the next local scan.
     pub fn during_transfer(
@@ -94,12 +123,7 @@ impl World {
     /// Drop the push before the requested operation completes. Keep the
     /// vault open so edits can arrive before the next sync or restart.
     pub fn cancel_upload(&self, peer: usize, stage: UploadStage) -> Result<()> {
-        let at = match stage {
-            UploadStage::Reading => Boundary::Reading,
-            UploadStage::Upload => Boundary::Upload,
-            UploadStage::Commit => Boundary::Commit,
-        };
-        self.cancel_at(peer, Request::Push, at)
+        self.cancel_at(peer, Request::Push, stage.boundary())
     }
 
     /// Stop an active pull after the named file reached disk.
