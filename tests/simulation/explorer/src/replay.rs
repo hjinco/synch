@@ -62,6 +62,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.phase {
             Phase::Conflict => (),
+            Phase::Offline(workload, tag) => write!(f, "{workload:?} round {tag}: ")?,
             Phase::Timeline => f.write_str("timeline: ")?,
             Phase::ScanSetup => f.write_str("scan setup: ")?,
             Phase::Scan(trial) => write!(f, "scan {trial:?}: ")?,
@@ -291,8 +292,10 @@ mod tests {
         );
 
         scenario.scans.clear();
+        scenario.rounds.clear();
         let legacy = record(scenario);
         let json = serde_json::to_value(&legacy.trace).unwrap();
+        assert!(json["scenario"].get("rounds").is_none());
         for key in ["scenario", "activity"] {
             assert!(json[key].get("scans").is_none());
         }
@@ -307,6 +310,7 @@ mod tests {
             seed: 1,
             timeline: None,
             scans: Vec::new(),
+            rounds: Vec::new(),
             race_edits: false,
             peers: 2,
             fault: AfterCommit,

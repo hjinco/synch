@@ -1,6 +1,6 @@
 use super::conflict_path;
 use std::collections::BTreeMap;
-use sync_simulation_harness::{Fault, Request, World};
+use sync_simulation_harness::{Fault, Request, ScanEdit, UploadStage, World};
 use sync_simulation_host::Result;
 
 const NOTE: &str = "note.md";
@@ -178,26 +178,37 @@ fn identical_edits_publish_only_the_local_rename_without_uploading_the_note_agai
 
 #[test]
 fn a_conflict_at_the_same_destination_survives_restart_after_the_remote_write() -> Result<()> {
-    let mut world = World::pair()?;
-    let original = world.seed(&[(NOTE, BASE)])?;
-    for (peer, bytes) in [(0, LOCAL), (1, OVERLAP)] {
-        world.rename(peer, NOTE, MOVED)?;
-        world.write(peer, MOVED, bytes)?;
-    }
-    world.push(1)?;
-    let before = world.cursor();
-    world.cancel_after_install(0, MOVED)?;
-    world.reopen(0)?;
-    let copy = conflict_path(&world)?;
-    assert_eq!(world.files(0)[MOVED], OVERLAP);
-    assert_eq!(world.files(0)[&copy], LOCAL);
+    for newer in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[(NOTE, BASE)])?;
+        for (peer, bytes) in [(0, LOCAL), (1, OVERLAP)] {
+            world.rename(peer, NOTE, MOVED)?;
+            world.write(peer, MOVED, bytes)?;
+        }
+        world.push(1)?;
+        let original_cursor = world.cursor();
+        world.cancel_after_install(0, MOVED)?;
+        world.reopen(0)?;
+        let copy = conflict_path(&world)?;
+        assert_eq!(world.files(0)[MOVED], OVERLAP);
+        assert_eq!(world.files(0)[&copy], LOCAL);
 
-    world.sync_in_order(0, 1)?;
-    let ids = world.expect_files(&[(MOVED, OVERLAP), (&copy, LOCAL)])?;
-    assert_eq!(ids[MOVED], original[NOTE]);
-    assert_ne!(ids[&copy], original[NOTE]);
-    assert_eq!(world.cursor(), before + 1);
-    world.expect_stable()?;
+        assert_eq!(world.cursor(), original_cursor);
+        let remote = if newer {
+            world.write(1, MOVED, b"latest")?;
+            world.push(1)?;
+            b"latest".as_slice()
+        } else {
+            OVERLAP
+        };
+        let before = world.cursor();
+        world.sync_in_order(0, 1)?;
+        let ids = world.expect_files(&[(MOVED, remote), (&copy, LOCAL)])?;
+        assert_eq!(ids[MOVED], original[NOTE]);
+        assert_ne!(ids[&copy], original[NOTE]);
+        assert_eq!(world.cursor(), before + 1);
+        world.expect_stable()?;
+    }
     Ok(())
 }
 
@@ -427,5 +438,119 @@ fn pending_binary_edit_is_copied_unless_remote_is_preferred() -> Result<()> {
         assert_eq!(ids[path], original[path]);
         world.expect_stable()?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_scan_publishes_only_the_surviving_edit_of_an_unsent_conflict_copy() -> Result<()> {
+    for remove in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[(NOTE, BASE)])?;
+        world.write(0, NOTE, LOCAL)?;
+        world.write(1, NOTE, OVERLAP)?;
+        world.push(1)?;
+        world.pull(0)?;
+        let copy = conflict_path(&world)?;
+        assert_eq!(world.files(0)[&copy], LOCAL);
+        // A pull records the draft hash. Its file stat is populated by the scan below.
+        let initial = world
+            .local_snapshot(0)?
+            .expect_files(&[(NOTE, OVERLAP), (&copy, LOCAL)])?;
+        assert_ne!(initial[&copy], original[NOTE]);
+        let before = world.writes();
+        let mut expected = vec![(NOTE, OVERLAP)];
+        if remove {
+            world.delete_unnoticed(0, &copy)?;
+        } else {
+            world.write_unnoticed(0, &copy, b"revised");
+            expected.push((&copy, b"revised"));
+        }
+        world.scan(0)?;
+        let local = world.expect_local(0, &expected)?;
+        world.push(0)?;
+        world.pull_all()?;
+        let ids = world.expect_files(&expected)?;
+        assert_eq!(ids, local);
+        assert_eq!(ids[NOTE], original[NOTE]);
+        if remove {
+            assert_eq!(world.writes(), before);
+        } else {
+            assert_eq!(ids[&copy], initial[&copy]);
+            assert_eq!(world.cursor(), before.0 + 1);
+            assert_eq!(world.writes().1, before.1 + 1);
+        }
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recreated_file_survives_a_rejected_delete() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[(NOTE, BASE)])?;
+    world.delete(0, NOTE)?;
+    world.write(1, NOTE, REMOTE)?;
+    world.race_commit(0, ScanEdit::Create(NOTE, LOCAL), 1)?;
+    assert_eq!(world.stale_rejections(), 1);
+    assert!(world.files(0).values().any(|b| b == LOCAL));
+    world.pull_all()?;
+    let copy = conflict_path(&world)?;
+    let ids = world.expect_files(&[(NOTE, REMOTE), (&copy, LOCAL)])?;
+    assert_eq!(ids[NOTE], original[NOTE]);
+    assert_ne!(ids[&copy], original[NOTE]);
+    assert_eq!(world.cursor(), 3);
+    world.expect_stable()?;
+    Ok(())
+}
+
+#[test]
+fn removing_a_pending_upload_cannot_delete_the_winning_edit() -> Result<()> {
+    for rejected in [true, false] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[(NOTE, BASE)])?;
+        world.write(0, NOTE, LOCAL)?;
+        world.write(1, NOTE, REMOTE)?;
+        if rejected {
+            world.race_commit(0, ScanEdit::Delete(NOTE), 1)?;
+            assert_eq!(world.stale_rejections(), 1);
+        } else {
+            world.cancel_upload(0, UploadStage::Commit)?;
+            world.delete_unnoticed(0, NOTE)?;
+            world.scan(0)?;
+            world.push(1)?;
+            // The first pull resolves the interrupted dispatch. The rescan
+            // must not turn the missing upload source into a remote delete.
+            let before = world.writes();
+            world.pull(0)?;
+            world.push(0)?;
+            assert_eq!(world.writes(), before);
+        }
+        world.pull_all()?;
+        assert_eq!(world.expect_files(&[(NOTE, REMOTE)])?, original);
+        assert_eq!(world.cursor(), 2);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_merge_is_published_once_after_a_second_restart() -> Result<()> {
+    let mut world = World::pair()?;
+    let id = publish_base(&world, BASE)?;
+    world.write(0, NOTE, LOCAL)?;
+    world.write(1, NOTE, REMOTE)?;
+    world.push(1)?;
+    let before = world.writes();
+    world.interrupt(0, Fault::AfterWrite)?;
+    assert_eq!(world.files(0)[NOTE], MERGED);
+    world.pull(0)?;
+    assert_eq!(world.writes(), before);
+    assert_eq!(world.files(0)[NOTE], MERGED);
+    world.reopen(0)?;
+    world.sync_in_order(0, 1)?;
+    world.expect_histories(&[(NOTE, MERGED, &id)])?;
+    assert_eq!(world.cursor(), before.0 + 1);
+    assert_eq!(world.writes().1, before.1 + 1);
+    world.expect_stable()?;
     Ok(())
 }

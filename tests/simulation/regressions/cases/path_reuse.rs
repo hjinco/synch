@@ -451,3 +451,40 @@ fn offline_rename_and_path_reuse_reach_a_device_that_missed_the_move() -> Result
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn a_replacement_arrives_before_the_move_that_freed_its_name() -> Result<()> {
+    for across_pages in [false, true] {
+        let mut world = World::pair_with_other_files()?;
+        let path = "original.bin";
+        let moved = "archive.bin";
+        let original = world.seed(&[(path, b"original")])?;
+        world.rename(0, path, moved)?;
+        world.push(0)?;
+        world.write(0, path, b"replacement")?;
+        world.push(0)?;
+        let mut expected = std::collections::BTreeMap::from([
+            (path.to_owned(), b"replacement".to_vec()),
+            (moved.to_owned(), b"edited after rename".to_vec()),
+        ]);
+        if across_pages {
+            for i in 0..100 {
+                let name = format!("notes/{i}.md");
+                world.write(0, &name, b"note")?;
+                expected.insert(name, b"note".to_vec());
+            }
+            world.push(0)?;
+        }
+        // The latest-state listing now omits the intermediate rename.
+        world.write(0, moved, b"edited after rename")?;
+        world.push(0)?;
+        let before = world.writes();
+        world.pull(1)?;
+        let ids = world.expect_snapshot(&expected)?;
+        assert_eq!(ids[moved], original[path]);
+        assert_ne!(ids[path], original[path]);
+        assert_eq!(world.writes(), before);
+        world.expect_stable()?;
+    }
+    Ok(())
+}

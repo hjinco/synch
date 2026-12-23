@@ -38,6 +38,7 @@ pub(super) fn verify(
 ) -> Result<Outcome> {
     let outcome = Outcome {
         timeline: None,
+        offline: None,
         files: world.files(0),
         ids: world.verify_store(0)?,
         writes: world.writes(),

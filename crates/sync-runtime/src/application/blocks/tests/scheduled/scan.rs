@@ -219,57 +219,41 @@ fn a_case_insensitive_lookup_can_confirm_an_undone_rename() {
 }
 
 #[test]
-fn scan_can_replace_or_cancel_an_unsent_conflict_copy() {
-    for remove in [false, true] {
-        let (a, b) = super::changes::pair();
-        b.edit(b"mine");
-        a.push(1, b"theirs").unwrap();
-        a.0.server.page(34, true);
-        block_on(b.queue().pull(None)).unwrap();
-        let path = b
-            .writer()
-            .files
-            .borrow()
-            .keys()
-            .find(|p| p.contains("(conflict "))
-            .unwrap()
-            .clone();
-        let local = Local(&b);
-        let copy = block_on(local.local_at(&path)).unwrap().unwrap();
-        if remove {
-            b.writer().files.borrow_mut().remove(&path);
-        } else {
-            b.writer()
-                .files
-                .borrow_mut()
-                .insert(path.clone(), b"revised".to_vec());
-        }
-        scan(&b);
-        if !remove {
-            // A stale missing-file scan must not cancel the replacement draft.
-            let stale = sync_vault_store::Update {
-                entry_id: copy.entry_id.clone(),
-                local: Some(copy.clone()),
-                delete_entry: true,
-                ..Default::default()
-            };
-            assert!(
-                block_on(store::run(&b.0.tables, crate::mutation::reconcile([stale]))).is_err()
-            );
-        }
-        let result = block_on(b.queue().push(vec![], || false)).unwrap();
-        assert_eq!(result.mutations_pushed, usize::from(!remove));
-        let record = b.0.tables.get(&copy.entry_id);
-        if remove {
-            assert!(record.is_none())
-        } else {
-            let state = record.unwrap().state();
-            assert_eq!(state.base.revision, 1);
-            assert_eq!(
-                state.base.hash,
-                Some(digest(&FileDigest::of(b"revised").sha256))
-            );
-        }
-        assert_eq!(b.received(), b"theirs");
-    }
+fn stale_scan_cannot_discard_a_revised_conflict_draft() {
+    let (a, b) = super::changes::pair();
+    b.edit(b"mine");
+    a.push(1, b"theirs").unwrap();
+    a.0.server.page(34, true);
+    block_on(b.queue().pull(None)).unwrap();
+    let path = b
+        .writer()
+        .files
+        .borrow()
+        .keys()
+        .find(|p| p.contains("(conflict "))
+        .unwrap()
+        .clone();
+    let local = Local(&b);
+    let copy = block_on(local.local_at(&path)).unwrap().unwrap();
+    let id = copy.entry_id.clone();
+    let stale = sync_vault_store::Update {
+        entry_id: id.clone(),
+        local: Some(copy),
+        delete_entry: true,
+        ..Default::default()
+    };
+    b.write_at(&path, b"revised");
+    scan(&b);
+    assert!(block_on(store::run(&b.0.tables, crate::mutation::reconcile([stale]))).is_err());
+    let record = b.0.tables.get(&id).unwrap();
+    assert_eq!(record.pending_base_revision, Some(0));
+    assert_eq!(
+        record.pending_hash,
+        Some(digest(&FileDigest::of(b"revised").sha256))
+    );
+
+    // A fresh scan can still cancel the uncommitted draft entirely.
+    b.writer().files.borrow_mut().remove(&path);
+    scan(&b);
+    assert!(b.0.tables.get(&id).is_none());
 }

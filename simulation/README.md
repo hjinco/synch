@@ -70,6 +70,27 @@ after reading can have the same size and mtime as the cached version.
 In that case the trial checks the working copy, then verifies that a later
 rename publishes the saved bytes with the original identity.
 
+## Offline edits across reconnects
+
+The [Explorer](../tests/simulation/explorer/src/scenarios/rounds.rs) runs
+extra rounds in a separate vault for two kinds of generated schedules.
+`RenameFirst` rotates ownership of three folders between offline editors.
+`Overlap` combines private edits with competing saves to one binary file
+on two to five devices. Each round checks the expected files before
+rescanning. The trace includes the edits and reconnect order. Replay also
+accepts older traces without rounds.
+
+Run the binary conflict workload directly for a specific range of seeds
+with the same environment variables used by the former runtime test.
+
+```sh
+SYNCH_TEST_SEED=7 SYNCH_TEST_SEEDS=1 cargo nextest run --locked -p sync-simulation-explorer --cargo-profile simulation seeded_conflicts
+```
+
+V2 tests in [sync-runtime](../crates/sync-runtime/src/test_support/sync/roundtrip/)
+still exercise local-only conflict copies, single-entry pages, reversed batch
+replies and interruptions at internal storage boundaries.
+
 ## Reproduce a schedule
 
 Run from the repository root. Use a fresh output path for each recording.

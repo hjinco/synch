@@ -1,8 +1,8 @@
 //! Each device can edit the same notes and has a private file for exact
 //! rename/delete checks. Unique lines survive either a merge or a conflict.
-use super::{Files, Random, Result, World};
+use super::{Files, Random, Result, World, verify_moves};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use sync_simulation_harness::{Activity, Event, Fault, Step};
 
 const SHARED: [&str; 2] = ["team.md", "ideas.md"];
@@ -218,15 +218,6 @@ pub fn valid(peers: usize, events: &[Timed]) -> bool {
     events.len() <= 64 && Model::default().plan(peers, events).is_some()
 }
 
-fn verify_moves(expected: &BTreeMap<String, String>, ids: &BTreeMap<String, String>) -> Result<()> {
-    for (path, original) in expected {
-        if ids.get(path) != Some(original) {
-            return Err(format!("moved file lost its history: {path}").into());
-        }
-    }
-    Ok(())
-}
-
 pub fn execute(
     mut world: World,
     peers: usize,
@@ -254,6 +245,7 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn step(peer: usize, delay: u8, action: Action) -> Timed {
         Timed {

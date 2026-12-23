@@ -83,7 +83,7 @@ impl<'a> ScanEdit<'a> {
             || matches!(self, Self::Rename(from, _) if device.included(from))
     }
 
-    async fn apply(self, device: &Device) -> Result<()> {
+    pub(super) async fn apply(self, device: &Device) -> Result<()> {
         let vault = &device.vault;
         match self {
             Self::Create(path, bytes) => {

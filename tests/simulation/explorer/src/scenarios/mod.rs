@@ -3,6 +3,7 @@ mod generate;
 mod invariants;
 mod offline;
 mod recovery;
+mod rounds;
 mod scans;
 mod timeline;
 pub use generate::{Action, Race, Random, Scenario};
@@ -21,6 +22,7 @@ const REMOTE: &[u8] = b"updated\n\nbody\n";
 pub enum Phase {
     Conflict,
     Timeline,
+    Offline(rounds::Workload, u8),
     ScanSetup,
     Scan(scans::Trial),
 }
@@ -28,9 +30,19 @@ pub enum Phase {
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
     pub timeline: Option<Files>,
+    pub offline: Option<Files>,
     pub files: Files,
     pub ids: BTreeMap<String, String>,
     pub writes: (u64, usize, usize),
+}
+
+fn verify_moves(expected: &BTreeMap<String, String>, ids: &BTreeMap<String, String>) -> Result<()> {
+    for (path, original) in expected {
+        if ids.get(path) != Some(original) {
+            return Err(format!("moved file lost its history: {path}").into());
+        }
+    }
+    Ok(())
 }
 
 pub fn execute(
@@ -40,15 +52,15 @@ pub fn execute(
     choose: impl FnMut(&[u64]) -> u64 + 'static,
 ) -> Result<Outcome> {
     let selector = std::rc::Rc::new(std::cell::RefCell::new(choose));
-    let create = || {
+    let create = |peers| {
         let shared = selector.clone();
         let choose = move |ready: &[u64]| shared.borrow_mut()(ready);
         match &s.config {
-            Some(config) => World::with_config(s.peers, choose, config.clone()),
-            None => World::new(s.peers, choose),
+            Some(config) => World::with_config(peers, choose, config.clone()),
+            None => World::new(peers, choose),
         }
     };
-    let mut world = create()?;
+    let mut world = create(s.peers)?;
     let original_id = recovery::publish_base(&mut world, s)?;
     let mut expected = Files::new();
     offline::background(s, &mut world, &mut expected)?;
@@ -58,7 +70,7 @@ pub fn execute(
     if let Some(events) = &s.timeline {
         *phase = Phase::Timeline;
         outcome.timeline = Some(timeline::execute(
-            create()?,
+            create(s.peers)?,
             s.peers,
             events,
             activity.get_or_insert_default(),
@@ -67,7 +79,20 @@ pub fn execute(
     }
     if !s.scans.is_empty() {
         *phase = Phase::ScanSetup;
-        scans::execute(create()?, &s.scans, activity.get_or_insert_default(), phase)?;
+        scans::execute(
+            create(s.peers)?,
+            &s.scans,
+            activity.get_or_insert_default(),
+            phase,
+        )?;
+    }
+    if let Some(first) = s.rounds.first() {
+        *phase = Phase::Offline(first.workload, first.tag);
+        outcome.offline = Some(rounds::execute(
+            create(first.order.len())?,
+            &s.rounds,
+            phase,
+        )?);
     }
     Ok(outcome)
 }

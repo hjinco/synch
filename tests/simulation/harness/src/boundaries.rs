@@ -77,6 +77,20 @@ impl World {
         self.scan(peer)
     }
 
+    /// Change the sender's disk after it has prepared a commit. Let a
+    /// competing peer publish first so the server sees the stale revision.
+    pub fn race_commit(&self, sender: usize, edit: ScanEdit<'_>, other: usize) -> Result<()> {
+        let device = self.devices.get(sender).ok_or("unknown sender")?;
+        let winner = self.devices.get(other).ok_or("unknown competing peer")?;
+        if sender == other {
+            return Err("a commit race needs distinct devices".into());
+        }
+        self.during_commit(sender, async {
+            edit.apply(device).await?;
+            winner.sync(true).await
+        })?
+    }
+
     /// Drop the push before the requested operation completes. Keep the
     /// vault open so edits can arrive before the next sync or restart.
     pub fn cancel_upload(&self, peer: usize, stage: UploadStage) -> Result<()> {
@@ -183,5 +197,23 @@ fn cancellation_requires_the_requested_io_on_the_selected_device() -> Result<()>
     assert!(world.cancel_after_install(1, "other.md").is_err());
     world.pull_all()?;
     world.expect_files(&[("note.md", b"draft")])?;
+    Ok(())
+}
+
+#[test]
+fn commit_races_require_two_peers_and_a_real_dispatch() -> Result<()> {
+    let world = World::pair()?;
+    world.seed(&[("note.md", b"original")])?;
+    let before = world.writes();
+    let remove = ScanEdit::Delete("note.md");
+    for (sender, other) in [(0, 0), (0, 2), (2, 1)] {
+        assert!(world.race_commit(sender, remove, other).is_err());
+    }
+    world.write(1, "note.md", b"pending")?;
+    let err = world.race_commit(0, remove, 1).unwrap_err();
+    assert!(err.to_string().contains("operation finished before Commit"));
+    assert_eq!(world.files(0)["note.md"], b"original");
+    assert_eq!(world.files(1)["note.md"], b"pending");
+    assert_eq!(world.writes(), before);
     Ok(())
 }

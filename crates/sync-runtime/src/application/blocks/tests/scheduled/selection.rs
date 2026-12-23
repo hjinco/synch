@@ -152,15 +152,16 @@ fn a_deferred_tombstone_updates_the_base_only_when_the_marker_clears() {
 }
 
 #[test]
-fn excluded_pending_edits_stay_queued_while_other_files_upload() {
+fn excluding_a_priority_entry_preserves_its_exact_mutation() {
     let client = Client::new(&Rc::default());
     client.edit(b"private");
     client.edit_at(id(3), "visible.md", b"public");
+    let pending = client.state().dirty.unwrap();
     exclude(&client, "notes/");
     client.0.server.page(0, false);
     let result = block_on(client.queue().push(vec![id(2).to_string()], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 1);
-    assert!(client.state().dirty.is_some());
+    assert_eq!(client.state().dirty, Some(pending));
     assert_eq!(client.0.server.commit.borrow()["entryId"], json!(id(3)));
     client.0.excluded.borrow_mut().clear();
     client.0.server.page(33, false);

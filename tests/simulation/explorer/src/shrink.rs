@@ -7,6 +7,15 @@ pub fn minimize(
     mut fails: impl FnMut(&Scenario) -> Result<bool, String>,
 ) -> Result<Scenario, String> {
     use sync_simulation_host::replay::reduce_chunks;
+    reduce_chunks(&mut s, |s| &mut s.rounds, Scenario::valid, &mut fails)?;
+    for i in 0..s.rounds.len() {
+        reduce_chunks(
+            &mut s,
+            |s| &mut s.rounds[i].edits,
+            Scenario::valid,
+            &mut fails,
+        )?;
+    }
     reduce_chunks(&mut s, |s| &mut s.scans, Scenario::valid, &mut fails)?;
     if s.timeline.is_some() {
         reduce_chunks(

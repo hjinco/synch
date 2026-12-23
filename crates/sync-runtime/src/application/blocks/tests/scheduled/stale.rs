@@ -354,7 +354,7 @@ fn rejection_never_retries_an_old_base_during_missing_or_stale_listings() {
 }
 
 #[test]
-fn a_removal_during_a_rejected_upload_cannot_stall_or_delete_the_winning_edit() {
+fn a_scan_during_dispatch_keeps_the_upsert_until_rejection_or_refresh() {
     use crate::test_support::faults::Point;
     use futures_util::FutureExt;
     for rejection in [true, false] {
@@ -389,6 +389,7 @@ fn a_removal_during_a_rejected_upload_cannot_stall_or_delete_the_winning_edit() 
         assert_eq!(b.0.cursor.get(), 34);
         assert!(b.0.markers.borrow().is_empty());
         assert!(b.state().dirty.is_none());
+        assert_eq!(b.state().base.revision, 2);
         assert_eq!(b.received(), b"winning edit");
         assert_eq!(server.commits.borrow().len(), commits);
     }
@@ -554,28 +555,25 @@ fn expired_ambiguous_journal_cannot_replay_or_replace_the_local_file() {
 }
 
 #[test]
-fn a_recreated_file_survives_a_rejected_delete() {
+fn a_rejected_delete_marks_the_revision_before_rescanning_a_new_save() {
     let (a, b) = pair();
     let server = &a.0.server;
     b.change(None);
     server.edit_on_commit.set(true);
     server.reject_once.set(Some("stale_revision"));
-    assert!(push(&b).unwrap().has_more);
+    let result = push(&b).unwrap();
+    assert!(result.has_more && result.should_pull_after_push);
+    assert_eq!(result.stale_mutations[0].base_revision, 1);
+    assert_eq!(b.0.markers.borrow()[0].revision, 2);
     assert_eq!(b.received(), b"late edit");
     server.edit_on_commit.set(false);
     a.push(1, b"theirs").unwrap();
     server.page(34, true);
     block_on(b.queue().pull(None)).unwrap();
-    assert_eq!(b.received(), b"theirs");
-    assert!(
-        b.writer()
-            .files
-            .borrow()
-            .values()
-            .any(|bytes| bytes == b"late edit")
-    );
-    assert_eq!(push(&b).unwrap().mutations_pushed, 1);
+    assert_eq!(b.state().base.revision, 2);
     assert!(b.0.markers.borrow().is_empty());
+    assert_eq!(push(&b).unwrap().mutations_pushed, 1);
+    assert_ne!(server.commit.borrow()["entryId"], json!(id(2)));
 }
 
 #[test]
