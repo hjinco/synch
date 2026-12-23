@@ -6,6 +6,7 @@ mod batch;
 mod dispatch;
 mod download;
 mod legacy;
+mod metadata;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod ownership;
 mod pricing;
@@ -385,12 +386,14 @@ pub trait Host: Clone + 'static {
         // WebCrypto completion retains CPU and the payload reservation.
         hold.scope(work.run_stage(ResourceStage::Cpu, async {
             let plain = grant.hold(object.length())?;
-            let data = self
-                .cipher()
-                .decrypt_blob(&bytes, &object.root().to_string())
-                .await
-                .map_err(|e| e.into_host(Self::invalid))?;
-            let file = FileDigest::from_buffer(&data);
+            let (file, data) = crate::blob::read_retained_whole(
+                self.cipher(),
+                &bytes,
+                object.root(),
+                |file| object.verifies(file),
+                Self::invalid,
+            )
+            .await?;
             Ok((manifest::BufferedDownload::complete(data, plain), file))
         }))
         .await

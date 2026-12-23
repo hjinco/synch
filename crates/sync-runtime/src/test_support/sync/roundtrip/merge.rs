@@ -74,6 +74,33 @@ fn clean_merge_rebases_and_publishes_exact_utf8_bytes_under_a_one_byte_budget() 
 }
 
 #[test]
+fn authenticated_cache_bytes_must_match_the_edit_base_before_merging() {
+    async {
+        let (_, b, id) = divergent(BASE, LOCAL, REMOTE).await;
+        let before = b.disk().state(&id);
+        let blob = before["remote"]["blobId"].as_str().unwrap();
+        let cipher = &b.disk().identity.as_ref().unwrap().cipher;
+        let wrong = cipher
+            .encrypt_blob(&b"unrelated".to_vec(), blob)
+            .await
+            .unwrap();
+        b.disk().cached.borrow_mut().get_mut(blob).unwrap().1 = wrong;
+
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "Cached edit base digest mismatch"
+        );
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(LOCAL));
+        assert_eq!(b.disk().state(&id), before);
+        assert_eq!(b.vault.cursor.get(), 1);
+        assert!(b.disk().journals.borrow().is_empty());
+        assert_eq!(b.disk().budget().usage().reserved, 0.);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
 fn failed_merge_write_preserves_the_original_edit() {
     async {
         let (_, b, id) = divergent(BASE, LOCAL, REMOTE).await;

@@ -6,7 +6,6 @@ use crate::{
     history::{Entry, Version},
     realtime::V3Proof,
 };
-use download::{Payload, RevisionMetadata};
 use serde::{Deserialize, Serialize};
 use sync_content::v3::SealedRevision;
 use sync_vault_store::Record;
@@ -31,65 +30,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         version: &Version,
     ) -> Result<Metadata, H::Error> {
-        let source = Revision {
-            entry_id: id,
-            revision: version.source_revision,
-            op: version.op,
-            content_ref: version.content_ref,
-        };
+        let source = version.revision(id);
         let invalid = || H::invalid("Invalid restore source");
-        let wire = &version.encrypted_metadata;
-        let mut meta = match (source.op, source.content_ref) {
-            (Operation::Upsert, Some(ContentRef::WholeV2(root))) => {
-                // Preserve unknown legacy lengths and digests. The catalog
-                // size is not authenticated content metadata.
-                let meta = self
-                    .whole_metadata(id, source.revision, root, wire)
-                    .await?
-                    .ok_or_else(invalid)?;
+        let opened = self
+            .open_metadata(
+                source,
+                version.blob_id.as_deref(),
+                &version.encrypted_metadata,
+            )
+            .await?
+            .ok_or_else(invalid)?;
+        match (source.op, source.content_ref) {
+            (Operation::Upsert, Some(ContentRef::WholeV2(_))) => {
+                // Catalog sizes may validate, but never fill in, authenticated metadata.
                 if let Some(size) = version.root_cipher_bytes {
-                    let object = http::Whole::new(id, source.revision, root, size, meta.sha256)
-                        .map_err(H::invalid)?;
-                    if meta.length.is_some_and(|n| n != object.length()) {
-                        return Err(invalid());
-                    }
+                    opened.whole(size).map_err(H::invalid)?;
                 }
-                meta
             }
             (Operation::Upsert, Some(_)) => {
-                let remote = version.retained(id).map_err(H::invalid)?;
-                let target = self.authenticate(&remote).await?;
-                let file = match target.payload {
-                    Payload::Direct(block) => block.file(),
-                    Payload::Manifest(file) => file,
-                    Payload::Whole(_) => return Err(invalid()),
-                };
-                Metadata {
-                    path: target.path,
-                    content_key_version: Some(self.version),
-                    length: Some(file.length),
-                    sha256: Some(file.sha256),
-                }
+                let size = version
+                    .root_cipher_bytes
+                    .ok_or_else(|| H::invalid("Unknown retained size"))?;
+                opened.block_file(size).map_err(H::invalid)?;
             }
-            (Operation::Delete, None) => match self.revision_metadata(source, wire).await? {
-                RevisionMetadata::Opened(meta) => meta,
-                RevisionMetadata::Legacy => Metadata {
-                    path: self
-                        .legacy_deletion(
-                            &id.to_string(),
-                            source.revision,
-                            version.blob_id.as_deref(),
-                            wire,
-                        )
-                        .await?,
-                    length: None,
-                    sha256: None,
-                    content_key_version: None,
-                },
-                RevisionMetadata::Deferred => return Err(invalid()),
-            },
+            (Operation::Delete, None) => {}
             _ => return Err(invalid()),
-        };
+        }
+        let mut meta = opened.meta;
         if meta
             .content_key_version
             .is_some_and(|key| key != self.version)

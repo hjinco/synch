@@ -2,6 +2,7 @@
 //! Installation owns the first journal or vault write.
 use super::{Host, Payload, Payloads, Prepared};
 use crate::{
+    blob::ContentReader,
     conflict::merge_for_text_writer,
     mutation::ContentPlan,
     pull::{Base, Merge, Metadata, Pending},
@@ -50,18 +51,19 @@ impl<H: Host> Payloads<H> {
         payload
             .reservation
             .retain(merge_working_bytes(cached.len() as f64).0)?;
-        let base_bytes = payload
-            .reservation
-            .pin()?
-            .scope(host.cipher().decrypt_blob(&cached, base_blob))
-            .await
-            .map_err(|error| error.into_host(H::invalid))?;
-        let (verified, base_bytes) = host
-            .hash_held(base_bytes, payload.reservation.pin()?)
-            .await?;
-        if &verified != base_hash {
-            return Err(H::invalid("Cached edit base digest mismatch"));
+        let base_bytes = ContentReader {
+            host,
+            hold: payload.reservation.pin()?,
+            cipher: H::cipher,
+            invalid: H::invalid,
         }
+        .read_verified(
+            base_blob,
+            base_hash,
+            async move |_| Ok(cached),
+            "Cached edit base digest mismatch",
+        )
+        .await?;
         let (source_hash, local) = host
             .verified_read(path, host.size(path).await?, &payload.reservation)
             .await?;

@@ -31,16 +31,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             {
                 return Err(H::invalid("Invalid retained deletion"));
             }
-            let revision = Revision {
-                entry_id: entry,
-                revision,
-                op: Operation::Delete,
-                content_ref: None,
-            };
             let Some((row, _)) = self
                 .blocks
                 .authenticate_tombstone(
-                    revision,
+                    version.revision(entry),
                     version.blob_id.as_deref(),
                     &version.encrypted_metadata,
                     version.captured_at,

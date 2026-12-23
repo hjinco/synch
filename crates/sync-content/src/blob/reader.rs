@@ -33,6 +33,24 @@ pub struct ContentReader<'a, H: Hash, C: Crypto> {
 }
 
 impl<H: Hash, C: Crypto<Error = H::Error, Bytes = H::Bytes>> ContentReader<'_, H, C> {
+    /// Local caches and journals need only the verified plaintext.
+    pub async fn read_verified(
+        self,
+        id: &str,
+        hash: &str,
+        load: impl AsyncFnOnce(&str) -> Result<H::Bytes, H::Error>,
+        mismatch: &str,
+    ) -> Result<H::Bytes, H::Error> {
+        let invalid = self.invalid;
+        let request = ReadRequest {
+            reference: ContentRef::WholeV2(id),
+            expected_hash: Some(hash),
+            retain_ciphertext: drop,
+        };
+        let result = self.read(request, load, || invalid(mismatch)).await?;
+        Ok(result.content.into_bytes())
+    }
+
     /// Local journals, cache entries and previews need no transfer log.
     pub async fn read<T>(
         self,

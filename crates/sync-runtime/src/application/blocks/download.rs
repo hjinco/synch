@@ -1,7 +1,6 @@
 use super::*;
 mod append;
 pub(super) use append::{interrupted_note, verified_append};
-use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 
 enum Publication {
     Verified,
@@ -59,54 +58,7 @@ impl Target {
     }
 }
 
-pub(super) enum RevisionMetadata {
-    Opened(Metadata),
-    Legacy,
-    Deferred,
-}
-
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    // Only a well-formed selector can signal a missing key. Once we try
-    // the selected key, authentication errors must stop the pull.
-    pub(super) async fn revision_metadata(
-        &self,
-        revision: Revision,
-        wire: &str,
-    ) -> Result<RevisionMetadata, H::Error> {
-        let envelope = match EncryptedRevision::parse(wire) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                #[derive(serde::Deserialize)]
-                struct Selector {
-                    version: f64,
-                }
-                if wire.trim_start().starts_with('{')
-                    && let Ok(selector) = serde_json::from_str::<Selector>(wire)
-                {
-                    if selector.version == 1. {
-                        return Ok(RevisionMetadata::Legacy);
-                    }
-                    if selector.version > 2. && sync_platform::is_safe_size(selector.version) {
-                        return Ok(RevisionMetadata::Deferred);
-                    }
-                }
-                return Err(H::invalid(error));
-            }
-        };
-        if envelope.key_version() != self.version {
-            return Ok(RevisionMetadata::Deferred);
-        }
-        let metadata = self
-            .crypto(
-                self.host
-                    .cipher()
-                    .v3(self.vault, self.version)
-                    .open_revision(revision, &envelope),
-            )
-            .await?;
-        Ok(RevisionMetadata::Opened(metadata))
-    }
-
     pub(super) async fn authenticate(&self, remote: &Remote) -> Result<Target, H::Error> {
         self.try_authenticate(remote)
             .await?
@@ -128,32 +80,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             op: Operation::Upsert,
             content_ref: Some(remote.content_ref),
         };
-        if let ContentRef::WholeV2(root) = remote.content_ref {
-            return self.authenticate_whole(remote, revision, root).await;
-        }
-        let meta = match self
-            .revision_metadata(revision, &remote.encrypted_metadata)
+        let Some(opened) = self
+            .open_metadata(revision, None, &remote.encrypted_metadata)
             .await?
-        {
-            RevisionMetadata::Deferred => return Ok(None),
-            RevisionMetadata::Legacy => {
-                return Err(H::invalid("Expected v3 metadata for block content"));
-            }
-            RevisionMetadata::Opened(meta) => meta,
+        else {
+            return Ok(None);
         };
-        let file = meta
-            .file()
-            .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
-        let valid_size = match remote.content_ref {
-            ContentRef::Block(_) => remote.root_cipher_bytes == file.length + OVERHEAD as u64,
-            ContentRef::Manifest(_) => {
-                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&remote.root_cipher_bytes)
-            }
-            ContentRef::WholeV2(_) => false,
-        };
-        if !valid_size {
-            return Err(H::invalid("Invalid root size"));
+        if let ContentRef::WholeV2(_) = remote.content_ref {
+            return self
+                .authenticate_whole(opened, remote.root_cipher_bytes, remote.updated_at)
+                .await;
         }
+        let file = opened
+            .block_file(remote.root_cipher_bytes)
+            .map_err(H::invalid)?;
+        let meta = opened.meta;
         if meta.content_key_version != Some(self.version) {
             return Ok(None);
         }

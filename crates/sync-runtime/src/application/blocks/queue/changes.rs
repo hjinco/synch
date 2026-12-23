@@ -2,7 +2,7 @@
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
-use download::{InstallBase, RevisionMetadata};
+use download::InstallBase;
 mod apply;
 mod collision;
 mod movement;
@@ -85,19 +85,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         updated_at: f64,
     ) -> Result<Option<(RemoteRow, bool)>, H::Error> {
         let entry_id = revision.entry_id.to_string();
-        let (path, legacy) = match self.revision_metadata(revision, wire).await? {
-            RevisionMetadata::Deferred => return Ok(None),
-            RevisionMetadata::Opened(meta) => (meta.path, false),
-            RevisionMetadata::Legacy => {
-                let path = self
-                    .legacy_deletion(&entry_id, revision.revision, blob_id, wire)
-                    .await?;
-                (path, true)
-            }
+        let Some(opened) = self.open_metadata(revision, blob_id, wire).await? else {
+            return Ok(None);
         };
         let row = RemoteRow {
             entry_id,
-            path: Some(path),
+            path: Some(opened.meta.path),
             revision: revision.revision,
             v3: Some(Box::new(RevisionInfo {
                 metadata_key_version: self.version,
@@ -110,7 +103,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             deleted: true,
             updated_at,
         };
-        Ok(Some((row, legacy)))
+        Ok(Some((row, opened.legacy)))
     }
 }
 
@@ -125,12 +118,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
         }
-        let revision = Revision {
-            entry_id: item.entry_id,
-            revision: item.revision,
-            op: Operation::Delete,
-            content_ref: None,
-        };
+        let revision = item.revision();
         let Some((row, legacy)) = blocks
             .authenticate_tombstone(
                 revision,

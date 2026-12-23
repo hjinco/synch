@@ -488,26 +488,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // Legacy roots can predate the size catalog. Retry the listing
             // without issuing an unpriced GET or skipping this sequence.
             if item.root_cipher_bytes.is_none()
-                && let Some(ContentRef::WholeV2(root)) = item.content_ref
+                && let Some(ContentRef::WholeV2(_)) = item.content_ref
             {
-                let meta = self
+                let revision = item.revision();
+                let opened = self
                     .blocks
-                    .whole_metadata(entry, item.revision, root, &item.encrypted_metadata)
+                    .open_metadata(revision, None, &item.encrypted_metadata)
                     .await?;
-                let skipped = if let Some(meta) = meta
-                    && meta.content_key_version == Some(self.blocks.version)
+                let skipped = if let Some(opened) = opened
+                    && opened.meta.content_key_version == Some(self.blocks.version)
                 {
                     let record = store::by_id(self.blocks.tables, entry.to_string())
                         .await
                         .map_err(Into::into)?;
-                    let revision = Revision {
-                        entry_id: entry,
-                        revision: item.revision,
-                        op: Operation::Upsert,
-                        content_ref: item.content_ref,
-                    };
-                    self.skip_excluded(&mut run.replay, revision, &meta.path, record.as_ref())
-                        .await?
+                    self.skip_excluded(
+                        &mut run.replay,
+                        revision,
+                        &opened.meta.path,
+                        record.as_ref(),
+                    )
+                    .await?
                 } else {
                     false
                 };

@@ -87,16 +87,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if !competing && (p.op != Operation::Delete || p.blob_id != item.blob_id) {
                 return Ok(Outcome::Deferred);
             }
-            let revision = Revision {
-                entry_id: item.entry_id,
-                revision: item.revision,
-                op: Operation::Delete,
-                content_ref: None,
-            };
             let Some((row, _)) = self
                 .blocks
                 .authenticate_tombstone(
-                    revision,
+                    item.revision(),
                     item.blob_id.as_deref(),
                     &item.encrypted_metadata,
                     item.updated_at,
