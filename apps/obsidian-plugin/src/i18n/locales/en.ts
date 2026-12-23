@@ -518,6 +518,13 @@ export const en = {
   "version.viewHistory": "View version history",
   "conflict.viewName": "Conflicts",
   "conflict.header": "Sync conflicts",
+  "status.conflicts": ({ count }: { count: number }) =>
+    `${count} ${count === 1 ? "conflict" : "conflicts"}`,
+  "vault.openVersionHistory": "Open version history",
+  "vault.versionHistoryDesc": "Inspect and restore previous versions of the active note.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `${count} unresolved conflict ${count === 1 ? "copy" : "copies"}`,
+  "conflict.settingsEmpty": "No unresolved conflict copies.",
   "conflict.openPane": "Open conflict view",
   "conflict.empty":
     "No conflict copies found. Synch saves conflict copies next to the original files.",

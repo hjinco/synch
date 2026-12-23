@@ -23,6 +23,7 @@ import {
   populateServerUrlSetting,
   populateStorageStatusSetting,
   populateSubscriptionSetting,
+  populateSyncConflictsSetting,
   populateSyncDiagnosticsSetting,
   populateInitialSyncBannerSetting,
   populateSyncPausedSetting,
@@ -31,9 +32,14 @@ import {
   addVaultDisconnectButton,
   populateRemoteVaultSetting,
   populateVaultManageSetting,
+  populateVersionHistorySetting,
   type ApiBaseUrlSettingOptions,
 } from "./sections";
-import type { StorageRowSettingControls, SyncRowSettingControls } from "./sections";
+import type {
+  ConflictRowSettingControls,
+  StorageRowSettingControls,
+  SyncRowSettingControls,
+} from "./sections";
 
 type BooleanKeys<T> = Extract<
   { [K in keyof T]: T[K] extends boolean ? K : never }[keyof T],
@@ -59,6 +65,7 @@ export interface SynchSettingDefinitionsHost {
   requestRefresh(): void;
   setSyncRowControls(controls: SyncRowSettingControls | null): void;
   setStorageRowControls(controls: StorageRowSettingControls | null): void;
+  setConflictRowControls(controls: ConflictRowSettingControls | null): void;
 }
 
 /**
@@ -347,13 +354,29 @@ export function buildSynchSettingDefinitions(
   }
 
   if (hasConnectedRemoteVault) {
-    definitions.push({
-      name: t("deleted.header"),
-      aliases: [t("vault.viewDeletedFiles")],
-      render: (setting) => {
-        populateDeletedFilesSetting(setting, host.app, controller, requestRefresh);
+    definitions.push(
+      {
+        name: t("conflict.header"),
+        aliases: [t("conflict.openPane")],
+        render: (setting) => {
+          host.setConflictRowControls(populateSyncConflictsSetting(setting, controller));
+        },
       },
-    });
+      {
+        name: t("version.header"),
+        aliases: [t("vault.openVersionHistory")],
+        render: (setting) => {
+          populateVersionHistorySetting(setting, controller);
+        },
+      },
+      {
+        name: t("deleted.header"),
+        aliases: [t("vault.viewDeletedFiles")],
+        render: (setting) => {
+          populateDeletedFilesSetting(setting, host.app, controller, requestRefresh);
+        },
+      },
+    );
   }
 
   definitions.push({

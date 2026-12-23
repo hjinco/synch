@@ -314,4 +314,42 @@ describe("SynchStatusBar", () => {
     expect(item.classList.contains("synch-status-has-conflicts")).toBe(false);
     expect(item.children).toHaveLength(1);
   });
+
+  it("opens conflict view from the native conflict badge while keeping the native status menu on the status button", () => {
+    const plugin = createStatusPlugin();
+    let conflicts = 2;
+    let openedConflicts = 0;
+    const bar = new SynchStatusBar(plugin, {
+      ...createState("up_to_date", 100),
+      getConflictCount: () => conflicts,
+      openConflictPane: () => {
+        openedConflicts++;
+      },
+    });
+    bar.initialize();
+
+    const item = plugin.addedStatusBarItems[0];
+    const button = getStatusButton(item);
+    const badge = item.querySelector<HTMLButtonElement>("button.synch-status-bar-conflicts");
+    expect(badge).not.toBeNull();
+    expect(badge?.type).toBe("button");
+    expect(item.classList).toContain("synch-status-conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("2");
+    expect(badge?.textContent).toBe(t("status.conflicts", { count: 2 }));
+
+    badge?.click();
+    expect(openedConflicts).toBe(1);
+    expect(getOpenedMenus()).toHaveLength(0);
+
+    button.click();
+    expect(getOpenedMenus()).toHaveLength(1);
+
+    conflicts = 0;
+    bar.refresh();
+    expect(item.classList).not.toContain("synch-status-conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
+    expect(item.querySelector(".synch-status-bar-conflicts")).toBeNull();
+    expect(item.children).toHaveLength(1);
+    expect(getStatusIcon(item).getAttribute("data-icon")).toBe("check");
+  });
 });

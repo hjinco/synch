@@ -17,7 +17,7 @@
 - Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
 - Interactive per-hunk conflict merge in the conflict preview modal (`Keep original`, `Keep copy`, `Keep both`), with a merged preview toggle and one-step apply.
 - Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view.
-- Unresolved conflict count badge in the status bar and mobile status indicator, plus clickable conflict notices that open the Sync conflicts view.
+- Unresolved conflict count badge in the status bar and mobile status indicator, actionable 10-second sync conflict notices with an **Open conflict view** button, and **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.
 
 ## Changed
 
@@ -35,6 +35,7 @@
 - Prune excluded Obsidian config folders during vault scans and run config and hidden-folder listings with bounded parallel I/O to speed up sync reconciliation.
 - Upgraded the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 - Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
+- Added a loading state and duplicate-click guard on **Resolve…** while conflict previews load.
 
 ## Fixed
 

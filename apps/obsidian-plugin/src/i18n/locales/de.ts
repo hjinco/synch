@@ -409,6 +409,13 @@ export const de = {
   "error.vaultRestore": "Vault-Wiederherstellung fehlgeschlagen",
   "conflict.viewName": "Konflikte",
   "conflict.header": "Sync-Konflikte",
+  "status.conflicts": ({ count }: { count: number }) =>
+    `${count} Konflikt${count === 1 ? "" : "e"}`,
+  "vault.openVersionHistory": "Versionsverlauf öffnen",
+  "vault.versionHistoryDesc": "Frühere Versionen der aktiven Notiz prüfen und wiederherstellen.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `${count} ungelöste Konfliktkopie${count === 1 ? "" : "n"}`,
+  "conflict.settingsEmpty": "Keine ungelösten Konfliktkopien.",
   "conflict.openPane": "Konfliktansicht öffnen",
   "conflict.empty":
     "Keine Konfliktkopien gefunden. Synch speichert Konfliktkopien im selben Ordner wie die Originaldateien.",

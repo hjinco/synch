@@ -45,8 +45,10 @@ function mergeSides(original: string, copy: string): string | null {
 
 export interface SynchConflictControllerDeps {
   plugin: Plugin;
-  onConflictCountChange?: () => void;
+  onConflictCountChange?: (count: number) => void;
 }
+
+const CONFLICT_COUNT_REFRESH_DEBOUNCE_MS = 100;
 
 /**
  * Lists conflict copies and applies a resolution to the vault.
@@ -58,24 +60,44 @@ export class SynchConflictController implements ConflictViewController {
   /** Copies the user has hidden for this session, keyed by path. */
   private readonly hidden = new Set<string>();
   private conflictCount = 0;
-  private knownConflictPaths = new Set<string>();
+  private trackedPaths = new Set<string>();
   private countRefreshTimer: number | null = null;
 
   constructor(private readonly deps: SynchConflictControllerDeps) {}
+
+  dispose(): void {
+    if (this.countRefreshTimer !== null) {
+      window.clearTimeout(this.countRefreshTimer);
+      this.countRefreshTimer = null;
+    }
+  }
 
   getConflictCount(): number {
     return this.conflictCount;
   }
 
   refreshConflictCount(): number {
-    this.cancelQueuedCountRefresh();
+    this.dispose();
     const conflicts = this.scanConflicts();
-    this.updateConflictTracking(conflicts);
+    this.updateTrackedConflicts(conflicts);
     return this.conflictCount;
   }
 
-  stop(): void {
-    this.cancelQueuedCountRefresh();
+  queueConflictCountRefresh(paths?: readonly string[]): void {
+    // Folder events omit paths because they can move whole conflict subtrees.
+    if (
+      paths &&
+      !paths.some((path) => getConflictOriginalPath(path) !== null || this.trackedPaths.has(path))
+    ) {
+      return;
+    }
+    if (this.countRefreshTimer !== null) {
+      return;
+    }
+    this.countRefreshTimer = window.setTimeout(() => {
+      this.countRefreshTimer = null;
+      this.refreshConflictCount();
+    }, CONFLICT_COUNT_REFRESH_DEBOUNCE_MS);
   }
 
   /**
@@ -106,8 +128,44 @@ export class SynchConflictController implements ConflictViewController {
   /** Vault files that look like conflict copies, newest first. */
   async listConflicts(): Promise<SynchConflictFile[]> {
     const conflicts = this.scanConflicts();
-    this.updateConflictTracking(conflicts);
+    this.updateTrackedConflicts(conflicts);
     return conflicts;
+  }
+
+  private scanConflicts(): SynchConflictFile[] {
+    const files: ConflictVaultFile[] = [];
+    for (const file of this.deps.plugin.app.vault.getFiles()) {
+      if (!(file instanceof TFile)) {
+        continue;
+      }
+
+      // V2 copies are local and v3 copies sync. Show both, but skip
+      // hidden folders such as the Obsidian configuration directory.
+      if (file.path.split("/").some((segment) => segment.startsWith("."))) {
+        continue;
+      }
+
+      files.push({
+        path: file.path,
+        stat: { size: file.stat.size, mtime: file.stat.mtime },
+      });
+    }
+
+    return findConflictFiles(files).filter((conflict) => !this.hidden.has(conflict.copyPath));
+  }
+
+  private updateTrackedConflicts(conflicts: SynchConflictFile[]): void {
+    const nextTracked = new Set<string>();
+    for (const conflict of conflicts) {
+      nextTracked.add(conflict.originalPath);
+      nextTracked.add(conflict.copyPath);
+    }
+    this.trackedPaths = nextTracked;
+
+    if (conflicts.length !== this.conflictCount) {
+      this.conflictCount = conflicts.length;
+      this.deps.onConflictCountChange?.(this.conflictCount);
+    }
   }
 
   /** Capture the exact bytes to compare and later validate, even for images. */
@@ -230,16 +288,12 @@ export class SynchConflictController implements ConflictViewController {
     // trash operation, so keep the final checks adjacent to the call.
     await this.deps.plugin.app.fileManager.trashFile(finalPair.copy.file);
     this.hidden.delete(copyPath);
-    if (this.knownConflictPaths.delete(copyPath)) {
-      this.setConflictCount(this.knownConflictPaths.size);
-    }
+    this.refreshConflictCount();
   }
 
   hideConflict(copyPath: string): void {
     this.hidden.add(copyPath);
-    if (this.knownConflictPaths.delete(copyPath)) {
-      this.setConflictCount(this.knownConflictPaths.size);
-    }
+    this.refreshConflictCount();
   }
 
   refreshViews(paths?: readonly string[]): void {
@@ -249,63 +303,7 @@ export class SynchConflictController implements ConflictViewController {
         view.queueRefresh(paths);
       }
     }
-    this.queueCountRefresh(paths);
-  }
-
-  queueCountRefresh(paths?: readonly string[]): void {
-    if (
-      paths &&
-      !paths.some(
-        (path) => getConflictOriginalPath(path) !== null || this.knownConflictPaths.has(path),
-      )
-    ) {
-      return;
-    }
-    if (this.countRefreshTimer !== null) return;
-    this.countRefreshTimer = window.setTimeout(() => {
-      this.countRefreshTimer = null;
-      this.refreshConflictCount();
-    }, 100);
-  }
-
-  private cancelQueuedCountRefresh(): void {
-    if (this.countRefreshTimer !== null) {
-      window.clearTimeout(this.countRefreshTimer);
-      this.countRefreshTimer = null;
-    }
-  }
-
-  private scanConflicts(): SynchConflictFile[] {
-    const files: ConflictVaultFile[] = [];
-    for (const file of this.deps.plugin.app.vault.getFiles()) {
-      if (!(file instanceof TFile)) {
-        continue;
-      }
-
-      // V2 copies are local and v3 copies sync. Show both, but skip
-      // hidden folders such as the Obsidian configuration directory.
-      if (file.path.split("/").some((segment) => segment.startsWith("."))) {
-        continue;
-      }
-
-      files.push({
-        path: file.path,
-        stat: { size: file.stat.size, mtime: file.stat.mtime },
-      });
-    }
-
-    return findConflictFiles(files).filter((conflict) => !this.hidden.has(conflict.copyPath));
-  }
-
-  private updateConflictTracking(conflicts: readonly SynchConflictFile[]): void {
-    this.knownConflictPaths = new Set(conflicts.map((conflict) => conflict.copyPath));
-    this.setConflictCount(conflicts.length);
-  }
-
-  private setConflictCount(nextCount: number): void {
-    if (nextCount === this.conflictCount) return;
-    this.conflictCount = nextCount;
-    this.deps.onConflictCountChange?.();
+    this.queueConflictCountRefresh(paths);
   }
 
   private originalPathFor(copyPath: string): string {

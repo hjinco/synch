@@ -4,7 +4,7 @@ import { setIcon, type Plugin } from "obsidian";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
 import type { AppWithSettings, SynchStorageDisplayState, SynchSyncState } from "../contracts";
-import { createNativeIconButton } from "../native-button";
+import { createNativeButton, createNativeIconButton } from "../native-button";
 
 import { openSynchStatusMenu } from "./status-menu";
 
@@ -101,6 +101,7 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const storage = source.getStorageDisplayState();
   const conflictCount = Math.max(0, source.getConflictCount?.() ?? 0);
   const hasStorageWarning = storage !== "normal";
+  const hasConflicts = conflictCount > 0;
   const label =
     storage === "needs_more_storage"
       ? t("storage.needsMore")
@@ -108,7 +109,7 @@ export function getStatusSummary(source: SynchStatusBarState) {
         ? t("status.storageAlmostFull")
         : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
   const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
-  return { state, percent, storage, hasStorageWarning, conflictCount, label, icon };
+  return { state, percent, storage, hasStorageWarning, conflictCount, hasConflicts, label, icon };
 }
 
 export function updateStatusAttributes(
@@ -120,7 +121,8 @@ export function updateStatusAttributes(
 
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
-  element.toggleClass("synch-status-has-conflicts", summary.conflictCount > 0);
+  element.toggleClass("synch-status-has-conflicts", summary.hasConflicts);
+  element.toggleClass("synch-status-conflicts", summary.hasConflicts);
   labelTarget.setAttribute("aria-label", summary.label);
   element.setAttribute("data-synch-sync-state", summary.state);
   element.setAttribute("data-synch-sync-percent", String(summary.percent));
@@ -134,7 +136,7 @@ export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
   private button: HTMLButtonElement | null = null;
   private icon: HTMLElement | null = null;
-  private conflictBadge: HTMLElement | null = null;
+  private conflictBadge: HTMLButtonElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
@@ -173,7 +175,7 @@ export class SynchStatusBar {
       return;
     }
 
-    const { state, icon, conflictCount } = updateStatusAttributes(
+    const { state, icon, conflictCount, hasConflicts } = updateStatusAttributes(
       this.statusBar,
       this.state,
       this.button,
@@ -188,20 +190,23 @@ export class SynchStatusBar {
       setIcon(this.icon, icon);
     }
 
-    if (conflictCount > 0) {
-      const badgeLabel = t("conflict.badge", { count: conflictCount });
+    if (hasConflicts) {
+      const badgeLabel = t("status.conflicts", { count: conflictCount });
       if (!this.conflictBadge) {
-        const badge = this.statusBar.createSpan({
-          cls: "synch-status-bar-conflicts",
-        });
-        badge.setAttribute("role", "button");
-        badge.setAttribute("tabindex", "0");
         const openConflicts = (event: Event) => {
           event.stopPropagation();
-          void this.state.openConflictPane?.();
+          void this.state.openConflictPane();
         };
-        this.plugin.registerDomEvent(badge, "click", openConflicts);
+        const badge = createNativeButton(this.statusBar, {
+          ariaLabel: badgeLabel,
+          cls: "synch-status-bar-conflicts",
+          text: badgeLabel,
+          onClick: openConflicts,
+        });
         this.plugin.registerDomEvent(badge, "keydown", (event: KeyboardEvent) => {
+          if (event.isComposing) {
+            return;
+          }
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             openConflicts(event);

@@ -56,11 +56,10 @@ export class SynchMobileStatusIndicator {
       return;
     }
 
-    const { state, hasStorageWarning, conflictCount, icon } = updateStatusAttributes(
+    const { state, hasStorageWarning, conflictCount, hasConflicts, icon } = updateStatusAttributes(
       this.indicator,
       this.state,
     );
-    const hasConflicts = conflictCount > 0;
     const isIdleState = state === "up_to_date" || state === "not_ready";
     const showConflictIcon = !hasStorageWarning && isIdleState && hasConflicts;
     const shouldHide = !hasStorageWarning && isIdleState && !hasConflicts;
@@ -77,7 +76,7 @@ export class SynchMobileStatusIndicator {
     }
 
     if (showConflictIcon) {
-      this.indicator.setAttribute("aria-label", t("conflict.badge", { count: conflictCount }));
+      this.indicator.setAttribute("aria-label", t("status.conflicts", { count: conflictCount }));
     }
 
     if (hasConflicts) {

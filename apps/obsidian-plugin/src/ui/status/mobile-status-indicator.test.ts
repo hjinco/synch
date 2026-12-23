@@ -188,6 +188,7 @@ describe("SynchMobileStatusIndicator", () => {
     });
 
     expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.classList).toContain("synch-status-conflicts");
     expect(item.getAttribute("data-synch-conflict-count")).toBe("2");
     expect(item.querySelector(".synch-mobile-status-indicator-badge")?.textContent).toBe("2");
     expect(item.children[0].getAttribute("data-icon")).toBe("git-merge");
@@ -199,6 +200,7 @@ describe("SynchMobileStatusIndicator", () => {
     conflictCount = 0;
     indicator.refresh();
     expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
+    expect(item.classList).not.toContain("synch-status-conflicts");
     expect(item.querySelector(".synch-mobile-status-indicator-badge")).toBeNull();
     expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
   });

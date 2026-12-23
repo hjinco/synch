@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 import { describe, expect, it, vi } from "bun:test";
 import { TFile, TFolder, type Plugin } from "obsidian";
 
@@ -445,6 +446,52 @@ describe("SynchConflictController listing", () => {
     // Hiding does not touch the file.
     expect(vault.files.has(copyPath)).toBe(true);
   });
+
+  it("tracks conflict count with debounced path-filtered rescans and emits changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const vault = createVault([vaultFile("note.md", "a\n", 1)]);
+      const counts: number[] = [];
+      const controller = new SynchConflictController({
+        plugin: createPlugin(vault),
+        onConflictCountChange: (count) => counts.push(count),
+      });
+      const scans = vi.spyOn(vault, "getFiles");
+
+      expect(controller.refreshConflictCount()).toBe(0);
+      expect(counts).toEqual([]);
+      scans.mockClear();
+
+      // Unrelated note edits must not scan the vault.
+      controller.queueConflictCountRefresh(["other.md"]);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(scans).not.toHaveBeenCalled();
+
+      // Adding a conflict copy triggers a debounced single rescan.
+      await vault.create(copyPath, "b\n");
+      for (let i = 0; i < 5; i++) {
+        controller.queueConflictCountRefresh([copyPath]);
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scans).toHaveBeenCalledOnce();
+      expect(controller.getConflictCount()).toBe(1);
+      expect(counts).toEqual([1]);
+
+      // Hiding immediately updates the count and emits the change.
+      controller.hideConflict(copyPath);
+      expect(controller.getConflictCount()).toBe(0);
+      expect(counts).toEqual([1, 0]);
+
+      // Pending timers are cleared on dispose.
+      scans.mockClear();
+      controller.queueConflictCountRefresh(undefined);
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(scans).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("SynchConflictController pane", () => {
@@ -709,7 +756,7 @@ describe("reviewed conflict snapshots", () => {
     expect(onCountChange).toHaveBeenCalledTimes(3);
   });
 
-  it("makes sync conflict notices clickable to open the conflict pane", async () => {
+  it("opens and reveals the conflict pane when the sync conflict notice action button is clicked", async () => {
     const vault = createAppendedConflict();
     const plugin = createPlugin(vault);
     const createdLeaf = { setViewState: vi.fn(async () => undefined) };
@@ -724,34 +771,24 @@ describe("reviewed conflict snapshots", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    const showConflictNotice = (
-      controller as unknown as { showConflictNotice(message: string): void }
-    ).showConflictNotice.bind(controller);
+    const hideNotice = vi.fn();
+    const fragment = (
+      controller as unknown as {
+        buildSyncConflictNoticeFragment(text: string, hide?: () => void): string | DocumentFragment;
+      }
+    ).buildSyncConflictNoticeFragment("Sync conflict detected.", hideNotice);
 
-    const listeners = new Map<string, Array<() => void>>();
-    const noticeStub = await import("../../test-stubs/obsidian");
-    const addListenerSpy = vi.spyOn(noticeStub.Notice.prototype, "hide");
-    // Access the created Notice's messageEl listeners via prototype hook
-    const origAdd = Object.getPrototypeOf(
-      new noticeStub.Notice("probe").messageEl,
-    ).addEventListener;
-    vi.spyOn(
-      Object.getPrototypeOf(new noticeStub.Notice("probe").messageEl),
-      "addEventListener",
-    ).mockImplementation(function (this: unknown, name: string, cb: () => void) {
-      const list = listeners.get(name) ?? [];
-      list.push(cb);
-      listeners.set(name, list);
-      return origAdd.call(this, name, cb);
-    });
-
-    showConflictNotice("Sync conflict detected.");
-    const clickHandlers = listeners.get("click") ?? [];
-    expect(clickHandlers.length).toBeGreaterThan(0);
-    clickHandlers[clickHandlers.length - 1]!();
+    if (typeof fragment === "string") {
+      throw new Error("Expected DocumentFragment conflict notice");
+    }
+    const actionButton = fragment.querySelector<HTMLButtonElement>(
+      "button.synch-conflict-notice-button",
+    );
+    expect(actionButton).not.toBeNull();
+    actionButton!.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(addListenerSpy).toHaveBeenCalled();
+    expect(hideNotice).toHaveBeenCalledOnce();
     expect(createdLeaf.setViewState).toHaveBeenCalledWith({
       type: "synch-conflict-view",
       active: true,

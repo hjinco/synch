@@ -363,6 +363,12 @@ export const ko = {
   "version.previewFailed": ({ message }: { message: string }) => `버전 미리보기 실패: ${message}`,
   "conflict.viewName": "충돌",
   "conflict.header": "동기 충돌",
+  "status.conflicts": ({ count }: { count: number }) => `충돌 ${count}개`,
+  "vault.openVersionHistory": "버전 기록 열기",
+  "vault.versionHistoryDesc": "현재 노트의 이전 버전을 확인하고 복원합니다.",
+  "conflict.settingsCount": ({ count }: { count: number }) =>
+    `해결되지 않은 충돌 복사본 ${count}개`,
+  "conflict.settingsEmpty": "해결되지 않은 충돌 복사본이 없습니다.",
   "conflict.openPane": "충돌 보기 열기",
   "conflict.empty":
     "충돌 복사본을 찾지 못했습니다. 충돌 복사본은 원본 파일과 같은 폴더에 저장됩니다.",

@@ -168,6 +168,9 @@ export function createSettingsTab(
     listVaultFilePaths: () => [],
     updateIncludedHiddenFolders: vi.fn(async () => {}),
     listSelectableIncludedHiddenFolderPaths: vi.fn(async () => []),
+    openConflictPane: vi.fn(async () => {}),
+    openVersionHistoryPane: vi.fn(async () => {}),
+    getConflictCount: () => 0,
     listDeletedFiles: vi.fn(async () => ({ files: [], hasMore: false, nextBefore: null })),
     previewDeletedFile: vi.fn(async () => ({
       status: "unavailable" as const,

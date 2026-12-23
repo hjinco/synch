@@ -19,7 +19,7 @@ const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
 const openedMenus: Menu[] = [];
-const notices: Array<{ message: string; timeout?: number }> = [];
+const notices: Array<{ message: string | DocumentFragment; timeout?: number }> = [];
 
 interface CreatedElementRecord {
   tag: string;
@@ -206,7 +206,11 @@ export class MockElement {
 }
 
 export class MockButtonComponent {
-  buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
+  buttonEl = Object.assign(new MockSettingElement(), {
+    click: () => {
+      void this.click();
+    },
+  });
   text = "";
   disabled = false;
   destructive = false;
@@ -604,7 +608,10 @@ export class PluginSettingTab {
   containerEl = new MockElement();
   settingItems: unknown[] = [];
 
-  constructor(public app: unknown, public plugin: unknown) {}
+  constructor(
+    public app: unknown,
+    public plugin: unknown,
+  ) {}
 
   getSettingDefinitions(): unknown[] {
     return [];
@@ -643,9 +650,11 @@ export class MockSettingElement extends MockElement {
 
   removeClass(value: string): void {
     // Mutate in place: getSettingClasses tracks this array by reference.
-    this.classes.splice(0, this.classes.length, ...this.classes.filter(
-      (className) => className !== value,
-    ));
+    this.classes.splice(
+      0,
+      this.classes.length,
+      ...this.classes.filter((className) => className !== value),
+    );
   }
 
   toggleClass(value: string, enabled: boolean): void {
@@ -787,9 +796,7 @@ export class MockMenuItem {
   }
 }
 
-export type MockMenuEntry =
-  | { type: "item"; item: MockMenuItem }
-  | { type: "separator" };
+export type MockMenuEntry = { type: "item"; item: MockMenuItem } | { type: "separator" };
 
 export class Menu {
   entries: MockMenuEntry[] = [];
@@ -835,9 +842,9 @@ export class Menu {
 
 export class Notice {
   readonly messageEl = new MockElement();
-  private readonly notice: { message: string; timeout?: number };
+  private readonly notice: { message: string | DocumentFragment; timeout?: number };
 
-  constructor(message: string, timeout?: number) {
+  constructor(message: string | DocumentFragment, timeout?: number) {
     this.notice = { message, timeout };
     notices.push(this.notice);
   }
@@ -890,7 +897,9 @@ export function buttonTexts() {
 }
 
 export function findLatestButton(text: string) {
-  return getButtonComponents().reverse().find((button) => button.text === text);
+  return getButtonComponents()
+    .reverse()
+    .find((button) => button.text === text);
 }
 
 export function getButtonComponents(): MockButtonComponent[] {
@@ -935,9 +944,8 @@ export function getCreatedElements(): CreatedElementRecord[] {
 export function findCreatedElement(
   predicate: (element: CreatedElementRecord) => boolean,
 ): MockElement | undefined {
-  return [...createdElements]
-    .reverse()
-    .find((record) => !record.removed && predicate(record))?.element;
+  return [...createdElements].reverse().find((record) => !record.removed && predicate(record))
+    ?.element;
 }
 
 export function dispatchCreatedElementEvent(
@@ -972,7 +980,7 @@ export function getSettings(): Setting[] {
   return [...settings];
 }
 
-export function getNotices(): Array<{ message: string; timeout?: number }> {
+export function getNotices(): Array<{ message: string | DocumentFragment; timeout?: number }> {
   return notices.map((notice) => ({ ...notice }));
 }
 

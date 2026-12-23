@@ -151,7 +151,6 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
-      controller.refreshConflictCount();
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();
@@ -362,6 +361,7 @@ export default class SynchPlugin extends Plugin {
    * the vault once per file.
    */
   private registerConflictViewEvents(controller: SynchPluginController): void {
+    controller.refreshConflictCount();
     const refresh = (file: TAbstractFile, oldPath?: string) => {
       controller.refreshConflictViews(
         file instanceof TFile ? [file.path, ...(oldPath ? [oldPath] : [])] : undefined,

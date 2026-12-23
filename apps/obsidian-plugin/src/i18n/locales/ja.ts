@@ -378,6 +378,11 @@ export const ja = {
     `バージョンのプレビューに失敗しました: ${message}`,
   "conflict.viewName": "競合",
   "conflict.header": "同期の競合",
+  "status.conflicts": ({ count }: { count: number }) => `${count}件の競合`,
+  "vault.openVersionHistory": "バージョン履歴を開く",
+  "vault.versionHistoryDesc": "開いているノートの以前のバージョンを確認・復元します。",
+  "conflict.settingsCount": ({ count }: { count: number }) => `未解決の競合コピー ${count} 件`,
+  "conflict.settingsEmpty": "未解決の競合コピーはありません。",
   "conflict.openPane": "競合ビューを開く",
   "conflict.empty":
     "競合コピーは見つかりませんでした。競合コピーは元のファイルと同じフォルダーに保存されます。",
