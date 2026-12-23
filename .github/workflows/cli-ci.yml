@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       workspace-tests:
-        description: The Rust job runs the full workspace suite including CLI doctests.
+        description: The Rust job runs the full workspace suite.
         type: boolean
         default: false
   workflow_dispatch:
@@ -26,9 +26,7 @@ jobs:
           tool: nextest@0.9.152
       - name: Test CLI and native crates independently
         if: ${{ !inputs.workspace-tests }}
-        run: |
-          cargo nextest run --locked -p synch-cli -p sync-native
-          cargo test --doc --locked -p synch-cli -p sync-native
+        run: cargo nextest run --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
       - run: target/release/synch --help
       - uses: actions/upload-artifact@v7

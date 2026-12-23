@@ -52,7 +52,6 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 ```sh
 cargo run --locked -p synch-cli -- --help
 cargo nextest run --locked -p synch-cli -p sync-native
-cargo test --doc --locked -p synch-cli -p sync-native
 pnpm build:cli
 ```
 

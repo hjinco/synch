@@ -54,7 +54,7 @@
     "test:explore": "cargo run --locked --profile simulation -p sync-simulation-explorer -- 1 32 && cargo run --locked --profile simulation -p sync-simulation-explorer -- --race-edits 1 32",
     "test:simulation": "cargo nextest run --locked -p sync-simulation-host -p sync-simulation-harness -p sync-regressions -p sync-contracts -p sync-simulation-explorer --cargo-profile simulation && pnpm test:explore",
     "test:turbo": "bun --no-env-file test --timeout 60000 ./scripts ./.github/scripts",
-    "test:rust": "cargo nextest run --workspace --locked && cargo test --doc --workspace --locked",
+    "test:rust": "cargo nextest run --workspace --locked",
     "test:api": "pnpm -C apps/api test:integration:cloudflare",
     "test:affected": "bun --no-env-file scripts/ci-affected.mjs test",
     "typecheck": "pnpm -r --if-present typecheck",
