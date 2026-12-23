@@ -68,13 +68,18 @@ fn rename_then_delete_commits_only_metadata() {
     let a = Client::new(&s);
     a.push(0, b"one").unwrap();
     let root = s.commit.borrow()["contentRef"].clone();
+    let before_rename = a.0.next.get();
     a.change(Some((MOVED, b"one")));
+    // Only the mutation needs an ID. Neither edit allocates a new root.
+    assert_eq!(a.0.next.get(), before_rename + 1);
     block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
     assert_eq!(s.commit.borrow()["contentRef"], root);
     assert!(!s.commit.borrow().to_string().contains(MOVED));
     assert!(s.commit.borrow().get("transferId").is_none());
+    let before_delete = a.0.next.get();
     a.change(None);
+    assert_eq!(a.0.next.get(), before_delete + 1);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(
         (result.files_deleted, result.files_created_or_updated),

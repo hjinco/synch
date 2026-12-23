@@ -5,6 +5,7 @@ mod attempt;
 mod batch;
 mod dispatch;
 mod download;
+mod draft;
 mod legacy;
 mod metadata;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
@@ -32,6 +33,7 @@ use crate::{
         ByteBudget, Charged, ContentReservation, Hold, Priority, Purpose, Stage as ResourceStage,
         StageQueue, Work,
     },
+    mutation::digest,
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
     realtime::{NegotiatedSession, SyncProtocol, V3Mutation},
@@ -456,16 +458,6 @@ impl<S: crate::application::pull::PullStore> Attachment<S> {
             coordinator: &self.state,
         }
     }
-}
-
-fn digest(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(64);
-    for &b in bytes {
-        hex.push(HEX[(b >> 4) as usize] as char);
-        hex.push(HEX[(b & 15) as usize] as char);
-    }
-    hex
 }
 
 struct File {

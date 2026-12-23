@@ -79,41 +79,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(Action::Done)
     }
 
-    pub(super) async fn rename_draft(
-        &self,
-        row: RemoteRow,
-        path: &str,
-    ) -> Result<StateInput, H::Error> {
-        let invalid = || H::invalid("Invalid rename base");
-        let info = row.v3.as_deref().ok_or_else(invalid)?;
-        let target = File {
-            revision: Revision {
-                entry_id: row.entry_id.parse().map_err(H::invalid)?,
-                revision: row.revision.checked_add(1).ok_or_else(invalid)?,
-                op: Operation::Upsert,
-                content_ref: info.content_ref,
-            },
-            file: FileDigest {
-                length: info.length.ok_or_else(invalid)?,
-                sha256: crate::mutation::parse_digest(row.hash.as_deref().ok_or_else(invalid)?)
-                    .map_err(H::invalid)?,
-            },
-            version: info.content_key_version.ok_or_else(invalid)?,
-            path: path.to_owned(),
-        };
-        let sealed = self
-            .crypto(
-                self.host
-                    .cipher()
-                    .v3(self.vault, self.version)
-                    .seal_for_commit(target.revision, &target.metadata()),
-            )
-            .await?;
-        let mut next = installed(row);
-        self.set_edit(&mut next, &target, self.host.uuid()?, &sealed);
-        Ok(next)
-    }
-
     pub(super) async fn commit_move(
         &self,
         write: PushWrite,

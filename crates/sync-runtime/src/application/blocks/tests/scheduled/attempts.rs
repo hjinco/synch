@@ -9,6 +9,95 @@ fn draft(client: &Client, bytes: &[u8]) {
     block_on(blocks.write_block(write)).unwrap();
 }
 
+fn offline_edit(
+    a: &Client,
+    base: &Row,
+    hash: &str,
+    length: usize,
+) -> Result<mutation::Prepared, String> {
+    block_on(
+        EditIntent {
+            entry_id: &base.entry_id,
+            remote_path: PATH,
+            base: Some(base),
+            edit: Edit::Upsert {
+                local_path: PATH,
+                hash,
+                previous: Some(base),
+                stat: Some(store::Stat {
+                    size: length as f64,
+                    mtime: 34.,
+                }),
+            },
+        }
+        .prepare(&Local(a), None),
+    )
+}
+
+#[test]
+fn offline_drafts_reject_noncanonical_hashes_before_allocating_a_root() {
+    let a = Client::new(&Rc::default());
+    a.push(0, b"base").unwrap();
+    let base = Row::from(a.state().remote.unwrap());
+    let before = a.0.next.get();
+    for hash in ["AB".repeat(32), "ab".repeat(31), "zz".repeat(32)] {
+        assert!(offline_edit(&a, &base, &hash, 4).is_err());
+        assert_eq!(a.0.next.get(), before);
+    }
+}
+
+#[test]
+fn offline_and_recovery_drafts_seal_the_same_file_at_the_block_boundary() {
+    use sync_content::v3::MAX_BLOCK;
+    let a = Client::new(&Rc::default());
+    a.push(0, b"base").unwrap();
+    let blocks = a.blocks();
+    let base = Row::from(a.state().remote.unwrap());
+    for (length, kind) in [
+        (0, "block"),
+        (MAX_BLOCK, "block"),
+        (MAX_BLOCK + 1, "manifest"),
+    ] {
+        let file = FileDigest {
+            length: length as u64,
+            sha256: [42; 32],
+        };
+        let hash = digest(&file.sha256);
+        let offline = offline_edit(&a, &base, &hash, length).unwrap();
+        let mut recovered: StateInput = a.state().into();
+        block_on(blocks.draft_edit(&mut recovered, id(2), PATH, file)).unwrap();
+        let local = recovered.local.unwrap();
+        assert_eq!(offline.local.local_mtime, Some(34.));
+        assert_eq!(local.local_mtime, None);
+        assert_eq!(local.local_size, None);
+        let offline = store::Mutation::from(offline.dirty);
+        let recovered = recovered.dirty.unwrap();
+        assert_ne!(offline.mutation_id, recovered.mutation_id);
+        assert_ne!(offline.v3, recovered.v3);
+        for draft in [offline, recovered] {
+            assert_eq!(draft.base_v3, base.v3);
+            assert_eq!(draft.base_revision, 1);
+            assert_eq!(draft.hash.as_ref(), Some(&hash));
+            let root = draft.v3.unwrap().content_ref.unwrap();
+            assert_eq!(root.root_kind(), kind);
+            let revision = Revision {
+                entry_id: id(2),
+                revision: 2,
+                op: Operation::Upsert,
+                content_ref: Some(root),
+            };
+            let (_, meta) = block_on(
+                a.cipher()
+                    .v3(id(1), KeyVersion::MIN)
+                    .reopen_for_commit(revision, &draft.encrypted_metadata),
+            )
+            .unwrap();
+            assert_eq!(meta.path, PATH);
+            assert_eq!(meta.file(), Some(file));
+        }
+    }
+}
+
 #[test]
 fn excluding_a_v3_draft_preserves_the_exact_queued_mutation() {
     let client = Client::new(&Rc::default());
