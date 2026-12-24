@@ -31,18 +31,6 @@ export type RemotePresenceSelection = {
   selection: PresenceSelection;
 };
 
-type AppliedPresence = {
-  carets: RemotePresenceCaret[];
-  selections: RemotePresenceSelection[];
-};
-
-const EMPTY_APPLIED_PRESENCE: AppliedPresence = {
-  carets: [],
-  selections: [],
-};
-
-const appliedPresenceByView = new WeakMap<EditorView, AppliedPresence>();
-
 const setRemotePresenceCarets = StateEffect.define<RemotePresenceCaret[]>();
 const setRemotePresenceSelections = StateEffect.define<RemotePresenceSelection[]>();
 
@@ -112,7 +100,7 @@ const caretDecorations = StateField.define<DecorationSet>({
     }
     return buildCaretDecorations(transaction.state.doc, carets);
   },
-  provide: (field) => EditorView.decorations.from(field as never),
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const selectionsField = StateField.define<RemotePresenceSelection[]>({
@@ -142,7 +130,7 @@ const selectionDecorations = StateField.define<DecorationSet>({
     }
     return buildSelectionDecorations(transaction.state.doc, selections);
   },
-  provide: (field) => EditorView.decorations.from(field as never),
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const synchPresenceEditorExtension: Extension = [
@@ -178,10 +166,12 @@ export function applyRemotePresence(
   carets: RemotePresenceCaret[],
   selections: RemotePresenceSelection[],
 ): void {
-  const previous = appliedPresenceByView.get(view) ?? EMPTY_APPLIED_PRESENCE;
+  // A view can receive a fresh state when Obsidian switches documents.
+  const currentCarets = view.state.field(caretsField, false);
+  const currentSelections = view.state.field(selectionsField, false);
   if (
-    caretsEqual(previous.carets, carets) &&
-    selectionsEqual(previous.selections, selections)
+    !currentCarets || !currentSelections ||
+    (caretsEqual(currentCarets, carets) && selectionsEqual(currentSelections, selections))
   ) {
     return;
   }
@@ -192,12 +182,6 @@ export function applyRemotePresence(
       setRemotePresenceSelections.of(selections),
     ],
   });
-
-  if (carets.length === 0 && selections.length === 0) {
-    appliedPresenceByView.delete(view);
-  } else {
-    appliedPresenceByView.set(view, cloneAppliedPresence(carets, selections));
-  }
 }
 
 function caretsEqual(
@@ -252,22 +236,6 @@ function selectionsEqual(
   return true;
 }
 
-function cloneAppliedPresence(
-  carets: readonly RemotePresenceCaret[],
-  selections: readonly RemotePresenceSelection[],
-): AppliedPresence {
-  return {
-    carets: carets.map((caret) => ({ ...caret })),
-    selections: selections.map((remote) => ({
-      ...remote,
-      selection: {
-        anchor: { ...remote.selection.anchor },
-        head: { ...remote.selection.head },
-      },
-    })),
-  };
-}
-
 function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): DecorationSet {
   if (carets.length === 0) {
     return Decoration.none;
@@ -296,7 +264,7 @@ function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): Decora
   for (const item of items) {
     builder.add(item.from, item.from, item.deco);
   }
-  return builder.finish() as DecorationSet;
+  return builder.finish();
 }
 
 export function buildRemotePresenceSelectionDecorations(
@@ -341,7 +309,7 @@ function buildSelectionDecorations(
   for (const item of items) {
     builder.add(item.from, item.to, item.deco);
   }
-  return builder.finish() as DecorationSet;
+  return builder.finish();
 }
 
 function positionToOffset(doc: Text, position: PresencePosition): number | null {

@@ -2,7 +2,7 @@
 
 ## Added
 
-- Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and formatted file sizes on version history entries.
+- Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and encrypted sizes for whole-file versions in the history list and preview.
 
 ## Changed
 
@@ -15,7 +15,7 @@
 - Fixed a sync stall when two files swapped names on one device and the same file was edited on both devices.
 - Fixed an early sync completion report when you saved another edit during manual sync.
 - Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.
-- Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds when remote presence has not changed.
+- Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds while keeping stationary collaborators visible after the editor resets.
 - Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
 - Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.
-- Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals.
+- Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals. Verification code copy failures also appear in the connection dialog.

@@ -303,6 +303,7 @@ export const de = {
     "version.openSyncedFile": "Öffnen Sie eine synchronisierte Datei, um ihren Verlauf anzuzeigen.",
     "version.previewCopy": "Kopieren",
     "version.previewCopied": "Versionstext in die Zwischenablage kopiert.",
+    "version.encryptedSize": ({ size }: { size: string }) => `Verschlüsselte Größe ${size}`,
     "version.previewCopyFailed": "Versionstext konnte nicht kopiert werden.",
     "version.previewDiff": "Unterschiede",
     "version.previewFullText": "Volltext",

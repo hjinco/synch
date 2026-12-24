@@ -9,7 +9,11 @@
     "noEmit": true,
     "declaration": false,
     "declarationMap": false,
-    "sourceMap": false
+    "sourceMap": false,
+    "paths": {
+      // Obsidian supplies a single CodeMirror state module to plugins and views.
+      "@codemirror/state": ["./node_modules/@codemirror/state"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts"],
   "exclude": ["src/**/*.test.ts", "src/**/__tests__/**"]

@@ -277,6 +277,7 @@ export const ko = {
     "version.openSyncedFile": "기록을 보려면 동기화된 파일을 여세요.",
     "version.previewCopy": "복사",
     "version.previewCopied": "버전 텍스트를 클립보드에 복사했습니다.",
+    "version.encryptedSize": ({ size }: { size: string }) => `암호화 후 크기 ${size}`,
     "version.previewCopyFailed": "버전 텍스트를 복사할 수 없습니다.",
     "version.previewDiff": "차이",
     "version.previewFullText": "전체 텍스트",

@@ -282,6 +282,7 @@ export const zhTw = {
     "version.openSyncedFile": "開啟已同步檔案以查看其記錄。",
     "version.previewCopy": "複製",
     "version.previewCopied": "版本文字已複製到剪貼簿。",
+    "version.encryptedSize": ({ size }: { size: string }) => `加密後大小 ${size}`,
     "version.previewCopyFailed": "無法複製版本文字。",
     "version.previewDiff": "差異",
     "version.previewFullText": "全文",

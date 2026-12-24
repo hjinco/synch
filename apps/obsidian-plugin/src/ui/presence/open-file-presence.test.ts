@@ -1,3 +1,5 @@
+import { EditorState, type TransactionSpec } from "@codemirror/state";
+import { createSynchPresenceEditorExtension } from "./presence-editor";
 import type { Plugin } from "obsidian";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -461,8 +463,12 @@ function createWorkspace(paths: string | string[], focused = false) {
   const dispatch = vi.fn();
   const leafDispatches: Array<ReturnType<typeof vi.fn>> = [];
   const workspaceLeaves = (Array.isArray(paths) ? paths : [paths]).map((path) => {
-    const leafDispatch = vi.fn((...args: unknown[]) => {
-      dispatch(...args);
+    let state = EditorState.create({
+      extensions: createSynchPresenceEditorExtension(() => {}),
+    });
+    const leafDispatch = vi.fn((spec: TransactionSpec) => {
+      state = state.update(spec).state;
+      dispatch(spec);
     });
     leafDispatches.push(leafDispatch);
     return {
@@ -473,10 +479,7 @@ function createWorkspace(paths: string | string[], focused = false) {
           cm: {
             dispatch: leafDispatch,
             hasFocus: focused,
-            state: {
-              selection: { main: { anchor: 0, head: 0 } },
-              doc: { lineAt: () => ({ number: 1, from: 0 }) },
-            },
+            get state() { return state; },
           },
         },
       },

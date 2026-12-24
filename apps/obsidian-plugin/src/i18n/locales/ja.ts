@@ -282,6 +282,7 @@ export const ja = {
     "version.openSyncedFile": "履歴を表示するには同期済みファイルを開いてください。",
     "version.previewCopy": "コピー",
     "version.previewCopied": "バージョンのテキストをクリップボードにコピーしました。",
+    "version.encryptedSize": ({ size }: { size: string }) => `暗号化後のサイズ ${size}`,
     "version.previewCopyFailed": "バージョンのテキストをコピーできませんでした。",
     "version.previewDiff": "差分",
     "version.previewFullText": "全文",

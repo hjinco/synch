@@ -356,7 +356,7 @@ export class SynchVersionHistoryView extends ItemView {
         onRestore: () => this.restoreVersion(version),
         restoreLabel: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
         restoreDisabled,
-        sizeBytes: version.sizeBytes,
+        encryptedSizeBytes: version.encryptedSizeBytes,
       }).open();
     } catch (error) {
       new Notice(
@@ -373,8 +373,8 @@ function formatRowMeta(version: SynchEntryVersion): string {
     return t("version.deletedState");
   }
   const parts = [formatReason(version.reason)];
-  if (version.sizeBytes !== undefined) {
-    parts.push(formatBytes(version.sizeBytes));
+  if (version.encryptedSizeBytes !== undefined) {
+    parts.push(t("version.encryptedSize", { size: formatBytes(version.encryptedSizeBytes) }));
   }
   return parts.join(" · ");
 }

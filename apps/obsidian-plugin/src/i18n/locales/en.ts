@@ -298,6 +298,7 @@ export const en = {
     "version.openSyncedFile": "Open a synced file to view its history.",
     "version.previewCopy": "Copy",
     "version.previewCopied": "Version text copied to the clipboard.",
+    "version.encryptedSize": ({ size }: { size: string }) => `Encrypted size ${size}`,
     "version.previewCopyFailed": "Could not copy version text.",
     "version.previewDiff": "Diff",
     "version.previewFullText": "Full text",

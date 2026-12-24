@@ -282,6 +282,7 @@ export const zhCn = {
     "version.openSyncedFile": "打开已同步文件以查看其历史。",
     "version.previewCopy": "复制",
     "version.previewCopied": "版本文本已复制到剪贴板。",
+    "version.encryptedSize": ({ size }: { size: string }) => `加密后大小 ${size}`,
     "version.previewCopyFailed": "无法复制版本文本。",
     "version.previewDiff": "差异",
     "version.previewFullText": "全文",

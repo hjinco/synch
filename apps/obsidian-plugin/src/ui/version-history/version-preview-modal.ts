@@ -9,7 +9,7 @@ export interface VersionPreviewModalOptions {
   onRestore?: () => boolean | void | Promise<boolean | void>;
   restoreLabel?: string;
   restoreDisabled?: boolean;
-  sizeBytes?: number;
+  encryptedSizeBytes?: number;
 }
 
 type TextPreviewMode = "diff" | "full";
@@ -39,7 +39,7 @@ export class VersionPreviewModal extends Modal {
       text: this.preview.path,
     });
 
-    const meta = formatPreviewMeta(this.preview, this.options?.sizeBytes);
+    const meta = formatPreviewMeta(this.preview, this.options?.encryptedSizeBytes);
     if (meta) {
       contentEl.createDiv({
         cls: "synch-preview-meta",
@@ -268,7 +268,7 @@ function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 function formatPreviewMeta(
   preview: SynchVersionPreview,
-  sizeBytes?: number,
+  encryptedSizeBytes?: number,
 ): string {
   const parts: string[] = [];
   if (preview.capturedAt !== null) {
@@ -277,8 +277,8 @@ function formatPreviewMeta(
   if (preview.reason) {
     parts.push(formatReason(preview.reason));
   }
-  if (sizeBytes !== undefined) {
-    parts.push(formatBytes(sizeBytes));
+  if (encryptedSizeBytes !== undefined) {
+    parts.push(t("version.encryptedSize", { size: formatBytes(encryptedSizeBytes) }));
   }
   return parts.join(" · ");
 }

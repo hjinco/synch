@@ -75,8 +75,14 @@ describe("presence editor selections", () => {
 
 describe("presence editor dispatch and decoration guards", () => {
   it("skips view.dispatch when remote presence is unchanged, including empty-to-empty", () => {
-    const dispatch = vi.fn();
-    const mockView = { dispatch } as unknown as EditorView;
+    let state = EditorState.create({
+      doc: "hello",
+      extensions: createSynchPresenceEditorExtension(() => {}),
+    });
+    const dispatch = vi.fn((spec: TransactionSpec) => {
+      state = state.update(spec).state;
+    });
+    const mockView = { get state() { return state; }, dispatch } as unknown as EditorView;
     const caret: RemotePresenceCaret = {
       presenceId: "peer-1",
       label: "Alice",
@@ -147,6 +153,7 @@ describe("presence editor dispatch and decoration guards", () => {
       extensions: createSynchPresenceEditorExtension(() => {}),
     });
     const view = {
+      get state() { return state; },
       dispatch(spec: TransactionSpec) {
         state = state.update(spec).state;
       },

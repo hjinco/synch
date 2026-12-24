@@ -215,7 +215,7 @@ describe("SynchVersionHistoryController", () => {
     });
   });
 
-  it("populates sizeBytes only for non-manifest upserts with rootCipherBytes and formats row size", async () => {
+  it("populates encryptedSizeBytes only for non-manifest upserts with rootCipherBytes and formats row size", async () => {
     resetObsidianMocks();
     const leaf = createLeaf("history");
     const workspace = createWorkspaceMock([leaf]);
@@ -266,7 +266,7 @@ describe("SynchVersionHistoryController", () => {
     const state = await controller.listActiveFileVersions(null, 25);
     expect(state.status).toBe("ready");
     if (state.status !== "ready") return;
-    expect(state.versions.map((version) => version.sizeBytes)).toEqual([
+    expect(state.versions.map((version) => version.encryptedSizeBytes)).toEqual([
       4200,
       undefined,
       undefined,
@@ -280,7 +280,7 @@ describe("SynchVersionHistoryController", () => {
       .filter((element) => element.classes.includes("synch-history-row-meta"))
       .map((element) => element.text);
     expect(rowMetas).toEqual([
-      "Auto · 4.2 KB",
+      "Auto · Encrypted size 4.2 KB",
       t("version.beforeRestore"),
       t("version.manual"),
       t("version.deletedState"),
@@ -647,13 +647,13 @@ describe("VersionPreviewModal", () => {
       text: "# Old Heading\n",
       currentText: "# Current Heading\n",
     };
-    const modal = new VersionPreviewModal({} as App, mdPreview, { sizeBytes: 4200 });
+    const modal = new VersionPreviewModal({} as App, mdPreview, { encryptedSizeBytes: 4200 });
     modal.open();
 
     // Starts in Diff mode with Diff/Full text toggle and Copy button, no Restore button.
     expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-diff"))).toBe(true);
     expect(getCreatedElements().some((el) => el.classes.includes("synch-preview-restore"))).toBe(false);
-    expect(getCreatedElements().find((el) => el.classes.includes("synch-preview-meta"))?.text).toContain("4.2 KB");
+    expect(getCreatedElements().find((el) => el.classes.includes("synch-preview-meta"))?.text).toContain("Encrypted size 4.2 KB");
     expect(getMarkdownRenderCalls()).toHaveLength(0);
 
     const fullButton = findCreatedElement(
@@ -795,7 +795,7 @@ describe("VersionPreviewModal", () => {
       hasBlob: true,
       reason: "auto",
       capturedAt: 1,
-      sizeBytes: 2048,
+      encryptedSizeBytes: 2048,
     };
     const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(
       async () => {},

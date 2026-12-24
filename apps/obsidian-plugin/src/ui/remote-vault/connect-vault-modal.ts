@@ -204,7 +204,7 @@ export class ConnectVaultModal extends Modal {
           await navigator.clipboard.writeText(code);
           this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
         } catch {
-          this.announcer?.assertive(t("vault.codeCopyFailed"), { repeat: true });
+          this.errorRegion.setError(t("vault.codeCopyFailed"));
         }
       });
       this.primary(t("vault.checkApproval"), () => this.refresh());

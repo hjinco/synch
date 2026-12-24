@@ -45,6 +45,27 @@ describe("presence caret rendering", () => {
     expect(view.state.doc.toString()).toBe("hello");
   });
 
+  it("restores a stationary peer after the same view gets a fresh editor state", () => {
+    const createState = () => EditorState.create({
+      doc: "hello",
+      extensions: createSynchPresenceEditorExtension(() => {}),
+    });
+    view = new EditorView({ state: createState(), parent: document.body });
+    const carets = [{ presenceId: "peer", label: "Ada", color: "red", line: 0, ch: 2 }];
+    const selections = [{
+      presenceId: "peer",
+      color: "red",
+      selection: { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 2 } },
+    }];
+    applyRemotePresence(view, carets, selections);
+    view.setState(createState());
+    expect(view.contentDOM.querySelector(".synch-presence-caret")).toBeNull();
+
+    applyRemotePresence(view, carets, selections);
+    expect(view.contentDOM.querySelector(".synch-presence-caret")).not.toBeNull();
+    expect(view.contentDOM.querySelector(".synch-presence-selection")).not.toBeNull();
+  });
+
   it("applies explicit inline label textColor and updates when textColor changes", () => {
     view = new EditorView({
       state: EditorState.create({

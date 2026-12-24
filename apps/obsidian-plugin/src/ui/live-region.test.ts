@@ -321,17 +321,20 @@ describe("live region announcements across plugin surfaces", () => {
     expect(getLatestLiveRegionText("polite")).toBe(t("vault.codeCopied"));
 
     // Existing inline error element preserves role="alert" without duplicating copy errors.
-    const inlineErrorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"));
-    expect(inlineErrorEl?.attributes.role).toBe("alert");
-    expect(inlineErrorEl?.text).toBe("");
+    const inlineErrorEl = () => getCreatedElements().find((el) => el.classes.includes("synch-modal-error"));
+    expect(inlineErrorEl()?.attributes.role).toBe("alert");
+    expect(inlineErrorEl()?.text).toBe("");
 
     // Simulate clipboard failure.
     writeText.mockImplementationOnce(async () => {
       throw new Error("Clipboard denied");
     });
     await findLatestButton(t("vault.copyCode"))?.click();
-    expect(getLatestLiveRegionText("assertive")).toBe(t("vault.codeCopyFailed"));
-    expect(inlineErrorEl?.text).toBe("");
+    expect(inlineErrorEl()?.text).toBe(t("vault.codeCopyFailed"));
+    expect(getLatestLiveRegionText("assertive")).toBe("");
+
+    await findLatestButton(t("vault.copyCode"))?.click();
+    expect(inlineErrorEl()?.text).toBe("");
 
     getOpenModals().at(-1)?.close();
     expect(getLiveRegions()).toHaveLength(0);
