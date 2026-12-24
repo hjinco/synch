@@ -16,7 +16,6 @@
     "checkingSession": "Sitzung wird geprüft...",
     "loggedInAs": "Angemeldet als {account}",
     "openFromObsidian": "Starten Sie die Anmeldung in Synch innerhalb von Obsidian und verwenden Sie die geöffnete Seite.",
-    "openFromClient": "Starten Sie die Anmeldung in Obsidian oder der Synch-CLI und öffnen Sie den bereitgestellten Link.",
     "checkingDevice": "Anmeldeanfrage wird geprüft...",
     "approved": "Die Obsidian-Anmeldung wurde erlaubt. Kehren Sie zu Obsidian zurück, um fortzufahren.",
     "cliApproved": "Die Synch-CLI-Anmeldung wurde erlaubt. Kehren Sie zu Ihrem Terminal zurück, um fortzufahren.",
@@ -68,15 +67,7 @@
     "accountLoginFailed": "Die Anmeldung konnte nicht neu gestartet werden. Versuchen Sie es erneut.",
     "accountLoadFailed": "Ihr Konto konnte nicht geprüft werden. Versuchen Sie es erneut.",
     "accountDeleteFailed": "Das Löschen konnte nicht bestätigt werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
-    "accountChanged": "Der Kontostatus hat sich geändert. Prüfen Sie die Voraussetzungen erneut.",
-    "signedIn": "Angemeldet",
-    "signOut": "Abmelden",
-    "unableToSignOut": "Abmelden fehlgeschlagen.",
-    "organization": "Organisation",
-    "navPrimary": "Hauptnavigation",
-    "navVaults": "Remote-Vaults",
-    "navOrganization": "Organisation",
-    "navBilling": "Abrechnung"
+    "accountChanged": "Der Kontostatus hat sich geändert. Prüfen Sie die Voraussetzungen erneut."
   },
   "signin": {
     "accountDeleted": "Ihr Konto wurde gelöscht.",
@@ -207,9 +198,7 @@
     "deletionRunning": "Wird gelöscht",
     "deletionUnknown": "Löschstatus unbekannt",
     "copyVaultId": "Vault-ID kopieren",
-    "copyCliCommand": "CLI-Befehl kopieren",
     "vaultIdCopied": "Vault-ID kopiert",
-    "cliCommandCopied": "CLI-Befehl kopiert",
     "copyFailed": "Kopieren fehlgeschlagen"
   },
   "organizations": {

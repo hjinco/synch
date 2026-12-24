@@ -186,7 +186,6 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
         t={await translator("vaults", "en")}
         disabled={false}
         onCopyId={vi.fn()}
-        onCopyCliCommand={vi.fn()}
         onDelete={vi.fn()}
       />,
     );
@@ -199,18 +198,14 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       expect(el.hasAttribute("tabindex")).toBe(false);
     }
 
-    const expected = ["Copy vault ID", "Copy CLI command", "Delete"].map(
-      (name) => within(menu).getByRole("menuitem", { name }),
-    );
-    const first = expected[0];
-    if (document.activeElement !== first) {
+    const copyItem = within(menu).getByRole("menuitem", { name: "Copy vault ID" });
+    expect(within(menu).getAllByRole("menuitem")).toEqual([copyItem, deleteItem]);
+    if (document.activeElement !== copyItem) {
       await user.keyboard("{ArrowDown}");
     }
-    expect(document.activeElement).toBe(first);
-    for (const item of expected.slice(1)) {
-      await user.keyboard("{ArrowDown}");
-      expect(document.activeElement).toBe(item);
-    }
+    expect(document.activeElement).toBe(copyItem);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(deleteItem);
   });
 
   it.each([false, true])("renders SelectContent without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {

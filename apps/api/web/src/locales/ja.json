@@ -16,7 +16,6 @@
     "checkingSession": "セッションを確認中...",
     "loggedInAs": "{account} としてサインイン中",
     "openFromObsidian": "Obsidian 内の Synch からサインインを開始し、開かれたページを使用してください。",
-    "openFromClient": "Obsidian または Synch CLI からサインインを開始し、表示されたリンクを開いてください。",
     "checkingDevice": "サインインリクエストを確認中...",
     "approved": "Obsidian サインインが許可されました。完了するには Obsidian に戻ってください。",
     "cliApproved": "Synch CLI サインインが許可されました。完了するにはターミナルに戻ってください。",
@@ -68,15 +67,7 @@
     "accountLoginFailed": "サインインを再開できませんでした。もう一度お試しください。",
     "accountLoadFailed": "削除の条件を確認できませんでした。もう一度お試しください。",
     "accountDeleteFailed": "削除が完了したか確認できませんでした。接続を確認して再度お試しください。",
-    "accountChanged": "アカウントの状態が変わりました。削除の条件を再度ご確認ください。",
-    "signedIn": "サインイン中",
-    "signOut": "サインアウト",
-    "unableToSignOut": "サインアウトできませんでした。",
-    "organization": "組織",
-    "navPrimary": "メインナビゲーション",
-    "navVaults": "リモート Vault",
-    "navOrganization": "組織",
-    "navBilling": "請求"
+    "accountChanged": "アカウントの状態が変わりました。削除の条件を再度ご確認ください。"
   },
   "signin": {
     "accountDeleted": "アカウントを削除しました。",
@@ -207,9 +198,7 @@
     "deletionRunning": "削除中",
     "deletionUnknown": "削除状態が不明です",
     "copyVaultId": "Vault ID をコピー",
-    "copyCliCommand": "CLI コマンドをコピー",
     "vaultIdCopied": "Vault ID をコピーしました",
-    "cliCommandCopied": "CLI コマンドをコピーしました",
     "copyFailed": "コピーできませんでした"
   },
   "organizations": {

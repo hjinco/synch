@@ -16,7 +16,6 @@
     "checkingSession": "正在檢查工作階段...",
     "loggedInAs": "已以 {account} 登入",
     "openFromObsidian": "請先從 Obsidian 內的 Synch 開始登入，然後使用它開啟的頁面。",
-    "openFromClient": "請先從 Obsidian 或 Synch CLI 開始登入，然後開啟它提供的連結。",
     "checkingDevice": "正在檢查登入請求...",
     "approved": "已允許 Obsidian 登入。請返回 Obsidian 完成操作。",
     "cliApproved": "已允許 Synch CLI 登入。請返回終端機完成操作。",
@@ -68,15 +67,7 @@
     "accountLoginFailed": "無法重新開始登入，請再試一次。",
     "accountLoadFailed": "無法檢查刪除條件，請再試一次。",
     "accountDeleteFailed": "無法確認帳戶是否已刪除。請檢查網路連線後再試一次。",
-    "accountChanged": "帳戶狀態已變更，請重新檢查刪除條件。",
-    "signedIn": "已登入",
-    "signOut": "登出",
-    "unableToSignOut": "無法登出。",
-    "organization": "組織",
-    "navPrimary": "主導覽",
-    "navVaults": "遠端 Vault",
-    "navOrganization": "組織",
-    "navBilling": "帳單"
+    "accountChanged": "帳戶狀態已變更，請重新檢查刪除條件。"
   },
   "signin": {
     "accountDeleted": "帳戶已刪除。",
@@ -207,9 +198,7 @@
     "deletionRunning": "正在刪除",
     "deletionUnknown": "刪除狀態不明",
     "copyVaultId": "複製 Vault ID",
-    "copyCliCommand": "複製 CLI 指令",
     "vaultIdCopied": "已複製 Vault ID",
-    "cliCommandCopied": "已複製 CLI 指令",
     "copyFailed": "無法複製"
   },
   "organizations": {

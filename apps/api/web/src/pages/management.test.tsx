@@ -44,7 +44,7 @@ describe("management loading feedback", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("copies vault ID and CLI connect command from vault row actions with inline feedback", async () => {
+  it("copies the vault ID from vault row actions with inline feedback", async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
@@ -76,13 +76,6 @@ describe("management loading feedback", () => {
     await screen.findByText("Vault ID copied");
     expect(await navigator.clipboard.readText()).toBe(
       "11111111-1111-1111-1111-111111111111",
-    );
-
-    await user.click(screen.getByRole("button", { name: "Actions for My notes" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Copy CLI command" }));
-    await screen.findByText("CLI command copied");
-    expect(await navigator.clipboard.readText()).toBe(
-      "synch vault connect --vault-id 11111111-1111-1111-1111-111111111111",
     );
   });
 

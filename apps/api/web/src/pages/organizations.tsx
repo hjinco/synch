@@ -1,8 +1,10 @@
 import { useRouter } from "@tanstack/react-router";
 import {
+  ArrowLeft,
   ArrowUpRight,
   Check,
   Copy01,
+  CreditCard01,
   RefreshCw01,
   UserPlus01,
 } from "@untitledui/icons";
@@ -12,6 +14,7 @@ import {
   BannerDescription,
   BannerActions,
 } from "@/components/ui/banner";
+import { AppLink } from "@/components/app-link";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, Field } from "@/components/ui/field";
 import {
@@ -22,8 +25,7 @@ import {
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { AppLink } from "@/components/app-link";
-import { AuthenticatedHeader } from "../components/authenticated-header";
+import { AccountMenu } from "../components/account-menu";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
 import {
@@ -108,14 +110,7 @@ export function OrganizationsPage({
     setOrganization(detail);
     setOrganizations((items) =>
       items.map((item) =>
-        item.id === detail.id
-          ? {
-              ...item,
-              name: detail.name,
-              sharing: detail.sharing,
-              billingUrl: detail.billingUrl,
-            }
-          : item,
+        item.id === detail.id ? { ...item, name: detail.name } : item,
       ),
     );
     const url = new URL(location.href);
@@ -289,27 +284,40 @@ export function OrganizationsPage({
     : null;
 
   const billingUrl = safeLocalizedBillingUrl(organization?.billingUrl, locale);
-  const activeOrganizationSummary =
-    organization ?? organizations.find((item) => item.id === selectedId) ?? null;
 
   const showDetail = organization && pendingAction !== "switch";
 
   return (
     <>
-      <AuthenticatedHeader
-        activeRoute="organizations"
-        locale={locale}
-        t={t}
-        user={user}
-        disabled={busy}
-        organizations={organizations}
-        selectedOrganizationId={selectedId || null}
-        activeOrganization={activeOrganizationSummary}
-        onSelectOrganization={(id) => {
-          setSelectedId(id);
-          void perform(async () => {}, "switch", id);
-        }}
-      />
+      <header className="flex min-h-11 w-full items-start gap-2 px-4 py-2">
+        <Button
+          variant="tertiary"
+          size="compact"
+          leadingIcon={ArrowLeft}
+          asChild
+        >
+          <AppLink
+            id="vaults-link"
+            href={localUrl(organization ? organizationVaultsPath(organization.id) : "/vaults", locale)}
+          >
+            {t("vaults")}
+          </AppLink>
+        </Button>
+        {user && (
+          <AccountMenu
+            user={user}
+            t={t}
+            locale={locale}
+            disabled={busy}
+            organizations={organizations}
+            selectedId={selectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              void perform(async () => {}, "switch", id);
+            }}
+          />
+        )}
+      </header>
       <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
         <ManagementHeader
           id="organization-header"
@@ -320,9 +328,22 @@ export function OrganizationsPage({
           }
           actions={
             showDetail ? (
-              <Badge variant="dot" color="accent">
-                {t(organization.role)}
-              </Badge>
+              <>
+                <Badge variant="dot" color="accent">
+                  {t(organization.role)}
+                </Badge>
+                {organization.sharing.enabled && billingUrl && (
+                  <Button
+                    variant="tertiary"
+                    size="compact"
+                    leadingIcon={CreditCard01}
+                    trailingIcon={ArrowUpRight}
+                    asChild
+                  >
+                    <a href={billingUrl}>{t("billing")}</a>
+                  </Button>
+                )}
+              </>
             ) : undefined
           }
         />

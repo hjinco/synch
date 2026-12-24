@@ -27,15 +27,7 @@
     "accountLoginFailed": "Couldn’t restart sign-in. Please try again.",
     "accountLoadFailed": "Couldn’t check your account. Please try again.",
     "accountDeleteFailed": "Couldn’t confirm account deletion. Check your connection and try again.",
-    "accountChanged": "Your account changed. Review the requirements again.",
-    "signedIn": "Signed in",
-    "signOut": "Sign out",
-    "unableToSignOut": "Unable to sign out.",
-    "organization": "Organization",
-    "navPrimary": "Primary",
-    "navVaults": "Remote vaults",
-    "navOrganization": "Organization",
-    "navBilling": "Billing"
+    "accountChanged": "Your account changed. Review the requirements again."
   },
   "signin": {
     "accountDeleted": "Your account has been deleted.",
@@ -119,7 +111,6 @@
     "checkingSession": "Checking session...",
     "loggedInAs": "Logged in as {account}",
     "openFromObsidian": "Start sign-in from Synch inside Obsidian, then use the page it opens.",
-    "openFromClient": "Start sign-in from Obsidian or the Synch CLI, then open the link it provides.",
     "checkingDevice": "Checking the sign-in request...",
     "approved": "Obsidian sign-in was allowed. Return to Obsidian to finish.",
     "cliApproved": "Synch CLI sign-in was allowed. Return to your terminal to finish.",
@@ -207,9 +198,7 @@
     "deletionRunning": "Deletion in progress",
     "deletionUnknown": "Unknown deletion status",
     "copyVaultId": "Copy vault ID",
-    "copyCliCommand": "Copy CLI command",
     "vaultIdCopied": "Vault ID copied",
-    "cliCommandCopied": "CLI command copied",
     "copyFailed": "Unable to copy"
   },
   "organizations": {

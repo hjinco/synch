@@ -193,7 +193,7 @@ describe("vault safety", () => {
     render(<SwitchingVaults t={await translator("vaults", "en")} />);
     await screen.findByText("Visible");
     expect(screen.queryByText("Other organization")).toBeNull();
-    expect(screen.getByRole("button", { name: organization.name })).toBeTruthy();
+    expect(screen.queryByText(organization.name)).toBeNull();
     expect(screen.queryByText("Member vault")).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     const queuedActions = screen.getByLabelText("Actions for Visible");

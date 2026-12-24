@@ -4,12 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { AppLink } from "@/components/app-link";
 import { useEffect, useState } from "react";
 import {
+  Brand,
   BusyButton,
   LoadingSkeleton,
   Status,
   type StatusValue,
 } from "../components/common";
-import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
 import {
@@ -141,43 +141,37 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   }
 
   return (
-    <>
-      <AuthenticatedHeader
-        activeRoute="invitations"
-        locale={locale}
-        t={t}
-        user={user}
-        disabled={busy}
-        rightSlot={
-          user ? (
-            <div className="flex min-w-0 items-center gap-3">
-              {user.email && (
-                <span
-                  id="user"
-                  className={cn(
-                    typeClass("caption", "compact"),
-                    "hidden truncate text-muted-foreground sm:inline",
-                  )}
-                >
-                  {user.email}
-                </span>
+    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
+      <div className="mb-5 flex min-h-7 items-center justify-between gap-3">
+        <Brand />
+        <div className="flex min-w-0 items-center gap-3">
+          {user?.email && (
+            <span
+              id="user"
+              className={cn(
+                typeClass("caption", "compact"),
+                "hidden truncate text-muted-foreground sm:inline",
               )}
-              <Button
-                type="button"
-                variant="tertiary"
-                size="compact"
-                leadingIcon={LogOut01}
-                disabled={busy}
-                onClick={() => void switchAccount()}
-              >
-                {t("switchAccount")}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      />
-      <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-3xl pt-3 pb-8 sm:pt-5 sm:pb-12">
-        <ManagementHeader title={t("title")} />
+            >
+              {user.email}
+            </span>
+          )}
+          {user && (
+            <Button
+              type="button"
+              variant="tertiary"
+              size="compact"
+              leadingIcon={LogOut01}
+              disabled={busy}
+              onClick={() => void switchAccount()}
+            >
+              {t("switchAccount")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <ManagementHeader title={t("title")} />
 
       <div className="grid max-w-2xl gap-3">
         {loading ? (
@@ -300,6 +294,5 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
         )}
       </div>
     </main>
-    </>
   );
 }

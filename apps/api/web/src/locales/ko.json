@@ -16,7 +16,6 @@
     "checkingSession": "세션 확인 중...",
     "loggedInAs": "{account}(으)로 로그인됨",
     "openFromObsidian": "Obsidian 안의 Synch에서 로그인을 시작한 뒤, 열리는 페이지를 사용하세요.",
-    "openFromClient": "Obsidian 또는 Synch CLI에서 로그인을 시작한 뒤, 제공된 링크를 여세요.",
     "checkingDevice": "로그인 요청 확인 중...",
     "approved": "Obsidian 로그인이 허용되었습니다. 완료하려면 Obsidian으로 돌아가세요.",
     "cliApproved": "Synch CLI 로그인이 허용되었습니다. 완료하려면 터미널로 돌아가세요.",
@@ -68,15 +67,7 @@
     "accountLoginFailed": "로그인을 다시 시작하지 못했습니다. 다시 시도해 주세요.",
     "accountLoadFailed": "탈퇴 조건을 확인하지 못했습니다. 다시 시도해 주세요.",
     "accountDeleteFailed": "계정 삭제 여부를 확인하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.",
-    "accountChanged": "계정 상태가 변경되었습니다. 탈퇴 조건을 다시 확인해 주세요.",
-    "signedIn": "로그인됨",
-    "signOut": "로그아웃",
-    "unableToSignOut": "로그아웃할 수 없습니다.",
-    "organization": "조직",
-    "navPrimary": "주요 탐색",
-    "navVaults": "원격 vault",
-    "navOrganization": "조직",
-    "navBilling": "결제"
+    "accountChanged": "계정 상태가 변경되었습니다. 탈퇴 조건을 다시 확인해 주세요."
   },
   "signin": {
     "accountDeleted": "계정이 삭제되었습니다.",
@@ -207,9 +198,7 @@
     "deletionRunning": "삭제 중",
     "deletionUnknown": "삭제 상태를 확인할 수 없음",
     "copyVaultId": "Vault ID 복사",
-    "copyCliCommand": "CLI 명령 복사",
     "vaultIdCopied": "Vault ID 복사됨",
-    "cliCommandCopied": "CLI 명령 복사됨",
     "copyFailed": "복사할 수 없음"
   },
   "organizations": {

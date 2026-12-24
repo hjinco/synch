@@ -1,5 +1,5 @@
 import type { OrganizationSummary } from "../lib/organizations";
-import { Building02, LogOut01, Settings01, Trash01 } from "@untitledui/icons";
+import { LogOut01, Trash01 } from "@untitledui/icons";
 import {
   DropdownMenu,
   DropdownContent,
@@ -118,7 +118,6 @@ export function AccountMenu({
             <MenuItem
               key={item.id}
               index={index}
-              icon={Building02}
               label={item.name}
               checked={item.id === selectedId}
               onSelect={() => {
@@ -129,13 +128,9 @@ export function AccountMenu({
           {settings && (
             <MenuItem
               index={choices.length}
-              icon={Settings01}
               label={settings.label}
               onSelect={settings.open}
             />
-          )}
-          {(choices.length > 0 || settings) && (
-            <div className="mx-2 my-1 h-px bg-border" role="separator" />
           )}
           <MenuItem
             index={choices.length + (settings ? 1 : 0)}
