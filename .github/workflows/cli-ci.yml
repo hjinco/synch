@@ -28,8 +28,6 @@ jobs:
         if: ${{ !inputs.workspace-tests }}
         run: cargo nextest run --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
-        env:
-          SYNCH_API_BASE_URL: https://api.synch.run
       - run: target/release/synch --help
       - uses: actions/upload-artifact@v7
         with:
