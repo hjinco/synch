@@ -92,7 +92,7 @@ fn shared_server_slots_release_before_download_and_on_cancellation() {
         storage_ms: 15.,
     });
     let c = Clock::new(&env);
-    let other = c.peer();
+    let other = c.peer(1);
     c.run(async {
         assert!(c.process(true).now_or_never().is_none());
     });
@@ -337,4 +337,198 @@ fn cancelled_jobs_release_bandwidth_and_idle_time_earns_no_credit() {
         c.disk(100, true).await;
     });
     assert_eq!(c.now(), 1110.);
+}
+
+#[cfg(feature = "correctness")]
+fn memory_simulation() -> crate::Simulation {
+    let config = crate::Config {
+        environment: clock().0.borrow().environment.clone(),
+        concurrency: 2,
+        readers: 2,
+        batch_size: 4,
+        memory_mib: 64,
+        file_rules: Default::default(),
+    };
+    crate::Simulation::new(config, crate::RemoteKind::Memory).unwrap()
+}
+
+#[cfg(feature = "correctness")]
+#[test]
+fn replay_distinguishes_forced_delivery_from_cancellation_either_side_of_a_grant() {
+    let simulation = memory_simulation();
+    let clock = simulation.controlled_clock(|_| panic!("no choice for a single ticket"));
+    let log = Recording::default();
+    clock.record_execution(log.clone(), 1);
+    let peer = clock.peer(1);
+    let waker = Waker::noop();
+    for after_grant in [false, true] {
+        let mut task = Box::pin(peer.wait(Lane::Disk, 1.));
+        assert!(
+            task.as_mut()
+                .poll(&mut Context::from_waker(waker))
+                .is_pending()
+        );
+        if after_grant {
+            assert_eq!(clock.0.borrow_mut().advance().len(), 1);
+        }
+        drop(task);
+    }
+    clock.run(peer.wait(Lane::Disk, 1.));
+    let tickets: Vec<_> = log
+        .take()
+        .into_iter()
+        .filter(|e| !matches!(e, Event::Polled { .. }))
+        .collect();
+    let queued = |ticket| Event::Enqueue {
+        peer: 1,
+        ticket,
+        lane: Lane::Disk,
+        not_before: 0.,
+    };
+    assert_eq!(
+        tickets,
+        [
+            Event::World(1),
+            queued(1),
+            Event::Cancelled(1),
+            queued(2),
+            Event::Grant(2),
+            Event::Cancelled(2),
+            queued(3),
+            Event::Grant(3),
+            Event::Delivered(3),
+        ]
+    );
+}
+
+#[cfg(feature = "correctness")]
+#[test]
+fn unwinding_a_recorded_operation_preserves_the_prefix_and_isolates_other_runs() {
+    use crate::replay::{
+        capture,
+        events::{Status, Work},
+    };
+    let first = clock();
+    let log = Recording::default();
+    first.record_execution(log.clone(), 1);
+    let second = clock();
+    let separate = Recording::default();
+    second.record_execution(separate.clone(), 2);
+    let result: crate::Result<()> = capture(|| {
+        let _span = first.span(Kind::Commit);
+        second.span(Kind::Read).complete(10);
+        panic!("unexpected termination");
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        log.take(),
+        [
+            Event::World(1),
+            Event::Queued {
+                peer: 0,
+                work: Work::Operation(Kind::Commit)
+            },
+            Event::Started(1),
+            Event::Finished(1, Status::Dropped),
+        ]
+    );
+    assert_eq!(
+        separate.take(),
+        [
+            Event::World(2),
+            Event::Queued {
+                peer: 0,
+                work: Work::Operation(Kind::Read)
+            },
+            Event::Started(1),
+            Event::Finished(1, Status::Complete),
+        ]
+    );
+}
+
+#[cfg(feature = "correctness")]
+#[test]
+fn direct_scans_watchers_and_request_errors_record_their_own_outcomes() {
+    use crate::{
+        Error, Fault,
+        replay::events::{Problem, Status, Watch, Work},
+    };
+    use sync_runtime::{local::events::Change, pull};
+    let simulation = memory_simulation();
+    let clock = simulation.controlled_clock(|ready| ready[0]);
+    let log = Recording::default();
+    clock.record_execution(log.clone(), 1);
+    let device = simulation.join().unwrap();
+    let scan = clock.run(device.scan()).unwrap();
+    assert_eq!(scan.files_scanned, 0);
+    assert!(
+        !clock
+            .run(device.observe_change("private.md", Change::Delete))
+            .unwrap()
+    );
+    device.faults().arm(Fault::NetworkError, 0);
+    let request = pull::Request {
+        since_cursor: 0,
+        target_cursor: None,
+        after: None,
+        limit: 1,
+        entry_ids: None,
+    };
+    assert_eq!(
+        clock.run(device.list_page(&request)).err(),
+        Some(Error::Injected(Fault::NetworkError))
+    );
+    device.faults().take_hit();
+    device.vault.put("private.md", b"secret".to_vec());
+    clock.run(async {
+        let mut scan = Box::pin(device.scan());
+        assert!(futures_util::poll!(&mut scan).is_pending());
+        let mut watch = Box::pin(device.observe_change("private.md", Change::Modify));
+        assert!(futures_util::poll!(&mut watch).is_pending());
+        drop(watch);
+        drop(scan);
+    });
+    let events = log.take();
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let Event::Finished(id, status) = *event else {
+                return None;
+            };
+            let Event::Queued { peer, work } = events[id] else {
+                panic!("missing request")
+            };
+            if matches!(
+                work,
+                Work::Scan | Work::Watch(_) | Work::Operation(Kind::Page)
+            ) {
+                assert_eq!(peer, 1);
+                Some((work, status))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (
+                Work::Scan,
+                Status::Scanned {
+                    scanned: 0,
+                    upserts: 0,
+                    deletes: 0
+                }
+            ),
+            (Work::Watch(Watch::Delete), Status::UntrackedDelete),
+            (
+                Work::Operation(Kind::Page),
+                Status::Failed(Problem::Injected(Fault::NetworkError))
+            ),
+            (Work::Watch(Watch::Modify), Status::Dropped),
+            (Work::Scan, Status::Dropped),
+        ]
+    );
+    let json = serde_json::to_string(&events).unwrap();
+    assert!(!json.contains("private.md") && !json.contains("secret"));
 }

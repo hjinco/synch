@@ -23,6 +23,22 @@ use sync_runtime::{
     },
 };
 
+#[cfg(feature = "correctness")]
+use crate::replay::events::{Event, Status, Work};
+
+#[cfg_attr(
+    feature = "correctness",
+    derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        serde::Serialize,
+        serde::Deserialize
+    )
+)]
+#[cfg_attr(feature = "correctness", serde(rename_all = "kebab-case"))]
 pub enum Request {
     Push,
     Pull,
@@ -115,56 +131,67 @@ impl Device {
 
     pub fn transfer(&self, request: Request) -> impl Future<Output = Result<()>> + '_ {
         Box::pin(async move {
-            let engine = &self.session.engine;
-            let complete = match request {
-                Request::Retry => {
-                    if !self.session.retry_pending() {
-                        return Err("No retry scheduled".into());
-                    }
-                    self.fire_timer(Timer::SyncRetry).await?;
-                    true
-                }
-                #[cfg(feature = "correctness")]
-                Request::StartWatching => {
-                    if !self.session.watching.get() || !engine.active() {
-                        // Seeding may have left a transfer-only connection open.
-                        engine.stop_auto_sync(self, true)?;
-                        engine.start_watching(self).await?;
-                    }
-                    true
-                }
-                #[cfg(feature = "correctness")]
-                Request::LocalChange => {
-                    self.fire_timer(Timer::Push).await?;
-                    true
-                }
-                #[cfg(feature = "correctness")]
-                Request::ManualSync => {
-                    engine.sync_now(self).await?;
-                    true
-                }
-                #[cfg(feature = "correctness")]
-                Request::SyncOnce => {
-                    let result = engine.sync_once(self, |_| Ok(())).await;
-                    self.session.watching.set(false);
-                    result?.complete
-                }
-                Request::Push | Request::Pull => {
-                    self.fire_timer(Timer::SyncRetry).await?;
-                    self.check_failure()?;
-                    let mut host = self.clone();
-                    host.directional = true;
-                    engine
-                        .schedule_transfer(&host, matches!(request, Request::Push))
-                        .await?;
-                    true
-                }
-            };
-            self.check_failure()?;
-            complete
-                .then_some(())
-                .ok_or_else(|| "Incomplete one-shot sync".into())
+            #[cfg(feature = "correctness")]
+            let op = self.clock.started(Work::Transfer(request));
+            let result = self.execute_transfer(request).await;
+            #[cfg(feature = "correctness")]
+            if let Some(op) = op {
+                op.result(&result, |_| Status::Complete);
+            }
+            result
         })
+    }
+
+    async fn execute_transfer(&self, request: Request) -> Result<()> {
+        let engine = &self.session.engine;
+        let complete = match request {
+            Request::Retry => {
+                if !self.session.retry_pending() {
+                    return Err("No retry scheduled".into());
+                }
+                self.fire_timer(Timer::SyncRetry).await?;
+                true
+            }
+            #[cfg(feature = "correctness")]
+            Request::StartWatching => {
+                if !self.session.watching.get() || !engine.active() {
+                    // Seeding may have left a transfer-only connection open.
+                    engine.stop_auto_sync(self, true)?;
+                    engine.start_watching(self).await?;
+                }
+                true
+            }
+            #[cfg(feature = "correctness")]
+            Request::LocalChange => {
+                self.fire_timer(Timer::Push).await?;
+                true
+            }
+            #[cfg(feature = "correctness")]
+            Request::ManualSync => {
+                engine.sync_now(self).await?;
+                true
+            }
+            #[cfg(feature = "correctness")]
+            Request::SyncOnce => {
+                let result = engine.sync_once(self, |_| Ok(())).await;
+                self.session.watching.set(false);
+                result?.complete
+            }
+            Request::Push | Request::Pull => {
+                self.fire_timer(Timer::SyncRetry).await?;
+                self.check_failure()?;
+                let mut host = self.clone();
+                host.directional = true;
+                engine
+                    .schedule_transfer(&host, matches!(request, Request::Push))
+                    .await?;
+                true
+            }
+        };
+        self.check_failure()?;
+        complete
+            .then_some(())
+            .ok_or_else(|| "Incomplete one-shot sync".into())
     }
 
     pub fn check_failure(&self) -> Result<()> {
@@ -310,10 +337,17 @@ impl Host for Device {
 
 impl scheduler::Control for Device {
     type Error = Error;
-    fn scheduled(&self, _: bool) -> Result<()> {
+    fn scheduled(&self, _deferred: bool) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.clock.event(|peer| Event::Scheduled {
+            peer,
+            deferred: _deferred,
+        });
         Ok(())
     }
     fn idle(&self) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.clock.event(Event::Idle);
         Ok(())
     }
     fn polling(&self) -> bool {
@@ -331,7 +365,13 @@ impl scheduler::Control for Device {
 }
 
 impl scheduler::Runtime for Device {
-    fn retry(&self, _: scheduler::Retry) -> Result<()> {
+    fn retry(&self, _retry: scheduler::Retry) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.clock.event(|peer| Event::Retry {
+            peer,
+            attempt: _retry.attempt,
+            delay_ms: _retry.delay_ms,
+        });
         Ok(())
     }
 }
@@ -348,6 +388,8 @@ impl FailureHost<Error> for Device {
         self.session.engine.stop_if_active(self)
     }
     fn surface(&self, error: &Error) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.clock.event(|peer| Event::Surfaced(peer, error.into()));
         self.session
             .failure
             .borrow_mut()
@@ -379,7 +421,9 @@ impl ApplicationHost<Socket> for Device {
     fn scan_io(&self) -> impl sync_runtime::operations::ScanHost<Error = Error> + '_ {
         self.clone()
     }
-    fn report(&self, _: application::Event<'_>) -> Result<()> {
+    fn report(&self, _event: application::Event<'_>) -> Result<()> {
+        #[cfg(feature = "correctness")]
+        self.clock.event(|peer| Event::sync(peer, _event));
         Ok(())
     }
 }

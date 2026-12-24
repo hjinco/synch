@@ -185,6 +185,8 @@ struct State {
     db: RefCell<Index>,
     cursor: Cell<u64>,
     local: String,
+    #[cfg(feature = "correctness")]
+    events: Option<(u64, crate::replay::events::Recording)>,
     remote: RefCell<Option<String>>,
     metrics: Metrics,
 }
@@ -200,11 +202,19 @@ impl Store {
         }
     }
 
-    pub(crate) fn new(local: String) -> Self {
+    pub(crate) fn new(local: String, _clock: &crate::clock::Clock) -> Self {
         Self(Rc::new(State {
             local,
+            #[cfg(feature = "correctness")]
+            events: _clock.recording().map(|log| (_clock.peer_id(), log)),
             ..State::default()
         }))
+    }
+    #[cfg(feature = "correctness")]
+    fn record(&self, event: impl FnOnce(u64) -> crate::replay::events::Event) {
+        if let Some((peer, log)) = &self.0.events {
+            log.push(event(*peer));
+        }
     }
     pub fn copy_from(&self, other: &Self) {
         *self.0.db.borrow_mut() = other.0.db.borrow().clone();
@@ -578,11 +588,18 @@ impl Tables for Store {
         #[cfg(not(feature = "correctness"))]
         let hashes = vec![None; reads.blobs.len()];
         let Some(writes) = plan.decide(rows, hashes)? else {
+            #[cfg(feature = "correctness")]
+            self.record(|peer| crate::replay::events::Event::Transaction { peer, rows: None });
             return Ok(false);
         };
         let count = writes.put.len() + writes.remove.len();
         self.0.db.borrow_mut().apply(writes)?;
         self.metrics().borrow_mut().store_rows_written += count;
+        #[cfg(feature = "correctness")]
+        self.record(|peer| crate::replay::events::Event::Transaction {
+            peer,
+            rows: Some(count),
+        });
         Ok(true)
     }
     async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
@@ -666,6 +683,8 @@ impl SessionStore for Store {
             return Err("Cursor did not advance".into());
         }
         self.0.cursor.set(cursor);
+        #[cfg(feature = "correctness")]
+        self.record(|peer| crate::replay::events::Event::Checkpoint { peer, cursor });
         Ok(())
     }
     async fn marked(&self, ids: &[String]) -> Result<Vec<bool>> {

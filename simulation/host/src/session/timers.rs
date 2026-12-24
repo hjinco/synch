@@ -10,21 +10,29 @@ use std::{
 struct Registration {
     deadline: Cell<f64>,
     tick: Tick,
+    #[cfg(feature = "correctness")]
+    trace: Option<crate::replay::events::Registration>,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Timers(Rc<RefCell<BTreeMap<Timer, Rc<Registration>>>>);
 
 impl Timers {
-    fn schedule(&self, now: f64, tick: Tick) -> scheduler::CancelTimer {
+    fn schedule(&self, clock: &crate::clock::Clock, tick: Tick) -> scheduler::CancelTimer {
         let kind = tick.kind();
         let registration = Rc::new(Registration {
-            deadline: Cell::new(now + tick.delay()),
+            deadline: Cell::new(clock.now() + tick.delay()),
+            #[cfg(feature = "correctness")]
+            trace: clock.register(kind, tick.delay()),
             tick,
         });
         self.0.borrow_mut().insert(kind, registration.clone());
         let timers = self.clone();
         Box::new(move || {
+            #[cfg(feature = "correctness")]
+            if let Some(trace) = &registration.trace {
+                trace.cancel();
+            }
             timers.remove(&registration);
         })
     }
@@ -51,7 +59,7 @@ impl Timers {
 
 impl scheduler::Clock for Device {
     fn schedule(&self, tick: Tick) -> scheduler::CancelTimer {
-        self.session.timers.schedule(self.clock.now(), tick)
+        self.session.timers.schedule(&self.clock, tick)
     }
 }
 
@@ -62,6 +70,10 @@ impl Device {
             return Ok(());
         };
         self.clock.wait_until(job.deadline.get()).await;
+        #[cfg(feature = "correctness")]
+        if let Some(trace) = &job.trace {
+            trace.fire();
+        }
         // A second edit may already have replaced this timer.
         if job.tick.repeats() {
             job.deadline.set(self.clock.now() + job.tick.delay());

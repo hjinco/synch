@@ -1,11 +1,13 @@
-use crate::reconcile::{Decision, decide};
+use crate::reconcile::Decision;
 use crate::{Action, Checkpoint, Edit, Error, Install, Local, MAX_REVISION, Method, Pull};
 
 impl Checkpoint {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.base.validate()?;
         self.remote.validate()?;
-        if self.remote.revision < self.base.revision
+        if self.changed_root.is_some_and(|revision| {
+            revision <= self.base.revision || revision > self.remote.revision
+        }) || self.remote.revision < self.base.revision
             || self.remote.revision == self.base.revision && self.remote != self.base
             || self.attempt.is_some() && (self.sequence == 0 || self.generation == 0)
         {
@@ -35,14 +37,14 @@ impl Checkpoint {
             Some(Action::Download(pull)) => {
                 self.preparing(pull)
                     && matches!(
-                        decide(self.base, pull.expected, self.remote, self.policy),
+                        self.decision(pull.expected, self.remote, self.policy),
                         Decision::Download | Decision::Conflict
                     )
             }
             Some(Action::Merge { base, pull }) => {
                 self.preparing(pull)
                     && self.base == base
-                    && decide(base, pull.expected, self.remote, self.policy) == Decision::Merge
+                    && self.decision(pull.expected, self.remote, self.policy) == Decision::Merge
             }
             Some(Action::Install(i) | Action::RecoverInstall(i)) => self.valid_install(i),
         };
@@ -101,7 +103,22 @@ impl Checkpoint {
             merge_text: true,
             ..self.policy
         };
-        match (decide(self.base, expected, target, policy), i.method) {
+        // A later rewrite supersedes the checkpoint's last-change marker.
+        // The older installation must still match its own journaled evidence.
+        if self.changed_root.is_none_or(|last| last <= target.revision)
+            && i.same_root != self.changed_root.is_none()
+        {
+            return false;
+        }
+        let decision = crate::Observation {
+            base: self.base,
+            local: expected,
+            remote: target,
+            policy,
+            same_root: i.same_root,
+        }
+        .decision();
+        match (decision, i.method) {
             (Decision::Download, Method::Replace) => i.pull.destination(self.base) == i.output,
             (Decision::Move(file), Method::Move) => i.output == Some(file),
             (Decision::Remove, Method::Remove) => i.output.is_none(),

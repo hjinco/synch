@@ -90,6 +90,7 @@ fn run(mut seed: u64, ids: [u128; 3]) -> Trace {
             Action::Resolve(p) => Outcome::Rejected {
                 mutation: p.mutation,
                 head: p.edit.base,
+                same_root: true,
             },
             other => panic!("unexpected request {other:?}"),
         };

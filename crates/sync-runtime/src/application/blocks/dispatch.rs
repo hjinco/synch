@@ -81,7 +81,9 @@ pub(super) fn decide(
 /// A different root at the very next revision proves a dispatched write lost
 /// the race. A later revision cannot.
 pub(super) fn can_merge(pending: &PendingRow, revision: u64, root: ContentRef<Id>) -> bool {
-    pending.queued_block()
-        || direct_successor(pending, revision)
-            && pending.v3.as_ref().and_then(|v| v.content_ref) != Some(root)
+    sync_core::incoming::admission::can_merge(
+        pending.queued_block(),
+        direct_successor(pending, revision),
+        pending.v3.as_ref().and_then(|v| v.content_ref) == Some(root),
+    )
 }

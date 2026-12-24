@@ -16,13 +16,13 @@ pub(super) type Ahead<E> = RefCell<Option<Result<ListedPage<E>, E>>>;
 
 pub(super) struct WindowPlan<'a, E> {
     pub prefixes: Prefixes,
-    paths: Paths,
+    paths: Installs,
     remaining: usize,
     next: Option<&'a Ahead<E>>,
 }
 
 impl<'a, E> WindowPlan<'a, E> {
-    pub fn new(jobs: &[Install], paths: Paths, next: Option<&'a Ahead<E>>) -> Self {
+    pub fn new(jobs: &[Install], paths: Installs, next: Option<&'a Ahead<E>>) -> Self {
         Self {
             prefixes: Prefixes::new(jobs.iter().map(|job| job.seq)),
             paths,

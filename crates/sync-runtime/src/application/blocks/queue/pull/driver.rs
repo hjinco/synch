@@ -4,7 +4,7 @@ use super::*;
 
 struct Batch {
     jobs: Vec<Install>,
-    paths: Paths,
+    paths: Installs,
     policy: plan::Batch,
 }
 
@@ -17,7 +17,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     ) -> Result<(), H::Error> {
         self.install_batch(&mut batch.jobs, None, deferred, run)
             .await?;
-        batch.paths = Paths::default();
+        batch.paths = Installs::default();
         Ok(())
     }
 
@@ -42,7 +42,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
 
         let mut batch = Batch {
             jobs: Vec::new(),
-            paths: Paths::default(),
+            paths: Installs::default(),
             policy: plan::Batch::new(page_len, prepared.len(), || self.group_limit()),
         };
         for item in entries {
@@ -236,10 +236,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             Command::Install { independent } => independent,
         };
-        if !independent || batch.jobs.len() >= batch.policy.width || !batch.paths.add(&target.path)
+        if !independent
+            || batch.jobs.len() >= batch.policy.width
+            || !batch.paths.reserve(
+                target.revision.entry_id,
+                rules::path_alias_key(&target.path),
+                None,
+            )
         {
             self.flush_installs(batch, deferred, run).await?;
-            batch.paths.add(&target.path);
+            batch.paths.reserve(
+                target.revision.entry_id,
+                rules::path_alias_key(&target.path),
+                None,
+            );
         }
         let observed = watch.filter(|_| independent).and_then(|watch| {
             let state = record.map(|row| Box::new(row.state()));

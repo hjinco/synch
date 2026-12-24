@@ -399,6 +399,45 @@ fn sealed(transfer: &str, root: &str, size: usize) -> Value {
     json!({"transferId":transfer,"phase":"sealed","root":{"kind":"block","blobId":root,"sizeBytes":size,"state":"live"}})
 }
 
+#[cfg(feature = "correctness")]
+fn record_commit(
+    op: &crate::replay::events::Operation,
+    server_cursor: u64,
+    mutations: usize,
+    reply: &Value,
+) {
+    use crate::replay::events::Receipt;
+    // The sender may be replaying a receipt below the current server head.
+    // Record the original acknowledgement and whether peers are notified.
+    op.commit(
+        server_cursor,
+        reply["cursor"].as_u64(),
+        reply["broadcastCursor"].as_u64(),
+        mutations,
+    );
+    for item in reply["results"].as_array().into_iter().flatten() {
+        let receipt = match item["status"].as_str() {
+            Some("accepted") => match (item["revision"].as_u64(), item["cursor"].as_u64()) {
+                (Some(revision), Some(cursor)) => Receipt::Accepted { revision, cursor },
+                _ => Receipt::Invalid,
+            },
+            Some("rejected") if item["code"] == "stale_revision" => Receipt::Stale,
+            Some("rejected") => Receipt::Rejected,
+            _ => Receipt::Invalid,
+        };
+        op.receipt(receipt);
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    mut span: crate::trace::Span<'_>,
+    reply: Value,
+) -> Result<T> {
+    let decoded = span.check(serde_json::from_value(reply).map_err(|e| e.to_string().into()));
+    span.complete(0);
+    decoded
+}
+
 impl Device {
     /// Check the local checkpoint against the authoritative revisions and
     /// encrypted roots. Snapshot reads stay outside the measured transfer.
@@ -480,57 +519,59 @@ impl Device {
     }
 
     pub async fn list_page(&self, request: &pull::Request) -> Result<Page> {
-        let span = self.clock.span(Kind::Page);
+        let mut span = self.clock.span(Kind::Page);
         self.stats().borrow_mut().page_requests += 1;
-        self.clock.boundary(crate::Fault::NetworkError).await?;
+        span.check(self.clock.boundary(crate::Fault::NetworkError).await)?;
         let page = if self.clock.modeled_server() {
             self.clock.request(json_size(request), 0).await;
             self.clock.process(false).await;
-            let page = self.page_reply(request)?;
+            let page = span.check(self.page_reply(request))?;
             self.clock
                 .wait(Lane::Download, json_size(&page) as f64)
                 .await;
             page
         } else {
             // Preserve the explorer's original snapshot point and ordering.
-            let page = self.page_reply(request)?;
+            let page = span.check(self.page_reply(request))?;
             self.clock
                 .request(json_size(request), json_size(&page))
                 .await;
             page
         };
-        span.complete(0);
-        serde_json::from_value(page).map_err(|e| e.to_string().into())
+        decode(span, page)
     }
 
     pub async fn commit_items(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
         #[cfg(feature = "correctness")]
         self.clock.1.pause(crate::control::Boundary::Commit).await;
-        let span = self.clock.span(Kind::Commit);
+        let mut span = self.clock.span(Kind::Commit);
         self.stats().borrow_mut().commit_attempts += 1;
-        let messages = serde_json::to_value(items).map_err(|e| e.to_string())?;
+        let messages = span.check(serde_json::to_value(items).map_err(|e| e.to_string().into()))?;
         self.clock.request(json_size(&messages), 0).await;
-        self.clock.boundary(crate::Fault::NetworkError).await?;
+        span.check(self.clock.boundary(crate::Fault::NetworkError).await)?;
         let note = messages
             .as_array()
             .unwrap()
             .iter()
             .any(|item| self.store.note(item["entryId"].as_str().unwrap()));
         self.clock.process(true).await;
-        let result = self.commit_reply(&messages)?;
-        self.clock.boundary(crate::Fault::AfterCommit).await?;
+        let result = span.check(self.commit_reply(&messages))?;
+        #[cfg(feature = "correctness")]
+        if let Some(op) = &span.operation {
+            record_commit(op, self.remote.borrow().cursor, items.len(), &result);
+        }
+        span.check(self.clock.boundary(crate::Fault::AfterCommit).await)?;
         self.clock
             .wait(Lane::Download, json_size(&result) as f64)
             .await;
         let mut stats = self.stats().borrow_mut();
-        span.complete(0);
         stats.commits.push(items.len());
         if note {
             stats
                 .first_note_commit_ack_ms
                 .get_or_insert(self.clock.elapsed());
         }
-        serde_json::from_value(result).map_err(|e| e.to_string().into())
+        decode(span, result)
     }
 }
 
@@ -565,8 +606,8 @@ impl http::Host for Device {
                 Kind::Control
             }
         };
-        let span = self.clock.span(kind);
-        let _request_buffer = self.clock.buffer(body.map_or(0, Vec::len))?;
+        let mut span = self.clock.span(kind);
+        let _request_buffer = span.check(self.clock.buffer(body.map_or(0, Vec::len)))?;
         #[cfg(feature = "correctness")]
         if body.is_some() {
             self.clock.1.pause(crate::control::Boundary::Upload).await;
@@ -582,9 +623,13 @@ impl http::Host for Device {
         } else {
             self.clock.request(upload, 0).await;
         }
-        self.clock.boundary(crate::Fault::NetworkError).await?;
+        span.check(self.clock.boundary(crate::Fault::NetworkError).await)?;
         self.clock.process(kind != Kind::Control).await;
-        let (status, reply) = self.transfer_reply(request, body)?;
+        let (status, reply) = span.check(self.transfer_reply(request, body))?;
+        #[cfg(feature = "correctness")]
+        if let Some(op) = &span.operation {
+            op.reply(status);
+        }
         #[cfg(feature = "correctness")]
         if matches!(reply, Reply::Ciphertext(_)) {
             self.clock.1.pause(crate::control::Boundary::Download).await;
@@ -599,7 +644,7 @@ impl http::Host for Device {
             Reply::Json(value) => json_size(value),
         };
         let _response_buffer = if matches!(reply, Reply::Ciphertext(_)) {
-            self.clock.buffer(size)?
+            span.check(self.clock.buffer(size))?
         } else {
             None
         };
@@ -681,4 +726,56 @@ fn remote_selection_is_explicit_and_feature_checked() {
         cfg!(feature = "api")
     );
     assert!(from_str::<RemoteKind>(r#""cloudflare""#).is_err());
+}
+
+#[cfg(all(test, feature = "correctness"))]
+#[test]
+fn replayed_acknowledgements_are_distinct_from_the_latest_head_and_broadcast() {
+    use crate::{
+        clock::Clock,
+        replay::events::{Event, Problem, Receipt, Recording, Status},
+    };
+    let clock = Clock::new(&Default::default());
+    let log = Recording::default();
+    clock.record_execution(log.clone(), 2);
+    for broadcast in [None, Some(3)] {
+        let span = clock.span(Kind::Commit);
+        let reply = json!({"cursor":3, "broadcastCursor":broadcast, "results":[
+            {"status":"accepted","cursor":3,"revision":1},
+            {"status":"rejected","code":"stale_revision"}
+        ]});
+        record_commit(span.operation.as_ref().unwrap(), 4, 2, &reply);
+        span.complete(0);
+    }
+    // A complete transport can still supply an invalid application response.
+    assert!(decode::<Page>(clock.span(Kind::Page), json!({"invalid":true})).is_err());
+    let events = log.take();
+    let mut commits = 0;
+    for event in &events {
+        if let Event::Commit {
+            operation,
+            server_cursor,
+            acknowledged,
+            broadcast,
+            mutations,
+        } = *event
+        {
+            assert_eq!((server_cursor, acknowledged, mutations), (4, Some(3), 2));
+            assert_eq!(broadcast, [None, Some(3)][commits]);
+            assert!(events.contains(&Event::Receipt(
+                operation,
+                Receipt::Accepted {
+                    revision: 1,
+                    cursor: 3
+                }
+            )));
+            assert!(events.contains(&Event::Receipt(operation, Receipt::Stale)));
+            commits += 1;
+        }
+    }
+    assert_eq!(commits, 2);
+    assert!(matches!(
+        events.last(),
+        Some(Event::Finished(_, Status::Failed(Problem::Other)))
+    ));
 }

@@ -83,6 +83,7 @@ impl Rig {
         self.observe(
             id,
             Event::Remote {
+                same_root: true,
                 entry: EntryId(id),
                 head,
             },

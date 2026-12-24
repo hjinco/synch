@@ -1,3 +1,5 @@
+#[cfg(feature = "correctness")]
+use crate::replay::events::{Status, Work};
 use crate::{Device, Error, Result, device::vault_id, store::Store};
 use std::rc::Rc;
 use sync_content::v3::{Metadata, Revision};
@@ -186,7 +188,7 @@ impl Device {
     pub async fn scan_deferring(&self, path: &str) -> Result<ScanResult> {
         let mut device = self.clone();
         device.deferred = Some(path.to_owned());
-        operations::queue_scan(device)?.await
+        device.run_scan().await
     }
 
     pub async fn scan(&self) -> Result<ScanResult> {
@@ -196,14 +198,47 @@ impl Device {
     pub async fn scan_with_lookup(&self, lookup: bool) -> Result<ScanResult> {
         let mut device = self.clone();
         device.lookup = lookup;
-        operations::queue_scan(device)?.await
+        device.run_scan().await
+    }
+
+    async fn run_scan(self) -> Result<ScanResult> {
+        #[cfg(feature = "correctness")]
+        let op = self.clock.started(Work::Scan);
+        let result = match operations::queue_scan(self) {
+            Ok(scan) => scan.await,
+            Err(e) => Err(e),
+        };
+        #[cfg(feature = "correctness")]
+        if let Some(op) = op {
+            op.result(&result, |scan| Status::Scanned {
+                scanned: scan.files_scanned,
+                upserts: scan.files_queued_for_upsert,
+                deletes: scan.files_queued_for_delete,
+            });
+        }
+        result
     }
 
     pub async fn observe(&self, path: &str, change: Change) -> Result<()> {
         self.observe_change(path, change).await.map(drop)
     }
 
-    pub async fn observe_change(&self, path: &str, mut change: Change) -> Result<bool> {
+    pub async fn observe_change(&self, path: &str, change: Change) -> Result<bool> {
+        #[cfg(feature = "correctness")]
+        let op = self.clock.started(Work::Watch((&change).into()));
+        let result = self.submit_change(path, change).await;
+        #[cfg(feature = "correctness")]
+        if let Some(op) = op {
+            op.result(&result, |queued| match queued {
+                None => Status::Excluded,
+                Some(false) => Status::UntrackedDelete,
+                Some(true) => Status::Complete,
+            });
+        }
+        result.map(Option::unwrap_or_default)
+    }
+
+    async fn submit_change(&self, path: &str, mut change: Change) -> Result<Option<bool>> {
         // Check both ends of a move. Moving outside the selection can still
         // remove a tracked source without granting access to the destination.
         let rules = &self.session.selection.rules;
@@ -216,15 +251,15 @@ impl Device {
             *from_included &= rules.included(old_path);
             *has_file &= rules.included(path);
             if !*from_included && !*has_file {
-                return Ok(false);
+                return Ok(None);
             }
         } else if !rules.included(path) {
-            return Ok(false);
+            return Ok(None);
         }
         let event = WatchEvent { path, change };
         match operations::events::submit(self.clone(), event)?.await? {
-            "queued" => Ok(true),
-            "untracked-delete" => Ok(false),
+            "queued" => Ok(Some(true)),
+            "untracked-delete" => Ok(Some(false)),
             _ => Err(Error::IgnoredEdit),
         }
     }
@@ -440,8 +475,8 @@ impl Scan for Listing {
     async fn hash(&self, _: &(), file: &Listed) -> Result<String> {
         let device = &self.local.device;
         let size = file.stat.size as u64;
-        let admission = device.clock.queue(crate::trace::Kind::HashAdmission);
-        let _grant = device.budget.request_hash(size).await?;
+        let mut admission = device.clock.queue(crate::trace::Kind::HashAdmission);
+        let _grant = admission.check(device.budget.request_hash(size).await)?;
         admission.start();
         admission.complete(0);
         let start = device.clock.now();

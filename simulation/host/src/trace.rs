@@ -5,6 +5,7 @@ use std::{rc::Weak, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "correctness", derive(serde::Deserialize))]
 pub enum Kind {
     CpuPoll,
     CpuHash,
@@ -167,10 +168,16 @@ impl Trace {
 pub(crate) struct Span<'a> {
     clock: &'a Clock,
     id: Option<usize>,
+    #[cfg(feature = "correctness")]
+    pub(crate) operation: Option<crate::replay::events::Operation>,
 }
 
 impl Span<'_> {
     pub(crate) fn start(&self) {
+        #[cfg(feature = "correctness")]
+        if let Some(op) = &self.operation {
+            op.start();
+        }
         if let Some(id) = self.id {
             self.clock.record(|trace, now| {
                 let time = trace.timestamp(trace.operations[id].kind, now);
@@ -179,7 +186,24 @@ impl Span<'_> {
         }
     }
 
+    /// Observe a returned error before propagating it. A live span whose
+    /// future is cancelled never takes this branch. Performance spans keep
+    /// their transport boundaries even on a later response decoding error.
+    pub(crate) fn check<T>(&mut self, result: crate::Result<T>) -> crate::Result<T> {
+        #[cfg(feature = "correctness")]
+        if let Err(e) = &result
+            && let Some(op) = self.operation.take()
+        {
+            op.finish(crate::replay::events::Status::Failed(e.into()));
+        }
+        result
+    }
+
     pub(crate) fn complete(mut self, bytes: usize) {
+        #[cfg(feature = "correctness")]
+        if let Some(op) = self.operation.take() {
+            op.finish(crate::replay::events::Status::Complete);
+        }
         if let Some(id) = self.id.take() {
             self.clock
                 .record(|trace, now| trace.finish(id, now, true, bytes));
@@ -201,6 +225,8 @@ impl Clock {
         Span {
             clock: self,
             id: self.record(|trace, now| trace.queue(kind, now)),
+            #[cfg(feature = "correctness")]
+            operation: self.operation(crate::replay::events::Work::Operation(kind)),
         }
     }
 

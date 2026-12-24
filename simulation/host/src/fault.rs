@@ -73,6 +73,8 @@ impl Faults {
     pub(crate) async fn stop_upload(&self, clock: &Clock) -> ! {
         self.triggered_ms.set(Some(clock.elapsed()));
         self.triggered.set(Some(Fault::UploadInterrupted));
+        #[cfg(feature = "correctness")]
+        clock.event(|peer| crate::replay::events::Event::Injected(peer, Fault::UploadInterrupted));
         pending().await
     }
 
@@ -104,6 +106,8 @@ impl Faults {
         }
         self.triggered_ms.set(Some(clock.elapsed()));
         self.triggered.set(Some(fault));
+        #[cfg(feature = "correctness")]
+        clock.event(|peer| crate::replay::events::Event::Injected(peer, fault));
         if fault.crashes() {
             pending().await
         } else {

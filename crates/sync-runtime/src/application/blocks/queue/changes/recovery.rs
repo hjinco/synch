@@ -20,7 +20,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && host.config_path(path)? == rules::ConfigPath::Enabled;
         let plan = plan_change(state, old, path, &Incoming::Recorded, config_delete)
             .map_err(H::invalid)?;
-        if matches!(plan, Plan::Finish(Action::Defer)) {
+        if matches!(plan, Plan::Finish(Finish::Defer)) {
             return Ok(false);
         }
         let local = state.local.as_ref().filter(|r| !r.deleted);
@@ -33,10 +33,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             path
         };
-        let candidate = match &plan {
-            Plan::Conflict { copy, .. } => Some(copy.as_str()),
-            _ => None,
-        };
+        let copy = conflict_path(&plan, state, old).map_err(H::invalid)?;
+        let candidate = copy.as_deref();
         // A newer head cannot bypass a copy made by an older policy.
         // Keep just this entry pending if we cannot inspect the copy.
         if let Some(copy) = candidate

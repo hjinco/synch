@@ -137,6 +137,7 @@ fn ambiguous_receipt_keeps_its_identity_even_across_another_failure() {
         Outcome::Rejected {
             mutation: p.mutation,
             head: START,
+            same_root: true,
         },
     );
     finish(&mut state, C);
@@ -158,6 +159,7 @@ fn a_stale_rejection_prevents_an_upload_on_the_old_base() {
         Outcome::Rejected {
             mutation: p.mutation,
             head: peer,
+            same_root: false,
         },
     );
     complete(&mut state, Outcome::Hashed(B));
@@ -273,5 +275,56 @@ fn restore_rejects_a_misbound_or_inconsistent_journal() {
         },
     ] {
         assert_eq!(Entry::restore(state.id(), invalid), Err(Error::Invariant));
+    }
+}
+
+#[test]
+fn the_same_winner_delivered_by_rejection_or_watch_has_one_resolution() {
+    for same_root in [true, false] {
+        for recovering in [false, true] {
+            let mut state = edit_until(4);
+            if recovering {
+                send(&mut state, Event::Reopen);
+            }
+            let Some(Action::Commit(p) | Action::Resolve(p)) = state.attempt() else {
+                panic!()
+            };
+            let head = Head {
+                revision: 2,
+                content: Some(file(2, 1)),
+            };
+            let watch = Event::Remote {
+                entry: state.id(),
+                head,
+                same_root,
+            };
+            let rejected = Event::Completed(
+                state.active().unwrap().token,
+                Outcome::Rejected {
+                    mutation: p.mutation,
+                    head,
+                    same_root,
+                },
+            );
+            let receive = |events: [Event; 2]| {
+                let mut next = state;
+                for event in events {
+                    send(&mut next, event);
+                }
+                complete(&mut next, Outcome::Hashed(B));
+                next
+            };
+            let from_watch = receive([watch, rejected]);
+            let from_receipt = receive([rejected, watch]);
+            assert_eq!(from_watch, from_receipt);
+            match from_watch.attempt().unwrap() {
+                Action::Install(i) if same_root => {
+                    assert_eq!(i.method, Method::Move);
+                    assert_eq!(i.output, Some(file(2, 2)));
+                }
+                Action::Download(pull) if !same_root => assert_eq!(pull.target, head),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }

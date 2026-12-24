@@ -1,5 +1,8 @@
 //! Replay and minimization shared by the explorer and fault benchmarks.
 
+#[cfg(feature = "correctness")]
+pub mod events;
+
 /// Keep the observations made before a simulator assertion. All clients
 /// and the remote are discarded on unwind. Retrying always builds a new run.
 pub fn capture<T>(run: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {

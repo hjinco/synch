@@ -28,6 +28,7 @@ fn observe(entry: &mut Entry, file: Option<File>) -> Option<Effect> {
 
 fn pull(entry: &mut Entry, local: Option<File>, remote: Option<File>) -> Option<Effect> {
     let event = Event::Remote {
+        same_root: true,
         entry: entry.id(),
         head: Head {
             revision: 2,
@@ -455,6 +456,7 @@ fn a_restore_never_adopts_an_independent_creation_at_the_tombstone() {
             )
             .unwrap();
             let restored = Event::Remote {
+                same_root: true,
                 entry: e.id(),
                 head: Head {
                     revision: 3,

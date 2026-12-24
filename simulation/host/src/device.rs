@@ -86,7 +86,7 @@ impl Device {
         first: u64,
         clock: Clock,
     ) -> Result<Self> {
-        let store = Store::new(identifier(first).to_string());
+        let store = Store::new(identifier(first).to_string(), &clock);
         let vault = Rc::new(Vault::new(clock.clone(), store.metrics().clone()));
         Self::open(
             config,

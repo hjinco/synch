@@ -38,6 +38,10 @@ impl Observation {
         {
             return Err(Error::InvalidRevision);
         }
+        Ok(self.decision())
+    }
+
+    pub(crate) fn decision(self) -> Decision {
         let plan = decide(self.base, self.local, self.remote, self.policy);
         // A different root with the old plaintext digest may hide a
         // remote rewrite. Carry only an edit over a proven rename.
@@ -47,9 +51,23 @@ impl Observation {
             && let (Some(source), Some(target)) = (self.local, self.remote.content)
             && source.digest != target.digest
         {
-            return Ok(competing(self.policy));
+            return competing(self.policy);
         }
-        Ok(plan)
+        plan
+    }
+}
+
+impl crate::Checkpoint {
+    pub(crate) fn decision(&self, local: Option<File>, remote: Head, policy: Policy) -> Decision {
+        Observation {
+            base: self.base,
+            local,
+            remote,
+            policy,
+            // A later spelling alone cannot prove reuse of an older root.
+            same_root: self.changed_root.is_none(),
+        }
+        .decision()
     }
 }
 
@@ -112,7 +130,7 @@ impl Pull {
     }
 }
 
-pub(crate) fn decide(base: Head, local: Option<File>, remote: Head, policy: Policy) -> Decision {
+fn decide(base: Head, local: Option<File>, remote: Head, policy: Policy) -> Decision {
     // A file created after a tombstone is a different identity, even
     // when the remote restored identical bytes before we could assign it.
     if base.deleted()

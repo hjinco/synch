@@ -134,10 +134,14 @@ impl Scheduler {
     }
 
     pub fn track(&mut self, id: EntryId, base: Head) -> Result<(), Error> {
-        if self.entries.contains_key(&id) || self.reserved_copy(id) {
+        self.register(Entry::synced(id, base)?)
+    }
+
+    pub(crate) fn register(&mut self, entry: Entry) -> Result<(), Error> {
+        if self.entries.contains_key(&entry.id()) || self.reserved_copy(entry.id()) {
             return Err(Error::DuplicateEntry);
         }
-        self.entries.insert(id, Entry::synced(id, base)?);
+        self.entries.insert(entry.id(), entry);
         Ok(())
     }
 
@@ -172,6 +176,12 @@ impl Scheduler {
     /// Feed external observations. Finish workers through complete so late
     /// callbacks cannot accidentally release a newer job's reservations.
     pub fn observe(&mut self, id: EntryId, event: Event) -> Result<(), Error> {
+        let next = self.project(id, event)?;
+        self.entries.insert(id, next);
+        Ok(())
+    }
+
+    pub(crate) fn project(&self, id: EntryId, event: Event) -> Result<Entry, Error> {
         let entry = self.entries.get(&id).ok_or(Error::UnknownEntry)?;
         let submitted = self.owners.contains_key(&id);
         if matches!(event, Event::Completed(..) | Event::Reopen)
@@ -192,8 +202,11 @@ impl Scheduler {
         } else {
             next
         };
-        self.entries.insert(id, next);
-        Ok(())
+        Ok(next)
+    }
+
+    pub(crate) fn projected(&mut self, updates: BTreeMap<EntryId, Entry>) {
+        self.entries.extend(updates);
     }
 
     /// Validate every member before applying any. Returns the bindings the

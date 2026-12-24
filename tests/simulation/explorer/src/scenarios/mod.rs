@@ -18,7 +18,7 @@ const ORIGINAL: &[u8] = b"title\n\nbody\n";
 const LOCAL: &[u8] = "title\n\n본문\n".as_bytes();
 const REMOTE: &[u8] = b"updated\n\nbody\n";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Conflict,
     Timeline,
@@ -49,16 +49,14 @@ pub fn execute(
     s: &Scenario,
     activity: &mut Option<sync_simulation_harness::Activity>,
     phase: &mut Phase,
+    recording: &sync_simulation_host::replay::events::Recording,
     choose: impl FnMut(&[u64]) -> u64 + 'static,
 ) -> Result<Outcome> {
     let selector = std::rc::Rc::new(std::cell::RefCell::new(choose));
     let create = |peers| {
         let shared = selector.clone();
         let choose = move |ready: &[u64]| shared.borrow_mut()(ready);
-        match &s.config {
-            Some(config) => World::with_config(peers, choose, config.clone()),
-            None => World::new(peers, choose),
-        }
+        World::controlled(peers, choose, s.config.clone(), Some(recording.clone()))
     };
     let mut world = create(s.peers)?;
     let original_id = recovery::publish_base(&mut world, s)?;

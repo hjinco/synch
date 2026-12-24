@@ -1,5 +1,7 @@
 //! Single-threaded discrete-event clock. Drive ready work to quiescence before
 //! advancing all active transfers to the next timer, rate change or completion.
+#[cfg(feature = "correctness")]
+use crate::replay::events::{Event, Recording};
 mod disk;
 mod server;
 use server::Server;
@@ -92,6 +94,11 @@ impl Environment {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    feature = "correctness",
+    derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(feature = "correctness", serde(rename_all = "kebab-case"))]
 pub enum Lane {
     Timer,
     Upload,
@@ -132,6 +139,8 @@ struct Timeline {
     trace: Option<Trace>,
     #[cfg(feature = "correctness")]
     controller: Option<crate::control::Controller>,
+    #[cfg(feature = "correctness")]
+    recording: Option<Recording>,
 }
 
 impl Timeline {
@@ -185,6 +194,9 @@ impl Timeline {
             } else {
                 controller.choose(&ready)
             };
+            if let Some(log) = &self.recording {
+                log.push(Event::Grant(id));
+            }
             return vec![self.jobs.remove(&id).unwrap().waiter];
         }
         let index = self.link_index();
@@ -241,7 +253,11 @@ impl Timeline {
 }
 
 #[derive(Clone)]
-pub struct Clock(Rc<RefCell<Timeline>>, pub(crate) Rc<crate::fault::Faults>);
+pub struct Clock(
+    Rc<RefCell<Timeline>>,
+    pub(crate) Rc<crate::fault::Faults>,
+    #[cfg(feature = "correctness")] u64,
+);
 
 struct Ready(AtomicBool);
 impl Wake for Ready {
@@ -254,12 +270,22 @@ struct Ticket {
     clock: Clock,
     id: u64,
     body: Option<(Lane, usize)>,
+    #[cfg(feature = "correctness")]
+    delivered: bool,
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut timeline = self.clock.0.borrow_mut();
         let job = timeline.jobs.remove(&self.id);
+        #[cfg(feature = "correctness")]
+        if let Some(log) = &timeline.recording {
+            log.push(if self.delivered {
+                Event::Delivered(self.id)
+            } else {
+                Event::Cancelled(self.id)
+            });
+        }
         if let Some((lane, size)) = self.body {
             // A completed job may already be off the queue when a sibling
             // interrupts the session before this future is polled again.
@@ -293,13 +319,38 @@ impl Clock {
                 api_ms: 0.,
                 #[cfg(feature = "correctness")]
                 controller: None,
+                #[cfg(feature = "correctness")]
+                recording: None,
             })),
             Default::default(),
+            #[cfg(feature = "correctness")]
+            0,
         )
     }
 
-    pub(crate) fn peer(&self) -> Self {
-        Self(self.0.clone(), Default::default())
+    pub(crate) fn peer(&self, _peer: u64) -> Self {
+        Self(
+            self.0.clone(),
+            Default::default(),
+            #[cfg(feature = "correctness")]
+            _peer,
+        )
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn peer_id(&self) -> u64 {
+        self.2
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn recording(&self) -> Option<Recording> {
+        self.0.borrow().recording.clone()
+    }
+
+    #[cfg(feature = "correctness")]
+    pub fn record_execution(&self, log: Recording, peers: usize) {
+        log.push(Event::World(peers));
+        self.0.borrow_mut().recording = Some(log);
     }
 
     #[cfg(feature = "correctness")]
@@ -392,6 +443,10 @@ impl Clock {
                 let span = self.span(Kind::CpuPoll);
                 let result = task.as_mut().poll(&mut Context::from_waker(&waker));
                 span.complete(0);
+                #[cfg(feature = "correctness")]
+                self.event(|_| Event::Polled {
+                    ready: result.is_ready(),
+                });
                 if let Poll::Ready(value) = result {
                     return value;
                 }
@@ -409,6 +464,9 @@ impl Clock {
         let mut timeline = self.0.borrow_mut();
         assert!(timeline.jobs.is_empty());
         timeline.time = timeline.time.max(deadline);
+        if let Some(log) = &timeline.recording {
+            log.push(Event::Advance(timeline.time));
+        }
     }
 
     pub(crate) async fn wait_until(&self, deadline: f64) {
@@ -449,9 +507,18 @@ impl Clock {
         let mut ticket = None;
         poll_fn(|cx| {
             let mut t = self.0.borrow_mut();
-            match &ticket {
-                Some(Ticket { id, .. }) => {
+            match &mut ticket {
+                Some(Ticket {
+                    id,
+                    #[cfg(feature = "correctness")]
+                    delivered,
+                    ..
+                }) => {
                     let Some(job) = t.jobs.get_mut(id) else {
+                        #[cfg(feature = "correctness")]
+                        {
+                            *delivered = true;
+                        }
                         return Poll::Ready(());
                     };
                     job.waiter.clone_from(cx.waker());
@@ -469,7 +536,18 @@ impl Clock {
                             waiter: cx.waker().clone(),
                         },
                     );
+                    #[cfg(feature = "correctness")]
+                    if let Some(log) = &t.recording {
+                        log.push(Event::Enqueue {
+                            peer: self.peer_id(),
+                            ticket: id,
+                            lane,
+                            not_before: _not_before,
+                        });
+                    }
                     ticket = Some(Ticket {
+                        #[cfg(feature = "correctness")]
+                        delivered: false,
                         clock: self.clone(),
                         id,
                         body: body.map(|size| (lane, size)),

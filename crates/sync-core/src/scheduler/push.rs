@@ -2,7 +2,7 @@
 //! byte reservations and immutable snapshots until all workers have joined.
 pub mod run;
 use super::{pages::*, window::Slot};
-use crate::namespace::claims::Reservations;
+use crate::planner::paths::Window;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 #[derive(Default)]
@@ -213,13 +213,13 @@ pub enum Promotion {
 /// with the exact spelling and owner observed after a successful write.
 #[derive(Default)]
 pub struct Claims {
-    names: Reservations,
+    names: Window<String>,
     published: BTreeMap<String, String>,
 }
 
 impl Claims {
-    pub fn reserve(&mut self, source: String, target: Option<String>) -> bool {
-        self.names.reserve(source, target)
+    pub fn reserve(&mut self, id: &str, source: String, target: Option<String>) -> bool {
+        self.names.reserve(id.into(), source, target)
     }
 
     pub fn published(&mut self, id: String, path: String) {
@@ -246,7 +246,7 @@ impl Claims {
             return waiting
                 .position(|item| item == (id, Some(path)))
                 .map_or(Promotion::Defer, Promotion::Replace);
-        } else if !self.reserve(alias, None) {
+        } else if !self.reserve(id, alias, None) {
             return Promotion::Defer;
         }
         Promotion::Insert

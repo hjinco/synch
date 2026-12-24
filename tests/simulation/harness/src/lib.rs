@@ -6,6 +6,8 @@ use sync_simulation_host::control::Boundary;
 #[cfg(test)]
 mod captures;
 #[cfg(test)]
+mod completion_order;
+#[cfg(test)]
 mod delayed_rename;
 mod events;
 mod faults;
@@ -37,6 +39,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use sync_runtime::local::events::Change;
 pub use sync_simulation_host::control::{LegacyFile, Request};
+use sync_simulation_host::replay::events::Recording;
 use sync_simulation_host::{
     Config, Device, Environment, Error, Link, RemoteKind, Result, Simulation, control::Clock,
 };
@@ -59,7 +62,11 @@ impl World {
         choose: impl FnMut(&[u64]) -> u64 + 'static,
         file_rules: sync_runtime::rules::FileRules,
     ) -> Result<Self> {
-        let config = Config {
+        Self::with_config(peers, choose, Self::defaults(file_rules))
+    }
+
+    fn defaults(file_rules: sync_runtime::rules::FileRules) -> Config {
+        Config {
             environment: Environment {
                 rtt_ms: 1.,
                 stat_ms: 1.,
@@ -79,8 +86,7 @@ impl World {
             batch_size: 4,
             memory_mib: 128,
             file_rules,
-        };
-        Self::with_config(peers, choose, config)
+        }
     }
 
     /// Preserve the explorer's choice of ready I/O even with a user profile.
@@ -89,11 +95,26 @@ impl World {
         choose: impl FnMut(&[u64]) -> u64 + 'static,
         config: Config,
     ) -> Result<Self> {
+        Self::controlled(peers, choose, Some(config), None)
+    }
+
+    /// Attach the recorder before the first peer opens its session. Each
+    /// world owns a clock, while the explorer owns the run's entire stream.
+    pub fn controlled(
+        peers: usize,
+        choose: impl FnMut(&[u64]) -> u64 + 'static,
+        config: Option<Config>,
+        recording: Option<Recording>,
+    ) -> Result<Self> {
+        let config = config.unwrap_or_else(|| Self::defaults(Default::default()));
         if peers == 0 {
             return Err("a scenario needs at least one peer".into());
         }
         let simulation = Simulation::new(config, RemoteKind::Api)?;
         let clock = simulation.controlled_clock(choose);
+        if let Some(log) = recording {
+            clock.record_execution(log, peers);
+        }
         let mut world = Self {
             clock,
             simulation,

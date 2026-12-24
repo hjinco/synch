@@ -1,4 +1,4 @@
-use crate::reconcile::{Decision, decide};
+use crate::reconcile::{Decision, Observation};
 use crate::{
     Action, Checkpoint, Draft, Edit, Effect, EntryId, Error, Event, File, Head, Install, Local,
     MAX_REVISION, Method, Outcome, Policy, Proposal, Pull, Token,
@@ -51,6 +51,7 @@ impl Entry {
             id,
             base: head,
             remote: head,
+            changed_root: None,
             local: Local::Verified(head.content),
             generation: 0,
             sequence: 0,
@@ -71,11 +72,33 @@ impl Entry {
         remote: Head,
         policy: Policy,
     ) -> Result<Transition, Error> {
+        Self::from_observation(
+            id,
+            Observation {
+                base,
+                local,
+                remote,
+                policy,
+                same_root: true,
+            },
+        )
+    }
+
+    /// Admit a fresh verified observation, retaining stronger descriptor
+    /// evidence if the host can distinguish a rewrite from a pure rename.
+    pub fn from_observation(id: EntryId, observation: Observation) -> Result<Transition, Error> {
+        let Observation {
+            base,
+            local,
+            remote,
+            policy,
+            same_root,
+        } = observation;
         if remote.revision < base.revision {
             return Err(Error::InvalidRevision);
         }
         let mut state = Self::synced(id, base)?.0;
-        state.observe_remote(remote)?;
+        state.observe_remote(remote, same_root)?;
         state.policy = policy;
         // Fold the initial invalidation and completed verification into
         // one proposed checkpoint. There is no Hash effect to dispatch.
@@ -174,11 +197,15 @@ impl Entry {
                     next.request(Action::Install(install))?;
                 }
             }
-            Event::Remote { entry, head } => {
+            Event::Remote {
+                entry,
+                head,
+                same_root,
+            } => {
                 if entry != self.id() {
                     return Err(Error::WrongOutcome);
                 }
-                if next.observe_remote(head)?
+                if next.observe_remote(head, same_root)?
                     && next.attempt.and_then(Action::recovery).is_none()
                     && !matches!(next.attempt, Some(Action::Recreate(_)))
                 {
@@ -268,7 +295,12 @@ impl Checkpoint {
         self.request(Action::Hash)
     }
 
-    fn observe_remote(&mut self, head: Head) -> Result<bool, Error> {
+    fn accept_base(&mut self, head: Head) {
+        self.base = head;
+        self.changed_root = self.changed_root.filter(|&last| last > head.revision);
+    }
+
+    fn observe_remote(&mut self, head: Head, same_root: bool) -> Result<bool, Error> {
         head.validate()?;
         for known in [self.remote, self.base] {
             if head.revision == known.revision && head != known {
@@ -279,6 +311,9 @@ impl Checkpoint {
             return Ok(false);
         }
         self.remote = head;
+        if !same_root {
+            self.changed_root = Some(head.revision);
+        }
         Ok(true)
     }
 
@@ -306,20 +341,25 @@ impl Checkpoint {
                     revision: p.edit.base.revision + 1,
                     content: p.edit.content,
                 };
-                self.observe_remote(published)?;
-                self.base = published;
+                self.observe_remote(published, false)?;
+                self.accept_base(published);
                 self.rescan()
             }
-            (Action::Commit(p) | Action::Resolve(p), Outcome::Rejected { mutation, head })
-                if mutation == p.mutation && head.revision >= self.base.revision =>
-            {
-                self.observe_remote(head)?;
+            (
+                Action::Commit(p) | Action::Resolve(p),
+                Outcome::Rejected {
+                    mutation,
+                    head,
+                    same_root,
+                },
+            ) if mutation == p.mutation && head.revision >= self.base.revision => {
+                self.observe_remote(head, same_root)?;
                 self.rescan()
             }
             (Action::Download(pull), Outcome::Downloaded(hash))
                 if pull.target.content.map(|f| f.digest) == Some(hash) =>
             {
-                let method = match decide(self.base, pull.expected, pull.target, self.policy) {
+                let method = match self.decision(pull.expected, pull.target, self.policy) {
                     Decision::Conflict => Method::Conflict(self.policy.conflict),
                     Decision::Download => Method::Replace,
                     _ => return Err(Error::Invariant),
@@ -349,7 +389,7 @@ impl Checkpoint {
                 if key == i.journal =>
             {
                 self.last_path = i.output.or(i.pull.expected).map(|f| f.path);
-                self.base = i.pull.target;
+                self.accept_base(i.pull.target);
                 self.rescan()
             }
             (Action::Install(i) | Action::RecoverInstall(i), Outcome::PreservedOnly(key))
@@ -374,6 +414,7 @@ impl Checkpoint {
         self.request(Action::Install(Install {
             journal: self.token(),
             base_revision: self.base.revision,
+            same_root: self.changed_root.is_none(),
             pull,
             output,
             method,
@@ -391,16 +432,16 @@ impl Checkpoint {
             expected: content,
             target: self.remote,
         };
-        match decide(self.base, content, self.remote, self.policy) {
+        match self.decision(content, self.remote, self.policy) {
             Decision::Align => {
-                self.base = self.remote;
+                self.accept_base(self.remote);
                 Ok(())
             }
             Decision::Publish => {
                 if self.remote.revision == MAX_REVISION {
                     return Err(Error::Exhausted);
                 }
-                self.base = self.remote;
+                self.accept_base(self.remote);
                 self.request(Action::Seal(Edit {
                     generation: self.generation,
                     base: self.base,

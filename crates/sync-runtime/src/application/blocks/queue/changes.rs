@@ -12,17 +12,18 @@ mod prepare;
 mod recovery;
 use apply::Apply;
 use paths::Paths;
-use plan::{Plan, plan_change};
+use plan::{Plan, conflict_path, plan_change};
 use prepare::Admission;
+use sync_core::incoming::{
+    Finish,
+    admission::{self, Admission as Lookup},
+};
 
 // An interrupted rename can instead be carrying an edit or replacing
 // unmodified content. Only a conflict has a draft to refresh in place.
 pub(super) fn recorded_conflict(state: &StateRow, old: &RemoteRow) -> Option<String> {
     let plan = plan_change(state, old, old.path.as_deref()?, &Incoming::Recorded, false).ok()?;
-    match plan {
-        Plan::Conflict { copy, .. } => Some(copy),
-        _ => None,
-    }
+    conflict_path(&plan, state, old).ok()?
 }
 
 pub(super) enum Action {
@@ -35,6 +36,16 @@ pub(super) enum Action {
 pub(super) struct Observation {
     pub watch: crate::coordinator::Watch,
     pub state: Option<Box<StateRow>>,
+}
+
+impl From<Finish> for Action {
+    fn from(value: Finish) -> Self {
+        match value {
+            Finish::Defer => Self::Defer,
+            Finish::Install => Self::Install,
+            Finish::Done => Self::Done,
+        }
+    }
 }
 
 impl Action {
@@ -305,37 +316,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let record = store::by_id(blocks.tables, &row.entry_id)
             .await
             .map_err(Into::into)?;
-        let Some(record) = record else {
-            // A tombstone for an unknown ID never authorizes removing a local file.
-            return Ok(if row.deleted {
-                Action::Done
-            } else {
-                Action::Install
-            });
+        let mut state = match admission::admit(
+            record.as_ref().map(plan::record),
+            row.deleted,
+            self.read_only,
+        ) {
+            Lookup::Finish(action) => return Ok(action.into()),
+            Lookup::PendingOnReplica => {
+                return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
+            }
+            Lookup::Inspect => record
+                .ok_or_else(|| H::invalid("Missing entry observation"))?
+                .state(),
         };
-        // A restore journal on a new replica does not mean that the file
-        // was installed. Consume its original tombstone without clearing
-        // the request needed for an explicit retry.
-        if row.deleted
-            && record.base_revision == 0
-            && !record.remote_known
-            && !record.local_known
-            && !record.dirty
-            && !record.has_pending()
-            && record.restore_intent().is_some()
-        {
-            return Ok(Action::Done);
-        }
-        // A partial v2 pending record would lose its dirty flag in state().
-        if record.dirty && !record.has_pending() {
-            return Ok(Action::Defer);
-        }
-        let mut state = record.state();
-        // An edit may have arrived after the initial pending-change check.
-        // Never turn it into a merge or a conflict copy on a replica.
-        if self.read_only && state.dirty.is_some() {
-            return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
-        }
         if !state.keys_available(blocks.version)
             || state.dirty.as_ref().is_some_and(|p| p.displacing())
         {
@@ -362,16 +355,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             else {
                 return Ok(Action::Defer);
             };
-            if current.remote_revision == old.revision
-                && current.base_revision < old.revision
-                && (state.local.is_none() || current.local_known || current.dirty)
-            {
+            if !plan::record(&current).recovered(
+                old.revision,
+                state.local.is_some(),
+                self.read_only,
+            ) {
                 return Ok(Action::Defer);
             }
             state = current.state();
-            if !state.keys_available(blocks.version)
-                || current.dirty && (!current.has_pending() || self.read_only)
-            {
+            if !state.keys_available(blocks.version) {
                 return Ok(Action::Defer);
             }
         }
@@ -432,7 +424,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && host.config_path(path)? == rules::ConfigPath::Enabled;
         // An unsubmitted create found under the path lock has a different ID
         // and no common base. Authenticate it before pricing the resolution.
-        let (mut plan, draft) = if state.entry_id != row.entry_id {
+        let (plan, draft) = if state.entry_id != row.entry_id {
             let (plan, file) = self.plan_draft(&state, &row, path).await?;
             (plan, Some(file))
         } else {
@@ -441,7 +433,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 None,
             )
         };
-        let mut paths = Paths::new(&state, path, row.deleted, &plan);
+        let place = |state: &StateRow, plan| {
+            paths::place(state, path, row.deleted, plan, || {
+                state.conflict_path_for(&row)
+            })
+            .map_err(H::invalid)
+        };
+        let mut placement = place(&state, plan)?;
+        let paths = &placement.paths;
         if paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
                 || host.config_path(&paths.base)? != rules::ConfigPath::Ordinary
@@ -449,7 +448,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(Action::Defer);
         }
-        if let Plan::Conflict { ref copy, merge } = plan
+        if let (Plan::Conflict { merge }, Some(name)) = (placement.plan, placement.copy.as_deref())
             && state.base.revision > 0
             && let Incoming::File(remote, target) = incoming
         {
@@ -459,33 +458,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 return Ok(result);
             }
-            if state.remote.as_ref() == Some(&row)
-                && paths.base != path
-                && (paths.source != path || state.merge_output().is_some())
-            {
+            if placement.align_before_copy(
+                state.remote.as_ref() == Some(&row),
+                state.merge_output().is_some(),
+            ) {
                 if let Some(moved) =
-                    Box::pin(self.align_before_conflict(&state, &row, paths.owned(), copy)).await?
+                    Box::pin(self.align_before_conflict(&state, &row, paths.owned(), name)).await?
                 {
                     state = moved;
-                    plan = plan_change(&state, &row, path, &incoming, config_delete)
+                    let updated = plan_change(&state, &row, path, &incoming, config_delete)
                         .map_err(H::invalid)?;
-                    paths = Paths::new(&state, path, row.deleted, &plan);
+                    placement = place(&state, updated)?;
                 } else if state.merge_output().is_some() {
                     return Ok(Action::Defer);
                 }
             }
         }
-        paths.keep_name |= blocks.conflict_keeps_move(&state, &row, &plan).await?;
-        // An older client could stop after moving the edit back to the
-        // remote name. Select that replay only for a journaled vacancy.
-        // The locked apply step rechecks the vacancy and verifies the move.
-        if paths.keep_name && matches!(plan, Plan::CarryEdit) && state.remote.as_ref() == Some(&row)
-        {
-            blocks.admit(&paths.source, false).await?;
-            paths.keep_name = host.writer().exists(&paths.source).await?;
+        placement.paths.keep_name |= blocks
+            .conflict_keeps_move(&state, &row, &placement.plan)
+            .await?;
+        if placement.probe_carried_edit(state.remote.as_ref() == Some(&row)) {
+            blocks.admit(&placement.paths.source, false).await?;
+            placement.paths.keep_name = host.writer().exists(&placement.paths.source).await?;
         }
-        let conflict = match plan {
-            Plan::Finish(action) => return Ok(action),
+        let sync_core::planner::paths::Placement { plan, paths, copy } = placement;
+        match plan {
+            Plan::Finish(action) => return Ok(action.into()),
             Plan::AdvanceDeletion => {
                 // Nothing remains installed for this ID. A different ID may
                 // already own either path, so only compare and update the row.
@@ -493,10 +491,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 blocks.persist(Some(state), installed(row)).await?;
                 return Ok(Action::Done);
             }
-            Plan::Conflict { ref copy, .. } => Some((host.uuid()?, copy.as_str())),
-            _ => None,
+            _ => {}
+        }
+        let conflict = match copy.as_deref() {
+            Some(name) => Some((host.uuid()?, name)),
+            None => None,
         };
-        let mut resources = paths.resources(&row.entry_id, conflict);
+        let mut resources = paths::resources(&paths, &row.entry_id, conflict);
         if draft.is_some() {
             resources.entries.push(state.entry_id.clone());
         }

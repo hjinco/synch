@@ -161,10 +161,12 @@ impl Server {
         request["now"] = json!(self.clock.now() as u64 + 1);
         request["peer"] = json!(format!("peer-{peer}"));
         let mut worker = self.worker.borrow_mut();
-        let span = self.clock.span(crate::trace::Kind::ApiIpc);
+        let mut span = self.clock.span(crate::trace::Kind::ApiIpc);
         let start = Instant::now();
-        let result = worker.as_mut().ok_or("server unavailable")?.call(request);
+        let active = span.check(worker.as_mut().ok_or_else(|| "server unavailable".into()))?;
+        let result = active.call(request);
         self.clock.record_ipc(start.elapsed());
+        let result = span.check(result);
         span.complete(0);
         if result.is_err() {
             worker.take();

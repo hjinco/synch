@@ -3,6 +3,7 @@ mod rotation;
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
 use std::collections::BTreeSet;
+use sync_core::planner::paths::Write;
 use sync_core::scheduler::push::{self, Admission, Claims, Kind, Promotion, Read, run::Run};
 
 struct Job {
@@ -20,11 +21,16 @@ impl window::Job for Job {
     }
 }
 
+fn write(state: &StateRow) -> Option<Write<'_>> {
+    Write::publish(
+        state.base.path.as_deref(),
+        state.local.as_ref().and_then(|l| l.path.as_deref()),
+        state.dirty.as_ref()?.op == Operation::Upsert,
+    )
+}
+
 fn independent_path(state: &StateRow) -> Option<&str> {
-    let path = state.local.as_ref()?.path.as_deref()?;
-    (state.dirty.as_ref()?.op == Operation::Upsert
-        && state.base.path.as_deref().is_none_or(|base| base == path))
-    .then_some(path)
+    write(state)?.file()
 }
 
 fn direct_candidate(state: &StateRow) -> bool {
@@ -89,17 +95,15 @@ fn fresh_metadata(state: &StateRow) -> bool {
 }
 
 fn claim(paths: &mut Claims, state: &StateRow, allow_metadata: bool) -> bool {
-    if let Some(name) = independent_path(state) {
-        return paths.reserve(rules::path_alias_key(name), None);
-    }
-    if !allow_metadata || !fresh_metadata(state) {
-        return false;
-    }
-    let Some(source) = state.base.path.as_deref() else {
-        return false;
+    let (source, target) = match write(state) {
+        Some(Write::File(path)) => (path, None),
+        Some(Write::Metadata { source, target }) if allow_metadata && fresh_metadata(state) => {
+            (source, target)
+        }
+        _ => return false,
     };
-    let target = state.local.as_ref().and_then(|l| l.path.as_deref());
     paths.reserve(
+        &state.entry_id,
         rules::path_alias_key(source),
         target.map(rules::path_alias_key),
     )

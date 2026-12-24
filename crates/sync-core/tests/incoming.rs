@@ -14,6 +14,7 @@ const TEXT: Policy = Policy {
 
 fn remote(head: Head) -> Event {
     Event::Remote {
+        same_root: true,
         entry: EntryId(1),
         head,
     }
@@ -294,6 +295,7 @@ fn verified_snapshot_matches_ordered_observations_and_rejects_stale_heads() {
                         send(
                             &mut original,
                             Event::Remote {
+                                same_root: true,
                                 entry: id,
                                 head: remote,
                             },

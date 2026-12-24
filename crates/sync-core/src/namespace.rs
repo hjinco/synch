@@ -128,6 +128,35 @@ impl Namespace {
         self.owners.insert(file.path, id);
     }
 
+    /// Update an observed set in two passes so a swap never presents two
+    /// owners of the same name. A failed projection leaves both indexes intact.
+    pub(crate) fn replace(
+        &mut self,
+        updates: &BTreeMap<EntryId, Option<File>>,
+    ) -> Result<(), Error> {
+        let mut seen = BTreeSet::new();
+        for file in updates.values().flatten() {
+            if !seen.insert(file.path)
+                || self
+                    .owner(file.path)
+                    .is_some_and(|id| !updates.contains_key(&id))
+            {
+                return Err(Error::DuplicatePath);
+            }
+        }
+        for id in updates.keys() {
+            if let Some(previous) = self.files.remove(id) {
+                self.owners.remove(&previous.path);
+            }
+        }
+        for (&id, &file) in updates {
+            if let Some(file) = file {
+                self.bind(id, file);
+            }
+        }
+        Ok(())
+    }
+
     pub fn side(&self) -> Side {
         self.side
     }
@@ -380,6 +409,7 @@ impl Route {
         Some(crate::Install {
             journal: self.token,
             base_revision: entry.base().revision,
+            same_root: true,
             pull: crate::Pull {
                 expected: Some(source),
                 target: entry.base(),

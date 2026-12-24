@@ -1,6 +1,16 @@
+#[cfg(test)]
+mod evidence;
+mod execution;
 use crate::scenarios::{self, Outcome, Phase, Random, Scenario};
+use execution::Execution;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
+use sync_simulation_host::replay::events::Recording;
+
+const VERSION: u8 = 2;
+fn legacy_version() -> u8 {
+    1
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -9,13 +19,17 @@ struct Decision {
     selected: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trace {
+    #[serde(default = "legacy_version")]
+    version: u8,
     pub scenario: Scenario,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<sync_simulation_harness::Activity>,
     decisions: Vec<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: Option<Execution>,
 }
 
 pub struct Run {
@@ -78,6 +92,13 @@ pub fn record(s: Scenario) -> Run {
 
 impl Trace {
     pub fn replay(self) -> Result<Outcome, String> {
+        // Only pre-upgrade traces may omit execution evidence.
+        match (self.version, &self.execution) {
+            (1, None) | (VERSION, Some(_)) => (),
+            (VERSION, None) => return Err("missing execution evidence".into()),
+            (1, Some(_)) => return Err("unexpected execution evidence in legacy trace".into()),
+            (other, _) => return Err(format!("unsupported replay version {other}")),
+        }
         let mut selected = self
             .decisions
             .iter()
@@ -102,6 +123,14 @@ impl Trace {
         if self.activity != run.trace.activity {
             return Err("replay diverged in device activity".into());
         }
+        if let Some(expected) = self.execution {
+            expected.verify(
+                run.trace
+                    .execution
+                    .as_ref()
+                    .ok_or("missing execution evidence")?,
+            )?;
+        }
         run.result.map_err(|error| error.to_string())
     }
 }
@@ -117,11 +146,12 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
         });
         selected
     };
+    let recording = Recording::default();
     let mut activity = None;
     let mut phase = Phase::Conflict;
     let result = if s.valid() {
         sync_simulation_host::replay::capture(|| {
-            scenarios::execute(&s, &mut activity, &mut phase, choose)
+            scenarios::execute(&s, &mut activity, &mut phase, &recording, choose)
         })
     } else {
         Err("invalid scenario".into())
@@ -129,6 +159,8 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
     let result = result.map_err(|cause| Failure { phase, cause });
     Run {
         trace: Trace {
+            version: VERSION,
+            execution: Some(Execution::new(recording.take(), &result)),
             scenario: s,
             activity,
             decisions: log.take(),
@@ -220,6 +252,8 @@ mod tests {
     fn only_ipc_failures_interrupt_trace_comparison() {
         let interrupted = |cause| Run {
             trace: Trace {
+                version: 1,
+                execution: None,
                 scenario: Scenario::generate(1),
                 activity: None,
                 decisions: vec![],
@@ -345,9 +379,8 @@ mod tests {
                 _ => decisions.push(decisions[0].clone()),
             }
             let trace = Trace {
-                scenario: original.scenario.clone(),
-                activity: original.activity.clone(),
                 decisions,
+                ..original.clone()
             };
             assert!(trace.replay().unwrap_err().starts_with("replay diverged"));
         }

@@ -1,3 +1,5 @@
+#[cfg(feature = "correctness")]
+use crate::replay::events::Change;
 use crate::{Error, Metrics, Result, clock::Clock};
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +57,8 @@ impl Vault {
     }
     // External user edits and setup only. Sync writes go through Writer.
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
+        #[cfg(feature = "correctness")]
+        self.clock.local_change(Change::Written);
         self.sequence.update(|n| n + 1);
         self.files.borrow_mut().insert(
             path.into(),
@@ -76,6 +80,7 @@ impl Vault {
             return Err("same-stat save changed the file size".into());
         }
         file.bytes = Rc::new(bytes.to_vec());
+        self.clock.local_change(Change::SameStat);
         Ok(())
     }
 
@@ -91,6 +96,7 @@ impl Vault {
             .remove(temp)
             .ok_or_else(|| Error::MissingFile(temp.into()))?;
         files.insert(path.into(), file);
+        self.clock.local_change(Change::Replaced);
         Ok(())
     }
     pub fn file(&self, path: &str) -> Result<File> {
@@ -196,6 +202,8 @@ impl Vault {
         if restore {
             let saved = self.captures.borrow_mut().remove(&key).unwrap();
             self.files.borrow_mut().insert(from.into(), saved);
+            #[cfg(feature = "correctness")]
+            self.clock.local_change(Change::Restored);
         } else {
             let original = if captured {
                 self.captures.borrow_mut().remove(&key).unwrap()
@@ -206,14 +214,19 @@ impl Vault {
                 #[cfg(feature = "correctness")]
                 if self.capture_next_move.take() {
                     self.captures.borrow_mut().insert(key, original);
+                    self.clock.local_change(Change::Captured);
                     self.clock.boundary(crate::Fault::AfterWrite).await?;
                     return Ok(false);
                 }
                 self.files.borrow_mut().insert(path.into(), original);
                 #[cfg(feature = "correctness")]
+                self.clock.local_change(Change::Moved);
+                #[cfg(feature = "correctness")]
                 self.clock.1.published(path).await;
             } else {
                 self.captures.borrow_mut().insert(key, original);
+                #[cfg(feature = "correctness")]
+                self.clock.local_change(Change::Captured);
             }
         }
         self.clock.boundary(crate::Fault::AfterWrite).await?;
@@ -230,6 +243,8 @@ impl Vault {
             .map(|file| file.bytes.as_slice())
             != expected
         {
+            #[cfg(feature = "correctness")]
+            self.clock.local_change(Change::ChangedDuringWrite);
             return Ok(false);
         }
         self.clock.boundary(crate::Fault::WriteError).await?;
@@ -308,6 +323,8 @@ impl Writer for Vault {
         }
         let file = files.remove(from).ok_or("Missing rename source")?;
         files.insert(to.into(), file);
+        #[cfg(feature = "correctness")]
+        self.clock.local_change(Change::Moved);
         Ok(())
     }
     async fn remove(&self, path: &str) -> Result<()> {
@@ -315,6 +332,8 @@ impl Writer for Vault {
             .borrow_mut()
             .remove(path)
             .ok_or("Missing removal source")?;
+        #[cfg(feature = "correctness")]
+        self.clock.local_change(Change::Removed);
         Ok(())
     }
 }

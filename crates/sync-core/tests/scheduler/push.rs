@@ -74,7 +74,7 @@ fn only_a_full_homogeneous_tail_can_refill_on_regular_slots() {
 #[test]
 fn promotion_requires_the_exact_owner_and_releases_only_one_successor() {
     let mut claims = Claims::default();
-    assert!(claims.reserve("note".into(), None));
+    assert!(claims.reserve("a", "note".into(), None));
     let waiting = [("b", Some("Note")), ("a", Some("Note"))];
     assert_eq!(
         claims.promote("a", "note", true, true, waiting.into_iter(), "note".into()),
@@ -100,7 +100,7 @@ fn promotion_requires_the_exact_owner_and_releases_only_one_successor() {
     assert_eq!(promote("a", "Note", false), Promotion::Defer);
     assert_eq!(promote("a", "Note", true), Promotion::Insert);
     assert_eq!(promote("a", "Note", true), Promotion::Defer);
-    assert!(!claims.reserve("note/child".into(), None));
+    assert!(!claims.reserve("c", "note/child".into(), None));
 }
 
 #[test]

@@ -51,11 +51,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local draft"))?;
         let file = self.pending_digest(id, path, pending).await?;
-        let plan = if row.hash == pending.hash {
-            Plan::Acknowledge { same: true }
-        } else {
-            Plan::preserve(draft, row, None).map_err(H::invalid)?
-        };
+        let plan = Plan::draft(row.hash == pending.hash);
         Ok((plan, file))
     }
 }

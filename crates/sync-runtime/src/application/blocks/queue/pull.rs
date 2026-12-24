@@ -10,6 +10,8 @@ use prepare::Live;
 use std::collections::BTreeMap;
 use sync_core::scheduler::pull::{self as plan, Base, Command, Completion};
 
+type Installs = sync_core::planner::paths::Window<Id>;
+
 struct Pull {
     stream: plan::Run,
     replay: Replay,

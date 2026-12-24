@@ -140,6 +140,8 @@ pub struct Install {
     pub journal: Token,
     pub base_revision: u64,
     pub pull: Pull,
+    /// Evidence bound to this installation, even if a later head arrives.
+    pub same_root: bool,
     pub output: Option<File>,
     pub method: Method,
     /// Independent local file at the old name. Recheck it but never write it.
@@ -237,6 +239,8 @@ pub enum Outcome {
     Rejected {
         mutation: Mutation,
         head: Head,
+        /// Same continuity evidence as Event::Remote for this head.
+        same_root: bool,
     },
     /// Includes ambiguous outcomes. Pause until explicitly retried.
     Failed,
@@ -250,6 +254,9 @@ pub enum Event {
     Remote {
         entry: EntryId,
         head: Head,
+        /// The new head reuses the previously observed remote root. Supply
+        /// false for a rewrite or if continuity cannot be demonstrated.
+        same_root: bool,
     },
     Configure(Policy),
     Completed(Token, Outcome),
@@ -275,6 +282,9 @@ pub struct Checkpoint {
     pub id: EntryId,
     pub base: Head,
     pub remote: Head,
+    /// Most recent change of the immutable root after the installed base.
+    /// It rules out digest-only rename inference until the base catches up.
+    pub changed_root: Option<u64>,
     pub local: Local,
     pub generation: u64,
     pub sequence: u64,
