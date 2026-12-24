@@ -5,6 +5,8 @@ export const ko = {
     "vault.allVaults": "모든 vault",
     "vault.accessApproved": "접근이 승인되었습니다. 연결할 비밀번호를 설정하세요.",
     "vault.copyCode": "코드 복사",
+    "vault.codeCopied": "인증 코드를 클립보드에 복사했습니다.",
+    "vault.codeCopyFailed": "인증 코드를 복사하지 못했습니다.",
     "vault.checkApproval": "승인 확인",
     "vault.requestHelp": "새 요청이 필요한가요?",
     "vault.invitedNeedsEmpty": "초대받은 vault는 비어 있는 로컬 vault에만 연결할 수 있습니다. 새 Obsidian vault를 만들고 Synch를 활성화한 뒤 다시 연결하세요.",

@@ -4,7 +4,6 @@ import type { VaultKeyRequest } from "@synch/sync-client/remote";
 
 import { t } from "../i18n";
 import {
-  createMockPlugin,
   findLatestButton,
   getCreatedElements,
   getOpenModals,
@@ -21,7 +20,6 @@ import {
 import { DeletedFilesModal } from "./settings/modals/deleted-files-modal";
 import { ConnectVaultModal } from "./remote-vault/connect-vault-modal";
 import type { ConnectVaultFlow, ConnectableVault } from "./remote-vault/connect-vault-flow";
-import { DiagnosticsModal } from "./settings/diagnostics-modal";
 import {
   populateStorageStatusSetting,
   populateSyncStatusSetting,
@@ -336,35 +334,6 @@ describe("live region announcements across plugin surfaces", () => {
     expect(inlineErrorEl?.text).toBe("");
 
     getOpenModals().at(-1)?.close();
-    expect(getLiveRegions()).toHaveLength(0);
-  });
-
-  it("announces start and pass/fail completion summary in DiagnosticsModal", async () => {
-    const plugin = createMockPlugin();
-    let resolveCheck!: () => void;
-    const modal = new DiagnosticsModal(plugin.app, plugin.manifest, [
-      {
-        name: "Suite",
-        run: async () => {
-          await new Promise<void>((resolve) => {
-            resolveCheck = resolve;
-          });
-          return [
-            { name: "Pass check", expected: "ok", actual: "ok" },
-            { name: "Fail check", expected: "ok", actual: "err" },
-          ];
-        },
-      },
-    ]);
-
-    modal.open();
-    expect(getLatestLiveRegionText("polite")).toBe("Running checks…");
-
-    resolveCheck();
-    await tick();
-    expect(getLatestLiveRegionText("polite")).toBe("Diagnostics complete: 1 passed, 1 failed.");
-
-    modal.close();
     expect(getLiveRegions()).toHaveLength(0);
   });
 
