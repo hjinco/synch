@@ -187,14 +187,13 @@ describe("device approval", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Start sign-in from Synch inside Obsidian, then use the page it opens.",
+        "Start sign-in from Obsidian or the Synch CLI, then open the link it provides.",
       ),
     ).toBeTruthy();
-    const vaultsLinks = screen.getAllByRole("link", { name: "Go to vaults" });
-    expect(vaultsLinks.length).toBeGreaterThanOrEqual(2);
-    for (const link of vaultsLinks) {
-      expect(link.getAttribute("href")).toContain("/vaults?lang=en");
-    }
+    const vaultsLink = screen.getByRole("link", { name: "Go to vaults" });
+    expect(vaultsLink.getAttribute("href")).toContain("/vaults?lang=en");
+    const headerVaultsLink = screen.getByRole("link", { name: "Remote vaults" });
+    expect(headerVaultsLink.getAttribute("href")).toContain("/vaults?lang=en");
   });
   it("switches accounts on device page while preserving query parameters and disables during approval", async () => {
     history.replaceState(
@@ -418,11 +417,10 @@ describe("organization management", () => {
     expect(
       screen.getByRole("button", { name: "Switch account" }),
     ).toBeTruthy();
-    const vaultsLinks = screen.getAllByRole("link", { name: "Go to vaults" });
-    expect(vaultsLinks.length).toBeGreaterThanOrEqual(2);
-    for (const link of vaultsLinks) {
-      expect(link.getAttribute("href")).toContain("/vaults?lang=en");
-    }
+    const vaultsLink = screen.getByRole("link", { name: "Go to vaults" });
+    expect(vaultsLink.getAttribute("href")).toContain("/vaults?lang=en");
+    const headerVaultsLink = screen.getByRole("link", { name: "Remote vaults" });
+    expect(headerVaultsLink.getAttribute("href")).toContain("/vaults?lang=en");
   });
   it("allows switching accounts when an invitation is unavailable", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-1");

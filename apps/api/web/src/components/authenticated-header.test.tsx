@@ -70,7 +70,7 @@ describe("shared authenticated top navigation bar", () => {
     expect(billingLink.getAttribute("href")).toBe(
       "https://synch.example/billing?organizationId=org-1",
     );
-    expect(within(header).getByRole("button", { name: "Owner" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Account menu for Owner" })).toBeTruthy();
 
     // Clicking Organization navigates client-side without full document reload
     await userEvent.click(orgLink);
@@ -205,7 +205,7 @@ describe("shared authenticated top navigation bar", () => {
     expect(router.state.location.pathname).toBe("/vaults");
 
     await router.navigate({ to: "/device" });
-    await screen.findByRole("heading", { name: "Finish Synch sign-in in Obsidian" });
+    await screen.findByRole("heading", { name: "Finish Synch sign-in" });
     const devBrand = screen.getByRole("link", { name: "Synch" });
     expect(devBrand.getAttribute("href")).toBe("/vaults?lang=en");
     const devVaults = screen.getByRole("link", { name: "Remote vaults" });
@@ -243,7 +243,7 @@ describe("shared authenticated top navigation bar", () => {
       />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     const menu = await screen.findByRole("menu");
     const items = [
       ...within(menu).getAllByRole("menuitemradio"),

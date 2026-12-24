@@ -365,7 +365,9 @@ fn apply_login_credentials(
     token: Zeroizing<String>,
 ) {
     if credentials.api_base_url == api_base {
-        credentials.vaults.retain(|_, vault| vault.user_id == user_id);
+        credentials
+            .vaults
+            .retain(|_, vault| vault.user_id == user_id);
     } else {
         credentials.vaults.clear();
         credentials.api_base_url = api_base.into();
@@ -561,14 +563,8 @@ mod tests {
             },
         ];
         assert_eq!(resolve_vault_query(&vaults, "id-2").unwrap().id, "id-2");
-        assert_eq!(
-            resolve_vault_query(&vaults, "Personal").unwrap().id,
-            "id-1"
-        );
-        assert_eq!(
-            resolve_vault_query(&vaults, "personal").unwrap().id,
-            "id-1"
-        );
+        assert_eq!(resolve_vault_query(&vaults, "Personal").unwrap().id, "id-1");
+        assert_eq!(resolve_vault_query(&vaults, "personal").unwrap().id, "id-1");
         assert!(
             resolve_vault_query(&vaults, "Work")
                 .unwrap_err()

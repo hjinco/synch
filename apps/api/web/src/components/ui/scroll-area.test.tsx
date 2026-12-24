@@ -143,7 +143,7 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: session.user.name }));
+    await user.click(screen.getByRole("button", { name: `Account menu for ${session.user.name}` }));
     const menu = await screen.findByRole("menu");
     const items = [
       ...within(menu).getAllByRole("menuitemradio"),
@@ -185,6 +185,8 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
         name="Personal notes"
         t={await translator("vaults", "en")}
         disabled={false}
+        onCopyId={vi.fn()}
+        onCopyCliCommand={vi.fn()}
         onDelete={vi.fn()}
       />,
     );
@@ -197,8 +199,18 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       expect(el.hasAttribute("tabindex")).toBe(false);
     }
 
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(deleteItem);
+    const expected = ["Copy vault ID", "Copy CLI command", "Delete"].map(
+      (name) => within(menu).getByRole("menuitem", { name }),
+    );
+    const first = expected[0];
+    if (document.activeElement !== first) {
+      await user.keyboard("{ArrowDown}");
+    }
+    expect(document.activeElement).toBe(first);
+    for (const item of expected.slice(1)) {
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(item);
+    }
   });
 
   it.each([false, true])("renders SelectContent without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {

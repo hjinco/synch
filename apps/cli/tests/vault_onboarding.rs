@@ -173,7 +173,12 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
     // 4. synch vault disconnect removes the saved vault key
     let disc_out = Command::new(env!("CARGO_BIN_EXE_synch"))
         .env("SYNCH_DATA_DIR", &data_dir)
-        .args(["--vault", vault_dir.to_str().unwrap(), "vault", "disconnect"])
+        .args([
+            "--vault",
+            vault_dir.to_str().unwrap(),
+            "vault",
+            "disconnect",
+        ])
         .output()
         .unwrap();
     assert!(disc_out.status.success(), "{disc_out:?}");

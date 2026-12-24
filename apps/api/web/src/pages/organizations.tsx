@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { AppLink } from "@/components/app-link";
 import { AuthenticatedHeader } from "../components/authenticated-header";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
@@ -52,6 +53,7 @@ import { typeClass } from "@/lib/size-context";
 import {
   canManage,
   organizationPath,
+  organizationVaultsPath,
   rememberOrganization,
   preferredOrganization,
   safeLocalizedBillingUrl,
