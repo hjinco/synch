@@ -1,14 +1,14 @@
-//! Select the upload implementation once per drain. Only the selected
-//! adapter receives its own evidence from previous attempts.
+//! Whole-file host resources and batch inputs shared by native and Wasm.
+//! The application adapter has already verified the negotiated protocol.
+pub(crate) use super::v2::uploads::Uploads;
 use super::{
     admission::Admission,
     commit,
-    service::PushResult,
     storage::Backend,
     v2,
     workspace::{FilePolicy, Files},
 };
-use crate::{FileStatus, Operation, SessionStore, mutation::Writer, realtime::SyncProtocol};
+use crate::{FileStatus, Operation, mutation::Writer};
 use std::rc::Rc;
 use sync_content::ports;
 use sync_vault_store::Stat;
@@ -23,7 +23,6 @@ pub(crate) trait Policy<E>: FilePolicy<E> {
 }
 
 pub(crate) struct Batch<'a, E> {
-    pub protocol: SyncProtocol,
     pub report: &'a dyn Fn(crate::Progress) -> Result<(), E>,
     pub priority: Vec<String>,
     pub workers: Option<usize>,
@@ -34,32 +33,6 @@ pub(crate) struct Session<T> {
     pub state: crate::coordinator::Coordinator,
     pub store: T,
     pub vault: String,
-}
-
-#[derive(Default)]
-pub(crate) struct Uploads {
-    v2: v2::uploads::Uploads,
-}
-
-impl Uploads {
-    pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>>(
-        &self,
-        host: H,
-        cursor: u64,
-        batch: Batch<'_, H::Error>,
-        session: Session<T>,
-        policy: R,
-        rescan: impl AsyncFn() -> Result<(), H::Error>,
-    ) -> Result<PushResult, H::Error> {
-        match batch.protocol {
-            SyncProtocol::V2 => {
-                v2::adapter::drain(&self.v2, host, cursor, batch, session, policy, rescan).await
-            }
-            SyncProtocol::V3 => Err(H::Store::invalid(
-                "Cannot publish v3 edits with the legacy writer",
-            )),
-        }
-    }
 }
 
 type Transfer<H> = <<H as Host>::Uploads as ports::Stages<<H as Host>::Error>>::Transfer;

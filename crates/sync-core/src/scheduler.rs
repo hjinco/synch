@@ -1,6 +1,9 @@
 //! A single owner serializes observations and admissions. Workers run in
 //! parallel. Only a committed admission may grant work to a worker.
 mod admission;
+pub mod pages;
+pub mod pull;
+pub mod push;
 mod recovery;
 mod resources;
 pub mod turns;

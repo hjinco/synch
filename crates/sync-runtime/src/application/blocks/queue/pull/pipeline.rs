@@ -161,7 +161,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut deferred = None;
         let request = Request {
             since_cursor: if unfiltered { cursor } else { 0 },
-            target_cursor: run.target,
+            target_cursor: run.stream.target(),
             after: None,
             limit: PAGE,
             entry_ids: ids,
@@ -178,7 +178,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 },
             };
             let ListedPage { page, prepared, .. } = next;
-            run.target = Some(page.target_cursor);
+            run.stream.listed(page.target_cursor);
             if unfiltered && first && !run.replay.missing.is_empty() {
                 Box::pin(self.replay_older(cursor, &page, run)).await?;
             }
@@ -215,14 +215,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 })
                 .await?;
             }
-            if !run.paused
+            if !run.stream.paused()
                 && unfiltered
                 && run.can_checkpoint(deferred)
                 && let Some(prefix) = prefix
             {
                 self.save_prefix(run, prefix).await?;
             }
-            if run.paused {
+            if run.stream.paused() {
                 return Ok(None);
             }
         }

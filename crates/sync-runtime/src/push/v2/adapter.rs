@@ -13,7 +13,7 @@ use crate::push::{
     v2::payload::{self, ContentHost as _, Host as _, Upload as Content},
     v2::{
         self, Open, Staged, WholeFile, prepare,
-        uploads::{PendingPut, Verified},
+        uploads::{PendingPut, Uploads, Verified},
     },
     workspace::*,
 };
@@ -32,7 +32,7 @@ use sync_vault_store::{self as store, Stat};
 
 struct Drain<'a, H: Host, R, T> {
     session: Session<T>,
-    uploads: &'a super::uploads::Uploads,
+    uploads: &'a Uploads,
     report: &'a dyn Fn(crate::Progress) -> Result<(), H::Error>,
     generation: Option<u64>,
     policy: R,
@@ -51,46 +51,50 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Drain<'_, 
         }
     }
 }
-pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>>(
-    uploads: &super::uploads::Uploads,
-    host: H,
-    cursor: u64,
-    batch: Batch<'_, H::Error>,
-    session: Session<T>,
-    policy: R,
-    rescan: impl AsyncFn() -> Result<(), H::Error>,
-) -> Result<PushResult, H::Error> {
-    policy.check_push()?;
-    let service = PushService::new(cursor, batch.priority, batch.workers);
-    if let Some(run) = batch.generation {
-        policy.watch_push(run, &service.admission());
+
+impl Uploads {
+    pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>>(
+        &self,
+        host: H,
+        cursor: u64,
+        batch: Batch<'_, H::Error>,
+        session: Session<T>,
+        policy: R,
+        rescan: impl AsyncFn() -> Result<(), H::Error>,
+    ) -> Result<PushResult, H::Error> {
+        policy.check_push()?;
+        let service = PushService::new(cursor, batch.priority, batch.workers);
+        if let Some(run) = batch.generation {
+            policy.watch_push(run, &service.admission());
+        }
+        let io = Drain {
+            session,
+            uploads: self,
+            report: batch.report,
+            generation: batch.generation,
+            policy,
+            host,
+            changes: Default::default(),
+        };
+        let result = service
+            .push_pending(&io, async || {
+                io.policy.check_push()?;
+                rescan().await?;
+                io.policy.check_push()
+            })
+            .await;
+        io.changes
+            .finish(result, || {
+                io.policy.check_attachment()?;
+                io.host.notify_blocked()
+            })
+            .and_then(|result| {
+                io.policy.check_push()?;
+                Ok(result)
+            })
     }
-    let io = Drain {
-        session,
-        uploads,
-        report: batch.report,
-        generation: batch.generation,
-        policy,
-        host,
-        changes: Default::default(),
-    };
-    let result = service
-        .push_pending(&io, async || {
-            io.policy.check_push()?;
-            rescan().await?;
-            io.policy.check_push()
-        })
-        .await;
-    io.changes
-        .finish(result, || {
-            io.policy.check_attachment()?;
-            io.host.notify_blocked()
-        })
-        .and_then(|result| {
-            io.policy.check_push()?;
-            Ok(result)
-        })
 }
+
 type Item<H> = Rc<File<<H as Host>::Uploads>>;
 struct File<U: payload::Host> {
     request: v2::Request,

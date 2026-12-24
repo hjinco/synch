@@ -17,9 +17,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     pub(super) fn publish_cycles(
         &self,
         waiting: &Waiting,
-        checkpoint: &mut PushCheckpoint,
-        progress: &mut Progress,
-        result: &mut PushResult,
+        run: &mut Run,
     ) -> impl Future<Output = Result<(), H::Error>> {
         Box::pin(async move {
             let edges = waiting.iter().filter_map(|(source, state)| {
@@ -27,8 +25,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             });
             for order in cycles(edges) {
                 let states: Vec<_> = order.iter().map(|path| &waiting[*path]).collect();
-                self.publish_rotation(&states, checkpoint, progress, result)
-                    .await?;
+                self.publish_rotation(&states, run).await?;
             }
             Ok(())
         })
@@ -154,13 +151,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         })
     }
 
-    async fn publish_rotation(
-        &self,
-        states: &[&StateRow],
-        checkpoint: &mut PushCheckpoint,
-        progress: &mut Progress,
-        result: &mut PushResult,
-    ) -> Result<(), H::Error> {
+    async fn publish_rotation(&self, states: &[&StateRow], run: &mut Run) -> Result<(), H::Error> {
         let blocks = &self.blocks;
         let invalid = || H::invalid("Invalid rotation dispatch");
         let Dispatch {
@@ -180,7 +171,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         for (journal, reply) in journals.iter().zip(&replies) {
             if matches!(reply, Err(e) if e.code == "stale_revision") {
                 blocks.record_rejection(journal, reply).await?;
-                result.stale_mutations.push(Stale {
+                run.stale(Stale {
                     entry_id: journal.entry_id.clone(),
                     base_revision: journal.base.revision,
                 });
@@ -189,8 +180,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if stale {
             self.selection.remember(true);
-            result.should_pull_after_push = true;
-            result.has_more = true;
             return Ok(());
         }
         let mut updates = Vec::new();
@@ -207,7 +196,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 let mut next = installed(head);
                 blocks.draft_edit(&mut next, entry, &path, file).await?;
                 updates.push(PushWrite::observed(Some(journal), next, false).queue_block());
-                result.has_more = true;
+                run.resume();
             } else {
                 updates.push(PushWrite::observed(Some(journal), installed(head), false));
             }
@@ -215,15 +204,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         blocks.commit_moves(updates).await?;
         for ((seq, state), path) in sequences.into_iter().zip(states).zip(&resources.paths) {
-            checkpoint.acknowledge(seq);
+            run.rotated(seq);
             blocks
                 .host
                 .file_completed(true, path, Operation::Upsert, state.base.revision + 1);
         }
-        progress.total_entries += states.len();
-        progress.completed_entries += states.len();
-        (self.report)(*progress)?;
-        result.has_more |= replay;
+        (self.report)(progress(run))?;
+        if replay {
+            run.resume();
+        }
         Ok(())
     }
 }

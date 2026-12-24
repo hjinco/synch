@@ -173,3 +173,5 @@ fn installed(cmd: &Command) -> BTreeMap<Token, Outcome> {
         })
         .collect()
 }
+mod pull;
+mod push;

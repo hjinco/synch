@@ -94,6 +94,8 @@ impl From<Prepared> for Update {
     }
 }
 
+mod format;
+pub(crate) use format::LocalFormat;
 mod draft;
 pub(crate) use draft::Draft;
 mod v2;
@@ -123,9 +125,7 @@ impl EditIntent<'_> {
             Edit::Delete => None,
         };
         let origin = base.or(previous);
-        let (mutation_id, pending) = if origin.is_some_and(|r| r.v3.is_some())
-            || origin.is_none() && io.local_protocol() == Some(crate::realtime::SyncProtocol::V3)
-        {
+        let (mutation_id, pending) = if LocalFormat::for_edit(io, origin).blocks() {
             let pending = self.draft(io, origin, revision).await?;
             (io.uuid()?, pending)
         } else {

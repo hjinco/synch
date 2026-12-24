@@ -129,7 +129,7 @@ pub(super) async fn over_claim<E: Events>(
         _ => return Ok(Recording::Rescan),
     };
     if id == &source.entry_id
-        || io.local_protocol() != Some(SyncProtocol::V3)
+        || !LocalFormat::current(io).blocks()
         || coordinator.recovery_pending(&source.entry_id)
         || coordinator.recovery_pending(id)
     {
@@ -224,7 +224,7 @@ pub(super) async fn after_scan<E: Events>(
     else {
         return Ok(None);
     };
-    if io.local_protocol() != Some(SyncProtocol::V3)
+    if !LocalFormat::current(io).blocks()
         || from == path
         || draft.live_hash(path) != Some(hash)
         || coordinator.recovery_pending(&draft.entry_id)

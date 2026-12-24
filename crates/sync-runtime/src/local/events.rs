@@ -3,8 +3,8 @@ mod gate;
 pub(crate) mod journal;
 mod rename;
 use super::*;
-use crate::mutation::Edit;
-use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
+use crate::mutation::{Edit, LocalFormat};
+use crate::{Operation, coordinator::Coordinator};
 pub use gate::EventGate;
 use sync_content::v3::Id;
 use sync_core::publication::Save;
@@ -42,7 +42,7 @@ pub trait Events: Paths {
     /// A v3-capable device can scan while offline, before negotiation.
     /// Keep a possible v2 dispatch until its outcome has been checked.
     fn protect_legacy(&self) -> bool {
-        self.local_protocol() != Some(SyncProtocol::V2)
+        LocalFormat::current(self).protect_legacy()
     }
     /// Bind interrupted uploads to the current vault before using them
     /// to resolve a move, during either a watcher event or a full scan.
@@ -136,9 +136,8 @@ async fn owner<E: Events>(
         };
         return Ok((Some(row), source));
     }
-    let check_moves = matches!(source, Source::Edit)
-        && old.is_none()
-        && io.local_protocol() == Some(SyncProtocol::V3);
+    let check_moves =
+        matches!(source, Source::Edit) && old.is_none() && LocalFormat::current(io).blocks();
     let pending = io
         .query(read::pending_owners(check_moves.then_some(hash)))
         .await?;
@@ -468,7 +467,7 @@ async fn plan<E: Events>(
         Some(r) => Some(r.entry_id.clone()),
         None => {
             let owners = io.query(read::OwnersAt(path)).await?;
-            if owners.visible.is_none() && io.local_protocol() == Some(SyncProtocol::V3) {
+            if owners.visible.is_none() && LocalFormat::current(io).blocks() {
                 if let Some(from) = old.as_deref() {
                     coordinator.follow_move(from, path, hash, None);
                 } else if matches!(source, Source::Edit | Source::PossibleMove)
@@ -510,7 +509,7 @@ async fn plan<E: Events>(
             // the owner's receipt too. A different save is still an edit.
             if result.is_err()
                 && let Some(from) = old.as_deref()
-                && io.local_protocol() == Some(SyncProtocol::V3)
+                && LocalFormat::current(io).blocks()
             {
                 if from != path
                     && existing
@@ -532,7 +531,7 @@ async fn plan<E: Events>(
         // was interrupted or its source still awaits a receipt. With no
         // owner for either name, let the V3 scan match the live bytes
         // against missing files before allocating a fresh ID.
-        None if io.local_protocol() == Some(SyncProtocol::V3)
+        None if LocalFormat::current(io).blocks()
             && (old.is_some()
                 || matches!(source, Source::PossibleMove)
                 || coordinator.awaiting_scan(path, hash)) =>

@@ -1,5 +1,6 @@
 //! Only a legacy upload can supply evidence for a whole-file commit.
-use super::{Check, LiveSession};
+use super::Check;
+use crate::application::LiveSession;
 use crate::{
     memory::RetryCache,
     operations::{FileHost, FileOperation},

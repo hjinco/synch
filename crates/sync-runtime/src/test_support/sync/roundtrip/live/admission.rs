@@ -425,6 +425,34 @@ fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
 }
 
 #[test]
+fn a_block_batch_is_rejected_before_the_legacy_writer_scans_or_authorizes() {
+    use crate::{application::LegacyTransfers, realtime::SyncProtocol};
+
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        let socket = replica::Server::at_cursor(0);
+        a.disk().put("note.md", "pending");
+        a.engine.core.invalidate();
+        a.vault.gates.authorizing.close();
+        assert!(!a.engine.core.scanned());
+        let result = a
+            .push_legacy(
+                &socket,
+                a.engine.attachment().unwrap(),
+                0,
+                SyncProtocol::V3,
+                vec![],
+                0,
+            )
+            .await;
+        assert_eq!(result.err().as_deref(), Some("Unexpected sync protocol"));
+        assert!(!a.engine.core.scanned());
+        assert_eq!(a.remote.uploads.get(), 0);
+        assert!(a.vault.trace.requests.borrow().is_empty());
+    });
+}
+
+#[test]
 fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
     use crate::scheduler::Driver;
 
@@ -470,6 +498,44 @@ fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
             assert_eq!(a.remote.uploads.get(), 0);
             assert!(a.vault.trace.requests.borrow().is_empty());
         });
+    }
+}
+
+#[test]
+fn a_schedule_callback_cannot_redirect_work_to_a_reopened_store() {
+    use crate::scheduler::{Driver, SESSION_STORE_CHANGED};
+
+    for v3 in [false, true] {
+        for on in ["push", "pull"] {
+            crate::test_support::run_ready(async {
+                let (a, _) = pair();
+                if v3 {
+                    a.live.blocks.replace(Some(
+                        crate::application::blocks::tests::Client::scheduled_reader(),
+                    ));
+                }
+                a.engine.start(&a).await.unwrap();
+                let session = Driver::connect(&a).await.unwrap().unwrap();
+                let engine = a.engine.clone();
+                a.live.callback.replace(Some(Callback {
+                    on,
+                    run: Box::new(move || {
+                        let store = engine.detach_store().unwrap();
+                        engine.set_store(store, Default::default());
+                    }),
+                }));
+                let result = if on == "push" {
+                    Driver::push(&a, &session, 0, vec![]).await.map(drop)
+                } else {
+                    Driver::pull(&a, &session).await
+                };
+                assert_eq!(result.unwrap_err(), SESSION_STORE_CHANGED);
+                assert!(a.live.callback.borrow().is_none());
+                assert_eq!(a.cursor(), 0);
+                assert_eq!(a.remote.uploads.get(), 0);
+                assert!(a.vault.trace.requests.borrow().is_empty());
+            });
+        }
     }
 }
 

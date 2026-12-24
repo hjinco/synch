@@ -49,7 +49,7 @@ impl Schedule {
         self.interrupt_push();
         self.turns = Default::default();
         self.claims_pending = false;
-        self.saves.clear();
+        self.saves = Default::default();
         self.save_signal = Default::default();
         // Only a successful handshake resets the reconnect delay.
         self.reset_retry();

@@ -105,7 +105,7 @@ pub(crate) struct Schedule {
     generation: u64,
     turns: Turns<String>,
     // Only hints. The store owns the edits, even after a restart or overflow.
-    saves: Vec<String>,
+    saves: sync_core::scheduler::push::Saves,
     save_signal: Weak<SaveSignal>,
     push_admission: Weak<Admission>,
     sync_retry: Backoff,
@@ -165,17 +165,13 @@ impl Schedule {
     }
 
     pub(crate) fn saved(&mut self, path: &str) {
-        const MAX_SAVES: usize = 32;
-        if self.turns.draining() && !self.saves.iter().any(|p| p == path) {
-            if self.saves.len() == MAX_SAVES {
-                self.saves.remove(0);
-            }
-            self.saves.push(path.into());
-            if let Some(signal) = self.save_signal.upgrade() {
-                signal.changed.set(true);
-                if let Some(waiter) = signal.waiter.take() {
-                    waiter.wake();
-                }
+        if self.turns.draining()
+            && self.saves.record(path)
+            && let Some(signal) = self.save_signal.upgrade()
+        {
+            signal.changed.set(true);
+            if let Some(waiter) = signal.waiter.take() {
+                waiter.wake();
             }
         }
     }
@@ -191,7 +187,7 @@ impl Schedule {
     }
 
     pub(crate) fn take_saves(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.saves)
+        self.saves.take()
     }
 
     // Only a scheduled v3 pull can pause, after a complete, gap-free page.

@@ -4,13 +4,13 @@ use super::*;
 use crate::{
     Progress,
     pull::{After, Request},
-    scheduler::{PushResult, Stale, StopReason},
+    scheduler::{PushResult, Stale},
 };
 use futures_util::StreamExt;
 use http::batch::Direction;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
-use sync_core::{cursor::PushCheckpoint, scheduler::window::Slot};
+use sync_core::scheduler::window::Slot;
 
 mod changes;
 mod config;
@@ -25,13 +25,8 @@ mod selection;
 mod stale;
 mod upgrade;
 mod window;
-const PAGE: usize = 100;
+use sync_core::scheduler::pages::{self, DESKTOP_LIST, LARGE_LIST, MAX_REFILLS, PAGE};
 const LEGACY_LIST: usize = 500;
-const LARGE_LIST: usize = 1_000;
-const DESKTOP_LIST: usize = 2_000;
-// Stop extending either direction periodically so aliases, ownership
-// claims and completed group indexes stay bounded even on very long runs.
-const MAX_REFILLS: usize = 7;
 
 pub type Page = crate::pull::Page<Listed>;
 
@@ -211,22 +206,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // Group pending edits in pages of 100. Leave smaller budgets on
     // short pages, and keep targeted lookups at the 100-ID protocol limit.
     fn listing_window(&self) -> usize {
-        self.blocks
-            .host
-            .budget()
-            .resource_limits()
-            .map_or(PAGE, |limits| {
-                PAGE * (limits.bytes / (48 << 20)).clamp(1, 5) as usize
-            })
+        pages::listing_window(self.blocks.host.budget().resource_limits().map(|l| l.bytes))
     }
 
-    // Allow room for both the current listing and one prefetched page.
     fn pull_window(&self) -> usize {
-        match self.blocks.host.budget().resource_limits() {
-            Some(limits) if limits.large_desktop_budget() => DESKTOP_LIST,
-            Some(limits) if limits.wide_batches() => LARGE_LIST,
-            _ => self.listing_window(),
-        }
+        let limits = self.blocks.host.budget().resource_limits();
+        pages::pull_window(
+            limits.map(|l| l.bytes),
+            limits.is_some_and(|l| l.wide_batches()),
+            limits.is_some_and(|l| l.large_desktop_budget()),
+        )
     }
 
     fn snapshot_width(&self) -> usize {
@@ -290,19 +279,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 pub(super) struct Paths(sync_core::namespace::claims::Reservations);
 
 impl Paths {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub(super) fn add(&mut self, path: &str) -> bool {
-        self.reserve(path, None)
-    }
-
-    fn reserve(&mut self, source: &str, target: Option<&str>) -> bool {
-        self.0.reserve(
-            rules::path_alias_key(source),
-            target.map(rules::path_alias_key),
-        )
+        self.0.reserve(rules::path_alias_key(path), None)
     }
 }
 

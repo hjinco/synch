@@ -2,6 +2,7 @@
 //! The host authenticates the incoming revision and binds its exact envelope
 //! to the original request. Neither a matching digest nor expiry is a receipt.
 
+pub mod recovery;
 use crate::{Error, Mutation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

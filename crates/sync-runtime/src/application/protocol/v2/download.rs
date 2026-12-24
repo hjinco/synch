@@ -1,9 +1,7 @@
 //! The session chooses the HTTP route. ContentReader independently selects
 //! the decoder and authenticates the reference, including for legacy data.
-mod v2;
-pub use v2::UploadContent;
 
-use super::{LiveSession, SyncRuntime};
+use crate::application::{LiveSession, SyncRuntime};
 use crate::{
     SessionStore,
     operations::{FileHost, FileOperation},
@@ -17,7 +15,7 @@ use crate::{
 use std::rc::Rc;
 use sync_resources::transfer::{Driver, Host};
 
-type Check<E> = Box<dyn Fn() -> Result<(), E>>;
+use super::Check;
 
 #[derive(Clone)]
 pub struct Downloads<D: Host> {

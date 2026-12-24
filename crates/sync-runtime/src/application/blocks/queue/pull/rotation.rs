@@ -102,7 +102,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     },
                 );
             }
-            run.installs.remove(&row.entry_id);
+            run.stream.moving(&row.entry_id);
             run.moves.insert(source.into(), (seq, row));
             return Ok(());
         }

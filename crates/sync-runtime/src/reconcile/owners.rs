@@ -4,6 +4,7 @@ use crate::{
     local::{Paths, Spellings},
 };
 use std::collections::BTreeMap;
+use sync_core::scan::{self, Destination, Occupant, Source};
 use sync_vault_store::Row;
 
 // Preserve listing order when stale spellings are removed and reinserted.
@@ -106,7 +107,21 @@ impl Owners {
         }
     }
 
-    pub fn move_path(&self, path: &str) -> bool {
+    pub fn source<'a>(&self, entries: &'a [Entry], path: &str) -> (Source, Option<&'a Row>) {
+        let (local, remote) = self.rows(entries, path);
+        let source = if self.move_path(path) {
+            Source::Moving
+        } else if self.pending_delete(entries, path) {
+            Source::Deleting
+        } else if local.is_none() && remote.is_none() {
+            Source::Unowned
+        } else {
+            Source::Owned
+        };
+        (source, local)
+    }
+
+    fn move_path(&self, path: &str) -> bool {
         self.occupied.contains(path)
             || !self.targets.is_empty()
                 && self
@@ -156,61 +171,59 @@ impl Owners {
             let hash = target.hash.as_str();
             // Never assign a destination before its occupant can either
             // move or be deleted. A deferred file could belong to either.
-            if possible_rename
-                && let Some(id) = &target.occupant
-                && let Some(&previous) = self.local.get(path)
-                && entries[previous].entry_id == *id
-            {
-                watch.wait_for_occupant(id, path);
-                self.deferred.insert(target.path.clone());
-                for entry in [&entries[i], &entries[previous]] {
-                    if let Some(row) = &entry.local {
-                        if let Some(from) = row.live_path() {
-                            self.deferred.insert(from.to_owned());
-                        }
-                        if let Some(hash) = &row.hash
-                            && let Some(Some(name)) = unclaimed.get(hash.as_str())
-                        {
-                            self.deferred.insert((*name).to_owned());
+            let occupant = self.local.get(path).map(|&index| {
+                let prior = &entries[index];
+                Occupant {
+                    index,
+                    expected: target.occupant.as_ref() == Some(&prior.entry_id),
+                    installed_here: prior.base_is_v3 && live(prior.local.as_ref()) == Some(path),
+                    conflicting_owner: self.visible.get(path).is_some_and(|&owner| owner != index),
+                }
+            });
+            match scan::destination(
+                possible_rename,
+                by_path.get(path) == Some(&hash),
+                self.rows(entries, path) != (None, None),
+                occupant,
+            ) {
+                Destination::Wait(previous) => {
+                    watch.wait_for_occupant(&entries[previous].entry_id, path);
+                    self.deferred.insert(target.path.clone());
+                    for entry in [&entries[i], &entries[previous]] {
+                        if let Some(row) = &entry.local {
+                            if let Some(from) = row.live_path() {
+                                self.deferred.insert(from.to_owned());
+                            }
+                            if let Some(hash) = &row.hash
+                                && let Some(Some(name)) = unclaimed.get(hash.as_str())
+                            {
+                                self.deferred.insert((*name).to_owned());
+                            }
                         }
                     }
-                }
-                continue;
-            }
-            if by_path.get(path) != Some(&hash) {
-                continue;
-            }
-            if self.rows(entries, path) != (None, None) {
-                let Some(&previous) = self.local.get(path) else {
-                    continue;
-                };
-                let prior = &entries[previous];
-                if target.occupant.as_ref() != Some(&prior.entry_id)
-                    || live(prior.local.as_ref()) != Some(path)
-                    || !prior.base_is_v3
-                    || self
-                        .visible
-                        .get(path)
-                        .is_some_and(|&owner| owner != previous)
-                {
                     continue;
                 }
-                // Resolve the former occupant like any other missing
-                // file. It might itself have moved without a watcher.
-                self.local.remove(path);
-                self.visible.remove(path);
-                self.missing.push(previous);
+                Destination::Ignore => continue,
+                Destination::Vacant => {}
+                Destination::Displace(previous) => {
+                    // Resolve the former occupant like any other missing
+                    // file. It might itself have moved without a watcher.
+                    self.local.remove(path);
+                    self.visible.remove(path);
+                    self.missing.push(previous);
+                }
             }
             let original =
                 live(entries[i].remote.as_ref()).filter(|&p| self.visible.get(p) == Some(&i));
             // Without a watcher only displace the fallback owner if the
             // published name has different content and the match is unique.
-            if !target.observed
-                && !(original
+            if !scan::reserve_move(
+                target.observed,
+                original
                     .and_then(|p| by_path.get(p))
-                    .is_some_and(|&h| h != hash)
-                    && unclaimed.get(hash) == Some(&Some(path)))
-            {
+                    .is_some_and(|&h| h != hash),
+                unclaimed.get(hash) == Some(&Some(path)),
+            ) {
                 continue;
             }
             // A different file may also have appeared at the upload

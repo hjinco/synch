@@ -228,6 +228,21 @@ fn fresh_content_binds_the_journal_reference_and_checks_revision_before_encrypti
 }
 
 #[test]
+fn offline_creates_remain_portable_while_prior_legacy_sends_are_protected() {
+    use crate::realtime::SyncProtocol;
+
+    for (protocol, blocks, protect) in [
+        (None, false, true),
+        (Some(SyncProtocol::V2), false, false),
+        (Some(SyncProtocol::V3), true, true),
+    ] {
+        let format = LocalFormat::from(protocol);
+        assert_eq!(format.blocks(), blocks);
+        assert_eq!(format.protect_legacy(), protect);
+    }
+}
+
+#[test]
 fn an_offline_intent_can_capture_v3_state_but_the_legacy_writer_cannot_reseal_it() {
     let io = Log::default();
     let mut row = row("entry", "note.md", Some(5));

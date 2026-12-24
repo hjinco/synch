@@ -202,15 +202,14 @@ impl Operations {
 
     pub(crate) async fn pull<
         R: ScanHost,
-        T: crate::SessionStore<Error = R::Error>,
         I: pull::Workspace<Error = R::Error>,
         B: std::borrow::Borrow<I>,
     >(
         &self,
         host: &R,
-        attachment: Attachment<T>,
+        attachment: Attachment<R::FileStore>,
         mode: PullMode,
-        open: impl FnOnce(T, FileOperation<R>) -> Result<(B, pull::Options), R::Error>,
+        open: impl FnOnce(R::FileStore, FileOperation<R>) -> Result<(B, pull::Options), R::Error>,
     ) -> Result<(), R::Error> {
         let changed = || host.store_changed("pull");
         let watch = &attachment.watch;

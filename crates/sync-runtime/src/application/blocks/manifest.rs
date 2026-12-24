@@ -14,6 +14,7 @@ pub use stage::{BufferedDownload, DownloadBuffer, Sink, Stage, Writes};
 mod source;
 mod transfer;
 pub use source::{Buffered, PagePlan, Reader, Scratch, SnapshotHost, Source};
+use sync_core::publication::recovery::Status;
 use transfer::Transfer;
 use upload::UploadOutcome;
 
@@ -76,10 +77,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(None);
         }
-        self.finish_upload(&target, transfer, &sealed, &pending)
-            .await?
-            .map(Some)
-            .map_err(|e| self.host.rejected(e))
+        let reply = self
+            .finish_upload(&target, transfer, &sealed, &pending)
+            .await?;
+        self.transfer_result(&pending, reply, false)?.fresh::<H>()
     }
 
     pub(super) async fn recover_manifest(
@@ -94,13 +95,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let request = transfer.status(None, None).map_err(H::invalid)?;
         self.admit(path, true).await?;
         let mut unfinished = None;
-        let receipt_only = match self.send(path, true, request, None).await {
-            Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => true,
+        let phase = upload::journal(pending);
+        let status = match self.send(path, true, request, None).await {
+            Err(e) if H::transfer_missing(&e) => Status::Missing,
+            Err(e) if H::transfer_closed(&e) => Status::Closed,
             Err(e) => return Err(e),
             Ok(Reply::Json(status)) if transfer::matches_root(&status, transfer) => {
                 match status["phase"].as_str() {
                     Some("sealed") if transfer::complete(&status, transfer) => {}
-                    Some("open") if pending.committing() => {
+                    Some("open") if phase.resume(Status::Open).is_none() => {
                         return Err(H::invalid("Unexpected open transfer after commit"));
                     }
                     Some("open") if transfer::complete(&status, transfer) => {
@@ -119,10 +122,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     }
                     _ => return Err(H::invalid("Unresolved manifest transfer")),
                 }
-                false
+                if unfinished.is_some() {
+                    Status::Open
+                } else {
+                    Status::Sealed
+                }
             }
             _ => return Err(H::invalid("Wrong manifest transfer")),
         };
+        let resume = phase
+            .resume(status)
+            .ok_or_else(|| H::invalid("Unexpected open transfer after commit"))?;
         let mut journal = journal::Journal::new(self, transfer, &sealed, pending);
         let saved = if unfinished.is_some() {
             journal.restore(target).await?
@@ -131,7 +141,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // Older journals need proof of an open transfer. New journals
         // distinguish a sealed upload from a possibly submitted commit.
-        let rollback = if unfinished.is_some() || pending.sending() {
+        let rollback = if resume.rollback {
             journal.rollback(pending).await?
         } else {
             None
@@ -178,16 +188,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(UploadOutcome::Rescan);
         }
-        match self
+        let reply = self
             .finish_upload(target, transfer, &sealed, pending)
-            .await?
-        {
-            Ok(cursor) => Ok(UploadOutcome::Published(cursor)),
-            Err(e) if receipt_only && self.rejected_upload(pending, &e) => {
-                Ok(UploadOutcome::Replan)
-            }
-            Err(e) => Err(self.host.rejected(e)),
-        }
+            .await?;
+        self.transfer_result(pending, reply, resume.receipt_only())
     }
 
     pub(super) async fn plan_upload(

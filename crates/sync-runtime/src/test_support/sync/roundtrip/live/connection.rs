@@ -6,6 +6,7 @@ impl Device {
     pub(super) fn record_work(&self, work: &str, socket: &Socket) {
         assert!(Rc::ptr_eq(socket, &self.engine.links.session().unwrap()));
         self.live.events.borrow_mut().push(work.into());
+        self.live.callback(work);
     }
 
     // Tests drive the ready callback explicitly so they can suspend the handshake.

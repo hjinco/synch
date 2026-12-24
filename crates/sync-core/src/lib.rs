@@ -13,10 +13,12 @@ extern crate alloc;
 pub mod cursor;
 pub mod installation;
 mod invariant;
+pub mod journal;
 mod model;
 pub mod namespace;
 pub mod publication;
 mod reconcile;
+pub mod scan;
 pub mod scheduler;
 mod transition;
 

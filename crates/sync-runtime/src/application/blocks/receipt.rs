@@ -3,6 +3,7 @@
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
 use futures_util::future::LocalBoxFuture;
+use sync_core::publication::recovery::{Context, Resolution};
 
 pub(super) enum Receipt {
     Accepted,
@@ -154,15 +155,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     Receipt::Accepted
                 })
             }
-            Err(e) if state.committing() && attempt.rejected_upload(state, &e) => {
-                Ok(Receipt::Rejected)
+            Err(e) => {
+                match attempt.resolve_rejection(state, &e, Context::Refresh(upload::journal(state)))
+                {
+                    Resolution::Rejected => Ok(Receipt::Rejected),
+                    Resolution::Defer => Ok(Receipt::Deferred),
+                    _ => Err(self.host.rejected(e)),
+                }
             }
-            Err(e) if e.code == "stale_revision" => Ok(if attempt.receipt_valid(p.created_at) {
-                Receipt::Rejected
-            } else {
-                Receipt::Deferred
-            }),
-            Err(e) => Err(self.host.rejected(e)),
         }
     }
 

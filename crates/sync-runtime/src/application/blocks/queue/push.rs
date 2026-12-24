@@ -1,7 +1,9 @@
+mod driver;
 mod rotation;
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use sync_core::scheduler::push::{self, Admission, Claims, Kind, Promotion, Read, run::Run};
 
 struct Job {
     state: StateRow,
@@ -16,14 +18,6 @@ impl window::Job for Job {
     fn interactive(&self) -> bool {
         self.interactive
     }
-}
-
-#[derive(Default)]
-struct WindowPaths {
-    claimed: Paths,
-    // Keep alias and ancestor claims intact. Only the same owner can
-    // reuse its exact path after a successful publication.
-    published: HashMap<String, String>,
 }
 
 fn independent_path(state: &StateRow) -> Option<&str> {
@@ -61,8 +55,28 @@ fn batch_candidate(state: &StateRow) -> bool {
                 .is_some_and(|size| size <= pricing::BATCH_BYTES)
 }
 
-fn pending_page(skip: &BTreeSet<String>) -> Lookup {
-    Lookup::pending(Some(PAGE as u32), skip.iter().cloned().collect())
+// Keep the cursor, visited IDs and deferred path snapshot together for a
+// single drain. Live save lookups share the snapshot but re-read visited IDs.
+#[derive(Default)]
+struct PendingEdits {
+    cursor: u64,
+    skip: BTreeSet<String>,
+    deferred_paths: Option<HashSet<String>>,
+}
+
+impl PendingEdits {
+    fn page(&self) -> Lookup {
+        Lookup::pending(Some(PAGE as u32), self.skip.iter().cloned().collect())
+    }
+}
+
+fn progress(run: &Run) -> Progress {
+    let (total_entries, completed_entries) = run.counts();
+    Progress {
+        total_known: false,
+        total_entries,
+        completed_entries,
+    }
 }
 
 fn fresh_metadata(state: &StateRow) -> bool {
@@ -74,20 +88,21 @@ fn fresh_metadata(state: &StateRow) -> bool {
     })
 }
 
-impl WindowPaths {
-    fn claim(&mut self, state: &StateRow, allow_metadata: bool) -> bool {
-        if let Some(name) = independent_path(state) {
-            return self.claimed.add(name);
-        }
-        if !allow_metadata || !fresh_metadata(state) {
-            return false;
-        }
-        let Some(source) = state.base.path.as_deref() else {
-            return false;
-        };
-        let target = state.local.as_ref().and_then(|l| l.path.as_deref());
-        self.claimed.reserve(source, target)
+fn claim(paths: &mut Claims, state: &StateRow, allow_metadata: bool) -> bool {
+    if let Some(name) = independent_path(state) {
+        return paths.reserve(rules::path_alias_key(name), None);
     }
+    if !allow_metadata || !fresh_metadata(state) {
+        return false;
+    }
+    let Some(source) = state.base.path.as_deref() else {
+        return false;
+    };
+    let target = state.local.as_ref().and_then(|l| l.path.as_deref());
+    paths.reserve(
+        rules::path_alias_key(source),
+        target.map(rules::path_alias_key),
+    )
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -164,358 +179,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         Ok(true)
     }
 
-    async fn push_inner(
-        &self,
-        priority: Vec<String>,
-        should_yield: impl Fn() -> bool,
-    ) -> Result<PushResult, H::Error> {
-        self.check()?;
-        self.cancel_retired_uploads().await?;
-        let cursor = self.store.cursor().await?;
-        let mut checkpoint = PushCheckpoint::new(cursor);
-        let mut result = PushResult::default();
-        let mut progress = Progress {
-            total_known: false,
-            total_entries: 0,
-            completed_entries: 0,
-        };
-        (self.report)(progress)?;
-        let mut skip = BTreeSet::new();
-        let mut claims = None;
-        let mut waiting = rotation::Waiting::new();
-        let mut priority = priority.into_iter();
-        // Take a bounded snapshot. New saves belong to the next turn so a
-        // steady stream of edits cannot starve a paused pull.
-        let paused = self.schedule.is_some_and(|s| s.borrow().pull_paused());
-        let mut saves = self
-            .schedule
-            .map(|s| s.borrow_mut().take_saves())
-            .unwrap_or_default();
-        'drain: loop {
-            self.check()?;
-            if should_yield() {
-                result.has_more = true;
-                break;
-            }
-            let mut lookups: Vec<_> = priority.by_ref().take(PAGE).map(Lookup::Id).collect();
-            if lookups.is_empty() {
-                lookups.extend(saves.drain(..).map(Lookup::LocalPath));
-            }
-            let regular = lookups.is_empty();
-            if regular {
-                if paused {
-                    result.has_more = true;
-                    break;
-                }
-                lookups.push(pending_page(&skip));
-            }
-            let Some(mut edits) = self.pending(&lookups, &mut skip, &mut claims).await? else {
-                if regular {
-                    break;
-                }
-                continue;
-            };
-            if paused {
-                // Encrypted paths on later pages can still own a new name.
-                // Only update the installed owner at its existing path.
-                edits.retain(|state| {
-                    state
-                        .dirty
-                        .as_ref()
-                        .is_some_and(|p| p.op == Operation::Upsert && p.queued_block())
-                        && state
-                            .remote
-                            .as_ref()
-                            .is_some_and(|r| state.base.matches_live_source(r))
-                        && state
-                            .local
-                            .as_ref()
-                            .is_some_and(|l| l.path.is_some() && l.path == state.base.path)
-                });
-            }
-            let metadata = self.blocks.metadata_commits().is_some();
-            if regular && metadata {
-                for page in 1..self.listing_window() / PAGE {
-                    if edits.len() != page * PAGE
-                        || !edits[(page - 1) * PAGE..].iter().all(batch_candidate)
-                        || should_yield()
-                        || self.schedule.is_some_and(|s| s.borrow().has_saves())
-                    {
-                        break;
-                    }
-                    self.check()?;
-                    let lookup = pending_page(&skip);
-                    let Some(more) = self.pending(&[lookup], &mut skip, &mut claims).await? else {
-                        break;
-                    };
-                    edits.extend(more);
-                }
-            }
-            if should_yield() {
-                result.has_more = true;
-                break;
-            }
-            let mut heads = self.legacy_heads(&edits, cursor).await?;
-            let limit = if metadata {
-                self.group_limit().max(edits.len())
-            } else {
-                self.group_limit()
-            };
-            let parallel = limit > 1;
-            let mut remaining = VecDeque::from(edits);
-            let stop = std::cell::Cell::new(false);
-            let mut urgent = 0;
-            while !remaining.is_empty() {
-                let mut paths = WindowPaths::default();
-                let mut jobs = VecDeque::new();
-                while jobs.len() < limit
-                    && let Some(state) = remaining.front()
-                {
-                    let independent = paths.claim(state, metadata);
-                    if !independent && !jobs.is_empty() {
-                        break;
-                    }
-                    let head = heads.remove(&state.entry_id);
-                    jobs.push_back(Job {
-                        state: remaining.pop_front().unwrap(),
-                        head,
-                        interactive: !regular,
-                    });
-                    if !independent {
-                        break;
-                    }
-                }
-                // Keep the network busy across local pages, without loading
-                // the whole vault before the first upload. Bound the number
-                // of path claims and re-enter the ordinary drain regularly.
-                let full_window = regular
-                    && metadata
-                    && jobs.len() == self.listing_window()
-                    && remaining.is_empty();
-                let wide = self.blocks.wide_batches();
-                let refill_metadata =
-                    full_window && wide && jobs.iter().all(|job| fresh_metadata(&job.state));
-                if let Some(batches) = &self.blocks.batches {
-                    batches.set_bulk_metadata(refill_metadata);
-                }
-                let mut refill = if refill_metadata {
-                    // Metadata releases its payload slot while waiting for a
-                    // receipt. Bound the live journals independently of bytes.
-                    (LARGE_LIST - jobs.len()) / PAGE
-                } else if full_window && jobs.iter().all(|job| direct_candidate(&job.state)) {
-                    // Amortize the final upload and commit drain across more
-                    // independent pages on desktop. Only path claims grow.
-                    let windows = if wide { 24 } else { MAX_REFILLS + 1 };
-                    (windows - 1) * jobs.len() / PAGE
-                } else {
-                    0
-                };
-                let stopped = &stop;
-                let yield_now = &should_yield;
-                let start = |job: Job| async move {
-                    let p = job.state.dirty.as_ref().unwrap();
-                    // A peer may have already reported a quota or stale-base stop.
-                    let completed = if stopped.get() || parallel && yield_now() {
-                        stopped.set(true);
-                        None
-                    } else {
-                        Some(self.publish(&job.state, p, job.head, job.interactive).await)
-                    };
-                    let path = job.state.local.and_then(|local| local.path);
-                    (job.state.dirty.unwrap(), path, completed)
-                };
-                // Join already admitted work after a soft stop. Only an
-                // authenticated contiguous prefix can advance the cursor.
-                let signal = self
-                    .schedule
-                    .filter(|_| regular && parallel && !paths.claimed.is_empty())
-                    .map(|s| s.borrow_mut().watch_saves());
-                let mut published = Vec::new();
-                let saves = signal.as_deref();
-                self.run_window(Direction::Put, &stop, saves, jobs, start, async |event| {
-                    self.check()?;
-                    // A save hint can arrive while the original commit is
-                    // in flight. Resolve its ownership before promotion.
-                    if !published.is_empty()
-                        && (matches!(event, Window::Flush)
-                            || published.len() == PAGE
-                            || self.schedule.is_some_and(|s| s.borrow().has_saves()))
-                    {
-                        result.has_more |= self
-                            .recheck_publications(
-                                &mut published,
-                                &mut skip,
-                                &mut paths,
-                                saves.is_some(),
-                            )
-                            .await?;
-                    }
-                    let ((p, path, completed), flush) = match event {
-                        Window::Flush => return Ok(()),
-                        Window::Finished(item, flush) => (item, flush),
-                        Window::Admitting { waiting, slot } => {
-                            if self.blocks.quota_exceeded() {
-                                result.stop_reason = Some(StopReason::StorageQuotaExceeded);
-                                stop.set(true);
-                                return Ok(());
-                            }
-                            if should_yield() {
-                                result.has_more = true;
-                                stop.set(true);
-                                return Ok(());
-                            }
-                            // Don't wait behind a slow peer for an independent save.
-                            // Bound extra work per page so regular jobs still advance.
-                            if saves.is_some()
-                                && urgent < PAGE
-                                && let Some(schedule) = self.schedule
-                                && schedule.borrow().has_saves()
-                            {
-                                let hints = schedule.borrow_mut().take_saves();
-                                urgent += hints.len();
-                                self.promote_saves(
-                                    hints,
-                                    cursor,
-                                    waiting,
-                                    &mut paths,
-                                    &mut skip,
-                                    &mut claims,
-                                )
-                                .await?;
-                            }
-                            let interactive = waiting.front().is_some_and(|job| job.interactive);
-                            if interactive
-                                && refill_metadata
-                                && let Some(batches) = &self.blocks.batches
-                            {
-                                batches.set_bulk_metadata(false);
-                            }
-                            if slot == Slot::Regular
-                                && !interactive
-                                && waiting.len() < PAGE
-                                && refill > 0
-                                && urgent < PAGE
-                            {
-                                refill -= 1;
-                                if !self
-                                    .refill_page(
-                                        waiting,
-                                        &mut paths,
-                                        &mut skip,
-                                        &mut claims,
-                                        refill_metadata,
-                                    )
-                                    .await?
-                                {
-                                    refill = 0;
-                                }
-                            }
-                            if slot.accepts(interactive) && !waiting.is_empty() {
-                                progress.total_entries += 1;
-                                (self.report)(progress)?;
-                            }
-                            return Ok(());
-                        }
-                    };
-                    let Some(completed) = completed else {
-                        result.has_more = true;
-                        progress.total_entries -= 1;
-                        return Ok(());
-                    };
-                    let completed = match completed {
-                        Err(e) if H::server_code(&e).as_deref() == Some("stale_revision") => {
-                            Ok(Publication::Stale)
-                        }
-                        other => other,
-                    };
-                    let (seq, op) = match completed {
-                        Ok(Publication::Sent(seq, op)) => (seq, op),
-                        Ok(Publication::Recovered) => {
-                            // An old acknowledgement isn't a new write.
-                            progress.total_entries -= 1;
-                            let current = store::by_id(self.blocks.tables, &p.entry_id)
-                                .await
-                                .map_err(Into::into)?;
-                            // A cancelled V2 create can release a restore that
-                            // was waiting on its ID despite an empty disk path.
-                            result.should_pull_after_push |=
-                                current.is_none() && p.deleted_after_v2();
-                            result.has_more |= current.is_some_and(|r| r.has_pending());
-                            return Ok(());
-                        }
-                        Ok(Publication::Waiting(state)) => {
-                            if let Some(source) = state.base.path.clone() {
-                                waiting.insert(source, *state);
-                            }
-                            progress.total_entries -= 1;
-                            return Ok(());
-                        }
-                        Ok(Publication::Deferred) => {
-                            progress.total_entries -= 1;
-                            return Ok(());
-                        }
-                        Err(e) if self.blocks.host.deferred_snapshot(&e) || H::journal_full(&e) => {
-                            progress.total_entries -= 1;
-                            return Ok(());
-                        }
-                        Err(e) if H::server_code(&e).as_deref() == Some("quota_exceeded") => {
-                            result.stop_reason = Some(StopReason::StorageQuotaExceeded);
-                            stop.set(true);
-                            return Ok(());
-                        }
-                        Err(e) => return Err(e),
-                        Ok(Publication::Stale) => {
-                            self.selection.remember(true);
-                            result.stale_mutations.push(Stale {
-                                entry_id: p.entry_id.clone(),
-                                base_revision: p.base_revision,
-                            });
-                            result.should_pull_after_push = true;
-                            // The pull can produce a merge, a conflict copy or a
-                            // rebased rename. Resume the interrupted drain once.
-                            result.has_more = true;
-                            stop.set(true);
-                            return Ok(());
-                        }
-                    };
-                    checkpoint.acknowledge(seq);
-                    result.files_deleted += usize::from(op == Operation::Delete);
-                    progress.completed_entries += 1;
-                    (self.report)(progress)?;
-                    published.push((p.entry_id, path));
-                    *flush = true;
-                    Ok(())
-                })
-                .await?;
-                if stop.get() {
-                    break 'drain;
-                }
-            }
-        }
-        if !waiting.is_empty() && !result.has_more && result.stop_reason.is_none() {
-            self.publish_cycles(&waiting, &mut checkpoint, &mut progress, &mut result)
-                .await?;
-        }
-        self.checkpoint(cursor, checkpoint.cursor()).await?;
-        result.cursor = checkpoint.highest();
-        // A foreground turn already queued a resumable pull for this gap.
-        // Only stale-base recovery needs an immediate uninterrupted pull.
-        result.should_pull_after_push |= !paused && checkpoint.needs_pull();
-        result.mutations_pushed = progress.completed_entries;
-        result.files_created_or_updated = progress.completed_entries - result.files_deleted;
-        progress.total_known = !result.has_more;
-        (self.report)(progress)?;
-        Ok(result)
-    }
-
     // A mixed page or a name dependency needs the usual ordered handling.
     // Keep the independent prefix and stop refilling at the first dependency.
     async fn refill_page(
         &self,
         waiting: &mut VecDeque<Job>,
-        paths: &mut WindowPaths,
-        skip: &mut BTreeSet<String>,
-        claims: &mut Option<HashSet<String>>,
+        paths: &mut Claims,
+        pending: &mut PendingEdits,
         metadata: bool,
     ) -> Result<bool, H::Error> {
         if !metadata
@@ -526,7 +196,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        let Some(more) = self.pending(&[pending_page(skip)], skip, claims).await? else {
+        let Some(more) = self.pending(&[pending.page()], pending).await? else {
             return Ok(false);
         };
         let full = more.len() == PAGE;
@@ -537,12 +207,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             direct_candidate
         };
         while let Some(state) = more.next() {
-            if !eligible(&state) || !paths.claim(&state, metadata) {
+            if !eligible(&state) || !claim(paths, &state, metadata) {
                 // Every claimed name stays promotable in the waiting queue.
                 // Return the unclaimed suffix to the next ordered drain.
-                skip.remove(&state.entry_id);
+                pending.skip.remove(&state.entry_id);
                 for later in more {
-                    skip.remove(&later.entry_id);
+                    pending.skip.remove(&later.entry_id);
                 }
                 return Ok(false);
             }
@@ -562,7 +232,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         published: &mut Vec<(String, Option<String>)>,
         skip: &mut BTreeSet<String>,
-        paths: &mut WindowPaths,
+        paths: &mut Claims,
         live_saves: bool,
     ) -> Result<bool, H::Error> {
         let ids: Vec<_> = published
@@ -591,7 +261,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 if queued {
                     schedule.borrow_mut().saved(&path);
                 }
-                paths.published.insert(id, path);
+                paths.published(id, path);
             }
         }
         Ok(pending)
@@ -600,45 +270,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn promote_saves(
         &self,
         hints: Vec<String>,
-        cursor: u64,
         waiting: &mut VecDeque<Job>,
-        paths: &mut WindowPaths,
-        skip: &mut BTreeSet<String>,
-        claims: &mut Option<HashSet<String>>,
+        paths: &mut Claims,
+        pending: &mut PendingEdits,
     ) -> Result<(), H::Error> {
         let lookups: Vec<_> = hints.into_iter().map(Lookup::LocalPath).collect();
         let fresh = self
-            .pending(&lookups, &mut BTreeSet::new(), claims)
+            .read_edits(&lookups, &mut BTreeSet::new(), &mut pending.deferred_paths)
             .await?
             .unwrap_or_default();
-        let mut heads = self.legacy_heads(&fresh, cursor).await?;
+        let mut heads = self.legacy_heads(&fresh, pending.cursor).await?;
         for state in fresh.into_iter().rev() {
             let Some(path) = independent_path(&state) else {
                 continue;
             };
-            if let Some(previous) = paths.published.get(&state.entry_id) {
-                if previous != path
-                    || state.base.path.as_deref() != Some(path)
-                    || !state.editable_v3(self.blocks.version)
-                {
-                    continue;
+            let queued = waiting
+                .iter()
+                .map(|job| (job.state.entry_id.as_str(), independent_path(&job.state)));
+            match paths.promote(
+                &state.entry_id,
+                path,
+                state.base.path.as_deref() == Some(path) && state.editable_v3(self.blocks.version),
+                pending.skip.contains(&state.entry_id),
+                queued,
+                rules::path_alias_key(path),
+            ) {
+                Promotion::Defer => continue,
+                Promotion::Replace(index) => {
+                    waiting.remove(index);
                 }
-                paths.published.remove(&state.entry_id);
-                skip.insert(state.entry_id.clone());
-            } else if skip.contains(&state.entry_id) {
-                // A waiting snapshot may predate the new save. Only
-                // replace it when its ownership and path are unchanged.
-                let Some(index) = waiting.iter().position(|job| {
-                    job.state.entry_id == state.entry_id
-                        && independent_path(&job.state) == Some(path)
-                }) else {
-                    continue;
-                };
-                waiting.remove(index);
-            } else if paths.claimed.add(path) {
-                skip.insert(state.entry_id.clone());
-            } else {
-                continue;
+                Promotion::Insert => {
+                    pending.skip.insert(state.entry_id.clone());
+                }
             }
             waiting.push_front(Job {
                 head: heads.remove(&state.entry_id),
@@ -670,8 +333,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn pending(
         &self,
         lookups: &[Lookup],
+        pending: &mut PendingEdits,
+    ) -> Result<Option<Vec<StateRow>>, H::Error> {
+        self.read_edits(lookups, &mut pending.skip, &mut pending.deferred_paths)
+            .await
+    }
+
+    async fn read_edits(
+        &self,
+        lookups: &[Lookup],
         skip: &mut BTreeSet<String>,
-        claims: &mut Option<HashSet<String>>,
+        deferred_paths: &mut Option<HashSet<String>>,
     ) -> Result<Option<Vec<StateRow>>, H::Error> {
         let rows = store::read_checked(self.blocks.tables, lookups)
             .await
@@ -744,8 +416,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 // Load the claims at most once for this drain, and never
                 // block a move away from an occupied path.
                 if self.store.deferred() && state.base.path.as_deref() != Some(path) {
-                    if claims.is_none() {
-                        *claims = Some(
+                    if deferred_paths.is_none() {
+                        *deferred_paths = Some(
                             self.store
                                 .markers()
                                 .await?
@@ -754,7 +426,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 .collect(),
                         );
                     }
-                    if claims.as_ref().is_some_and(|paths| paths.contains(path)) {
+                    if deferred_paths
+                        .as_ref()
+                        .is_some_and(|paths| paths.contains(path))
+                    {
                         continue;
                     }
                 }
