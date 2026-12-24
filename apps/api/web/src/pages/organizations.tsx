@@ -54,11 +54,11 @@ import { Elevated } from "@/lib/elevated";
 import { typeClass } from "@/lib/size-context";
 import {
   canManage,
-  localizedBillingUrl,
   organizationPath,
   organizationVaultsPath,
   rememberOrganization,
   preferredOrganization,
+  safeLocalizedBillingUrl,
   type Invitation,
   type Member,
   type Organization,
@@ -283,7 +283,7 @@ export function OrganizationsPage({
       }
     : null;
 
-  const billingUrl = organization?.billingUrl && localizedBillingUrl(organization.billingUrl, locale);
+  const billingUrl = safeLocalizedBillingUrl(organization?.billingUrl, locale);
 
   const showDetail = organization && pendingAction !== "switch";
 
@@ -415,7 +415,10 @@ export function OrganizationsPage({
 
               <Members {...props} />
 
-              <Invitations key={organization.id} {...props} />
+              {(organization.sharing.enabled ||
+                organization.invitations.some(
+                  (invitation) => invitation.status === "pending",
+                )) && <Invitations key={organization.id} {...props} />}
 
               <section className="grid gap-3">
                 <div className="flex items-center justify-between gap-3">
@@ -460,7 +463,26 @@ export function OrganizationsPage({
                     ))}
                   </div>
                 ) : (
-                  <EmptyList>{t("noVaults")}</EmptyList>
+                  <div className="grid justify-items-center gap-2 py-4 text-center">
+                    <p
+                      className={cn(
+                        typeClass("body", "compact"),
+                        "text-muted-foreground",
+                      )}
+                    >
+                      {t("noVaults")}
+                    </p>
+                    <Button variant="secondary" size="compact" asChild>
+                      <AppLink
+                        href={localUrl(
+                          organizationVaultsPath(organization.id),
+                          locale,
+                        )}
+                      >
+                        {t("vaults")}
+                      </AppLink>
+                    </Button>
+                  </div>
                 )}
               </section>
 
@@ -605,12 +627,14 @@ function ActionButton({
   danger,
   pending = false,
   busy,
+  "aria-label": ariaLabel,
   onClick,
 }: {
   children: ReactNode;
   danger?: boolean;
   pending?: boolean;
   busy: boolean;
+  "aria-label"?: string;
   onClick: () => void;
 }) {
   return (
@@ -619,6 +643,7 @@ function ActionButton({
       type="button"
       disabled={busy}
       variant={danger ? "destructive" : "secondary"}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}
@@ -701,7 +726,7 @@ function MemberRow({
               );
             }}
           >
-            <SelectTrigger aria-label={t("role")} />
+            <SelectTrigger aria-label={t("roleFor", { name: label })} />
             <SelectContent>
               {(["member", "admin"] as const).map((role, idx) => (
                 <SelectItem index={idx} key={role} value={role}>
@@ -717,6 +742,7 @@ function MemberRow({
               busy={busy}
               pending={pendingAction === `remove:${member.id}`}
               danger
+              aria-label={t("removeMember", { name: label })}
               onClick={() => {
                 if (!confirm(t("removeConfirm"))) return;
                 void perform(async () => {
@@ -835,6 +861,7 @@ function InvitationRow({
           <ActionButton
             pending={pendingAction === `resend:${invitation.id}`}
             busy={busy}
+            aria-label={t("resendInvitation", { email: invitation.email })}
             onClick={() =>
               void perform(
                 () =>
@@ -853,6 +880,7 @@ function InvitationRow({
           type="button"
           variant="ghost"
           disabled={busy}
+          aria-label={t("cancelInvitation", { email: invitation.email })}
           onClick={() =>
             void perform(
               () =>
@@ -1032,7 +1060,18 @@ function Invitations({
               {t(copyStatus === "copied" ? "copied" : "copy")}
             </Button>
           </div>
-          {copyStatus === "manual" && <p role="status">{t("copyManually")}</p>}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={copyStatus === "manual" ? undefined : "sr-only"}
+          >
+            {copyStatus === "copied" ? (
+              t("copied")
+            ) : copyStatus === "manual" ? (
+              <p>{t("copyManually")}</p>
+            ) : null}
+          </div>
         </Elevated>
       )}
 

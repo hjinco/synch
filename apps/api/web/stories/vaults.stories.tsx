@@ -26,6 +26,7 @@ export const Empty: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByRole("heading", { name: "Start syncing your Obsidian vault" });
+    await expect(canvas.getByRole("button", { name: "Create vault" })).toBeVisible();
     await expect(canvas.getByRole("link", { name: "Get Synch for Obsidian" })).toBeVisible();
     await expect(canvas.getByText(/sign in with alex@example.com/)).toBeVisible();
     await expect(canvas.queryByRole("region", { name: "Design studio" })).not.toBeInTheDocument();
@@ -102,7 +103,7 @@ export const MultipleOrganizations: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByText("Personal notes");
-    await userEvent.click(canvas.getByLabelText("Alex Morgan"));
+    await userEvent.click(canvas.getByLabelText("Account menu for Alex Morgan"));
     await userEvent.click(await within(document.body).findByRole("menuitemradio", { name: "Product team" }));
     await canvas.findByText("Team notes");
     await expect(canvas.queryByText("Personal notes")).not.toBeInTheDocument();
@@ -119,7 +120,7 @@ export const AccountMenu: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByText("Personal notes");
-    await userEvent.click(canvas.getByLabelText("Alex Morgan"));
+    await userEvent.click(canvas.getByLabelText("Account menu for Alex Morgan"));
     await expect(await within(document.body).findByText("alex@example.com")).toBeVisible();
     await expect(within(document.body).getByRole("menuitem", { name: "Sign out" })).toBeVisible();
   },

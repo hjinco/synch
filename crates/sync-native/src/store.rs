@@ -63,8 +63,12 @@ impl Store {
             .write(true)
             .truncate(false)
             .open(dir.join("writer.lock"))?;
-        lock.try_lock()
-            .map_err(|e| Error::Local(format!("Cannot lock vault: {e}")))?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => Error::Local(
+                "Cannot lock vault: stop the running sync or watch process and retry.".into(),
+            ),
+            std::fs::TryLockError::Error(err) => err.into(),
+        })?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;

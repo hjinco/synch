@@ -26,7 +26,11 @@ import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
 import { surfaceClasses } from "@/lib/surface-classes";
 import { typeClass } from "@/lib/size-context";
-import type { InvitationStatus, Role } from "../lib/organizations";
+import {
+  canManage,
+  type InvitationStatus,
+  type Role,
+} from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
 
 interface InvitationDetail {
@@ -52,9 +56,10 @@ function statusBadgeColor(status: InvitationStatus) {
 
 export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   const shape = useShape();
-  const [id] = useState(() =>
-    new URLSearchParams(location.search).get("invitationId"),
+  const [id] = useState(
+    () => new URLSearchParams(location.search).get("invitationId")?.trim() || null,
   );
+  const vaultsUrl = localUrl("/vaults", locale);
   const [user, setUser] = useState<User | null>(null);
   const [invitation, setInvitation] = useState<InvitationDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,10 +70,10 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
     const controller = new AbortController();
     async function initialize() {
       try {
-        if (!id) throw new Error(t("missing"));
         const session = await getSession(t("failed"), controller.signal);
         if (controller.signal.aborted) return;
         setUser(session?.user ?? null);
+        if (!id) throw new Error(t("missing"));
         const detail = await request<InvitationDetail>(
           `/v1/invitations/${encodeURIComponent(id)}`,
           { fallback: t("failed"), signal: controller.signal },
@@ -175,6 +180,14 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
           <Status {...status} />
         )}
 
+        {!loading && !invitation && (
+          <div className="flex items-center pt-1">
+            <Button variant="tertiary" asChild>
+              <AppLink href={vaultsUrl}>{t("goToVaults")}</AppLink>
+            </Button>
+          </div>
+        )}
+
         {invitation && (
           <section id="detail" className="grid gap-3 border-t border-border pt-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -262,11 +275,17 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
                   asChild
                 >
                   <AppLink
-                    href={localUrl("/organizations", locale, {
-                      organizationId: invitation.organizationId,
-                    })}
+                    href={
+                      canManage({ role: invitation.role })
+                        ? localUrl("/organizations", locale, {
+                            organizationId: invitation.organizationId,
+                          })
+                        : vaultsUrl
+                    }
                   >
-                    {t("organizations")}
+                    {canManage({ role: invitation.role })
+                      ? t("organizations")
+                      : t("openVaults")}
                   </AppLink>
                 </Button>
               </div>

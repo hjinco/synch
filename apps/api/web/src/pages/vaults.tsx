@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { Plus, RefreshCw01 } from "@untitledui/icons";
+import { Check, Plus, RefreshCw01 } from "@untitledui/icons";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -76,6 +76,25 @@ function VaultRow({
 }) {
   const { ref, isActive } = useFluidListItem(index);
   const iconTone = vault.deletionStatus ? "warning" : "default";
+  const [copyFeedback, setCopyFeedback] = useState<
+    "idle" | "copied" | "failed"
+  >("idle");
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  async function copyVaultId() {
+    const copied = await navigator.clipboard
+      ?.writeText(vault.id)
+      .then(() => true, () => false);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    setCopyFeedback(copied ? "copied" : "failed");
+    copyTimer.current = window.setTimeout(() => setCopyFeedback("idle"), 2000);
+  }
 
   return (
     <article
@@ -111,12 +130,35 @@ function VaultRow({
           )}
         </div>
       </div>
-      <VaultActions
-        name={vault.name}
-        t={t}
-        disabled={actionsDisabled}
-        onDelete={onDelete}
-      />
+      <div className="flex shrink-0 items-center gap-2">
+        {copyFeedback !== "idle" && (
+          <span
+            role="status"
+            aria-live="polite"
+            className={cn(
+              typeClass("caption", "compact"),
+              "inline-flex items-center gap-1 whitespace-nowrap",
+              copyFeedback === "failed"
+                ? "text-destructive"
+                : "text-[color:var(--success)]",
+            )}
+          >
+            {copyFeedback !== "failed" && (
+              <Check width={13} height={13} strokeWidth={2} aria-hidden="true" />
+            )}
+            <span>
+              {t(copyFeedback === "copied" ? "vaultIdCopied" : "copyFailed")}
+            </span>
+          </span>
+        )}
+        <VaultActions
+          name={vault.name}
+          t={t}
+          disabled={actionsDisabled}
+          onCopyId={() => void copyVaultId()}
+          onDelete={onDelete}
+        />
+      </div>
     </article>
   );
 }
@@ -335,7 +377,6 @@ export function VaultsPage({
           title={t(firstVault ? "setupTitle" : "title")}
           actions={
             organization &&
-            !firstVault &&
             loaded && (
               <Button
                 leadingIcon={Plus}
