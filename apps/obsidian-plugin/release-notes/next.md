@@ -2,10 +2,20 @@
 
 ## Added
 
+- Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and encrypted sizes for whole-file versions in the history list and preview.
+
 ## Changed
+
+- Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
+- Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
 
 ## Fixed
 
 - Fixed an `Unresolved v3 revision` error when you kept typing during an upload. Synch now syncs the latest save automatically.
 - Fixed a sync stall when two files swapped names on one device and the same file was edited on both devices.
 - Fixed an early sync completion report when you saved another edit during manual sync.
+- Improved collaborator presence caret label readability by automatically selecting high-contrast light or dark text for each presence color.
+- Reduced editor overhead while typing by skipping redundant collaborator presence updates and decoration rebuilds while keeping stationary collaborators visible after the editor resets.
+- Make blocked-file warning indicators in the file explorer and sync settings keyboard-focusable and announced to screen readers, with notice output on activation.
+- Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.
+- Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals. Verification code copy failures also appear in the connection dialog.

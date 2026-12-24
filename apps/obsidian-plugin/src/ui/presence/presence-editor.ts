@@ -20,6 +20,7 @@ export type RemotePresenceCaret = {
   presenceId: string;
   label: string;
   color: string;
+  textColor?: string;
   line: number;
   ch: number;
 };
@@ -37,12 +38,17 @@ class PresenceCaretWidget extends WidgetType {
   constructor(
     private readonly label: string,
     private readonly color: string,
+    private readonly textColor?: string,
   ) {
     super();
   }
 
   eq(other: PresenceCaretWidget): boolean {
-    return this.label === other.label && this.color === other.color;
+    return (
+      this.label === other.label &&
+      this.color === other.color &&
+      this.textColor === other.textColor
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -55,6 +61,9 @@ class PresenceCaretWidget extends WidgetType {
     // name out of DOM text and render it as CSS-generated content instead.
     tag.setAttribute("data-label", this.label);
     tag.style.backgroundColor = this.color;
+    if (this.textColor) {
+      tag.style.color = this.textColor;
+    }
     caret.appendChild(tag);
     return caret;
   }
@@ -78,13 +87,20 @@ const caretsField = StateField.define<RemotePresenceCaret[]>({
 
 const caretDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
-  update(_value, transaction) {
-    return buildCaretDecorations(
-      transaction.state.doc,
-      transaction.state.field(caretsField),
+  update(value, transaction) {
+    const hasEffect = transaction.effects.some((effect) =>
+      effect.is(setRemotePresenceCarets),
     );
+    if (!hasEffect && !transaction.docChanged) {
+      return value;
+    }
+    const carets = transaction.state.field(caretsField);
+    if (carets.length === 0) {
+      return Decoration.none;
+    }
+    return buildCaretDecorations(transaction.state.doc, carets);
   },
-  provide: (field) => EditorView.decorations.from(field as never),
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const selectionsField = StateField.define<RemotePresenceSelection[]>({
@@ -101,13 +117,20 @@ const selectionsField = StateField.define<RemotePresenceSelection[]>({
 
 const selectionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
-  update(_value, transaction) {
-    return buildSelectionDecorations(
-      transaction.state.doc,
-      transaction.state.field(selectionsField),
+  update(value, transaction) {
+    const hasEffect = transaction.effects.some((effect) =>
+      effect.is(setRemotePresenceSelections),
     );
+    if (!hasEffect && !transaction.docChanged) {
+      return value;
+    }
+    const selections = transaction.state.field(selectionsField);
+    if (selections.length === 0) {
+      return Decoration.none;
+    }
+    return buildSelectionDecorations(transaction.state.doc, selections);
   },
-  provide: (field) => EditorView.decorations.from(field as never),
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const synchPresenceEditorExtension: Extension = [
@@ -143,6 +166,16 @@ export function applyRemotePresence(
   carets: RemotePresenceCaret[],
   selections: RemotePresenceSelection[],
 ): void {
+  // A view can receive a fresh state when Obsidian switches documents.
+  const currentCarets = view.state.field(caretsField, false);
+  const currentSelections = view.state.field(selectionsField, false);
+  if (
+    !currentCarets || !currentSelections ||
+    (caretsEqual(currentCarets, carets) && selectionsEqual(currentSelections, selections))
+  ) {
+    return;
+  }
+
   view.dispatch({
     effects: [
       setRemotePresenceCarets.of(carets),
@@ -151,7 +184,62 @@ export function applyRemotePresence(
   });
 }
 
+function caretsEqual(
+  left: readonly RemotePresenceCaret[],
+  right: readonly RemotePresenceCaret[],
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      !a ||
+      !b ||
+      a.presenceId !== b.presenceId ||
+      a.label !== b.label ||
+      a.color !== b.color ||
+      a.textColor !== b.textColor ||
+      a.line !== b.line ||
+      a.ch !== b.ch
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function selectionsEqual(
+  left: readonly RemotePresenceSelection[],
+  right: readonly RemotePresenceSelection[],
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      !a ||
+      !b ||
+      a.presenceId !== b.presenceId ||
+      a.color !== b.color ||
+      a.selection.anchor.line !== b.selection.anchor.line ||
+      a.selection.anchor.ch !== b.selection.anchor.ch ||
+      a.selection.head.line !== b.selection.head.line ||
+      a.selection.head.ch !== b.selection.head.ch
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): DecorationSet {
+  if (carets.length === 0) {
+    return Decoration.none;
+  }
   const builder = new RangeSetBuilder<Decoration>();
   const items: Array<{ from: number; deco: Decoration }> = [];
 
@@ -166,7 +254,7 @@ function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): Decora
     items.push({
       from: pos,
       deco: Decoration.widget({
-        widget: new PresenceCaretWidget(caret.label, caret.color),
+        widget: new PresenceCaretWidget(caret.label, caret.color, caret.textColor),
         side: 1,
       }),
     });
@@ -176,7 +264,7 @@ function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): Decora
   for (const item of items) {
     builder.add(item.from, item.from, item.deco);
   }
-  return builder.finish() as DecorationSet;
+  return builder.finish();
 }
 
 export function buildRemotePresenceSelectionDecorations(
@@ -190,6 +278,9 @@ function buildSelectionDecorations(
   doc: Text,
   selections: RemotePresenceSelection[],
 ): DecorationSet {
+  if (selections.length === 0) {
+    return Decoration.none;
+  }
   const builder = new RangeSetBuilder<Decoration>();
   const items: Array<{ from: number; to: number; deco: Decoration }> = [];
 
@@ -218,7 +309,7 @@ function buildSelectionDecorations(
   for (const item of items) {
     builder.add(item.from, item.to, item.deco);
   }
-  return builder.finish() as DecorationSet;
+  return builder.finish();
 }
 
 function positionToOffset(doc: Text, position: PresencePosition): number | null {

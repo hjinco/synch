@@ -14,15 +14,14 @@ export function findCoveringParent(
   return null;
 }
 
-interface FolderSelectionModalLabels {
+export interface FolderSelectionModalLabels {
   header: string;
   selectHint: string;
   availableEmpty: string;
   inherited: (parent: string) => string;
 }
 
-
-class FolderSelectionModal extends Modal {
+export class FolderSelectionModal extends Modal {
   private readonly selectedFolders: Set<string>;
 
   constructor(
@@ -105,47 +104,5 @@ class FolderSelectionModal extends Modal {
       this.selectedFolders.delete(folder);
     }
     this.render();
-  }
-}
-
-export class ExcludedFoldersModal extends FolderSelectionModal {
-  constructor(
-    app: App,
-    options: {
-      availableFolders: string[];
-      initialSelection: string[];
-      onSubmit: (paths: string[]) => Promise<void>;
-    },
-  ) {
-    super(app, {
-      ...options,
-      labels: {
-        header: t("excluded.header"),
-        selectHint: t("excluded.selectHint"),
-        availableEmpty: t("excluded.availableEmpty"),
-        inherited: (parent) => t("excluded.inherited", { parent }),
-      },
-    });
-  }
-}
-
-export class IncludedHiddenFoldersModal extends FolderSelectionModal {
-  constructor(
-    app: App,
-    options: {
-      availableFolders: string[];
-      initialSelection: string[];
-      onSubmit: (paths: string[]) => Promise<void>;
-    },
-  ) {
-    super(app, {
-      ...options,
-      labels: {
-        header: t("hiddenFolders.header"),
-        selectHint: t("hiddenFolders.selectHint"),
-        availableEmpty: t("hiddenFolders.availableEmpty"),
-        inherited: (parent) => t("hiddenFolders.inherited", { parent }),
-      },
-    });
   }
 }

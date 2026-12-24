@@ -1,5 +1,15 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
-import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, type TAbstractFile } from "obsidian";
+import {
+  Notice,
+  Platform,
+  Plugin,
+  PluginSettingTab,
+  type Menu,
+  type SettingDefinitionItem,
+  setIcon,
+  TFile,
+  type TAbstractFile,
+} from "obsidian";
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
@@ -113,6 +123,7 @@ export default class SynchPlugin extends Plugin {
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
     registerSynchCommands(this, controller);
+    this.registerVersionHistoryMenus(controller);
     this.registerQuitGrace(controller);
 
     this.refreshUi();
@@ -163,6 +174,44 @@ export default class SynchPlugin extends Plugin {
     this.waitingForStartupTransfer = false;
   }
 
+  private registerVersionHistoryMenus(controller: SynchPluginController): void {
+    const addMenuItem = (menu: Menu, file: TAbstractFile | null | undefined) => {
+      if (!(file instanceof TFile)) {
+        return;
+      }
+      menu.addItem((item) =>
+        item
+          .setTitle(t("version.viewHistory"))
+          .setIcon("history")
+          .onClick(() => {
+            void this.openVersionHistoryForFile(controller, file);
+          }),
+      );
+    };
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        addMenuItem(menu, file);
+      }),
+    );
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, _editor, info) => {
+        addMenuItem(menu, info.file);
+      }),
+    );
+  }
+
+  private async openVersionHistoryForFile(
+    controller: SynchPluginController,
+    file: TFile,
+  ): Promise<void> {
+    const activeFile = this.app.workspace.getActiveFile();
+    if (activeFile?.path !== file.path) {
+      await this.app.workspace.getLeaf(false).openFile(file);
+    }
+    await controller.openVersionHistoryPane();
+  }
+
   private registerQuitGrace(controller: SynchPluginController): void {
     if (!Platform.isDesktop) {
       return;
@@ -190,6 +239,15 @@ export default class SynchPlugin extends Plugin {
       this.app.workspace.on("file-open", () => {
         controller.refreshVersionHistoryViews();
       }),
+    );
+    const refreshVisibleVersionHistory = () => {
+      controller.refreshVisibleVersionHistoryViews();
+    };
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", refreshVisibleVersionHistory),
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", refreshVisibleVersionHistory),
     );
   }
 

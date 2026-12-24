@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import {
   buttonTexts,
+  dispatchCreatedElementEvent,
   findButton,
   getButtonComponents,
   getCreatedElements,
@@ -298,7 +299,7 @@ describe("SynchSettingTab sync status", () => {
     ).toBe(false);
   });
 
-  it("shows a warning tooltip for incompatible paths", async () => {
+  it("shows an accessible warning button and visually hidden status text for incompatible paths", async () => {
     openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
       getSyncPercent: () => 99,
@@ -312,20 +313,47 @@ describe("SynchSettingTab sync status", () => {
     });
     await nextTask();
 
+    const expectedMessage = t("sync.incompatiblePathBlockedCount", { count: 1 });
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.up_to_date")} 99% - 4000 / 4001`,
     );
     expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
+        tag: "button",
         attributes: expect.objectContaining({
-          "aria-hidden": "true",
-          "data-icon": "triangle-alert",
-          "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
+          type: "button",
+          "aria-label": expectedMessage,
+          "data-tooltip": expectedMessage,
           "data-tooltip-delay": "1",
           "data-tooltip-placement": "right",
         }),
       }),
     ]);
+    expect(getBlockedFileWarningElements()[0]?.attributes["aria-hidden"]).toBeUndefined();
+    expect(getBlockedFileWarningGlyphElements()).toEqual([
+      expect.objectContaining({
+        tag: "span",
+        attributes: expect.objectContaining({
+          "aria-hidden": "true",
+          "data-icon": "triangle-alert",
+        }),
+      }),
+    ]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([
+      expect.objectContaining({
+        tag: "span",
+        text: ` ${expectedMessage}`,
+      }),
+    ]);
+
+    dispatchCreatedElementEvent(
+      (element) => element.classes.includes("synch-sync-blocked-file-warning-icon"),
+      { type: "keydown", key: "Enter", preventDefault() {}, stopPropagation() {} },
+    );
+    expect(getNotices()).toContainEqual({
+      message: expectedMessage,
+      timeout: undefined,
+    });
   });
 
   it("refreshes the path warning without rerendering the settings tab", async () => {
@@ -337,6 +365,8 @@ describe("SynchSettingTab sync status", () => {
     await nextTask();
 
     expect(getBlockedFileWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningGlyphElements()).toEqual([]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([]);
     const settingNamesAfterDisplay = getSettingNames();
     const settingDescriptionsAfterDisplay = getSettingDescriptions();
 
@@ -351,11 +381,16 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
     expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
+        tag: "button",
         attributes: expect.objectContaining({
+          type: "button",
+          "aria-label": t("sync.incompatiblePathBlockedCount", { count: 1 }),
           "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
         }),
       }),
     ]);
+    expect(getBlockedFileWarningGlyphElements()).toHaveLength(1);
+    expect(getBlockedFileWarningStatusTextElements()).toHaveLength(1);
     tab.handleUiEvent({ type: "sync-status-changed" });
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
@@ -368,6 +403,8 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
     expect(getBlockedFileWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningGlyphElements()).toEqual([]);
+    expect(getBlockedFileWarningStatusTextElements()).toEqual([]);
   });
 
   it("shows a start button while sync is disabled", async () => {
@@ -503,5 +540,17 @@ function getSyncSpinnerElements() {
 function getBlockedFileWarningElements() {
   return getCreatedElements().filter((element) =>
     element.classes.includes("synch-sync-blocked-file-warning-icon"),
+  );
+}
+
+function getBlockedFileWarningGlyphElements() {
+  return getCreatedElements().filter((element) =>
+    element.classes.includes("synch-blocked-file-icon-glyph"),
+  );
+}
+
+function getBlockedFileWarningStatusTextElements() {
+  return getCreatedElements().filter((element) =>
+    element.tag === "span" && element.classes.includes("synch-sr-only"),
   );
 }

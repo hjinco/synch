@@ -1,6 +1,12 @@
 import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
+import {
+  createFormErrorRegion,
+  labelSettingControl,
+  type FormErrorRegion,
+} from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
+import { LiveRegionAnnouncer } from "../live-region";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 
 export function openConnectVaultModal(
@@ -17,9 +23,10 @@ export class ConnectVaultModal extends Modal {
   private busy = false;
   private closed = false;
   private controls: ButtonComponent[] = [];
-  private errorEl!: HTMLElement;
+  private errorRegion!: FormErrorRegion;
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
     super(app);
@@ -35,9 +42,10 @@ export class ConnectVaultModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("synch-connect-modal");
     this.contentEl.addClass("synch-connect");
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.bodyEl = this.contentEl.createDiv();
-    this.errorEl = this.contentEl.createEl("p", { cls: "synch-modal-error" });
-    this.errorEl.setAttribute("role", "alert");
+    this.errorRegion = createFormErrorRegion(this.contentEl, { cls: "synch-modal-error" });
     this.title(t("vault.choose"));
     const loading = this.bodyEl.createEl("p", { text: t("loading"), cls: "synch-connect-hint" });
     void this.run(() => this.refresh()).finally(() => loading.remove());
@@ -49,6 +57,8 @@ export class ConnectVaultModal extends Modal {
 
   onClose(): void {
     this.closed = true;
+    this.announcer?.destroy();
+    this.announcer = null;
     this.contentEl.empty();
     this.resolve?.(this.connected);
     this.resolve = null;
@@ -89,13 +99,13 @@ export class ConnectVaultModal extends Modal {
     if (this.busy || this.closed) return;
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
-    this.errorEl.setText("");
+    this.errorRegion.setError(null);
     this.controls.forEach((button) => { button.setDisabled(true); });
     try {
       this.flow.assertCurrentAccount();
       await action();
     } catch (error) {
-      this.errorEl.setText(error instanceof Error ? error.message : String(error));
+      this.errorRegion.setError(error instanceof Error ? error.message : String(error));
     } finally {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
@@ -190,7 +200,12 @@ export class ConnectVaultModal extends Modal {
       const code = await this.flow.verificationCode(vault.id);
       this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
       this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
-        await navigator.clipboard.writeText(code);
+        try {
+          await navigator.clipboard.writeText(code);
+          this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
+        } catch {
+          this.errorRegion.setError(t("vault.codeCopyFailed"));
+        }
       });
       this.primary(t("vault.checkApproval"), () => this.refresh());
       const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
@@ -225,24 +240,26 @@ export class ConnectVaultModal extends Modal {
       await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
       this.connected = true;
     };
-    this.row("synch-connect-field")
-      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
-        text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
-        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
-        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
-      });
-    if (enrollment) this.row("synch-connect-field")
-      .setName(t("vault.confirmPassword"))
-      .addText((text) => {
+    const passwordRow = this.row("synch-connect-field")
+      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
+    passwordRow.addText((text) => {
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
+      labelSettingControl(passwordRow, text.inputEl);
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
+      submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+    });
+    if (enrollment) {
+      const confirmRow = this.row("synch-connect-field")
+        .setName(t("vault.confirmPassword"));
+      confirmRow.addText((text) => {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
-        text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
+        labelSettingControl(confirmRow, text.inputEl);
         text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
+    }
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }
 }

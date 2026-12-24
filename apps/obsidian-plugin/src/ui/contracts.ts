@@ -140,6 +140,7 @@ export interface SynchEntryVersion {
   hasBlob: boolean;
   reason: "auto" | "before_delete" | "before_restore" | "manual";
   capturedAt: number;
+  encryptedSizeBytes?: number;
 }
 
 export interface SynchEntryVersionsPage {

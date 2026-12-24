@@ -15,6 +15,7 @@ const markdownRenderCalls: MarkdownRenderCall[] = [];
 const settingNames: string[] = [];
 const settingDescriptions: string[] = [];
 const settingClasses: string[][] = [];
+const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
 const notices: Array<{ message: string; timeout?: number }> = [];
@@ -28,6 +29,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
+  element: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -37,22 +39,77 @@ interface MarkdownRenderCall {
   component: unknown;
 }
 
-class MockElement {
+export class MockElement {
   text = "";
-  private readonly eventListeners = new Map<string, Array<() => void>>();
+  disabled = false;
+  readonly attributes: Record<string, string>;
+  private shown = true;
+  private readonly children: MockElement[] = [];
+  private readonly eventListeners = new Map<string, Array<(event?: unknown) => void>>();
 
-  constructor(private readonly record: StoredElementRecord | null = null) {}
+  constructor(private readonly record: StoredElementRecord | null = null) {
+    this.attributes = record ? record.attributes : {};
+  }
 
-  empty(): void {}
+  get id(): string {
+    return this.attributes.id ?? "";
+  }
+
+  set id(value: string) {
+    if (value) {
+      this.attributes.id = value;
+    } else {
+      delete this.attributes.id;
+    }
+  }
+
+  get textContent(): string {
+    return this.text;
+  }
+
+  set textContent(value: string) {
+    this.setText(value);
+  }
+
+  isShown(): boolean {
+    return this.shown;
+  }
+
+  setShown(shown: boolean): void {
+    this.shown = shown;
+  }
+
+  empty(): void {
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
+  }
 
   addClass(value: string): void {
-    this.record?.classes.push(value);
+    if (!this.record) {
+      return;
+    }
+    for (const name of value.split(/\s+/).filter(Boolean)) {
+      if (!this.record.classes.includes(name)) {
+        this.record.classes.push(name);
+      }
+    }
   }
 
   removeClass(value: string): void {
     if (this.record) {
       this.record.classes = this.record.classes.filter((name) => name !== value);
     }
+  }
+
+  toggleClass(value: string, enabled: boolean): void {
+    if (enabled) {
+      this.addClass(value);
+      return;
+    }
+
+    this.removeClass(value);
   }
 
   createEl(tag: string, options?: { text?: string; cls?: string }): MockElement {
@@ -68,15 +125,17 @@ class MockElement {
   }
 
   private createChild(tag: string, options?: { text?: string; cls?: string }): MockElement {
-    const record: StoredElementRecord = {
+    const record = {
       tag,
       text: options?.text ?? "",
-      classes: [],
-      attributes: {},
+      classes: [] as string[],
+      attributes: {} as Record<string, string>,
       removed: false,
-    };
-    createdElements.push(record);
+    } as StoredElementRecord;
     const element = new MockElement(record);
+    record.element = element;
+    createdElements.push(record);
+    this.children.push(element);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -95,21 +154,53 @@ class MockElement {
   }
 
   setAttribute(name: string, value: string): void {
-    if (this.record) {
-      this.record.attributes[name] = value;
-    }
+    this.attributes[name] = value;
+  }
+
+  getAttribute(name: string): string | null {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name)
+      ? this.attributes[name]
+      : null;
+  }
+
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
   }
 
   remove(): void {
     if (this.record) {
       this.record.removed = true;
     }
+    for (const child of this.children) {
+      child.remove();
+    }
+    this.children.length = 0;
   }
 
-  addEventListener(name: string, callback: () => void): void {
+  addEventListener(name: string, callback: (event: unknown) => void): void {
     const callbacks = this.eventListeners.get(name) ?? [];
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
+  }
+
+  click(): void {
+    if (this.disabled) {
+      return;
+    }
+    for (const callback of this.eventListeners.get("click") ?? []) {
+      callback({ type: "click" });
+    }
+  }
+
+  dispatchEvent(event: { type?: string }): boolean {
+    const name = event.type;
+    if (!name) {
+      return true;
+    }
+    for (const callback of this.eventListeners.get(name) ?? []) {
+      callback(event);
+    }
+    return true;
   }
 }
 
@@ -158,12 +249,33 @@ export class MockButtonComponent {
 
 export class MockTextComponent {
   private keydownCallback: ((event: MockKeyboardEvent) => void) | null = null;
+  private readonly inputAttributes: Record<string, string> = {};
   inputEl = {
     type: "text",
     value: "",
     autocomplete: "",
     readOnly: false,
-    setAttribute(_name: string, _value: string): void {},
+    attributes: this.inputAttributes,
+    get id(): string {
+      return this.attributes.id ?? "";
+    },
+    set id(value: string) {
+      if (value) {
+        this.attributes.id = value;
+      } else {
+        delete this.attributes.id;
+      }
+    },
+    setAttribute: (name: string, value: string): void => {
+      this.inputAttributes[name] = value;
+    },
+    getAttribute: (name: string): string | null =>
+      Object.prototype.hasOwnProperty.call(this.inputAttributes, name)
+        ? this.inputAttributes[name]
+        : null,
+    removeAttribute: (name: string): void => {
+      delete this.inputAttributes[name];
+    },
     rows: 0,
     classList: {
       add(_value: string): void {},
@@ -271,6 +383,7 @@ export class MockProgressBarComponent {
 export class MockDropdownComponent {
   options = new Map<string, string>();
   value = "";
+  selectEl = new MockElement();
   private changeCallback: ((value: string) => void | Promise<void>) | null = null;
 
   addOption(value: string, display: string): this {
@@ -475,6 +588,7 @@ export class PluginSettingTab {
 export class WorkspaceLeaf {}
 
 export class ItemView {
+  containerEl = new MockElement();
   contentEl = new MockElement();
 
   constructor(public leaf: WorkspaceLeaf) {}
@@ -528,6 +642,7 @@ export class Setting {
 
   constructor(_containerEl: unknown) {
     settingClasses.push(this.settingEl.classes);
+    settings.push(this);
   }
 
   private nameIndex: number | null = null;
@@ -695,6 +810,26 @@ export function getCreatedElements(): CreatedElementRecord[] {
     }));
 }
 
+export function findCreatedElement(
+  predicate: (element: CreatedElementRecord) => boolean,
+): MockElement | undefined {
+  return [...createdElements]
+    .reverse()
+    .find((record) => !record.removed && predicate(record))?.element;
+}
+
+export function dispatchCreatedElementEvent(
+  predicate: (element: CreatedElementRecord) => boolean,
+  event: { type: string; [key: string]: unknown },
+): boolean {
+  const match = createdElements.find((element) => !element.removed && predicate(element));
+  if (!match?.element) {
+    return false;
+  }
+  match.element.dispatchEvent(event);
+  return true;
+}
+
 export function getMarkdownRenderCalls(): MarkdownRenderCall[] {
   return [...markdownRenderCalls];
 }
@@ -709,6 +844,10 @@ export function getSettingDescriptions(): string[] {
 
 export function getSettingClasses(): string[][] {
   return settingClasses.map((classes) => [...classes]);
+}
+
+export function getSettings(): Setting[] {
+  return [...settings];
 }
 
 export function getNotices(): Array<{ message: string; timeout?: number }> {
@@ -735,6 +874,7 @@ export function resetObsidianMocks(): void {
   settingNames.length = 0;
   settingDescriptions.length = 0;
   settingClasses.length = 0;
+  settings.length = 0;
   notices.length = 0;
 }
 

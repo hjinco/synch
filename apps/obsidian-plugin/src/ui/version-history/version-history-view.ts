@@ -8,6 +8,8 @@ import type {
   SynchVersionPreview,
 } from "../contracts";
 import { openConfirmModal } from "../modals/confirm-modal";
+import { LiveRegionAnnouncer } from "../live-region";
+import { formatBytes } from "../settings/format";
 import { VersionPreviewModal } from "./version-preview-modal";
 
 export const SYNCH_VERSION_HISTORY_VIEW_TYPE = "synch-version-history";
@@ -39,9 +41,13 @@ export interface VersionHistoryViewController {
 export class SynchVersionHistoryView extends ItemView {
   private requestId = 0;
   private loading = false;
+  private pendingRefresh = false;
+  private closed = false;
   private state: VersionHistoryViewState | null = null;
   private versions: SynchEntryVersion[] = [];
   private nextBefore: SynchEntryVersionCursor | null = null;
+  private loadError = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -63,13 +69,72 @@ export class SynchVersionHistoryView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.closed = false;
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.containerEl);
     await this.refresh();
   }
 
+  onClose(): Promise<void> {
+    this.closed = true;
+    this.requestId++;
+    this.loading = false;
+    this.pendingRefresh = false;
+    this.announcer?.destroy();
+    this.announcer = null;
+    return Promise.resolve();
+  }
+
+  markRefreshPending(): void {
+    if (!this.closed) {
+      this.pendingRefresh = true;
+    }
+  }
+
+  async refreshIfNeeded(activeFilePath?: string | null): Promise<void> {
+    if (this.closed || !this.containerEl.isShown()) {
+      return;
+    }
+    const needsRefresh =
+      this.pendingRefresh ||
+      (!this.loading && (
+        this.state === null ||
+        (activeFilePath !== undefined && this.hasStaleFilePath(activeFilePath))
+      ));
+    if (!needsRefresh) {
+      return;
+    }
+    await this.refresh("automatic");
+  }
   async refresh(source: HistoryRequestSource = "automatic"): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    if (source === "automatic" && !this.containerEl.isShown()) {
+      this.pendingRefresh = true;
+      return;
+    }
+    this.pendingRefresh = false;
     this.versions = [];
     this.nextBefore = null;
     await this.loadPage(null, source);
+  }
+
+  private hasStaleFilePath(activeFilePath: string | null): boolean {
+    if (!this.state) {
+      return false;
+    }
+    if (
+      this.state.status === "ready" ||
+      this.state.status === "not_syncable" ||
+      this.state.status === "not_synced"
+    ) {
+      return this.state.path !== activeFilePath;
+    }
+    if (this.state.status === "no_active_file") {
+      return activeFilePath !== null;
+    }
+    return false;
   }
 
   private async loadPage(before: SynchEntryVersionCursor | null, source: HistoryRequestSource): Promise<void> {
@@ -87,6 +152,7 @@ export class SynchVersionHistoryView extends ItemView {
         return;
       }
 
+      this.loadError = false;
       this.state = state;
       if (state.status === "ready") {
         this.versions = before ? [...this.versions, ...state.versions] : state.versions;
@@ -99,6 +165,7 @@ export class SynchVersionHistoryView extends ItemView {
       if (requestId !== this.requestId) {
         return;
       }
+      this.loadError = true;
       this.state = {
         status: "not_connected",
         message: error instanceof Error ? error.message : String(error),
@@ -121,18 +188,22 @@ export class SynchVersionHistoryView extends ItemView {
     new Setting(root).setName(t("version.header")).setHeading();
 
     if ((this.loading && !this.state) || this.state?.status === "waiting_for_store") {
+      const loadingText = t("version.loadingHistory");
       root.createEl("p", {
-        text: t("version.loadingHistory"),
+        text: loadingText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(loadingText);
       return;
     }
 
     if (!this.state) {
+      const openFileText = t("version.openSyncedFile");
       root.createEl("p", {
-        text: t("version.openSyncedFile"),
+        text: openFileText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(openFileText);
       return;
     }
 
@@ -147,6 +218,11 @@ export class SynchVersionHistoryView extends ItemView {
         text: this.state.message,
         cls: "synch-history-muted",
       });
+      if (this.loadError) {
+        this.announcer?.assertive(this.state.message);
+      } else {
+        this.announcer?.polite(this.state.message);
+      }
       this.renderRefreshButton(root);
       return;
     }
@@ -156,17 +232,21 @@ export class SynchVersionHistoryView extends ItemView {
       cls: "synch-history-path",
     });
     if (this.state.dirty) {
+      const dirtyText = t("version.dirty");
       root.createEl("p", {
-        text: t("version.dirty"),
+        text: dirtyText,
         cls: "synch-history-warning",
       });
+      this.announcer?.assertive(dirtyText);
     }
 
     if (this.versions.length === 0) {
+      const statusText = this.loading ? t("version.loadingHistory") : t("version.empty");
       root.createEl("p", {
-        text: this.loading ? t("version.loadingHistory") : t("version.empty"),
+        text: statusText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(statusText);
       this.renderRefreshButton(root);
       return;
     }
@@ -202,7 +282,7 @@ export class SynchVersionHistoryView extends ItemView {
       cls: "synch-history-row-title",
     });
     main.createDiv({
-      text: version.op === "delete" ? t("version.deletedState") : formatReason(version.reason),
+      text: formatRowMeta(version),
       cls: "synch-history-row-meta",
     });
 
@@ -237,7 +317,7 @@ export class SynchVersionHistoryView extends ItemView {
     });
   }
 
-  private async restoreVersion(version: SynchEntryVersion): Promise<void> {
+  private async restoreVersion(version: SynchEntryVersion): Promise<boolean> {
     const deleted = version.op === "delete";
     const capturedAt = formatCapturedAt(version.capturedAt);
     const confirmed = await openConfirmModal(
@@ -246,7 +326,7 @@ export class SynchVersionHistoryView extends ItemView {
       restoreAction(version),
     );
     if (!confirmed) {
-      return;
+      return false;
     }
 
     this.loading = true;
@@ -255,6 +335,7 @@ export class SynchVersionHistoryView extends ItemView {
       await this.controller.restoreActiveFileVersion(version.versionId);
       new Notice(t(deleted ? "version.fileDeleted" : "version.restored"));
       await this.refresh("manual");
+      return true;
     } catch (error) {
       new Notice(
         t("version.restoreFailed", {
@@ -263,13 +344,20 @@ export class SynchVersionHistoryView extends ItemView {
       );
       this.loading = false;
       this.render();
+      return false;
     }
   }
 
   private async previewVersion(version: SynchEntryVersion): Promise<void> {
     try {
       const preview = await this.controller.previewActiveFileVersion(version.versionId);
-      new VersionPreviewModal(this.app, preview).open();
+      const restoreDisabled = this.state?.status === "ready" ? this.state.dirty : false;
+      new VersionPreviewModal(this.app, preview, {
+        onRestore: () => this.restoreVersion(version),
+        restoreLabel: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
+        restoreDisabled,
+        encryptedSizeBytes: version.encryptedSizeBytes,
+      }).open();
     } catch (error) {
       new Notice(
         t("version.previewFailed", {
@@ -278,6 +366,17 @@ export class SynchVersionHistoryView extends ItemView {
       );
     }
   }
+}
+
+function formatRowMeta(version: SynchEntryVersion): string {
+  if (version.op === "delete") {
+    return t("version.deletedState");
+  }
+  const parts = [formatReason(version.reason)];
+  if (version.encryptedSizeBytes !== undefined) {
+    parts.push(t("version.encryptedSize", { size: formatBytes(version.encryptedSizeBytes) }));
+  }
+  return parts.join(" · ");
 }
 
 function restoreAction(version: SynchEntryVersion): string {
