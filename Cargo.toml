@@ -7,6 +7,7 @@ members = [
     "tests/simulation/explorer",
     "tests/simulation/regressions",
     "tests/contracts/rust",
+    "crates/sync-core",
     "crates/sync-platform",
     "crates/sync-resources",
     "crates/sync-content",

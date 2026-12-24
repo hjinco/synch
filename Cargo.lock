@@ -1955,6 +1955,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-core"
+version = "0.1.0"
+dependencies = [
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "sync-diagnostics"
 version = "0.1.0"
 dependencies = [
