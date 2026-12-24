@@ -3,9 +3,9 @@
 //! checkpoint advancement and recovery decisions stay inside the runtime.
 
 pub mod application;
-mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
+mod engine;
 pub mod history;
 pub mod local;
 pub mod memory;

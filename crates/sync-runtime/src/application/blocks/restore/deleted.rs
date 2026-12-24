@@ -226,7 +226,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .path;
                 let key = rules::path_alias_key(&path);
                 for item in pending {
-                    if queue::Paths::overlap(&item.key, &key) {
+                    if sync_core::namespace::claims::overlap(&item.key, &key) {
                         occupied.insert(item.sealed.revision().entry_id);
                     }
                 }

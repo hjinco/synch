@@ -1,6 +1,9 @@
 //! Resolve ownership over a complete set of affected paths. Never infer an
 //! identity from matching digests. Plan local installs and remote commits in
 //! separate namespaces, each relative to its own observed owners.
+pub mod claims;
+pub mod rotation;
+
 use crate::{Action, Binding, ConflictPolicy, Effect, EntryId, File, Method, PathId, Token};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -227,47 +230,51 @@ impl Namespace {
     // Each entry can wait for at most one current owner. Walk chains
     // iteratively so even very long offline renames use bounded stack space.
     fn order(&self, changes: &BTreeMap<EntryId, Change>, plan: &mut Plan) {
+        use rotation::{End, Link, walk};
         let mut ordered = BTreeMap::new();
         for start in changes.keys().copied() {
-            let mut chain = Vec::new();
-            let mut seen = BTreeMap::new();
-            let mut current = start;
+            if ordered.contains_key(&start) || plan.blocked.contains_key(&start) {
+                continue;
+            }
+            let (chain, end) = walk(start, |current| {
+                let Some(change) = changes.get(&current) else {
+                    return Link::Boundary;
+                };
+                if ordered.contains_key(&current) || plan.blocked.contains_key(&current) {
+                    return Link::Boundary;
+                }
+                match change.target.and_then(|f| self.owner(f.path)) {
+                    Some(owner) if owner != current => Link::Owner(owner),
+                    _ => Link::Vacant,
+                }
+            });
             let mut after = None;
             let mut blocked = None;
-            loop {
-                if let Some(group) = ordered.get(&current) {
-                    after = Some(*group);
-                    break;
-                }
-                if !changes.contains_key(&current) || plan.blocked.contains_key(&current) {
-                    blocked = Some(current);
-                    break;
-                }
-                if let Some(begin) = seen.insert(current, chain.len()) {
-                    let cycle = chain.split_off(begin);
-                    if self.side == Side::Remote {
-                        for id in cycle {
-                            plan.blocked.insert(id, Blocked::RemoteCycle);
-                        }
-                        blocked = Some(current);
-                    } else {
-                        let group = Group {
-                            side: self.side,
-                            members: cycle.iter().map(|id| changes[id]).collect(),
-                            after: None,
-                        };
-                        for id in cycle {
-                            ordered.insert(id, group.id());
-                        }
-                        after = Some(group.id());
-                        plan.groups.push(group);
+            match end {
+                End::Vacant => {}
+                End::Boundary(owner) => {
+                    after = ordered.get(&owner).copied();
+                    if after.is_none() {
+                        blocked = Some(owner);
                     }
-                    break;
                 }
-                chain.push(current);
-                match changes[&current].target.and_then(|f| self.owner(f.path)) {
-                    Some(owner) if owner != current => current = owner,
-                    _ => break,
+                End::Cycle(cycle) if self.side == Side::Remote => {
+                    blocked = Some(cycle[0]);
+                    for id in cycle {
+                        plan.blocked.insert(id, Blocked::RemoteCycle);
+                    }
+                }
+                End::Cycle(cycle) => {
+                    let group = Group {
+                        side: self.side,
+                        members: cycle.iter().map(|id| changes[id]).collect(),
+                        after: None,
+                    };
+                    for id in cycle {
+                        ordered.insert(id, group.id());
+                    }
+                    after = Some(group.id());
+                    plan.groups.push(group);
                 }
             }
             for id in chain.into_iter().rev() {

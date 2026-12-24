@@ -2,6 +2,7 @@ mod admission;
 mod claims;
 mod recovery;
 mod replay;
+mod stream;
 
 use std::collections::{BTreeMap, BTreeSet};
 use sync_core::namespace::{Blocked, Capture, Namespace, Side};

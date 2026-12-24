@@ -1,4 +1,4 @@
-use super::{Batch, Connection, Event, Execution, Schedule, Work};
+use super::{Connection, Event, Schedule, Work};
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 
@@ -47,14 +47,10 @@ impl Schedule {
 
     pub(super) fn reset_transfers(&mut self) {
         self.interrupt_push();
-        self.execution = Execution::Idle;
-        self.pending = Batch::default();
+        self.turns = Default::default();
         self.claims_pending = false;
-        self.running = Batch::default();
-        self.priority.clear();
         self.saves.clear();
         self.save_signal = Default::default();
-        self.foreground = super::Foreground::Idle;
         // Only a successful handshake resets the reconnect delay.
         self.reset_retry();
     }

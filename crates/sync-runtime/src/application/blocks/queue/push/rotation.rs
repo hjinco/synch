@@ -3,6 +3,7 @@
 //! the index once all replies have been checked.
 use super::*;
 use std::collections::BTreeMap;
+use sync_core::namespace::rotation::cycles;
 pub(super) type Waiting = BTreeMap<String, StateRow>;
 
 struct Dispatch {
@@ -24,7 +25,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let edges = waiting.iter().filter_map(|(source, state)| {
                 Some((source.as_str(), state.local.as_ref()?.live_path()?))
             });
-            for order in cycles::cycles(edges) {
+            for order in cycles(edges) {
                 let states: Vec<_> = order.iter().map(|path| &waiting[*path]).collect();
                 self.publish_rotation(&states, checkpoint, progress, result)
                     .await?;

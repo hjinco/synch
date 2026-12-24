@@ -1,6 +1,5 @@
 //! Commit an authenticated rename or deletion without starting a transfer.
 use super::*;
-use crate::realtime::V3Proof;
 use sync_vault_store::PendingRow;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -189,7 +188,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             (seq, reserve().await?)
         } else {
             let seq = blocks
-                .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly, &journal)
+                .commit_journal(mutation, &sealed, &journal)
                 .await?
                 .map_err(|e| blocks.host.rejected(e))?;
             (seq, attempt)

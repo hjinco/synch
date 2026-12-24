@@ -2081,6 +2081,7 @@ dependencies = [
  "sha2",
  "syn 3.0.10",
  "sync-content",
+ "sync-core",
  "sync-diagnostics",
  "sync-merge",
  "sync-native",

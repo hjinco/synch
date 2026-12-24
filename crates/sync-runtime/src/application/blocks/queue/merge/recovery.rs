@@ -79,7 +79,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (Some(from), Some(hash), Some(strategy)) = (
             local.live_path(),
             local.hash.as_ref(),
-            merge_for_text_writer(path),
+            crate::conflict::merge_for_text_writer(path),
         ) else {
             return Ok(None);
         };

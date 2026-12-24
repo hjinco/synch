@@ -572,3 +572,56 @@ fn a_later_marker_batch_can_release_a_path_for_an_earlier_batch() {
         json!([id(2)])
     );
 }
+
+fn hashless_whole() -> Client {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    let entry = id(2);
+    let base = RemoteRow {
+        entry_id: entry.to_string(),
+        path: Some(PATH.into()),
+        revision: 1,
+        v3: Some(Box::new(RevisionInfo {
+            metadata_key_version: KeyVersion::MIN,
+            content_key_version: Some(KeyVersion::MIN),
+            content_ref: Some(ContentRef::WholeV2(id(4))),
+            length: None,
+        })),
+        blob_id: None,
+        hash: None,
+        deleted: false,
+        updated_at: 1.,
+    };
+    block_on(reader.blocks().persist(None, installed(base))).unwrap();
+    reader.write(b"old whole file");
+    reader
+}
+
+#[test]
+fn an_unverified_live_whole_file_does_not_authorize_removal() {
+    let reader = hashless_whole();
+    let before = reader.state();
+    let item = deletion(&reader, id(2), 2, PATH, None);
+    pull_deletion(&reader, &item).unwrap();
+    assert_eq!(reader.0.cursor.get(), 1);
+    assert_eq!(reader.received(), b"old whole file");
+    assert_eq!(reader.state(), before);
+}
+
+#[test]
+fn an_upgraded_delete_does_not_need_a_digest_for_the_absent_whole_file() {
+    let reader = hashless_whole();
+    let entry = id(2);
+    reader.change(None);
+    let reader = stale::restart(&reader);
+    assert!(reader.state().dirty.unwrap().queued_block());
+    let item = deletion(&reader, entry, 2, PATH, None);
+    pull_deletion(&reader, &item).unwrap();
+    assert_eq!(reader.0.cursor.get(), 2);
+    assert!(reader.writer().files.borrow().is_empty());
+    let state = reader.state();
+    assert!(state.dirty.is_none());
+    assert!(state.base.deleted);
+    assert_eq!(state.base.revision, 2);
+    assert_eq!(reader.0.server.gets.get(), 0);
+}

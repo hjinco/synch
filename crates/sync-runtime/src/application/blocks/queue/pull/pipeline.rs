@@ -60,8 +60,8 @@ impl<'a, E> WindowPlan<'a, E> {
             return Err("Missing prepared page");
         };
         self.remaining -= 1;
-        let start = self.prefixes.groups.len() * PAGE;
-        self.prefixes
+        let start = self
+            .prefixes
             .extend(page.entries.iter().map(|r| r.updated_seq));
         for (i, (entry, plan)) in page.entries.into_iter().zip(plans).enumerate() {
             waiting.push_back(plan.install(start + i, entry)?);

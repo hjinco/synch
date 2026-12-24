@@ -34,46 +34,7 @@ impl Pull {
     }
 }
 
-// A larger HTTP page can finish out of order. Count only complete groups
-// of PAGE entries and publish a contiguous prefix in listing order.
-struct Prefixes {
-    groups: Vec<(usize, u64)>,
-    next: usize,
-}
-
-impl Prefixes {
-    fn new(sequences: impl Iterator<Item = u64>) -> Self {
-        let mut prefixes = Self {
-            groups: Vec::new(),
-            next: 0,
-        };
-        prefixes.extend(sequences);
-        prefixes
-    }
-
-    fn extend(&mut self, sequences: impl Iterator<Item = u64>) {
-        self.groups.extend(
-            sequences
-                .skip(PAGE - 1)
-                .step_by(PAGE)
-                .map(|seq| (PAGE, seq - 1)),
-        );
-    }
-
-    fn applied(&mut self, index: usize) -> Option<u64> {
-        let group = index / PAGE;
-        self.groups.get_mut(group)?.0 -= 1;
-        if group != self.next {
-            return None;
-        }
-        let mut prefix = None;
-        while let Some(&(0, seq)) = self.groups.get(self.next) {
-            prefix = Some(seq);
-            self.next += 1;
-        }
-        prefix
-    }
-}
+type Prefixes = sync_core::cursor::PullPrefixes<PAGE>;
 
 struct Install {
     index: usize,
@@ -81,6 +42,12 @@ struct Install {
     remote: Remote,
     target: Target,
     observed: Option<changes::Observation>,
+}
+
+impl window::Job for Install {
+    fn entry_id(&self) -> Result<Id, &'static str> {
+        Ok(self.remote.entry_id)
+    }
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -161,7 +128,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             self.checkpoint(
                 run.checkpoint,
-                crate::checkpoint::pull(run.checkpoint, None, deferred, run.target),
+                sync_core::cursor::pull(run.checkpoint, None, deferred, run.target),
             )
             .await?;
             let mut pending = run.replay.pending();
@@ -332,11 +299,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             start,
             async |event| {
                 match event {
-                    Window::Admitting { waiting, may_start }
-                        if *may_start
-                            && waiting.len() < PAGE
-                            && run.can_checkpoint(*deferred)
-                            && !self.schedule.is_some_and(|s| s.borrow().has_saves()) =>
+                    Window::Admitting {
+                        waiting,
+                        slot: Slot::Regular,
+                    } if waiting.len() < PAGE
+                        && run.can_checkpoint(*deferred)
+                        && !self.schedule.is_some_and(|s| s.borrow().has_saves()) =>
                     {
                         if let Some(plan) = &mut plan {
                             plan.refill(waiting).map_err(H::invalid)?;
@@ -634,28 +602,5 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.install_batch(&mut batch, plan, deferred, run).await?;
         self.finish_page(&mut run.replay).await?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_contiguous_groups_advance_before_a_sequence_shared_by_two_groups() {
-        // One sequence owns rows on both sides of the second boundary.
-        let mut groups = Prefixes::new((1..=250).map(|seq| if seq == 201 { 200 } else { seq }));
-        for i in (1..250).rev() {
-            assert_eq!(groups.applied(i), None);
-        }
-        assert_eq!(groups.applied(0), Some(199));
-    }
-
-    #[test]
-    fn an_unfinished_tail_never_publishes_an_incomplete_group() {
-        let mut groups = Prefixes::new(1..=150);
-        for i in 0..150 {
-            assert_eq!(groups.applied(i), (i == 99).then_some(99));
-        }
     }
 }

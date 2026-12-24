@@ -264,3 +264,141 @@ fn a_partial_conflict_rechecks_the_original_and_deduplicates_only_the_same_sourc
         assert!(e.settled());
     }
 }
+
+#[test]
+fn verified_snapshot_matches_ordered_observations_and_rejects_stale_heads() {
+    let id = EntryId(1);
+    let deleted = Head {
+        revision: 2,
+        content: None,
+    };
+    for base in [Head::NEW, START, deleted] {
+        for remote in [
+            base,
+            Head {
+                revision: 3,
+                content: Some(C),
+            },
+            Head {
+                revision: 3,
+                content: None,
+            },
+        ] {
+            for policy in [TEXT, Policy::default()] {
+                for local in [Some(A), Some(B), Some(C), Some(file(2, 1)), None] {
+                    let mut original = Entry::synced(id, base).unwrap();
+                    send(&mut original, Event::Configure(policy));
+                    if base == remote {
+                        send(&mut original, Event::LocalChanged);
+                    } else {
+                        send(
+                            &mut original,
+                            Event::Remote {
+                                entry: id,
+                                head: remote,
+                            },
+                        );
+                    }
+                    let released = complete(
+                        &mut original,
+                        local.map_or(Outcome::Missing, Outcome::Hashed),
+                    );
+                    let plan = Entry::reconcile(id, base, local, remote, policy).unwrap();
+                    assert_eq!(plan.persisted(), (original, released));
+                }
+            }
+        }
+    }
+    for bad in [
+        Head::NEW,
+        Head {
+            revision: 1,
+            content: None,
+        },
+    ] {
+        assert_eq!(
+            Entry::reconcile(id, START, Some(A), bad, TEXT),
+            Err(Error::InvalidRevision)
+        );
+    }
+}
+
+#[test]
+fn carrying_different_bytes_over_a_rename_requires_the_original_root() {
+    let mut seen = Observation {
+        base: START,
+        local: Some(B),
+        remote: Head {
+            revision: 2,
+            content: Some(file(2, 1)),
+        },
+        policy: TEXT,
+        same_root: true,
+    };
+    assert_eq!(seen.resolve(), Ok(Resolution::Move(file(2, 2))));
+    seen.same_root = false;
+    assert_eq!(seen.resolve(), Ok(Resolution::Merge));
+    seen.policy = Policy::default();
+    assert_eq!(seen.resolve(), Ok(Resolution::Conflict));
+    seen.local = Some(A);
+    assert_eq!(seen.resolve(), Ok(Resolution::Move(file(2, 1))));
+    seen.remote.revision = 1;
+    assert_eq!(seen.resolve(), Err(Error::InvalidRevision));
+}
+
+#[test]
+fn a_live_remote_without_a_digest_cannot_acknowledge_or_erase_an_edit() {
+    for policy in [TEXT, Policy::default()] {
+        assert_eq!(
+            without_remote_digest(None, None, policy),
+            Resolution::Download
+        );
+        assert_eq!(
+            without_remote_digest(None, Some(B), policy),
+            Resolution::Conflict
+        );
+        assert_eq!(
+            without_remote_digest(Some(A.digest), Some(A), policy),
+            Resolution::Download
+        );
+        assert_eq!(
+            without_remote_digest(Some(A.digest), Some(B), policy),
+            if policy.merge_text {
+                Resolution::Merge
+            } else {
+                Resolution::Conflict
+            }
+        );
+    }
+}
+
+#[test]
+fn an_unknown_base_digest_never_authorizes_a_merge_or_deletion_of_live_bytes() {
+    let path = A.path;
+    assert_eq!(without_base_digest(path, None, None), Resolution::Align);
+    assert_eq!(
+        without_base_digest(path, None, Some(B)),
+        Resolution::Download
+    );
+    assert_eq!(
+        without_base_digest(path, Some(A), Some(A)),
+        Resolution::Align
+    );
+    assert_eq!(
+        without_base_digest(path, Some(A), None),
+        Resolution::Conflict
+    );
+    assert_eq!(
+        without_base_digest(path, Some(A), Some(B)),
+        Resolution::Conflict
+    );
+    let moved = file(2, 1);
+    assert_eq!(
+        without_base_digest(path, Some(moved), Some(A)),
+        Resolution::Publish
+    );
+    assert_eq!(
+        without_base_digest(path, Some(A), Some(moved)),
+        Resolution::Move(moved)
+    );
+}

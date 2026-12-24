@@ -6,6 +6,7 @@ use sync_content::v3::{
     MIN_BLOCK, OVERHEAD, SealedRevision,
     plan::{Origin, Root, Scope},
 };
+use sync_core::publication::Submission;
 use sync_vault_store::{Record, UploadPhase};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -542,13 +543,20 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.verify_edit(target, pending, EditCheck::Publish)
             .await?;
+        let work = crate::engine::outgoing(pending, self.vault).map_err(H::invalid)?;
+        let submission = work
+            .before_submit(
+                crate::engine::mutation(transfer.transfer),
+                self.coordinator.upload_superseded(transfer.transfer),
+            )
+            .map_err(|_| H::invalidated(TransferChange::UploadEdit))?;
         // Disk may already contain a save whose watcher is waiting on this lock.
-        let current = if pending.sending() && self.coordinator.upload_superseded(transfer.transfer)
-        {
-            Ok(false)
-        } else {
-            self.stage(ResourceStage::ReadAndHash, source.check_current())
-                .await
+        let current = match submission {
+            Submission::Superseded => Ok(false),
+            Submission::VerifyAndMark | Submission::VerifyReplay => {
+                self.stage(ResourceStage::ReadAndHash, source.check_current())
+                    .await
+            }
         };
         if !matches!(current, Ok(true)) {
             drop(guard);
@@ -563,7 +571,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         self.admit(path, true).await?;
         // After this CAS even a lost reply can only be resolved as this
         // exact commit. Older unmarked dispatches are already ambiguous.
-        if pending.sending() {
+        if submission == Submission::VerifyAndMark {
             let mut input: StateInput = pending.clone().into();
             // The receipt window starts with the first possible commit.
             input.dirty.as_mut().unwrap().created_at = self.host.now();
@@ -665,9 +673,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         {
             return Err(H::invalid("Reconcile the pending upload revision"));
         }
-        let accepted = self
-            .commit_with_proof(id, sealed, V3Proof::Transfer(id), pending)
-            .await?;
+        let accepted = self.commit_journal(id, sealed, pending).await?;
         self.apply_commit(target, pending, accepted).await
     }
 
@@ -693,13 +699,14 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         Ok(accepted)
     }
 
-    pub(super) async fn commit_with_proof(
+    pub(super) async fn commit_journal(
         &self,
         mutation: Id,
         sealed: &SealedRevision,
-        proof: V3Proof,
         journal: &StateRow,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let proof = crate::engine::commit_proof(journal, self.vault, mutation, sealed)
+            .map_err(H::invalid)?;
         let result = self.send_commit(mutation, sealed, proof).await?;
         self.record_rejection(journal, &result).await?;
         Ok(result)

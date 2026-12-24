@@ -117,6 +117,7 @@ impl<S: Socket, H: AuxiliaryHost<S> + blocks::Session + LegacyHost> Replica<H::S
         host.runtime()
             .activity(host.progress(), activity::Kind::Pull, async |activity| {
                 let policy = attachment.files_at(&host.files(), version, "pull")?;
+                socket.require_protocol(crate::realtime::SyncProtocol::V2)?;
                 let (io, options) = host.pull_workspace(
                     attachment.store.clone(),
                     policy.clone(),

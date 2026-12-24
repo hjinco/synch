@@ -1,6 +1,6 @@
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
-import { expect, it, onTestFinished } from "bun:test";
+import { expect, it, onTestFinished, vi } from "bun:test";
 import metadata from "../../../apps/api/metadata.json";
 import { sample } from "../../harness/sample";
 import { cli } from "../../harness/clients/cli";
@@ -9,6 +9,51 @@ import { digest } from "../../harness/wasm";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const hello = (frames: string[]) => frames.map(text => JSON.parse(text)).find(frame => frame.type === "hello_ack");
+
+it("keeps a CLI watcher live across a self-hosted v2 to v3 upgrade", async () => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const session = await signUpSession(server.baseUrl);
+  if (!session.bearer) throw new Error("Missing local test session");
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const peer = await offlinePeer(server.baseUrl, session.cookie, false, remote, true);
+  await peer.write("create", "note.md", "whole file");
+  await peer.sync();
+  expect(hello(peer.network.received)).toMatchObject({ apiVersion: "2026.12.14" });
+  const id = (await peer.store.getEntryByPath("note.md"))!.entryId;
+
+  const native = await cli(server.baseUrl, session.bearer, remote.id, true, { shared: true });
+  const stop = await native.watch();
+  // Observe the running process without a manual sync or shutdown flush.
+  const settled = (cursor: number, text: string) => vi.waitFor(async () => {
+    expect(await native.inspect()).toEqual({
+      cursor, pending: false, recovering: false,
+      entries: [{ path: "note.md", id, hash: digest(encode(text)) }],
+    });
+    expect(await native.note()).toBe(text);
+  }, { timeout: 15000 });
+
+  await settled(1, "whole file");
+  await native.write("note.md", "saved on v2");
+  await settled(2, "saved on v2");
+  await peer.sync();
+  expect(await peer.adapter.readBytes("note.md")).toEqual(encode("saved on v2"));
+
+  await server.upgrade();
+  const next = await peer.restart();
+  await next.write("modify", "note.md", "block file");
+  await next.sync();
+  expect(hello(next.network.received)).toMatchObject({ apiVersion: metadata.version });
+  await settled(3, "block file");
+  await native.write("note.md", "saved on v3");
+  await settled(4, "saved on v3");
+  await stop();
+
+  await next.sync();
+  expect(await next.store.getCursor()).toBe(4);
+  expect(await next.store.getEntryByPath("note.md")).toMatchObject({ entryId: id, revision: 4 });
+  expect(await next.adapter.readBytes("note.md")).toEqual(encode("saved on v3"));
+});
 
 it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s vault, then restarts during a v3 PUT", async platform => {
   const server = await startUpgradeServer();

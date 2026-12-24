@@ -230,7 +230,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     return Ok(false);
                 }
                 blocks.check(&paths.source, false)?;
-                if matches!(self.change.plan, Plan::Conflict(_))
+                if matches!(self.change.plan, Plan::Conflict { .. })
                     && paths.base != paths.source
                     && paths.source == paths.target
                 {

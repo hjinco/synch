@@ -1,7 +1,7 @@
 //! A stale reply rules out the submitted revision. Never drop the dispatch
 //! identity before a durable marker prevents another push on the same base.
 use super::*;
-use crate::{application::pull::PullStore, pull::Marker, realtime::V3Proof};
+use crate::{application::pull::PullStore, pull::Marker};
 use futures_util::future::LocalBoxFuture;
 
 pub(super) enum Receipt {
@@ -91,11 +91,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(invalid());
         }
         let deleted = p.op == Operation::Delete;
-        let proof = if dispatch::metadata_only(state, info) {
-            V3Proof::MetadataOnly
-        } else {
-            V3Proof::Transfer(mutation)
-        };
+        let proof = crate::engine::commit_proof(state, self.vault, mutation, &sealed)
+            .map_err(H::invalid)?;
         self.admit(path, false).await?;
         let length = info.length.unwrap_or_default();
         let Some(cost) = self.verification_cost(path, length) else {

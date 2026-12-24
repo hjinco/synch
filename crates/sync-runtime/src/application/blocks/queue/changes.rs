@@ -20,7 +20,7 @@ use prepare::Admission;
 pub(super) fn recorded_conflict(state: &StateRow, old: &RemoteRow) -> Option<String> {
     let plan = plan_change(state, old, old.path.as_deref()?, &Incoming::Recorded, false).ok()?;
     match plan {
-        Plan::Conflict(name) => Some(name),
+        Plan::Conflict { copy, .. } => Some(copy),
         _ => None,
     }
 }
@@ -60,7 +60,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         row: &RemoteRow,
         plan: &Plan,
     ) -> Result<bool, H::Error> {
-        if !matches!(plan, Plan::Conflict(_)) || row.deleted || row.path != state.base.path {
+        if !matches!(plan, Plan::Conflict { .. }) || row.deleted || row.path != state.base.path {
             return Ok(false);
         }
         let (Some(base), Some(source)) = (
@@ -449,11 +449,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(Action::Defer);
         }
-        if let Plan::Conflict(ref copy) = plan
+        if let Plan::Conflict { ref copy, merge } = plan
             && state.base.revision > 0
             && let Incoming::File(remote, target) = incoming
         {
-            if let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await? {
+            if let Some(strategy) = merge
+                && let Some(result) =
+                    Box::pin(self.try_merge(&state, remote, target, strategy)).await?
+            {
                 return Ok(result);
             }
             if state.remote.as_ref() == Some(&row)
@@ -490,7 +493,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 blocks.persist(Some(state), installed(row)).await?;
                 return Ok(Action::Done);
             }
-            Plan::Conflict(ref name) => Some((host.uuid()?, name.as_str())),
+            Plan::Conflict { ref copy, .. } => Some((host.uuid()?, copy.as_str())),
             _ => None,
         };
         let mut resources = paths.resources(&row.entry_id, conflict);

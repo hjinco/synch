@@ -3,6 +3,8 @@
 mod admission;
 mod recovery;
 mod resources;
+pub mod turns;
+pub mod window;
 
 use crate::namespace::{Blocked, Capture, Error as PathError, Group, Namespace};
 use crate::{

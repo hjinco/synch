@@ -1,6 +1,8 @@
 //! Resolve a stored local intent before admitting a transfer. The current
 //! file, edit base and operation must still match when the journal changes.
 use super::*;
+use crate::engine;
+use sync_core::publication::{Proof, Work};
 use sync_vault_store::PendingRow;
 
 pub(super) enum Publication {
@@ -33,17 +35,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             };
             (&*converted, converted.dirty.as_ref().unwrap())
         };
-        if !pending.displacing()
-            && (pending.queued_block()
-                || pending
-                    .v3
-                    .as_deref()
-                    .is_some_and(|v| dispatch::metadata_only(state, v)))
-            && self.blocks.waits_for_destination(state).await?
-        {
+        if pending.displacing() {
+            return Ok(Publication::Deferred);
+        }
+        let work = engine::outgoing(state, self.blocks.vault).map_err(H::invalid)?;
+        if work.needs_destination() && self.blocks.waits_for_destination(state).await? {
             return Ok(Publication::Waiting(Box::new(state.clone())));
         }
-        let result = self.publish_v3(state, pending, interactive).await?;
+        let result = self
+            .execute_publication(state, pending, work, interactive)
+            .await?;
         if result.is_some()
             && let Some(path) = state
                 .local
@@ -60,25 +61,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }))
     }
 
-    async fn publish_v3(
+    async fn execute_publication(
         &self,
         state: &StateRow,
         pending: &PendingRow,
+        work: Work,
         interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
         let local = state.local.as_ref().ok_or_else(invalid)?;
         let entry = pending.entry_id.parse().map_err(H::invalid)?;
-        if !pending.matches_source(local, &state.base) {
-            return Err(invalid());
-        }
-        let info = pending.v3.as_ref().ok_or_else(invalid)?;
-        if pending.displacing() {
-            return Ok(None);
-        }
-        if dispatch::metadata_only(state, info) {
-            return self.metadata_only(state, pending, entry, info).await;
+        match work {
+            Work::VerifyMetadata | Work::Resolve(_, Proof::Metadata) => {
+                let info = pending.v3.as_ref().ok_or_else(invalid)?;
+                return self.metadata_only(state, pending, entry, info).await;
+            }
+            Work::Seal | Work::Resume(_) | Work::Resolve(_, Proof::Transfer) => {}
         }
         let path = local
             .path

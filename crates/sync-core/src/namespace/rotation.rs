@@ -1,21 +1,58 @@
-//! Each blocked rename has one destination. Walk every edge at most once,
-//! even for long open chains. Only the closed suffix can rotate.
-use std::collections::BTreeMap;
+//! Each name has at most one successor. A closed chain is a candidate
+//! for a joint move only after the host proves every source and destination.
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
-pub(super) fn cycles<'a>(edges: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Vec<&'a str>> {
+pub(super) enum Link<K> {
+    Vacant,
+    Owner(K),
+    Boundary,
+}
+
+pub(super) enum End<K> {
+    Vacant,
+    Boundary(K),
+    Cycle(Vec<K>),
+}
+
+/// Walk once per component, without recursion. A boundary is a previously
+/// classified or unknown owner. Its own edge must not join the open chain.
+pub(super) fn walk<K: Copy + Ord>(
+    mut current: K,
+    mut follow: impl FnMut(K) -> Link<K>,
+) -> (Vec<K>, End<K>) {
+    let mut chain = Vec::new();
+    let mut seen = BTreeMap::new();
+    let end = loop {
+        if let Some(begin) = seen.insert(current, chain.len()) {
+            break End::Cycle(chain.split_off(begin));
+        }
+        let link = follow(current);
+        if matches!(link, Link::Boundary) {
+            break End::Boundary(current);
+        }
+        chain.push(current);
+        if let Link::Owner(next) = link {
+            current = next;
+        } else {
+            break End::Vacant;
+        }
+    };
+    (chain, end)
+}
+
+/// Project only closed rotations when the host already handles open chains
+/// through indexed ownership checks. Never infer a move from a shared digest.
+pub fn cycles<K: Copy + Ord>(edges: impl IntoIterator<Item = (K, K)>) -> Vec<Vec<K>> {
     let mut remaining: BTreeMap<_, _> = edges.into_iter().collect();
     let mut cycles = Vec::new();
     while let Some(&start) = remaining.keys().next() {
-        let mut path = Vec::new();
-        let mut current = start;
-        while let Some(next) = remaining.remove(current) {
-            path.push(current);
-            current = next;
-        }
-        if let Some(i) = path.iter().position(|&p| p == current)
-            && path.len() - i > 1
+        let (_, end) = walk(start, |key| {
+            remaining.remove(&key).map_or(Link::Boundary, Link::Owner)
+        });
+        if let End::Cycle(cycle) = end
+            && cycle.len() > 1
         {
-            cycles.push(path.split_off(i));
+            cycles.push(cycle);
         }
     }
     cycles
@@ -24,7 +61,7 @@ pub(super) fn cycles<'a>(edges: impl IntoIterator<Item = (&'a str, &'a str)>) ->
 // In reverse edge order each next file moves into the current vacancy.
 // Use a boundary between different digests so a missing source cannot
 // imitate an already completed prefix. IDs make replay order stable.
-pub(super) fn order<T>(items: &mut [T], key: impl Fn(&T) -> (&str, &str)) {
+pub fn order<T>(items: &mut [T], key: impl Fn(&T) -> (&str, &str)) {
     items.reverse();
     let pivot = (0..items.len())
         .filter(|&i| key(&items[i]).1 != key(&items[(i + 1) % items.len()]).1)
@@ -35,7 +72,7 @@ pub(super) fn order<T>(items: &mut [T], key: impl Fn(&T) -> (&str, &str)) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Position {
+pub enum Position {
     Original,
     Vacant { gap: usize, staged: bool },
     Installed,
@@ -43,7 +80,7 @@ pub(super) enum Position {
 
 // The only valid interruption is a prefix of installed destinations,
 // followed by one gap (or two during a staged move), then intact sources.
-pub(super) fn position(
+pub fn position(
     original: &[&str],
     observed: &[Option<String>],
     journaled: bool,
@@ -86,6 +123,7 @@ pub(super) fn position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{borrow::ToOwned, string::ToString, vec};
 
     #[test]
     fn only_closed_components_rotate_once() {

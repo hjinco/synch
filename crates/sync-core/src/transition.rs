@@ -60,6 +60,35 @@ impl Entry {
         }))
     }
 
+    /// Load a verified three-way observation from a host with its own
+    /// durable journal. This creates a new delivery scope. Never use it to
+    /// overwrite a submitted attempt or to resume an old worker token.
+    /// Resolve those through restore or the host's receipt journal first.
+    pub fn reconcile(
+        id: EntryId,
+        base: Head,
+        local: Option<File>,
+        remote: Head,
+        policy: Policy,
+    ) -> Result<Transition, Error> {
+        if remote.revision < base.revision {
+            return Err(Error::InvalidRevision);
+        }
+        let mut state = Self::synced(id, base)?.0;
+        state.observe_remote(remote)?;
+        state.policy = policy;
+        // Fold the initial invalidation and completed verification into
+        // one proposed checkpoint. There is no Hash effect to dispatch.
+        state.rescan()?;
+        state.observed(local)?;
+        state.check()?;
+        Ok(Transition {
+            next: Self(state),
+            dispatch: state.attempt.is_some(),
+            created: None,
+        })
+    }
+
     pub fn checkpoint(&self) -> Checkpoint {
         self.0
     }

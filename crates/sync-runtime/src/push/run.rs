@@ -1,5 +1,6 @@
-use crate::{checkpoint::PushCheckpoint, push::queue::Queue};
+use crate::push::queue::Queue;
 use std::collections::HashSet;
+use sync_core::cursor::PushCheckpoint;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Completion {
@@ -48,10 +49,7 @@ pub struct PushResult {
     pub stop_reason: Option<StopReason>,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum StopReason {
-    StorageQuotaExceeded,
-}
+pub use sync_core::scheduler::turns::StopReason;
 
 /// Uploads may acknowledge revisions beyond a gap. Report the highest
 /// acknowledgement to the caller but persist only the contiguous prefix.

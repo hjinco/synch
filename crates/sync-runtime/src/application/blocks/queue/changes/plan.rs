@@ -1,6 +1,9 @@
 //! Decide what happens to the entry before reserving content or locking paths.
 //! A name and the bytes stored under it can change independently.
 use super::{Action, Incoming, clean_tombstone, dispatch, pricing, revision};
+use crate::engine;
+use sync_core::{Policy, Resolution};
+use sync_merge::MergeStrategy;
 use sync_vault_store::{RemoteRow, StateRow};
 
 pub(super) enum Plan {
@@ -16,7 +19,10 @@ pub(super) enum Plan {
     KeepName,
     /// Stage changed bytes before vacating a name on either replica.
     ReplaceMoved,
-    Conflict(String),
+    Conflict {
+        copy: String,
+        merge: Option<MergeStrategy>,
+    },
 }
 
 // Resolve identities before acquiring path locks. The exact snapshot is
@@ -57,11 +63,7 @@ pub(super) fn plan_change(
         && !p.displacing()
         && p.upload_attempt().is_none()
     {
-        return Ok(Plan::Conflict(
-            state
-                .conflict_path_for(row)
-                .ok_or("Missing conflict path")?,
-        ));
+        return Plan::preserve(state, row, None);
     }
     // V2 released the remote path when recording an excluded move.
     // Only a marked legacy deletion can use the still-installed source.
@@ -110,6 +112,11 @@ pub(super) fn plan_change(
     let Some(local) = &state.local else {
         return Ok(Plan::Finish(Action::Defer));
     };
+    // A retained whole-file descriptor can lack both stored hashes. It
+    // does not prove ownership of the bytes at a live move/delete source.
+    if !local.deleted && local.hash.is_none() {
+        return Ok(Plan::Finish(Action::Defer));
+    }
     // A pre-upgrade base has no v3 descriptor. Only a clean, fully
     // identified v2 installation can authorize a move or deletion.
     if base.v3.is_none()
@@ -121,8 +128,6 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Defer));
     }
-    let same = local.path == row.path && local.hash == row.hash && !row.deleted;
-    let conflict = state.dirty.is_some() && !local.deleted && !same;
     if let Some(p) = &state.dirty {
         if p.blocked.is_some() || !p.matches_v3_edit(local, base) {
             return Ok(Plan::Finish(Action::Defer));
@@ -138,45 +143,73 @@ pub(super) fn plan_change(
     {
         return Ok(Plan::Finish(Action::Defer));
     }
-    if local.deleted || same {
-        return Ok(Plan::Acknowledge { same });
-    }
-    let local_moved = local.path != base.path;
-    if !row.deleted && (base_path != path || local_moved) {
-        let local_edited = local.hash != base.hash;
-        let remote_edited = row.hash != base.hash || row.v3 != base.v3;
-        if local.hash.is_some() && local.hash == row.hash {
+    let strategy = match incoming {
+        Incoming::File(remote, _) => {
+            let source = local.live_path().unwrap_or(base_path);
+            let destination = if path == base_path { source } else { path };
+            // A rename cannot change the merge algorithm or turn a
+            // dispatched edit into an unsent one.
+            crate::conflict::merge_for_text_writer(destination).filter(|strategy| {
+                [base_path, source]
+                    .iter()
+                    .all(|p| crate::rules::merge_strategy(p) == Some(*strategy))
+                    && state.dirty.as_ref().is_some_and(|p| {
+                        dispatch::can_merge(p, remote.revision, remote.content_ref)
+                    })
+            })
+        }
+        _ => None,
+    };
+    let policy = Policy {
+        merge_text: strategy.is_some(),
+        ..Policy::default()
+    };
+    let resolution = engine::receive(state, row, policy)?;
+    let moved = base_path != path || local.path != base.path;
+    let plan = match resolution {
+        Resolution::Align => Plan::Acknowledge {
+            same: !local.deleted,
+        },
+        Resolution::Download if local.deleted => Plan::Acknowledge { same: false },
+        Resolution::Remove if config_delete || state.dirty.is_none() => Plan::Move,
+        Resolution::Conflict if config_delete => Plan::Move,
+        Resolution::Download if moved => Plan::ReplaceMoved,
+        Resolution::Publish | Resolution::Move(_) if moved && local.hash == row.hash => {
             if pricing::previous_length(local)
                 .is_some_and(|size| Some(size) != row.v3.as_ref().and_then(|v| v.length))
             {
                 return Err("Inconsistent move length");
             }
-            return Ok(if base_path == path {
+            if base_path == path {
                 Plan::KeepName
             } else {
                 Plan::Move
-            });
+            }
         }
-        if !remote_edited && local_edited {
-            return Ok(Plan::CarryEdit);
+        Resolution::Publish | Resolution::Move(_) if moved => Plan::CarryEdit,
+        Resolution::Recreate(_) => Plan::Finish(Action::Defer),
+        // A still-journaled edit at the same name must pass the conflict
+        // checks even if the cached digest appears to have reverted.
+        Resolution::Conflict | Resolution::Remove => return Plan::preserve(state, row, None),
+        Resolution::Merge | Resolution::Publish | Resolution::Move(_) | Resolution::Download => {
+            return Plan::preserve(state, row, strategy);
         }
-        if !local_edited {
-            return Ok(Plan::ReplaceMoved);
-        }
-    }
-    // Settings prefer the remote revision. Keep the verified edit in
-    // trash instead of publishing a conflict file under a plugin directory.
-    if conflict && !config_delete {
-        return Ok(Plan::Conflict(
-            state
-                .conflict_path_for(row)
-                .ok_or("Missing conflict path")?,
-        ));
-    }
-    Ok(Plan::Move)
+    };
+    Ok(plan)
 }
 
 impl Plan {
+    pub(super) fn preserve(
+        state: &StateRow,
+        row: &RemoteRow,
+        merge: Option<MergeStrategy>,
+    ) -> Result<Self, &'static str> {
+        let copy = state
+            .conflict_path_for(row)
+            .ok_or("Missing conflict path")?;
+        Ok(Self::Conflict { copy, merge })
+    }
+
     /// If only this device renamed the file, install at its chosen name
     /// and queue a rename of the authenticated revision.
     pub(super) fn keeps_local_name(&self, base: &str, source: &str, target: &str) -> bool {
@@ -189,7 +222,7 @@ impl Plan {
         !deleted
             && matches!(
                 self,
-                Self::Conflict(_) | Self::ReplaceMoved | Self::Acknowledge { same: false }
+                Self::Conflict { .. } | Self::ReplaceMoved | Self::Acknowledge { same: false }
             )
     }
 }

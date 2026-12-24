@@ -135,7 +135,15 @@ mod tests {
         let state = state("local.md");
         let name = "conflict.md";
         let copy: Id = "00000000-0000-4000-8000-000000000003".parse().unwrap();
-        let paths = Paths::new(&state, "reused.md", true, &Plan::Conflict(name.into()));
+        let paths = Paths::new(
+            &state,
+            "reused.md",
+            true,
+            &Plan::Conflict {
+                copy: name.into(),
+                merge: None,
+            },
+        );
         assert_eq!(paths.install(), "local.md");
         assert_eq!(paths.owned(), ["base.md", "local.md", "local.md"]);
         let resources = paths.resources(&state.entry_id, Some((copy, name)));

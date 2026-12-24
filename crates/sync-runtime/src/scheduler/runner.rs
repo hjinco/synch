@@ -35,7 +35,7 @@ enum DrainMode {
 impl Scheduler {
     fn pending_work(&self) -> bool {
         let s = self.schedule.borrow();
-        s.pending.pull || s.pending.push
+        s.turns.pending().any()
     }
     pub fn sync_busy(&self) -> bool {
         self.drains.busy()

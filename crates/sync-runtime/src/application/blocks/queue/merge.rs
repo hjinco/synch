@@ -2,7 +2,6 @@
 //! Missing history or overlapping edits use the device policy. A failed
 //! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
-use crate::conflict::merge_for_text_writer;
 use sync_merge::{MergeFailure, MergeStrategy};
 
 mod recovery;
@@ -15,6 +14,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         remote: &Remote,
         target: &Target,
+        strategy: MergeStrategy,
     ) -> Result<Option<Action>, H::Error> {
         let blocks = &self.blocks;
         let base_path = state.base.path.as_deref().unwrap_or(&target.path);
@@ -29,11 +29,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             &target.path
         };
         let replay = state.remote.as_ref() == Some(&target.row);
-        let eligible = state
-            .dirty
-            .as_ref()
-            .is_some_and(|p| dispatch::can_merge(p, remote.revision, remote.content_ref));
-        if !eligible || replay && source == path && target.path == base_path {
+        if replay && source == path && target.path == base_path {
             return Ok(None);
         }
         // A superseding head can find the preimage already aligned at
@@ -45,16 +41,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .ownership(remote.entry_id, &[base_path, source])
                 .await?
                 .published_source()
-        {
-            return Ok(None);
-        }
-        let Some(strategy) = merge_for_text_writer(path) else {
-            return Ok(None);
-        };
-        // A rename must not reinterpret one side with a different algorithm.
-        if [source, base_path]
-            .into_iter()
-            .any(|p| rules::merge_strategy(p) != Some(strategy))
         {
             return Ok(None);
         }

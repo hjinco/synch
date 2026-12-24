@@ -1,9 +1,9 @@
 //! Compare names and contents independently. A path is a canonical host
 //! binding, never evidence of identity by itself.
-use crate::{File, Head, Policy, Pull};
+use crate::{Digest, Error, File, Head, PathId, Policy, Pull};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(crate) enum Decision {
+pub enum Decision {
     Align,
     Publish,
     Recreate(File),
@@ -12,6 +12,90 @@ pub(crate) enum Decision {
     Download,
     Merge,
     Conflict,
+}
+
+/// A verified local observation and two authenticated heads of the same
+/// entry. When available, stronger host evidence (e.g. a changed immutable
+/// root) may rule out treating a revision as a metadata-only move.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub base: Head,
+    pub local: Option<File>,
+    pub remote: Head,
+    pub policy: Policy,
+    /// The host verified reuse of the installed immutable descriptor.
+    pub same_root: bool,
+}
+
+impl Observation {
+    /// Inspect the reconciliation before pricing or staging any effects.
+    /// A plan alone never authorizes a write to the filesystem.
+    pub fn resolve(self) -> Result<Decision, Error> {
+        self.base.validate()?;
+        self.remote.validate()?;
+        if self.remote.revision < self.base.revision
+            || self.remote.revision == self.base.revision && self.remote != self.base
+        {
+            return Err(Error::InvalidRevision);
+        }
+        let plan = decide(self.base, self.local, self.remote, self.policy);
+        // A different root with the old plaintext digest may hide a
+        // remote rewrite. Carry only an edit over a proven rename.
+        if self.remote.revision > self.base.revision
+            && !self.same_root
+            && matches!(plan, Decision::Publish | Decision::Move(_))
+            && let (Some(source), Some(target)) = (self.local, self.remote.content)
+            && source.digest != target.digest
+        {
+            return Ok(competing(self.policy));
+        }
+        Ok(plan)
+    }
+}
+
+/// A historical live revision may have no plaintext digest until its
+/// authenticated body is staged. Missing hashes never establish equality.
+pub fn without_remote_digest(
+    base: Option<Digest>,
+    local: Option<File>,
+    policy: Policy,
+) -> Decision {
+    match (base, local) {
+        (_, None) => Decision::Download,
+        (None, Some(_)) => Decision::Conflict,
+        (Some(original), Some(source)) if original == source.digest => Decision::Download,
+        _ => competing(policy),
+    }
+}
+
+/// An upgraded live base can have an authenticated name but no digest.
+/// Compare the verified sides to each other. No comparison with this
+/// original can justify a merge, a removal of live bytes or a rebase.
+pub fn without_base_digest(
+    original: PathId,
+    local: Option<File>,
+    incoming: Option<File>,
+) -> Decision {
+    if local == incoming {
+        return Decision::Align;
+    }
+    match (local, incoming) {
+        (None, _) => Decision::Download,
+        (Some(source), Some(target)) if source.digest == target.digest => {
+            follow_name(original, source, target)
+        }
+        _ => Decision::Conflict,
+    }
+}
+
+fn follow_name(original: PathId, local: File, incoming: File) -> Decision {
+    if incoming.path == original || incoming.path == local.path {
+        return Decision::Publish;
+    }
+    Decision::Move(File {
+        path: incoming.path,
+        ..local
+    })
 }
 
 impl Pull {
@@ -59,17 +143,15 @@ pub(crate) fn decide(base: Head, local: Option<File>, remote: Head, policy: Poli
     let local_edit = local.digest != original.digest;
     let remote_edit = incoming.digest != original.digest;
     if local.digest == incoming.digest || !remote_edit {
-        if incoming.path == original.path || incoming.path == local.path {
-            return Decision::Publish;
-        }
-        return Decision::Move(File {
-            path: incoming.path,
-            ..local
-        });
+        return follow_name(original.path, local, incoming);
     }
     if !local_edit {
         return Decision::Download;
     }
+    competing(policy)
+}
+
+fn competing(policy: Policy) -> Decision {
     if policy.merge_text {
         Decision::Merge
     } else {

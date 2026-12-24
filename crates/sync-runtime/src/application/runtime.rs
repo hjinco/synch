@@ -3,6 +3,7 @@ use crate::{
     coordinator::Coordinator,
     operations::{FileOperation, Operations, PullMode, ScanHost, queue_scan},
     pull::{Options, PullService, Workspace},
+    realtime::SyncProtocol,
     scheduler::{
         self, Tick, Timer,
         connection::{
@@ -199,7 +200,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &R,
         attachment: crate::operations::Attachment<T>,
         mode: PullMode,
-        open: impl FnOnce(T, FileOperation<R>) -> (B, Options),
+        open: impl FnOnce(T, FileOperation<R>) -> Result<(B, Options), S::Error>,
     ) -> Result<(), S::Error> {
         self.core.pull(host, attachment, mode, open).await
     }
@@ -348,29 +349,29 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 &attachment.watch,
                 async || attachment.store.cursor().await,
                 true,
-                async |socket| {
-                    if socket.negotiated()?.protocol == crate::realtime::SyncProtocol::V3 {
-                        return Box::pin(io.pull_v3(&attachment, rules, socket)).await;
+                async |socket| match socket.negotiated()?.protocol {
+                    SyncProtocol::V3 => Box::pin(io.pull_v3(&attachment, rules, socket)).await,
+                    SyncProtocol::V2 => {
+                        io.with_workspace(
+                            &attachment,
+                            rules,
+                            socket,
+                            async |workspace, mut options, check| {
+                                check_session::<I>(&watch)?;
+                                options.read_only = true;
+                                PullService::guarded(
+                                    attachment.state.clone(),
+                                    workspace,
+                                    options,
+                                    check,
+                                )
+                                .pull_once()
+                                .await?;
+                                check_session::<I>(&watch)
+                            },
+                        )
+                        .await
                     }
-                    io.with_workspace(
-                        &attachment,
-                        rules,
-                        socket,
-                        async |workspace, mut options, check| {
-                            check_session::<I>(&watch)?;
-                            options.read_only = true;
-                            PullService::guarded(
-                                attachment.state.clone(),
-                                workspace,
-                                options,
-                                check,
-                            )
-                            .pull_once()
-                            .await?;
-                            check_session::<I>(&watch)
-                        },
-                    )
-                    .await
                 },
             )
             .await

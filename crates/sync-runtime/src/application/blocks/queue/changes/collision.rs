@@ -54,11 +54,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let plan = if row.hash == pending.hash {
             Plan::Acknowledge { same: true }
         } else {
-            Plan::Conflict(
-                draft
-                    .conflict_path_for(row)
-                    .ok_or_else(|| H::invalid("Missing conflict path"))?,
-            )
+            Plan::preserve(draft, row, None).map_err(H::invalid)?
         };
         Ok((plan, file))
     }

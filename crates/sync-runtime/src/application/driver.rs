@@ -50,7 +50,8 @@ pub trait TransferHost: Host {
     where
         Self: blocks::Session,
     {
-        pull_attached(self, socket, self.runtime().attachment()?, mode).await
+        let session = TransferSession::bind(socket.clone(), self.runtime().attachment()?)?;
+        pull_attached(self, &session, mode).await
     }
 }
 
@@ -109,7 +110,9 @@ impl<H: LegacyHost + ?Sized> LegacyTransfers for H {
     ) -> Result<(), Self::Error> {
         self.runtime()
             .pull::<_, H::Workspace, _>(&self.files(), attachment, mode, |store, policy| {
-                self.pull_workspace(store, policy, socket, id)
+                // A scan may have suspended after choosing this session.
+                socket.require_protocol(SyncProtocol::V2)?;
+                Ok(self.pull_workspace(store, policy, socket, id))
             })
             .await
     }
@@ -137,10 +140,11 @@ impl<H: LegacyHost + ?Sized> LegacyTransfers for H {
                 },
                 async || {
                     // Scan and replay can suspend after selecting the batch.
-                    socket.negotiated()?;
+                    socket.require_protocol(SyncProtocol::V2)?;
                     self.upload_vault().await
                 },
                 |store, policy, vault| {
+                    socket.require_protocol(SyncProtocol::V2)?;
                     self.open_upload(
                         socket,
                         Upload {
@@ -157,28 +161,53 @@ impl<H: LegacyHost + ?Sized> LegacyTransfers for H {
 
 async fn pull_attached<H: blocks::Session + ?Sized>(
     host: &H,
-    socket: &H::Socket,
-    attachment: Attachment<H::Store>,
+    session: &TransferSession<H::Socket, H::Store>,
     mode: PullMode,
 ) -> Result<(), H::Error> {
-    let engine = host.runtime();
-    engine
+    host.runtime()
         .activity(host.progress(), activity::Kind::Pull, async |id| {
-            if socket.negotiated()?.protocol == SyncProtocol::V3 {
-                return Box::pin(drain(host, socket, &attachment, id, Drain::Pull(mode)))
-                    .await
-                    .map(drop);
+            let socket = &session.socket;
+            let attachment = &session.attachment;
+            match session.protocol()? {
+                SyncProtocol::V3 => {
+                    Box::pin(drain(host, socket, attachment, id, Drain::Pull(mode)))
+                        .await
+                        .map(drop)
+                }
+                SyncProtocol::V2 => host.pull_legacy(socket, attachment.clone(), id, mode).await,
             }
-            host.pull_legacy(socket, attachment, id, mode).await
         })
         .await
 }
 
-/// The socket and local attachment that admitted a scheduled batch.
-/// Stale-revision checks and recovery use the same store as the submitted push.
+/// Bind the writer to the handshake and the store that admitted this batch.
+/// A server upgrade takes effect on the next session. Recovery of a rejected
+/// publication must still use the original protocol and attachment.
 pub struct TransferSession<S, T> {
     socket: S,
     attachment: Attachment<T>,
+    protocol: SyncProtocol,
+}
+
+impl<S: Socket, T: SessionStore<Error = S::Error>> TransferSession<S, T> {
+    fn bind(socket: S, attachment: Attachment<T>) -> Result<Self, S::Error> {
+        let protocol = attachment
+            .watch
+            .call(T::changed, || socket.negotiated())?
+            .protocol;
+        Ok(Self {
+            socket,
+            attachment,
+            protocol,
+        })
+    }
+
+    fn protocol(&self) -> Result<SyncProtocol, S::Error> {
+        self.attachment
+            .watch
+            .call(T::changed, || self.socket.require_protocol(self.protocol))?;
+        Ok(self.protocol)
+    }
 }
 
 impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
@@ -194,31 +223,16 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
             return Ok(None);
         };
         watch.check(H::Store::changed)?;
-        Ok(Some(TransferSession {
-            socket,
-            attachment: engine.attachment()?,
-        }))
+        TransferSession::bind(socket, engine.attachment()?).map(Some)
     }
     async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error> {
         session.attachment.watch.call(H::Store::changed, || {
             self.scheduled_transfer(&session.socket, activity::Kind::Pull)
         })?;
-        pull_attached(
-            self,
-            &session.socket,
-            session.attachment.clone(),
-            PullMode::Scheduled,
-        )
-        .await
+        pull_attached(self, session, PullMode::Scheduled).await
     }
     async fn recover(&self, session: &Self::Session, ids: Vec<String>) -> Result<(), Self::Error> {
-        pull_attached(
-            self,
-            &session.socket,
-            session.attachment.clone(),
-            PullMode::Recover(ids),
-        )
-        .await
+        pull_attached(self, session, PullMode::Recover(ids)).await
     }
     async fn push(
         &self,
@@ -232,31 +246,36 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
         })?;
         let engine = self.runtime();
         engine
-            .activity(self.progress(), activity::Kind::Push, async |id| {
-                let protocol = socket.negotiated()?.protocol;
-                if protocol == SyncProtocol::V3 {
-                    return Box::pin(drain(
-                        self,
-                        socket,
-                        &session.attachment,
-                        id,
-                        Drain::Push {
-                            generation: run,
+            .activity(
+                self.progress(),
+                activity::Kind::Push,
+                async |id| match session.protocol()? {
+                    SyncProtocol::V3 => {
+                        Box::pin(drain(
+                            self,
+                            socket,
+                            &session.attachment,
+                            id,
+                            Drain::Push {
+                                generation: run,
+                                priority,
+                            },
+                        ))
+                        .await
+                    }
+                    SyncProtocol::V2 => {
+                        self.push_legacy(
+                            socket,
+                            session.attachment.clone(),
+                            id,
+                            SyncProtocol::V2,
                             priority,
-                        },
-                    ))
-                    .await;
-                }
-                self.push_legacy(
-                    socket,
-                    session.attachment.clone(),
-                    id,
-                    protocol,
-                    priority,
-                    run,
-                )
-                .await
-            })
+                            run,
+                        )
+                        .await
+                    }
+                },
+            )
             .await
     }
     async fn base(&self, session: &Self::Session, id: &str) -> Result<Option<u64>, Self::Error> {

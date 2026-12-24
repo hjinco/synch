@@ -34,7 +34,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             path
         };
         let candidate = match &plan {
-            Plan::Conflict(name) => Some(name.as_str()),
+            Plan::Conflict { copy, .. } => Some(copy.as_str()),
             _ => None,
         };
         // A newer head cannot bypass a copy made by an older policy.
@@ -231,7 +231,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if matches!(plan, Plan::Finish(_)) {
                 return Ok(false);
             }
-            if exists && matches!(plan, Plan::ReplaceMoved | Plan::Conflict(_)) {
+            if exists && matches!(plan, Plan::ReplaceMoved | Plan::Conflict { .. }) {
                 if !attempt.matches_incoming(old, destination).await? {
                     // A clean merge moves the verified local edit first.
                     // Until the conditional write, the destination may hold

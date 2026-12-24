@@ -1,13 +1,12 @@
 //! A path is private to the vault. The server can order revisions, but
 //! only a client can tell that two different entries claim the same name.
-mod decision;
 use super::receipt::Receipt;
 use super::*;
 use crate::{
     pull::{Marker, PathFilter},
     realtime::V3Proof,
 };
-use decision::{Occupant, Plan};
+use sync_core::namespace::claims::{self as decision, Occupant, Plan};
 
 #[derive(Default)]
 pub(super) struct Claims {

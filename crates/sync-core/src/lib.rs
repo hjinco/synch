@@ -10,12 +10,18 @@
 
 extern crate alloc;
 
+pub mod cursor;
+pub mod installation;
 mod invariant;
 mod model;
 pub mod namespace;
+pub mod publication;
 mod reconcile;
 pub mod scheduler;
 mod transition;
 
 pub use model::*;
+pub use reconcile::{
+    Decision as Resolution, Observation, without_base_digest, without_remote_digest,
+};
 pub use transition::{Entry, Transition};

@@ -2,7 +2,7 @@
 //! installation records before pulling newer revisions.
 use super::*;
 use crate::pull::{Marker, PathFilter};
-use cycles::Position;
+use sync_core::namespace::rotation::{self, Position};
 
 pub(super) type Moves = BTreeMap<String, (u64, RemoteRow)>;
 
@@ -10,7 +10,7 @@ fn rotations(moves: &Moves) -> Vec<Vec<&str>> {
     let edges = moves
         .iter()
         .filter_map(|(source, (_, head))| Some((source.as_str(), head.path.as_deref()?)));
-    cycles::cycles(edges)
+    rotation::cycles(edges)
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -148,7 +148,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        cycles::order(&mut sides, |s| (&s.head.entry_id, &s.hash));
+        rotation::order(&mut sides, |s| (&s.head.entry_id, &s.hash));
         let limit = sides.iter().map(|s| s.length).max().unwrap();
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
@@ -333,7 +333,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             observed.push(Some(hash));
         }
         let hashes: Vec<_> = sides.iter().map(|side| side.hash.as_str()).collect();
-        Ok(cycles::position(&hashes, &observed, sides[0].journaled()))
+        Ok(rotation::position(&hashes, &observed, sides[0].journaled()))
     }
 
     async fn exchange(&self, mut sides: Vec<Side<'_>>) -> Result<bool, H::Error> {

@@ -1,4 +1,4 @@
-use crate::checkpoint;
+use sync_core::cursor as checkpoint;
 
 #[derive(Default, Clone)]
 pub struct Totals {

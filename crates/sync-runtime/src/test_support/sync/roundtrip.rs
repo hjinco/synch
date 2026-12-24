@@ -402,14 +402,14 @@ impl Device {
         self.engine
             .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
                 store.selection.check.replace(Some(policy.selection()));
-                (
+                Ok((
                     store,
                     Options {
                         atomic_writes: false,
                         check_exclusions: !self.disk().hidden.is_empty(),
                         ..options
                     },
-                )
+                ))
             })
             .await
     }

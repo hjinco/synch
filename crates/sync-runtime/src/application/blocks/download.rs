@@ -1,4 +1,5 @@
 use super::*;
+use sync_core::installation::Install;
 mod append;
 pub(super) use append::{interrupted_note, verified_append};
 
@@ -280,57 +281,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         let old = owner.state;
-        let replay = old
-            .as_ref()
-            .and_then(|s| s.remote.as_ref())
-            .is_some_and(|stored| {
-                // A push acknowledgement has no server timestamp.
-                let mut incoming = row.clone();
-                incoming.updated_at = stored.updated_at;
-                stored == &incoming
-            });
-        if let Some(state) = &old {
-            if state.base.revision > remote.revision
-                || (!replay
-                    && state
-                        .remote
-                        .as_ref()
-                        .is_some_and(|r| r.revision >= remote.revision))
+        let replay =
+            match crate::engine::installation(old.as_ref(), &row, &remote.encrypted_metadata)
+                .map_err(H::invalid)?
             {
-                return Err(H::invalid("Conflicting local block revision"));
-            }
-            let matches_local = state.local.as_ref().is_some_and(|l| {
-                !l.deleted && l.path == row.path && l.v3 == row.v3 && l.hash == row.hash
-            });
-            if replay
-                && state.base.revision == remote.revision
-                && state.base.v3 == row.v3
-                && state.base.hash == row.hash
-                && state.dirty.as_ref().is_some_and(|p| {
-                    p.base_revision == row.revision
-                        && p.base_v3 == row.v3
-                        && p.base_hash == row.hash
-                })
-            {
-                return Ok(Installation::Applied);
-            }
-            if let Some(pending) = &state.dirty {
-                // A lost commit response can be resolved by the exact authenticated
-                // revision, even after the server has removed the transfer.
-                if !matches_local
-                    || pending.blocked.is_some()
-                    || !dispatch::matches_echo(pending, &row, &remote.encrypted_metadata)
-                {
-                    return Err(H::invalid("Conflicting pending edit"));
+                Install::Installed => return Ok(Installation::Applied),
+                Install::Acknowledge => {
+                    let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
+                    self.acknowledge(journal, row, remote.entry_id, false)
+                        .await?;
+                    return Ok(Installation::Applied);
                 }
-                self.acknowledge(old.unwrap(), row, remote.entry_id, false)
-                    .await?;
-                return Ok(Installation::Applied);
-            }
-            if replay && state.base.revision == remote.revision && matches_local {
-                return Ok(Installation::Applied);
-            }
-        }
+                Install::Download => false,
+                Install::Recover => true,
+            };
         // An interrupted copy can leave a short prefix or an unrelated edit.
         // Only a verified revision can finish the journal.
         let previous = old.as_ref().and_then(installed_file);

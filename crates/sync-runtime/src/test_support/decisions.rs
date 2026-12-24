@@ -1,6 +1,6 @@
-use crate::checkpoint;
 use serde::Deserialize;
 use serde_json::Value;
+use sync_core::cursor as checkpoint;
 
 const VECTORS: &str =
     include_str!("../../../../packages/sync-runtime/tests/fixtures/decisions.json");

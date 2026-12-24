@@ -35,6 +35,55 @@ fn offline_edit(
 }
 
 #[test]
+fn reopening_projects_the_exact_dispatch_without_changing_the_store() {
+    use crate::engine::{Publication, publication};
+    use store::UploadPhase;
+    use sync_core::{Mutation, publication::Phase};
+    for (barrier, phase, expected) in [
+        (1, None, Phase::Queued),
+        (2, Some(UploadPhase::Planning), Phase::Queued),
+        (3, Some(UploadPhase::Sending), Phase::Sending),
+        (4, Some(UploadPhase::Committing), Phase::Submitted),
+    ] {
+        let server = Rc::default();
+        let client = Client::new(&server);
+        draft(&client, b"on disk");
+        client
+            .0
+            .tables
+            .faults
+            .pause(Point::BeforeEntryCommit, barrier);
+        let queue = client.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        client
+            .0
+            .tables
+            .faults
+            .assert_paused(Point::BeforeEntryCommit);
+        let original = client.state();
+        drop(push);
+        let recovered = stale::restart(&client);
+        let state = recovered.state();
+        assert_eq!(state, original);
+        let pending = state.dirty.as_ref().unwrap();
+        assert_eq!(pending.upload_phase(), phase);
+        let operation = Mutation(u128::from_be_bytes(state.upload_id().unwrap().bytes()));
+        assert_eq!(
+            publication(&state, id(1)),
+            Ok(Some(Publication::Block {
+                operation,
+                phase: expected
+            })),
+        );
+        if phase.is_some() {
+            assert!(publication(&state, id(8)).is_err());
+        }
+        assert_eq!(recovered.state(), original);
+    }
+}
+
+#[test]
 fn offline_drafts_reject_noncanonical_hashes_before_allocating_a_root() {
     let a = Client::new(&Rc::default());
     a.push(0, b"base").unwrap();

@@ -137,6 +137,25 @@ pub trait Runtime: Driver {
     fn retry(&self, retry: Retry) -> Result<(), Self::Error>;
 }
 
+// A reserved turn can be dropped before its first poll or during host I/O.
+// Return only unfinished work. A new store or run owns its own requests.
+struct Claim<'a> {
+    scheduler: &'a Scheduler,
+    store: StoreWatch,
+    run: u64,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if self.store.current() {
+            let mut schedule = self.scheduler.schedule.borrow_mut();
+            if schedule.is_current(self.run) {
+                schedule.requeue(None);
+            }
+        }
+    }
+}
+
 pub fn drain<D: Runtime>(
     scheduler: &Scheduler,
     run: u64,
@@ -147,7 +166,13 @@ pub fn drain<D: Runtime>(
     let schedule = &scheduler.schedule;
     let current = scheduler.transfer_current(run);
     let first = schedule.borrow_mut().begin_batch(run);
+    let claim = first.as_ref().map(|_| Claim {
+        scheduler,
+        store: scheduler.watch_store(),
+        run,
+    });
     async move {
+        let _claim = claim;
         let already_surfaced = io.observe_realtime_errors();
         let work = batches(scheduler, run, io, &current, first);
         let disconnected = match work.await {

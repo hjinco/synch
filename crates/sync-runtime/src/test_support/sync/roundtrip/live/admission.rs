@@ -425,6 +425,55 @@ fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
 }
 
 #[test]
+fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
+    use crate::scheduler::Driver;
+
+    for v3 in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            if v3 {
+                a.live.blocks.replace(Some(
+                    crate::application::blocks::tests::Client::scheduled_reader(),
+                ));
+            }
+            a.engine.start(&a).await.unwrap();
+            let session = Driver::connect(&a).await.unwrap().unwrap();
+            let run = a
+                .engine
+                .core
+                .scheduler
+                .schedule
+                .borrow()
+                .status()
+                .generation;
+            let socket = a.engine.links.session().unwrap();
+            assert_eq!(socket.v3.get(), v3);
+            socket.v3.set(!v3);
+
+            let mismatch = Some("Unexpected sync protocol");
+            assert_eq!(Driver::pull(&a, &session).await.err().as_deref(), mismatch);
+            assert_eq!(
+                Driver::push(&a, &session, run, vec![])
+                    .await
+                    .err()
+                    .as_deref(),
+                mismatch
+            );
+            assert_eq!(
+                Driver::recover(&a, &session, vec!["pending".into()])
+                    .await
+                    .err()
+                    .as_deref(),
+                mismatch
+            );
+            assert_eq!(a.cursor(), 0);
+            assert_eq!(a.remote.uploads.get(), 0);
+            assert!(a.vault.trace.requests.borrow().is_empty());
+        });
+    }
+}
+
+#[test]
 fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachment() {
     use crate::scheduler::Driver;
 

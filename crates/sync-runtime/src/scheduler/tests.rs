@@ -387,6 +387,43 @@ mod driver {
     }
 
     #[test]
+    fn cancelling_an_unpolled_or_running_drain_preserves_the_unfinished_turn() {
+        for poll in [false, true] {
+            let host = Host::default();
+            let run = host.start();
+            host.pause_push_at.set(1);
+            let mut work = Box::pin(drain(&host.ops, run, &host));
+            if poll {
+                assert!(work.as_mut().now_or_never().is_none());
+            }
+            host.ops.schedule.borrow_mut().queue(Work::Pull);
+            drop(work);
+            let mut schedule = host.ops.schedule.borrow_mut();
+            assert!(schedule.status().pending_push);
+            assert_eq!(schedule.begin_batch(run), Some(Action::Pull));
+            assert!(matches!(
+                schedule.advance_batch(run, Completed::Pull),
+                Some(Action::Push { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn cancelling_an_old_drain_leaves_the_replacement_store_alone() {
+        let host = Host::default();
+        let run = host.start();
+        let old = drain(&host.ops, run, &host);
+        host.ops.change_store();
+        host.ops.schedule.borrow_mut().queue(Work::Pull);
+        let work = drain(&host.ops, run, &host);
+        drop(old);
+        let status = host.ops.schedule.borrow().status();
+        assert!(!status.pending_pull && !status.pending_push);
+        assert_eq!(work.now_or_never(), Some(Ok(())));
+        assert_eq!(*host.calls.borrow(), ["connect", "pull"]);
+    }
+
+    #[test]
     fn work_is_claimed_before_poll_and_stale_recovery_is_checked() {
         let host = Host::default();
         host.can_resolve.set(true);

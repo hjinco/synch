@@ -1,12 +1,21 @@
 mod rotation;
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 struct Job {
     state: StateRow,
     head: Option<Listed>,
     interactive: bool,
+}
+
+impl window::Job for Job {
+    fn entry_id(&self) -> Result<Id, &'static str> {
+        self.state.entry_id.parse()
+    }
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
 }
 
 #[derive(Default)]
@@ -52,7 +61,7 @@ fn batch_candidate(state: &StateRow) -> bool {
                 .is_some_and(|size| size <= pricing::BATCH_BYTES)
 }
 
-fn pending_page(skip: &HashSet<String>) -> Lookup {
+fn pending_page(skip: &BTreeSet<String>) -> Lookup {
     Lookup::pending(Some(PAGE as u32), skip.iter().cloned().collect())
 }
 
@@ -76,16 +85,8 @@ impl WindowPaths {
         let Some(source) = state.base.path.as_deref() else {
             return false;
         };
-        if !self.claimed.add(source) {
-            return false;
-        }
-        if let Some(to) = state.local.as_ref().and_then(|l| l.path.as_deref())
-            && !self.claimed.add(to)
-        {
-            self.claimed.0.remove(&rules::path_alias_key(source));
-            return false;
-        }
-        true
+        let target = state.local.as_ref().and_then(|l| l.path.as_deref());
+        self.claimed.reserve(source, target)
     }
 }
 
@@ -179,7 +180,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             completed_entries: 0,
         };
         (self.report)(progress)?;
-        let mut skip = HashSet::new();
+        let mut skip = BTreeSet::new();
         let mut claims = None;
         let mut waiting = rotation::Waiting::new();
         let mut priority = priority.into_iter();
@@ -327,7 +328,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 // authenticated contiguous prefix can advance the cursor.
                 let signal = self
                     .schedule
-                    .filter(|_| regular && parallel && !paths.claimed.0.is_empty())
+                    .filter(|_| regular && parallel && !paths.claimed.is_empty())
                     .map(|s| s.borrow_mut().watch_saves());
                 let mut published = Vec::new();
                 let saves = signal.as_deref();
@@ -352,7 +353,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     let ((p, path, completed), flush) = match event {
                         Window::Flush => return Ok(()),
                         Window::Finished(item, flush) => (item, flush),
-                        Window::Admitting { waiting, may_start } => {
+                        Window::Admitting { waiting, slot } => {
                             if self.blocks.quota_exceeded() {
                                 result.stop_reason = Some(StopReason::StorageQuotaExceeded);
                                 stop.set(true);
@@ -389,8 +390,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             {
                                 batches.set_bulk_metadata(false);
                             }
-                            *may_start |= interactive;
-                            if *may_start
+                            if slot == Slot::Regular
                                 && !interactive
                                 && waiting.len() < PAGE
                                 && refill > 0
@@ -410,7 +410,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                     refill = 0;
                                 }
                             }
-                            if *may_start && !waiting.is_empty() {
+                            if slot.accepts(interactive) && !waiting.is_empty() {
                                 progress.total_entries += 1;
                                 (self.report)(progress)?;
                             }
@@ -514,7 +514,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         &self,
         waiting: &mut VecDeque<Job>,
         paths: &mut WindowPaths,
-        skip: &mut HashSet<String>,
+        skip: &mut BTreeSet<String>,
         claims: &mut Option<HashSet<String>>,
         metadata: bool,
     ) -> Result<bool, H::Error> {
@@ -561,7 +561,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn recheck_publications(
         &self,
         published: &mut Vec<(String, Option<String>)>,
-        skip: &mut HashSet<String>,
+        skip: &mut BTreeSet<String>,
         paths: &mut WindowPaths,
         live_saves: bool,
     ) -> Result<bool, H::Error> {
@@ -603,12 +603,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         cursor: u64,
         waiting: &mut VecDeque<Job>,
         paths: &mut WindowPaths,
-        skip: &mut HashSet<String>,
+        skip: &mut BTreeSet<String>,
         claims: &mut Option<HashSet<String>>,
     ) -> Result<(), H::Error> {
         let lookups: Vec<_> = hints.into_iter().map(Lookup::LocalPath).collect();
         let fresh = self
-            .pending(&lookups, &mut HashSet::new(), claims)
+            .pending(&lookups, &mut BTreeSet::new(), claims)
             .await?
             .unwrap_or_default();
         let mut heads = self.legacy_heads(&fresh, cursor).await?;
@@ -670,7 +670,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn pending(
         &self,
         lookups: &[Lookup],
-        skip: &mut HashSet<String>,
+        skip: &mut BTreeSet<String>,
         claims: &mut Option<HashSet<String>>,
     ) -> Result<Option<Vec<StateRow>>, H::Error> {
         let rows = store::read_checked(self.blocks.tables, lookups)

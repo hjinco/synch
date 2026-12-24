@@ -7,7 +7,8 @@ use crate::mutation::Edit;
 use crate::{Operation, coordinator::Coordinator, realtime::SyncProtocol};
 pub use gate::EventGate;
 use sync_content::v3::Id;
-use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, read};
+use sync_core::publication::Save;
+use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, UploadPhase, read};
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -270,8 +271,10 @@ async fn save_during_upload<E: Events>(
     let (Some(local), Some(pending)) = (&state.local, &state.dirty) else {
         return Ok(None);
     };
-    if !state.sending() && !state.committing()
-        || pending.blocked.is_some()
+    if !matches!(
+        pending.upload_phase(),
+        Some(UploadPhase::Sending | UploadPhase::Committing)
+    ) || pending.blocked.is_some()
         || pending.displacing()
         || !pending.matches_v3_edit(local, &state.base)
         || !state.keys_available(crate::VAULT_KEY_VERSION)
@@ -281,20 +284,20 @@ async fn save_during_upload<E: Events>(
     let Some(original) = local.live_hash(path) else {
         return Ok(None);
     };
-    if !io
-        .upload_vault()
-        .await?
-        .is_some_and(|vault| state.matches_upload(vault))
-    {
+    let Some(vault) = io.upload_vault().await? else {
         return Ok(None);
-    }
-    if state.committing() {
-        return Ok(Some(Recording::Pending));
-    }
-    Ok(Some(Recording::UploadSave {
-        upload: state.upload_id().map_err(E::invalid)?,
-        changed: original != hash,
-    }))
+    };
+    let Ok(work) = crate::engine::outgoing(state, vault) else {
+        return Ok(None);
+    };
+    Ok(match work.saved(original != hash) {
+        Ok(Save::Stage { changed }) => Some(Recording::UploadSave {
+            upload: state.upload_id().map_err(E::invalid)?,
+            changed,
+        }),
+        Ok(Save::AwaitReceipt) => Some(Recording::Pending),
+        Err(_) => None,
+    })
 }
 
 async fn edit_base<E: Events>(

@@ -210,7 +210,7 @@ impl Operations {
         host: &R,
         attachment: Attachment<T>,
         mode: PullMode,
-        open: impl FnOnce(T, FileOperation<R>) -> (B, pull::Options),
+        open: impl FnOnce(T, FileOperation<R>) -> Result<(B, pull::Options), R::Error>,
     ) -> Result<(), R::Error> {
         let changed = || host.store_changed("pull");
         let watch = &attachment.watch;
@@ -230,7 +230,7 @@ impl Operations {
         }
         let operation = attachment.file_operation(host, "pull")?;
         let (io, mut options) =
-            watch.call(changed, || Ok(open(attachment.store, operation.clone())))?;
+            watch.call(changed, || open(attachment.store, operation.clone()))?;
         options.read_only = false;
         let check = |phase: &str| operation.check(phase);
         let service = pull::PullService::guarded(attachment.state, io.borrow(), options, &check);
