@@ -11,7 +11,10 @@ import type {
   SynchDeletedFile,
   SynchEntryVersion,
 } from "./contracts";
+import { installObsidianDom } from "../test-support/obsidian-dom";
 import { FOCUS_KEY_ATTR } from "./focus";
+
+installObsidianDom();
 
 // Real jsdom-backed Obsidian UI stubs so we can verify actual DOM focus restoration
 // across all five views without relying on MockElement.
@@ -193,11 +196,16 @@ class DomModal {
 }
 
 class DomItemView {
+  containerEl: HTMLDivElement & { isShown(): boolean };
   contentEl: HTMLDivElement;
 
   constructor(public leaf: WorkspaceLeaf) {
+    this.containerEl = Object.assign(document.createElement("div"), {
+      isShown: () => true,
+    });
     this.contentEl = document.createElement("div");
-    document.body.append(this.contentEl);
+    this.containerEl.append(this.contentEl);
+    document.body.append(this.containerEl);
   }
 }
 
@@ -232,7 +240,7 @@ vi.mock("./conflicts/conflict-preview-modal", () => ({
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-const { ExcludedFoldersModal } = await import("./settings/modals/folder-selection-modal");
+const { FolderSelectionModal } = await import("./settings/modals/folder-selection-modal");
 const { DeletedFilesModal } = await import("./settings/modals/deleted-files-modal");
 const { SynchConflictView } = await import("./conflicts/conflict-view");
 const { SynchVersionHistoryView } = await import("./version-history/version-history-view");
@@ -248,7 +256,13 @@ afterEach(() => {
 
 describe("FolderSelectionModal focus restoration", () => {
   it("keeps focus on the toggled folder control across rerender", () => {
-    const modal = new ExcludedFoldersModal({} as App, {
+    const modal = new FolderSelectionModal({} as App, {
+      labels: {
+        header: "Folders",
+        selectHint: "Select",
+        availableEmpty: "Empty",
+        inherited: (parent) => parent,
+      },
       availableFolders: ["Alpha", "Alpha/Child", "Beta"],
       initialSelection: [],
       onSubmit: async () => {},
@@ -267,7 +281,7 @@ describe("FolderSelectionModal focus restoration", () => {
     const nextAlphaInput = modal.contentEl.querySelector<HTMLInputElement>(
       `[${FOCUS_KEY_ATTR}="folder:toggle:Alpha"] input`,
     )!;
-    expect(nextAlphaInput).not.toBe(alphaInput);
+    expect(nextAlphaInput).toBe(alphaInput);
     expect(nextAlphaInput.checked).toBe(true);
     expect(document.activeElement).toBe(nextAlphaInput);
   });

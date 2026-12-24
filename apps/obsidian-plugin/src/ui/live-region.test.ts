@@ -356,6 +356,7 @@ describe("live region announcements across plugin surfaces", () => {
       getSyncProgress: () => ({ completedEntries, totalEntries: 100 }),
       hasUnsavedPause: () => false,
       isSyncEnabled: () => true,
+      hasConnectedRemoteVault: () => true,
       getSyncIntervalMs: () => 0,
       listBlockedSyncFiles: async () => [],
       getStorageStatus: () => storageStatus,

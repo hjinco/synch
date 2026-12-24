@@ -1,25 +1,21 @@
 # Next Obsidian plugin release
 
 ## Added
-- Added a native status menu on desktop status bar and mobile status indicator with quick actions to pause or resume sync, run `Sync now`, view and copy logs, open deleted files, open conflicts, and open Synch settings.
-- Added keyboard activation (`Tab`, `Enter`, `Space`) for the desktop status bar item.
-- Added Command Palette commands to stop/start sync, view and copy sync logs, and open deleted files.
 
 - Added "View version history" to file and editor context menus, Diff/Full text switching plus Copy and Restore actions in the version preview modal, and encrypted sizes for whole-file versions in the history list and preview.
+- Added a native status menu on desktop status bar and mobile status indicator with quick actions to pause or resume sync, run `Sync now`, view and copy logs, open deleted files, open conflicts, and open Synch settings.
+- Added Command Palette commands to stop/start sync, open sync diagnostics (available before sign-in or vault connection), and open deleted files.
 - Added offline recovery controls (`Retry connection`, current server visibility, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
-
-- Added Command Palette commands (`Open sync diagnostics` and `Run plugin diagnostics`) so diagnostics can be opened before sign-in or vault connection.
 - Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
 
 ## Changed
-- Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
-- Kept the `Sync now` button available in Settings when Real-time sync is selected.
 
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.
 - Announce loading states, errors, clipboard outcomes, diagnostics summaries, and sync or storage status transitions to screen readers without moving keyboard focus.
+- Kept the mobile status indicator visible with live state icons and colors during `offline`, `reconnecting`, `paused`, `syncing`, `reconciling`, and `pending` states in addition to errors and storage warnings.
+- Kept the `Sync now` button available in Settings when Real-time sync is selected.
 - Moved vault disconnect out of the connected Sync row into a dedicated Account group alongside Authentication and Sign out, and added confirmation modals with destructive button styling for disconnecting a vault or signing out.
-
-- Sync diagnostics and Plugin diagnostics settings are now always available in Synch settings, including when offline, signed out, or disconnected from a remote vault.
+- Sync diagnostics settings are now always available in Synch settings, including when offline, signed out, or disconnected from a remote vault.
 
 ## Fixed
 

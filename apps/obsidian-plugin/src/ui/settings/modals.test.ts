@@ -15,8 +15,7 @@ import {
 import type { SynchDeletedFile, SynchDeletedFilesPage } from "../contracts";
 import {
   DeletedFilesModal,
-  ExcludedFoldersModal,
-  IncludedHiddenFoldersModal,
+  FolderSelectionModal,
   findCoveringParent,
 } from "../../ui/settings/modals";
 
@@ -275,22 +274,34 @@ describe("FolderSelectionModal", () => {
 
   it.each([
     {
-      name: "ExcludedFoldersModal",
+      name: "excluded folders",
       create: (onSubmit: (paths: string[]) => Promise<void>) =>
-        new ExcludedFoldersModal(new App(), {
+        new FolderSelectionModal(new App(), {
           availableFolders: ["Projects", "Projects/Alpha", "Notes"],
           initialSelection: [],
           onSubmit,
+          labels: {
+            header: t("excluded.header"),
+            selectHint: t("excluded.selectHint"),
+            availableEmpty: t("excluded.availableEmpty"),
+            inherited: (parent) => t("excluded.inherited", { parent }),
+          },
         }),
       inheritedLabel: (parent: string) => t("excluded.inherited", { parent }),
     },
     {
-      name: "IncludedHiddenFoldersModal",
+      name: "included hidden folders",
       create: (onSubmit: (paths: string[]) => Promise<void>) =>
-        new IncludedHiddenFoldersModal(new App(), {
+        new FolderSelectionModal(new App(), {
           availableFolders: [".config", ".config/sub", ".git"],
           initialSelection: [],
           onSubmit,
+          labels: {
+            header: t("hiddenFolders.header"),
+            selectHint: t("hiddenFolders.selectHint"),
+            availableEmpty: t("hiddenFolders.availableEmpty"),
+            inherited: (parent) => t("hiddenFolders.inherited", { parent }),
+          },
         }),
       inheritedLabel: (parent: string) => t("hiddenFolders.inherited", { parent }),
     },

@@ -37,26 +37,15 @@ describe("SynchSettingTab", () => {
       t("auth.openSignInAgain"),
       t("cancel"),
       t("diagnostics.open"),
-<<<<<<< HEAD
-=======
-      t("checks.run"),
->>>>>>> e8ea486a (feat(obsidian-plugin): add searchable sync activity modal and always-on diagnostics)
     ]);
 
     await getButtonComponents()[1]?.click();
 
     expect(cancelDeviceLogin).toHaveBeenCalledTimes(1);
-<<<<<<< HEAD
     expect(findButton(t("auth.signInOnThisDevice"))).toBeTruthy();
   });
 
   it("shows the idle sign-in action above server settings and persistent diagnostics when signed out", () => {
-=======
-    expect(buttonTexts()).toContain(t("auth.signInOnThisDevice"));
-  });
-
-  it("shows the idle sign-in action above server settings and diagnostics when signed out", () => {
->>>>>>> e8ea486a (feat(obsidian-plugin): add searchable sync activity modal and always-on diagnostics)
     openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 
     expect(getSettingNames()).toEqual([
