@@ -24,6 +24,16 @@ export class CoordinatorHealthStore {
 		activeCursorTtlMs: number,
 	): VaultHealthSnapshot | null {
 		const activeSince = now - activeCursorTtlMs;
+		const collectible = this.handle.db
+			.select({
+				count: sql<number>`count(*)`.as("collectible_count"),
+				oldestDeleteAfter: sql<number | null>`min(${doSchema.blobs.deleteAfter})`.as(
+					"oldest_delete_after",
+				),
+			})
+			.from(doSchema.blobs)
+			.where(collectiblePendingDelete(now))
+			.as("collectible_pending_delete");
 		// Steady-state snapshots use one statement. On first use the seed runs
 		// synchronously on the same exclusive connection before yielding.
 		const state = this.handle.db
@@ -44,25 +54,21 @@ export class CoordinatorHealthStore {
 					doSchema.blobs,
 					inArray(doSchema.blobs.state, ["pending_delete", "deleting"]),
 				),
-				collectiblePendingDeleteBlobCount: scalarCount(
-					doSchema.blobs,
-					collectiblePendingDelete(now),
-				),
+				collectiblePendingDeleteBlobCount: collectible.count,
 				// V3 reservations expire with their transfer. Only legacy uploads use the stale-stage warning.
 				oldestStagedBlobAt: sql<number | null>`(SELECT min(${doSchema.blobs.lastUploadedAt})
 					FROM ${doSchema.blobs} WHERE ${and(
-						eq(doSchema.blobs.state, "staged"),
-						eq(doSchema.blobs.kind, "whole"),
+						sql`${doSchema.blobs.state} = 'staged'`,
+						sql`${doSchema.blobs.kind} = 'whole'`,
 					)})`,
-				oldestPendingDeleteAt: sql<
-					number | null
-				>`(SELECT min(${doSchema.blobs.deleteAfter}) FROM ${doSchema.blobs} WHERE ${collectiblePendingDelete(now)})`,
+				oldestPendingDeleteAt: collectible.oldestDeleteAfter,
 				activeLocalVaultCount: scalarCount(
 					doSchema.localVaultConnections,
 					gte(doSchema.localVaultConnections.lastConnectedAt, activeSince),
 				),
 			})
 			.from(doSchema.coordinatorState)
+			.leftJoin(collectible, sql`1 = 1`)
 			.where(eq(doSchema.coordinatorState.id, 1))
 			.get();
 		if (!state) {
@@ -80,7 +86,7 @@ export class CoordinatorHealthStore {
 			stagedBlobCount: Number(state.stagedBlobCount),
 			pendingDeleteBlobCount: Number(state.pendingDeleteBlobCount),
 			collectiblePendingDeleteBlobCount: Number(
-				state.collectiblePendingDeleteBlobCount,
+				state.collectiblePendingDeleteBlobCount ?? 0,
 			),
 			storageUsedBytes: Number(state.storageUsedBytes),
 			storageLimitBytes: Number(state.storageLimitBytes),

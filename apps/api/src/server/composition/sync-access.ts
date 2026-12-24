@@ -5,14 +5,18 @@ import {
 	JoseSyncTokenCodec,
 	VerifySyncTokenService,
 } from "../modules/sync";
-import type { VaultService } from "../modules/vault";
+import type { AccessibleVaultRecord, VaultService } from "../modules/vault";
 
 export function createSyncAccessFeature(config: {
 	vaultService: Pick<VaultService, "getAccessibleVault">;
 	coordinator: Pick<CoordinatorClient, "readSyncPause" | "resumeSync">;
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
-	accessReader?: (userId: string, vaultId: string) => Promise<number>;
+	accessReader?: (
+		userId: string,
+		vaultId: string,
+		vault: AccessibleVaultRecord,
+	) => Promise<number>;
 	accessVerifier?: (claims: SyncTokenClaims, token: string) => Promise<unknown>;
 }) {
 	const { codec, tokenVerifier } = createSyncTokenFeature(config);

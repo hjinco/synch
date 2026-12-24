@@ -53,7 +53,7 @@ export function createInvitationsStore(db: AppDb) {
 			// after cancellation, expiry or prior acceptance from restoring revoked access.
 			const pending = sql`exists (select 1 from invitation where id=${invite.id} and status='pending' and expires_at>${Date.now()})`;
 			const memberId = crypto.randomUUID();
-			const results = await db.batch([
+			const [, , tasks, accepted] = await db.batch([
 				db.insert(s.member).select(
 					db
 						.select({
@@ -83,14 +83,14 @@ export function createInvitationsStore(db: AppDb) {
 					eq(s.vault.organizationId, invite.organizationId),
 					isNull(s.vault.deletedAt),
 					pending,
-				),
+				).returning(),
 				db
 					.update(s.invitation)
 					.set({ status: "accepted" })
 					.where(and(eq(s.invitation.id, invite.id), pending))
 					.returning({ id: s.invitation.id }),
 			]);
-			return (results[results.length - 1] as unknown[]).length > 0;
+			return accepted.length > 0 ? tasks : null;
 		},
 		invitation: (id: string) => invitation(db, id),
 	};

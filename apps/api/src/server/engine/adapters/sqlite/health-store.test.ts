@@ -1,3 +1,5 @@
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import * as doSchema from "../../../db/do";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { objectFixture } from "../../../../../test/helpers/v3-objects";
@@ -5,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { evaluateHealth, PENDING_DELETE_STALE_MS } from "../../domain/vault-health/health-policy";
+import { CoordinatorBlobStore } from "./blob-store";
 import { CoordinatorHealthStore } from "./health-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 import {
@@ -136,6 +139,59 @@ describe("sqlite backend: health summary", () => {
 			collectiblePendingDeleteBlobCount: 1,
 			oldestPendingDeleteAgeMs: now,
 		});
+	});
+
+	it("returns null when coordinator_state is absent", async () => {
+		const { handle, healthStore } = await createSqliteCoordinator();
+		handle.exec("DELETE FROM coordinator_state");
+
+		expect(healthStore.readHealthSnapshot(10_000, 30_000)).toBeNull();
+	});
+
+	it("uses covering indexes and a single collectible pending-delete pass in query plans", async () => {
+		const { sqlite, handle } = await createSqliteCoordinator();
+		const statements: { query: string; params: unknown[] }[] = [];
+		const tracedHandle: CoordinatorStorageHandle = {
+			db: drizzle(sqlite, {
+				schema: doSchema,
+				logger: { logQuery: (query, params) => statements.push({ query, params }) },
+			}),
+			exec: handle.exec.bind(handle),
+		};
+
+		const tracedHealth = new CoordinatorHealthStore(tracedHandle, { count: () => 0 });
+		tracedHealth.readHealthSnapshot(1_000_000, 30 * 24 * 60 * 60 * 1000);
+
+		expect(statements).toHaveLength(1);
+		const healthPlan = statements
+			.flatMap(({ query, params }) =>
+				handle.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray(),
+			)
+			.map((row) => row.detail)
+			.join("\n");
+
+		expect(healthPlan).not.toMatch(/\bSCAN entries\b/);
+		expect(healthPlan).not.toMatch(/\bSCAN local_vault_connections(?! USING COVERING INDEX)\b/);
+		expect(healthPlan).toContain("COVERING INDEX idx_blobs_state_kind_uploaded");
+		expect(healthPlan).toContain("COVERING INDEX idx_local_vault_connections_last_connected_at");
+		expect(healthPlan).toContain("MATERIALIZE");
+		expect(healthPlan).toContain("COVERING INDEX idx_blobs_state_delete_after_cov");
+		expect(healthPlan.match(/\bobject_members\b/g)).toHaveLength(1);
+
+		statements.length = 0;
+		const tracedBlobs = new CoordinatorBlobStore(tracedHandle);
+		tracedBlobs.listStaleStagedBlobs(1_000_000, 50);
+
+		expect(statements).toHaveLength(1);
+		const stalePlan = statements
+			.flatMap(({ query, params }) =>
+				handle.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray(),
+			)
+			.map((row) => row.detail)
+			.join("\n");
+
+		expect(stalePlan).toContain("idx_blobs_state_kind_uploaded");
+		expect(stalePlan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
 	});
 });
 

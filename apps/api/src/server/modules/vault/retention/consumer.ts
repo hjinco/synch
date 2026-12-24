@@ -1,3 +1,4 @@
+import { escapeHtml } from "../../../platform/email";
 import type { QueueDelivery } from "../../../platform/queue";
 import type { VaultRetentionEmailMessage } from "../queue-messages";
 import type { RetentionEmailSender } from "./email";
@@ -68,18 +69,4 @@ function formatDate(value: number): string {
 		day: "numeric",
 		timeZone: "UTC",
 	}).format(value)} (UTC)`;
-}
-
-function escapeHtml(value: string): string {
-	return value.replace(
-		/[&<>"']/g,
-		(char) =>
-			({
-				"&": "&amp;",
-				"<": "&lt;",
-				">": "&gt;",
-				'"': "&quot;",
-				"'": "&#39;",
-			}[char] ?? char),
-	);
 }

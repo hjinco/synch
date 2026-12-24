@@ -3,6 +3,7 @@ import type { BillingApplicationConfig, CustomerPortalResult } from "./types";
 import type { BillingAccountStore } from "./storage/contracts";
 import { BillingApplicationError } from "./errors";
 import { requireBillingManager } from "./membership";
+import { resolveBillingPortalReturnUrl } from "./return-path";
 
 type PortalDependencies = {
 	accountStore: BillingAccountStore;
@@ -16,6 +17,11 @@ export async function createCustomerPortalSession(
 	returnPath = "/billing",
 	selectedOrganizationId?: string,
 ): Promise<CustomerPortalResult> {
+	const returnUrl = resolveBillingPortalReturnUrl(returnPath, deps.config.wwwBaseUrl);
+	if (!returnUrl) {
+		throw new BillingApplicationError("invalid_billing_portal_return_path");
+	}
+
 	const organizationId = await requireBillingManager(deps, userId, selectedOrganizationId);
 	const polarCustomerId = await deps.accountStore.readOrganizationPolarCustomerId(organizationId);
 	if (!polarCustomerId) {
@@ -24,6 +30,6 @@ export async function createCustomerPortalSession(
 
 	return await deps.provider.createCustomerPortalSession({
 		polarCustomerId,
-		returnUrl: new URL(returnPath, deps.config.wwwBaseUrl).toString(),
+		returnUrl,
 	});
 }
