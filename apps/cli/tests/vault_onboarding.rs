@@ -170,17 +170,32 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
             .unwrap();
     assert_eq!(creds_after_connect["vaults"].as_object().unwrap().len(), 1);
 
-    // 4. synch vault disconnect removes the saved vault key
-    let disc_out = Command::new(env!("CARGO_BIN_EXE_synch"))
-        .env("SYNCH_DATA_DIR", &data_dir)
-        .args([
-            "--vault",
-            vault_dir.to_str().unwrap(),
-            "vault",
-            "disconnect",
-        ])
-        .output()
-        .unwrap();
+    // Hold the same writer lock as watch in a separate process.
+    let data = sync_native::app_data::AppData::at(&data_dir).unwrap();
+    let replica = data.lookup(&vault_dir).unwrap().unwrap();
+    let writer = replica.open(&base, vault_id).unwrap();
+    let disconnect = || {
+        Command::new(env!("CARGO_BIN_EXE_synch"))
+            .env("SYNCH_DATA_DIR", &data_dir)
+            .arg("--vault")
+            .arg(&vault_dir)
+            .args(["vault", "disconnect"])
+            .output()
+            .unwrap()
+    };
+    let busy = disconnect();
+    assert!(!busy.status.success());
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("Cannot lock vault"));
+    assert!(
+        data.credentials()
+            .unwrap()
+            .vaults
+            .contains_key(&replica.id())
+    );
+    assert_eq!(data.lookup(&vault_dir).unwrap().unwrap().id(), replica.id());
+    drop(writer);
+
+    let disc_out = disconnect();
     assert!(disc_out.status.success(), "{disc_out:?}");
     let creds_after_disconnect: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(data_dir.join("credentials.json")).unwrap())
@@ -191,6 +206,14 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
             .unwrap()
             .is_empty()
     );
+
+    assert!(data.lookup(&vault_dir).unwrap().is_none());
+    assert!(replica.open(&base, vault_id).is_err());
+    assert_eq!(disconnect().status.code(), Some(2));
+    let (other, writer) = data.connect(&vault_dir, &base, "another-vault").unwrap();
+    assert_ne!(other.id(), replica.id());
+    assert!(replica.open(&base, vault_id).is_err());
+    drop(writer);
 
     server.join().unwrap();
     fs::remove_dir_all(root).unwrap();

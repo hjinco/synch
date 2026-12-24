@@ -20,11 +20,13 @@ synch --vault ~/Notes sync
 | `logout` | Sign out and clear saved vault keys. |
 | `vault list` | List remote vaults available to the signed-in account. |
 | `vault connect [--vault-id <id> \| <vault>]` | Unlock the remote vault for the selected directory. |
-| `vault disconnect` | Remove the saved remote vault connection for the selected directory. |
+| `vault disconnect` | Disconnect the directory and forget its saved vault key. Stop any running sync or watch process first. |
 | `sync` | Scan the directory, reconcile edits with the server and exit. |
 | `pull` | Download remote changes. Use a replica or backup staging directory because remote versions can overwrite local edits. |
 | `watch` | Synchronize until interrupted or stopped by a terminal sync error. |
 | `status` | Show the API server version, account, remote vault, cursor and pending changes. Older or unreachable servers show `unknown` for the version. Available while another process watches the vault. |
+
+Disconnecting leaves local files and recovery data in place. Reconnecting to the same vault on the same server resumes the previous sync state. Connecting to a different vault or server starts a fresh replica and retires the previous one. **Review the folder before syncing. Its files can be uploaded to the new vault.** Use a separate directory to keep the two vaults independent.
 
 The CLI sends its version in the WebSocket `hello` when syncing. If the server closes the connection with code `4406`, the command stops and asks you to update the CLI. This stops `watch` without reconnecting. The current CLI accepts older servers that omit `apiVersion` in `hello_ack`. Account commands and `status` do not require a sync version check.
 

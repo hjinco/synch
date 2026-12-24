@@ -331,23 +331,19 @@ impl Api {
         Ok(())
     }
     pub fn disconnect(&self, data: &AppData, old: &Credentials, root: &Path) -> Result<()> {
-        let replica = data.lookup(root)?.ok_or(crate::UsageError(
-            "This directory is not connected to a remote vault",
-        ))?;
-        let mut removed = false;
-        data.update_credentials(|s| {
-            s.require_same_session(old)?;
-            if s.api_base_url == self.base {
-                removed = s.vaults.remove(&replica.id()).is_some();
-            }
-            Ok(())
-        })?;
-        if !removed {
-            return Err(
-                crate::UsageError("This directory is not connected to a remote vault").into(),
-            );
-        }
+        let replica = data
+            .lookup(root)?
+            .filter(|replica| {
+                old.api_base_url == self.base && old.vaults.contains_key(&replica.id())
+            })
+            .ok_or(crate::UsageError(
+                "This directory is not connected to a remote vault",
+            ))?;
+        replica.disconnect(old)?;
         println!("Disconnected {}.", root.display());
+        println!(
+            "Local files remain. Syncing with a different vault can upload them to that vault."
+        );
         Ok(())
     }
 }
