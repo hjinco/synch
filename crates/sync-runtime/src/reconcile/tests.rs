@@ -703,11 +703,12 @@ fn legacy_selection_preserves_a_v3_local_only_entry_on_a_missing_path() {
     assert!(v.log.updates.borrow().is_empty());
 }
 
-fn installed_v3() -> Entry {
-    let mut installed = entry("a", "installed.md", 1);
+fn installed_v3(id: &str, path: &str, hash: &str) -> Entry {
+    let mut installed = entry(id, path, 1);
     installed.base_is_v3 = true;
     for row in installed.local.iter_mut().chain(&mut installed.remote) {
         row.blob_id = None;
+        row.hash = Some(hash.to_owned());
         row.v3 = Some(
             serde_json::from_value(serde_json::json!({
                 "metadataKeyVersion":1,"contentKeyVersion":1,"length":5,
@@ -722,12 +723,11 @@ fn installed_v3() -> Entry {
 #[test]
 fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
     for renamed in [false, true] {
-        let mut installed = installed_v3();
-        installed.entry_id = "00000000-0000-4000-8000-00000000000a".into();
-        for row in installed.local.iter_mut().chain(&mut installed.remote) {
-            row.entry_id = installed.entry_id.clone();
-            row.hash = Some("aa".repeat(32));
-        }
+        let installed = installed_v3(
+            "00000000-0000-4000-8000-00000000000a",
+            "installed.md",
+            &"aa".repeat(32),
+        );
         let mut files = vec!["new.md"];
         if renamed {
             files.push("v3-renamed.md");
@@ -746,9 +746,33 @@ fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
 }
 
 #[test]
+fn an_unconfirmed_occupant_protects_every_move_source_from_deletion() {
+    let coordinator = crate::coordinator::Coordinator::default();
+    let mut occupant = installed_v3("c", "pending.md", &"cc".repeat(32));
+    occupant.local = None;
+    occupant.base_is_v3 = false;
+    let mut entries = vec![];
+    for (suffix, path) in [("a", "a.md"), ("b", "b.md")] {
+        let id = format!("00000000-0000-4000-8000-00000000000{suffix}");
+        let hash = suffix.repeat(64);
+        coordinator.rescan_move(&id, path, "pending.md", &hash, Some(&occupant.entry_id));
+        entries.push(installed_v3(&id, path, &hash));
+    }
+    entries.push(occupant);
+    entries.push(entry("other", "unrelated.md", 1));
+    let v = vault(&["pending.md"], entries);
+    let summary = attempt(&v, &v, options(&v), coordinator.watch(), || Ok(()), || {})
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.queued_deletes, ["unrelated.md"]);
+    assert_eq!(v.log.updates.borrow().len(), 1);
+}
+
+#[test]
 fn unsupported_installed_key_preserves_edits_and_missing_files_during_scan() {
     for missing in [false, true] {
-        let mut installed = installed_v3();
+        let mut installed = installed_v3("a", "installed.md", "same");
         for row in installed.local.iter_mut().chain(&mut installed.remote) {
             row.v3.as_mut().unwrap().content_key_version = std::num::NonZeroU32::new(2);
         }
@@ -767,14 +791,10 @@ fn unsupported_installed_key_preserves_edits_and_missing_files_during_scan() {
 
 #[test]
 fn installed_and_interrupted_v3_rows_do_not_block_unrelated_scan_work() {
-    let installed = installed_v3();
-    let mut interrupted = installed.clone();
-    interrupted.entry_id = "b".into();
+    let installed = installed_v3("a", "installed.md", "same");
+    let mut interrupted = installed_v3("b", "pending.md", "same");
     interrupted.local = None;
     interrupted.base_is_v3 = false;
-    let remote = interrupted.remote.as_mut().unwrap();
-    remote.entry_id = "b".into();
-    remote.path = Some("pending.md".into());
     let v = vault(
         &["installed.md", "pending.md", "new.md"],
         vec![installed, interrupted],

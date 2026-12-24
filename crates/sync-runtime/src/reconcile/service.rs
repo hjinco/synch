@@ -430,10 +430,8 @@ async fn protect_transfers<S: Scan>(
                     let local = e.local.as_ref().and_then(Row::live_path);
                     let remote = e.remote.as_ref().and_then(Row::live_path);
                     for path in local.into_iter().chain(remote.filter(|_| remote != local)) {
-                        if files.contains(path)
-                            && let Some(source) = watch.wait_for_occupant(&e.entry_id, path)
-                        {
-                            held.insert(source);
+                        if files.contains(path) {
+                            held.extend(watch.wait_for_occupant(&e.entry_id, path));
                         }
                     }
                     if let Some(local) = &e.local
