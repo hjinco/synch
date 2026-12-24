@@ -226,6 +226,7 @@ pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
 impl Record {
     pub(crate) const RESTORE_INTENT: &'static str = "v3RestoreIntent";
     pub(super) const DISPLACEMENT: &'static str = "v3Displacement";
+    pub(super) const CHAINED_MOVE: &'static str = "v3ChainedMove";
     pub(super) const MERGE_OUTPUT: &'static str = "v3MergeOutput";
     pub(super) const UPLOAD_ATTEMPT: &'static str = "v3UploadAttempt";
     pub(super) const DELETED_AFTER_V2: &'static str = "deletedAfterV2MutationId";
@@ -287,6 +288,10 @@ impl Record {
             local_path_key: None,
             extra: Map::new(),
         }
+    }
+
+    pub fn has_chained_move(&self) -> bool {
+        self.extra.contains_key(Self::CHAINED_MOVE)
     }
 
     /// Membership in the unfinished v3 installation index, including deletions.

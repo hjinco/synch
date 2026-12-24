@@ -1,6 +1,7 @@
 //! Consume authenticated heads in listing order. Pending rows, tombstones
 //! and path changes are barriers to the streaming content installer.
 use super::*;
+use sync_core::planner::pull::{Listed as Kind, Open};
 
 struct Batch {
     jobs: Vec<Install>,
@@ -19,6 +20,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await?;
         batch.paths = Installs::default();
         Ok(())
+    }
+
+    // Completing earlier installs can run a callback which postpones the
+    // next entry without changing its store preimage.
+    async fn ready_after_flush(
+        &self,
+        entry: Id,
+        seq: u64,
+        batch: &mut Batch,
+        deferred: &mut Option<u64>,
+        run: &mut Pull,
+    ) -> Result<bool, H::Error> {
+        self.flush_installs(batch, deferred, run).await?;
+        self.check()?;
+        if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
+            self.applied(entry, seq, Ok(false), deferred, run)?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     pub(super) async fn apply_page_inner(
@@ -90,58 +110,80 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.check()?;
         let seq = item.updated_seq;
         let entry = item.entry_id;
-        if run.stream.stale(entry, item.revision) {
-            return Err(H::invalid("Stale installation revision"));
-        }
-        if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
-            self.applied(entry, seq, Ok(false), deferred, run)?;
-            return Ok(None);
-        }
-        // A newer head (even a deletion) must not retire the path
-        // marker while an adapter still holds the displaced edit.
-        if self.schedule.is_some()
-            && let Some(marker) = run.replay.marker(entry)
-            && !self.resume_claim(entry, &marker.path).await?
+        let key = entry.to_string();
+        let head = if item.deleted {
+            Kind::Deleted
+        } else if item.root_cipher_bytes.is_none()
+            && matches!(item.content_ref, Some(ContentRef::WholeV2(_)))
         {
-            self.applied(entry, seq, Ok(false), deferred, run)?;
-            return Ok(None);
-        }
-        // Resolve path changes in listing order. Only independent
-        // content installs can pass an unfinished download.
-        if item.deleted {
-            self.flush_installs(batch, deferred, run).await?;
-            let result = self.apply_tombstone(item, &mut run.replay, false).await;
-            self.applied(entry, seq, result, deferred, run)?;
-            return Ok(None);
-        }
-        // Legacy roots can predate the size catalog. Retry the listing
-        // without issuing an unpriced GET or skipping this sequence.
-        if item.root_cipher_bytes.is_none()
-            && let Some(ContentRef::WholeV2(_)) = item.content_ref
-        {
-            let revision = item.revision();
-            let opened = self
-                .blocks
-                .open_metadata(revision, None, &item.encrypted_metadata)
-                .await?;
-            let skipped = if let Some(opened) = opened
-                && opened.meta.content_key_version == Some(self.blocks.version)
+            Kind::UnpricedWhole
+        } else {
+            Kind::Live
+        };
+        // A marker can be retired only after the displaced edit is safe.
+        // Recheck the recovery fence after the asynchronous claim repair.
+        let mut claim = self.schedule.and_then(|_| run.replay.marker(entry));
+        loop {
+            let recovery = self.blocks.coordinator.recovery_pending(&key);
+            match run
+                .stream
+                .open(&key, item.revision, head, recovery, claim.is_some())
             {
-                let record = store::by_id(self.blocks.tables, entry.to_string())
-                    .await
-                    .map_err(Into::into)?;
-                self.skip_excluded(
-                    &mut run.replay,
-                    revision,
-                    &opened.meta.path,
-                    record.as_ref(),
-                )
-                .await?
-            } else {
-                false
-            };
-            self.applied(entry, seq, Ok(skipped), deferred, run)?;
-            return Ok(None);
+                Open::Stale => return Err(H::invalid("Stale installation revision")),
+                Open::Defer => {
+                    self.applied(entry, seq, Ok(false), deferred, run)?;
+                    return Ok(None);
+                }
+                Open::ResumeClaim => {
+                    if !self
+                        .resume_claim(entry, &claim.take().unwrap().path)
+                        .await?
+                    {
+                        self.applied(entry, seq, Ok(false), deferred, run)?;
+                        return Ok(None);
+                    }
+                    self.check()?;
+                }
+                Open::Delete => {
+                    if !self
+                        .ready_after_flush(entry, seq, batch, deferred, run)
+                        .await?
+                    {
+                        return Ok(None);
+                    }
+                    let result = self.apply_tombstone(item, &mut run.replay, false).await;
+                    self.applied(entry, seq, result, deferred, run)?;
+                    return Ok(None);
+                }
+                // A legacy root can predate the size catalog. Never issue
+                // an unpriced GET or skip the sequence unless excluded.
+                Open::InspectExclusion => {
+                    let revision = item.revision();
+                    let opened = self
+                        .blocks
+                        .open_metadata(revision, None, &item.encrypted_metadata)
+                        .await?;
+                    let skipped = if let Some(opened) = opened
+                        && opened.meta.content_key_version == Some(self.blocks.version)
+                    {
+                        let record = store::by_id(self.blocks.tables, entry.to_string())
+                            .await
+                            .map_err(Into::into)?;
+                        self.skip_excluded(
+                            &mut run.replay,
+                            revision,
+                            &opened.meta.path,
+                            record.as_ref(),
+                        )
+                        .await?
+                    } else {
+                        false
+                    };
+                    self.applied(entry, seq, Ok(skipped), deferred, run)?;
+                    return Ok(None);
+                }
+                Open::Authenticate => break,
+            }
         }
         let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
 
@@ -186,7 +228,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .as_ref()
                 .filter(|r| r.dirty || r.has_pending_install())
         {
-            self.flush_installs(batch, deferred, run).await?;
+            if !self
+                .ready_after_flush(entry, seq, batch, deferred, run)
+                .await?
+            {
+                return Ok(false);
+            }
             let recovered = Box::pin(self.reconcile_pending(
                 row,
                 &target.row,
@@ -200,10 +247,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(false);
             }
         }
+        let config = self.blocks.host.config_path(&target.path)?;
         let live = live_plan(
             record.as_ref(),
             &target.path,
-            self.blocks.host.config_path(&target.path)? == rules::ConfigPath::Enabled,
+            config == rules::ConfigPath::Enabled,
             || self.blocks.host.supports_capture_restore(),
         );
         if let Some(delayed) = &mut run.replay.delayed
@@ -217,9 +265,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             delayed.push((seq, entry.to_string()));
             return Ok(false);
         }
-        let independent = match live.command(batch.policy.width) {
+        let command = if config == rules::ConfigPath::Ordinary
+            && self.blocks.host.supports_capture_restore()
+            && record
+                .as_ref()
+                .is_some_and(|r| rotation::successor_source(r, &target.row).is_some())
+        {
+            Command::Rename
+        } else {
+            live.command(batch.policy.width)
+        };
+        let independent = match command {
             Command::InstallConfig => {
-                self.flush_installs(batch, deferred, run).await?;
+                if !self
+                    .ready_after_flush(entry, seq, batch, deferred, run)
+                    .await?
+                {
+                    return Ok(false);
+                }
                 let result = self
                     .install_config(&remote, target, config::Mode::Pull)
                     .await;
@@ -230,7 +293,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 let record = record
                     .as_ref()
                     .ok_or_else(|| H::invalid("Missing rename source"))?;
-                self.flush_installs(batch, deferred, run).await?;
+                if !self
+                    .ready_after_flush(entry, seq, batch, deferred, run)
+                    .await?
+                {
+                    return Ok(false);
+                }
                 Box::pin(self.apply_rename(remote, target, record, seq, deferred, run)).await?;
                 return Ok(false);
             }
@@ -238,18 +306,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         };
         if !independent
             || batch.jobs.len() >= batch.policy.width
-            || !batch.paths.reserve(
-                target.revision.entry_id,
-                rules::path_alias_key(&target.path),
-                None,
-            )
+            || !target.reserve_install(&mut batch.paths)
         {
             self.flush_installs(batch, deferred, run).await?;
-            batch.paths.reserve(
-                target.revision.entry_id,
-                rules::path_alias_key(&target.path),
-                None,
-            );
+            if !target.reserve_install(&mut batch.paths) {
+                return Err(H::invalid("Invalid install window"));
+            }
         }
         let observed = watch.filter(|_| independent).and_then(|watch| {
             let state = record.map(|row| Box::new(row.state()));

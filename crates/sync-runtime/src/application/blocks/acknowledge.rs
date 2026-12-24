@@ -144,10 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             vec![PushWrite::observed(Some(journal), next, false).queue_block()]
         };
         self.admit(path, upload).await?;
-        if !store::run(self.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
+        if !self.write_set(writes).await? {
             return Err(H::invalid("Revision journal changed"));
         }
         Ok(())

@@ -9,6 +9,8 @@ pub(crate) mod lifecycle;
 mod runner;
 pub mod status;
 mod timers;
+#[cfg(feature = "test-support")]
+pub mod trace;
 use crate::push::admission::Admission;
 pub use crate::push::service::{PushResult, Stale, StopReason};
 use drain::drain;
@@ -23,40 +25,24 @@ use std::{
 use timers::Timers;
 pub use timers::{CancelTimer, Clock, Tick, Timer};
 
-use sync_core::scheduler::turns::Turns;
 pub(crate) use sync_core::scheduler::turns::{Completed, Settled, Work};
 pub(crate) type Action = sync_core::scheduler::turns::Action<String>;
-
-#[derive(Default, PartialEq, Clone, Copy)]
-enum Connection {
-    #[default]
-    Stopped,
-    ReadOnly,
-    Disposed,
-    Starting,
-    Connecting,
-    Live,
-    Reconnecting,
-}
-
-pub(crate) enum Event {
-    Connect,
-    Connected,
-    Reconnect,
-}
+pub(crate) use sync_core::planner::control::{Command, Event as Input, Link as Event};
+use sync_core::planner::{
+    Planner,
+    control::{Connection, Control as Engine},
+};
 
 pub(crate) struct Status {
     pub generation: u64,
     pub active: bool,
+    #[cfg(test)]
     pub live_and_idle: bool,
     #[cfg(test)]
     pub pending_pull: bool,
     #[cfg(test)]
     pub pending_push: bool,
 }
-
-#[derive(Default)]
-struct Backoff(u32);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,17 +51,11 @@ pub struct Retry {
     pub delay_ms: f64,
 }
 
-impl Backoff {
-    fn next(&mut self, base_ms: f64, max_ms: f64) -> Retry {
-        let delay_ms = if base_ms == 0.0 {
-            0.0
-        } else {
-            (base_ms * 2_f64.powi(self.0.min(1024) as i32)).min(max_ms)
-        };
-        self.0 = self.0.saturating_add(1);
-        Retry {
-            attempt: self.0,
-            delay_ms,
+impl From<sync_core::planner::control::time::Retry> for Retry {
+    fn from(r: sync_core::planner::control::time::Retry) -> Self {
+        Self {
+            attempt: r.attempt,
+            delay_ms: r.delay_ms,
         }
     }
 }
@@ -99,49 +79,47 @@ impl SaveSignal {
 }
 
 /// One per runtime. Notifications arriving during I/O stay pending for the next batch.
-#[derive(Default)]
 pub(crate) struct Schedule {
-    connection: Connection,
-    generation: u64,
-    turns: Turns<String>,
-    // Only hints. The store owns the edits, even after a restart or overflow.
-    saves: sync_core::scheduler::push::Saves,
+    engine: Engine,
     save_signal: Weak<SaveSignal>,
     push_admission: Weak<Admission>,
-    sync_retry: Backoff,
-    reconnect: Backoff,
-    polling: bool,
-    rules_pending: bool,
-    pub(crate) claims_pending: bool,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            engine: Planner::control(),
+            save_signal: Weak::new(),
+            push_admission: Weak::new(),
+        }
+    }
 }
 
 impl Schedule {
     pub(crate) fn deferred(schedule: &std::cell::RefCell<Self>, io: &impl Control) -> bool {
-        let pending = schedule.borrow().rules_pending;
+        let pending = schedule.borrow().engine.rules_pending();
         pending || io.interval_ms() > 0. || io.defer()
     }
 
     pub fn active(&self) -> bool {
-        !matches!(
-            self.connection,
-            Connection::Stopped | Connection::ReadOnly | Connection::Disposed
-        )
+        self.engine.active()
     }
 
     pub fn status(&self) -> Status {
         Status {
-            generation: self.generation,
+            generation: self.engine.generation(),
             active: self.active(),
-            live_and_idle: self.connection == Connection::Live && self.turns.idle(),
             #[cfg(test)]
-            pending_pull: self.turns.pending().pull,
+            live_and_idle: self.engine.live_and_idle(),
             #[cfg(test)]
-            pending_push: self.turns.pending().push,
+            pending_pull: self.engine.pending().pull,
+            #[cfg(test)]
+            pending_push: self.engine.pending().push,
         }
     }
 
     pub fn is_current(&self, generation: u64) -> bool {
-        self.active() && self.generation == generation
+        self.engine.current(generation)
     }
 
     // Scheduled drains are serialized. If every reader is waiting for memory,
@@ -161,12 +139,19 @@ impl Schedule {
     }
 
     pub fn should_yield_push(&self, generation: u64) -> bool {
-        !self.is_current(generation) || self.turns.yield_push()
+        self.engine.yield_push(generation)
     }
 
     pub(crate) fn saved(&mut self, path: &str) {
-        if self.turns.draining()
-            && self.saves.record(path)
+        self.observe(Input::Saved(path));
+    }
+
+    pub(crate) fn observe(&mut self, event: Input<'_>) -> Command {
+        let reaction = self.engine.observe(event);
+        if reaction.interrupt_push {
+            self.interrupt_push();
+        }
+        if reaction.command == Command::WakeSaves
             && let Some(signal) = self.save_signal.upgrade()
         {
             signal.changed.set(true);
@@ -174,6 +159,7 @@ impl Schedule {
                 waiter.wake();
             }
         }
+        reaction.command
     }
 
     pub(crate) fn watch_saves(&mut self) -> Rc<SaveSignal> {
@@ -183,85 +169,33 @@ impl Schedule {
     }
 
     pub(crate) fn has_saves(&self) -> bool {
-        !self.saves.is_empty()
+        self.engine.has_saves()
     }
 
     pub(crate) fn take_saves(&mut self) -> Vec<String> {
-        self.saves.take()
+        self.engine.take_saves()
     }
 
     // Only a scheduled v3 pull can pause, after a complete, gap-free page.
     // Give the foreground edits one push turn before listing from that prefix.
     pub(crate) fn pause_for_saves(&mut self) -> bool {
-        self.turns.checkpoint(self.has_saves())
+        self.engine.checkpoint()
     }
 
     pub(crate) fn pull_paused(&self) -> bool {
-        self.turns.pull_paused()
+        self.engine.pull_paused()
     }
 
     pub fn dispatch(&mut self, event: Event) -> Option<&'static str> {
-        let (connection, notification) = match event {
-            _ if !self.active() => return None,
-            Event::Connect => (Connection::Connecting, "connecting"),
-            Event::Connected => (Connection::Live, "live"),
-            Event::Reconnect => (Connection::Reconnecting, "reconnecting"),
-        };
-        if self.connection == connection {
-            return None;
-        }
-        self.connection = connection;
-        Some(notification)
+        self.engine.link(event)
     }
 
     pub fn queue(&mut self, work: Work) {
-        self.turns.request(work);
-        if self.turns.pending().pull {
-            self.interrupt_push();
-        }
+        self.observe(Input::Request(work));
     }
 
-    pub fn requeue(&mut self, priority: Option<Vec<String>>) {
-        self.turns.requeue(priority);
-    }
-
-    pub fn begin_batch(&mut self, generation: u64) -> Option<Action> {
-        if !self.is_current(generation) {
-            return None;
-        }
-        self.turns.begin()
-    }
-
-    pub fn advance_batch(&mut self, generation: u64, completed: Completed) -> Option<Action> {
-        if !self.is_current(generation) {
-            return None;
-        }
-        self.turns.advance(completed)
-    }
-
-    pub fn settle(&mut self, run: u64, retrying: bool, blocked: bool, debounced: bool) -> Settled {
-        if !self.is_current(run) {
-            return Settled::Done;
-        }
-        self.turns.settle(
-            self.connection == Connection::Live,
-            retrying,
-            blocked,
-            debounced,
-        )
-    }
-
-    pub fn next_retry(&mut self, base_ms: f64, max_ms: f64) -> Retry {
-        self.sync_retry.next(base_ms, max_ms)
-    }
-    pub fn reset_retry(&mut self) {
-        self.sync_retry = Backoff::default();
-    }
-    pub fn next_reconnect(&mut self, base_ms: f64, max_ms: f64) -> f64 {
-        self.reconnect.next(base_ms, max_ms).delay_ms
-    }
-    pub fn reset_reconnect(&mut self) {
-        self.reconnect = Backoff::default();
+    pub(crate) fn claims_pending(&mut self, pending: bool) {
+        self.observe(Input::ClaimsPending(pending));
     }
 }
 

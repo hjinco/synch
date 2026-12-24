@@ -38,7 +38,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             entries: vec![],
             paths: vec![],
         };
-        let mut reads = Vec::new();
         let mut limit = 0;
         let invalid = || H::invalid("Invalid queued rotation");
         let mut replay = false;
@@ -68,10 +67,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             limit = limit.max(length);
             resources.entries.push(state.entry_id.clone());
             resources.paths.push(path.to_owned());
-            reads.extend([
-                Lookup::RemotePath(source.clone()),
-                Lookup::LocalPath(path.to_owned()),
-            ]);
         }
         let cost = blocks.move_cost(limit).ok_or_else(invalid)?;
         let mut attempt = blocks
@@ -84,7 +79,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await?;
         attempt.host.limit_verification(limit);
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
-        let owners = blocks.read_owners(reads).await?;
+        if !blocks.owns_group(states.iter().copied()).await? {
+            return Err(H::invalidated(TransferChange::PathOwner));
+        }
         let mut journals = Vec::new();
         let mut edits = Vec::new();
         let mut writes = Vec::new();
@@ -92,11 +89,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let path = &resources.paths[i];
             self.check()?;
             attempt.admit(path, true).await?;
-            if !owners[2 * i..2 * i + 2]
-                .iter()
-                .all(|rows| matches!(rows.as_slice(),[r] if r.state()==*state))
-                || blocks.coordinator.recovery_pending(&state.entry_id)
-            {
+            if blocks.coordinator.recovery_pending(&state.entry_id) {
                 return Err(H::invalidated(TransferChange::PathOwner));
             }
             let mut journal = state.clone();

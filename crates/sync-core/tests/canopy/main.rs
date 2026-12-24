@@ -1,4 +1,5 @@
 mod cases;
+mod index;
 mod order;
 mod paths;
 mod world;

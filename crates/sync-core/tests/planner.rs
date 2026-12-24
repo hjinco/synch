@@ -502,3 +502,18 @@ fn placement_binds_the_copy_and_replay_checks_to_the_same_plan() {
     assert!(!carry.probe_carried_edit(false));
     assert!(carry.probe_carried_edit(true));
 }
+
+#[path = "planner/index.rs"]
+mod index;
+
+#[path = "planner/push.rs"]
+mod push;
+
+#[path = "planner/pull.rs"]
+mod pull;
+
+#[path = "planner/recovery.rs"]
+mod recovery;
+
+#[path = "planner/control.rs"]
+mod control;

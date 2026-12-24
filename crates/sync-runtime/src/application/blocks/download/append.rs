@@ -140,6 +140,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(file) = file else {
             return Ok(false);
         };
+        if self.coordinator.recovery_pending(&journal.entry_id) {
+            return Ok(false);
+        }
         // Advance the base and queue the save in one conditional transaction.
         // Never re-publish the download over the user's bytes.
         self.finish_ack(

@@ -48,6 +48,9 @@ pub struct Owner<'a> {
     pub legacy: bool,
     pub deleted: bool,
     pub remote: Remote,
+    /// A verified local file and the authenticated install journal occupy
+    /// the same exact name after the old source has been released.
+    pub journal_at_local: bool,
     pub edit: Edit,
     pub editable: bool,
     pub displaced_by_peer: bool,
@@ -140,9 +143,16 @@ impl Owner<'_> {
                 == Remote::Journal {
                     released_source: true,
                 }
-            && peer.remote == Remote::Installed
-            && peer.base.as_ref().is_some_and(|n| n.path == base.path)
             && peer.live_path() == Some(base.path)
+            && ((peer.remote == Remote::Installed
+                && peer.base.as_ref().is_some_and(|n| n.path == base.path))
+                // The current journal can already target a *later* name.
+                // Only the peer must still occupy this exact former source.
+                || (peer.journal_at_local
+                    && peer.remote
+                        == Remote::Journal {
+                            released_source: true,
+                        }))
     }
 
     fn replaces_delete(&self, deletion: &Self) -> bool {

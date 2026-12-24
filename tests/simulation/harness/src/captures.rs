@@ -221,3 +221,42 @@ fn a_swap_recovers_when_the_adapter_captured_both_files() -> Result<()> {
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn an_unpublished_conflict_capture_survives_the_next_rotation() -> Result<()> {
+    for prefer_remote in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"left"), ("b.md", b"right")])?;
+        let swap = |world: &World| -> Result<()> {
+            for (from, to) in [("a.md", "temp.md"), ("b.md", "a.md"), ("temp.md", "b.md")] {
+                world.rename(0, from, to)?;
+                world.push(0)?;
+            }
+            Ok(())
+        };
+        world.set_prefer_remote(1, prefer_remote)?;
+        world.write(1, "a.md", b"offline")?;
+        swap(&world)?;
+        world.write(0, "b.md", b"edited")?;
+        world.push(0)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, 2)?;
+        world.devices[1].vault.capture_next_move.set(!prefer_remote);
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, 0)?;
+        assert_eq!(world.files(1).len(), 1);
+        swap(&world)?;
+        world.sync_in_order(1, 0)?;
+        let files = world.files(1);
+        assert_eq!(files["a.md"], b"edited");
+        assert_eq!(files["b.md"], b"right");
+        assert_eq!(files.len(), if prefer_remote { 2 } else { 3 });
+        assert_eq!(
+            files.values().filter(|bytes| **bytes == b"offline").count(),
+            usize::from(!prefer_remote)
+        );
+        let ids = world.expect_stable()?;
+        for path in ["a.md", "b.md"] {
+            assert_eq!(ids[path], original[path]);
+        }
+    }
+    Ok(())
+}

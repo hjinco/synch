@@ -203,15 +203,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let stop = Cell::new(false);
         let stopped = &stop;
-        let start = |job: Job| async move {
+        let start = |job: Job, command, delivery| async move {
             let pending = job.state.dirty.as_ref().unwrap();
             let result = if stopped.get() || parallel && should_yield() {
                 stopped.set(true);
                 None
             } else {
                 Some(
-                    self.publish(&job.state, pending, job.head, job.interactive)
-                        .await,
+                    self.publish(
+                        &job.state,
+                        pending,
+                        job.head,
+                        job.interactive,
+                        command,
+                        delivery,
+                    )
+                    .await,
                 )
             };
             Finished {

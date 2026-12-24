@@ -350,9 +350,11 @@ impl<S: Socket> Connections<S> {
         if ops.timers.armed(Timer::Reconnect) {
             return Ok(());
         }
-        let (base, max) = io.reconnect_delays();
-        let (base, max) = (base.unwrap_or(3000.), max.unwrap_or(30000.));
-        let plan = ops.schedule.borrow_mut().reconnect(run, base, max);
+        let delays = io.reconnect_delays();
+        if ops.timers.armed(Timer::Reconnect) {
+            return Ok(());
+        }
+        let plan = ops.schedule.borrow_mut().reconnect(run, delays);
         if let Some((delay, notify)) = plan {
             ops.timers.set(io, Timer::Reconnect, Some(delay));
             if notify && ops.schedule.borrow().is_current(run) {

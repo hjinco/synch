@@ -5,15 +5,17 @@
 use crate::mutation::parse_digest;
 use sha2::{Digest as _, Sha256};
 use sync_content::v3::Id;
-use sync_core::{Action, Digest, Entry, EntryId, File, Head, Mutation, PathId, Policy};
+pub(crate) use sync_core::planner::push::FollowUp;
+use sync_core::{Digest, EntryId, File, Head, Mutation, PathId, planner::Planner};
 use sync_vault_store::RemoteRow;
 
 mod incoming;
+mod state;
+pub(crate) use state::{local_image, pending, record, view};
 mod journal;
-pub(crate) use incoming::{installation, receive};
+pub(crate) use incoming::installation;
 pub(crate) use journal::{
-    Publication, commit_proof, direct_successor, matches_echo, metadata_only, outgoing,
-    possible_echo, publication,
+    commit_proof, direct_successor, matches_echo, metadata_only, outgoing, possible_echo,
 };
 
 pub(crate) fn entry_id(id: Id) -> EntryId {
@@ -32,7 +34,7 @@ fn path_id(path: &str) -> PathId {
     PathId(u128::from_be_bytes(digest[..16].try_into().unwrap()))
 }
 
-fn file(path: &str, hash: &str) -> Result<File, &'static str> {
+pub(crate) fn file(path: &str, hash: &str) -> Result<File, &'static str> {
     Ok(File {
         path: path_id(path),
         digest: Digest(parse_digest(hash)?),
@@ -56,13 +58,6 @@ fn remote_head(row: &RemoteRow) -> Result<Head, &'static str> {
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FollowUp {
-    Settled,
-    Edit,
-    Create,
-}
-
 // The host has already verified installation or an authenticated receipt.
 // Reconcile a concurrent save against that accepted head, not the old
 // base. The host writes the base and any fresh draft in the same CAS.
@@ -80,14 +75,7 @@ pub(crate) fn after_install(
         path: head.content.map_or_else(|| path_id(path), |f| f.path),
         digest: Digest(digest),
     };
-    let next = Entry::reconcile(entry_id(id), head, Some(current), head, Policy::default())
-        .map_err(|_| "Invalid installed revision")?;
-    match next.checkpoint().attempt {
-        None => Ok(FollowUp::Settled),
-        Some(Action::Seal(_)) => Ok(FollowUp::Edit),
-        Some(Action::Recreate(_)) => Ok(FollowUp::Create),
-        _ => Err("Unexpected post-install action"),
-    }
+    Planner::after_install(entry_id(id), head, current).map_err(|_| "Invalid installed revision")
 }
 
 #[cfg(test)]

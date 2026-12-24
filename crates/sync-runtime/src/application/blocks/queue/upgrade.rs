@@ -248,11 +248,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // the old name must wait until the move has been published.
         let owner = attempt.ownership(entry, &paths).await?;
         attempt.check_generation()?;
-        if owner.state.as_ref() != Some(state) || !owner.permits(&[path]) {
+        if blocks.coordinator.recovery_pending(&state.entry_id)
+            || owner.state.as_ref() != Some(state)
+            || !owner.permits(&[path])
+        {
             return Ok(Outcome::Deferred);
         }
         let writer = attempt.host.writer();
         let exists = writer.exists(path).await?;
+        if blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(Outcome::Deferred);
+        }
         if let Decision::Unsent(head) = decision {
             if let Some(old) = base.path.as_deref().filter(|old| *old != path)
                 && !owner.recreated_source()
@@ -277,8 +283,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // an explicit delete event may now remove its authenticated head.
             match decision {
                 Decision::Accepted(row) => {
-                    attempt.convert(state, Some(row), path, None).await?;
-                    return Ok(Outcome::Accepted);
+                    return match attempt.convert(state, Some(row), path, None).await? {
+                        Outcome::Converted(_) => Ok(Outcome::Accepted),
+                        other => Ok(other),
+                    };
                 }
                 Decision::Unsent(Some(row)) => {
                     return attempt.convert(state, Some(row), path, None).await;
@@ -293,6 +301,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     {
                         return Ok(Outcome::Deferred);
                     }
+                    attempt.check_generation()?;
                     return Ok(Outcome::Accepted);
                 }
             }
@@ -319,7 +328,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             )
             .await?;
         attempt.admit(path, upload).await?;
-        if length > sync_content::v3::MAX_FILE {
+        if length > sync_content::v3::MAX_FILE
+            || blocks.coordinator.recovery_pending(&state.entry_id)
+        {
             return Ok(Outcome::Deferred);
         }
         let row = match decision {

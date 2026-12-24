@@ -533,6 +533,61 @@ fn recovering_an_older_receipt_preserves_the_server_head_and_clears_its_marker()
 }
 
 #[test]
+fn a_second_crash_while_resolving_a_lost_receipt_preserves_an_offline_edit() {
+    use crate::test_support::faults::Point;
+    for point in [Point::BeforeEntryCommit, Point::EntryStored] {
+        let (a, b) = pair();
+        let server = &a.0.server;
+        b.edit(b"submitted");
+        server.lose_ack.set(true);
+        assert!(push(&b).is_err());
+        let accepted = server.commit.borrow().clone();
+        server.page(34, true);
+        a.writer().compare_bytes.set(true);
+        block_on(a.queue().pull(None)).unwrap();
+        a.push(2, b"new remote head").unwrap();
+        let head = server.commit.borrow().clone();
+
+        let next = restart(&b);
+        next.write(b"offline edit");
+        server.receipt.replace(Some(accepted.clone()));
+        server.page(35, true);
+        next.0.tables.faults.fail(point, 1);
+        assert!(block_on(next.queue().pull(None)).is_err());
+        assert!(server.receipt.borrow().is_none());
+        assert_eq!(next.received(), b"offline edit");
+        assert_eq!(next.0.markers.borrow()[0].revision, 3);
+        let resumed = restart(&next);
+        if point == Point::BeforeEntryCommit {
+            assert_eq!(resumed.state().base.revision, 1);
+            server.receipt.replace(Some(accepted));
+        } else {
+            assert_eq!(resumed.state().base.revision, 2);
+        }
+        server.page(35, true);
+        block_on(resumed.queue().pull(None)).unwrap();
+        // A targeted re-listing can return the same accepted head.
+        server.page(35, true);
+        block_on(resumed.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
+        assert_eq!(*server.commit.borrow(), head);
+        assert!(server.receipt.borrow().is_none());
+        assert_eq!(server.puts.get(), 3);
+        assert_eq!(resumed.state().base.revision, 3);
+        assert_eq!(resumed.0.cursor.get(), 35);
+        let files = resumed.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[PATH], b"new remote head");
+        assert_eq!(
+            files
+                .values()
+                .filter(|v| v.as_slice() == b"offline edit")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn expired_ambiguous_journal_cannot_replay_or_replace_the_local_file() {
     let (a, b) = pair();
     let server = &a.0.server;

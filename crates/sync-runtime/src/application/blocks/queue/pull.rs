@@ -8,6 +8,7 @@ use crate::{application::pull::PullStore, coordinator::Watch, pull::SelectionSto
 use pipeline::{Ahead, WindowPlan};
 use prepare::Live;
 use std::collections::BTreeMap;
+use sync_core::planner::pull::Checkpoint;
 use sync_core::scheduler::pull::{self as plan, Base, Command, Completion};
 
 type Installs = sync_core::planner::paths::Window<Id>;
@@ -21,13 +22,16 @@ struct Pull {
 }
 
 impl Pull {
-    fn can_checkpoint(&self, deferred: Option<u64>) -> bool {
-        self.stream.can_checkpoint(plan::Barriers {
+    fn barriers(&self, deferred: Option<u64>) -> plan::Barriers {
+        plan::Barriers {
             deferred,
             moves: !self.moves.is_empty(),
             missing: !self.replay.missing.is_empty(),
             replay: self.replay.pending(),
-        })
+        }
+    }
+    fn can_checkpoint(&self, deferred: Option<u64>) -> bool {
+        self.stream.can_checkpoint(self.barriers(deferred))
     }
 
     fn progress(&self, total_known: bool) -> Progress {
@@ -49,9 +53,25 @@ struct Install {
     observed: Option<changes::Observation>,
 }
 
+impl Target {
+    fn install_key(&self) -> String {
+        rules::path_alias_key(&self.path)
+    }
+
+    fn reserve_install(&self, paths: &mut Installs) -> bool {
+        paths.reserve(self.revision.entry_id, self.install_key(), None)
+    }
+}
+
 impl window::Job for Install {
-    fn entry_id(&self) -> Result<Id, &'static str> {
-        Ok(self.remote.entry_id)
+    fn paths(&self) -> Vec<String> {
+        vec![self.target.install_key()]
+    }
+    fn input(&self, _: Id) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+        Ok(sync_core::planner::execution::Input::Listed)
+    }
+    fn entry_id(&self) -> &str {
+        &self.target.row.entry_id
     }
 }
 
@@ -118,11 +138,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             self.replay_installs(cursor, &mut run).await?;
             self.finish_cycles(&mut run, &mut deferred).await?;
-            let (end, incomplete) = run.stream.finish(deferred);
-            if !run.replay.missing.is_empty() {
+            let Checkpoint::Save {
+                cursor,
+                incomplete_replica,
+            } = run
+                .stream
+                .checkpoint(run.barriers(deferred), self.read_only)
+            else {
                 return Err(H::invalid("Missing deferred file in v3 snapshot"));
-            }
-            self.checkpoint(run.stream.cursor(), end).await?;
+            };
+            self.checkpoint(run.stream.cursor(), cursor).await?;
             let mut pending = run.replay.pending();
             if let Some(schedule) = self.schedule {
                 // A concurrent local edit can defer a download until push.
@@ -131,10 +156,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 self.check()?;
                 pending |= claims.pending;
                 retry = claims.retry;
-                schedule.borrow_mut().claims_pending = claims.pending;
+                schedule.borrow_mut().claims_pending(claims.pending);
             }
             self.remember(pending);
-            if self.read_only && (incomplete || run.replay.pending()) {
+            if incomplete_replica {
                 return Err(H::invalid(
                     "Pull incomplete. Some files could not be applied.",
                 ));
@@ -165,12 +190,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     return Err(H::invalid("Invalid installation index"));
                 }
                 if self.blocks.host.supports_capture_restore()
-                    && let (Some(source), Some(head)) = (&row.base_path, row.remote())
-                    && !head.deleted
-                    && head.path.as_ref().is_some_and(|p| p != source)
-                    && row.local_path == row.base_path
+                    && let Some((source, head)) = rotation::saved_move(&row, self.blocks.vault)
                 {
-                    moves.insert(source.clone(), (0, head));
+                    moves.insert(source.to_owned(), (0, head));
                 }
                 after.clone_from(&row.entry_id);
                 installs.insert(row.entry_id, row.remote_revision);
@@ -257,17 +279,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let stop = std::cell::Cell::new(false);
         let stopped = &stop;
-        let start = |job: Install| async move {
+        let start = |job: Install, command, _| async move {
             if stopped.get() {
                 return None;
             }
             let id = job.remote.entry_id;
             // Recovery deferrals can change without an edit to the entry
             // or its path. They are not covered by a page's ownership watch.
-            if self
-                .blocks
-                .coordinator
-                .recovery_pending(&job.target.row.entry_id)
+            if command != sync_core::planner::execution::Command::Apply
+                || self
+                    .blocks
+                    .coordinator
+                    .recovery_pending(&job.target.row.entry_id)
             {
                 return Some((job.index, id, job.seq, Ok(false)));
             }
@@ -295,11 +318,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     }
                     Window::Finished(Some((index, entry, seq, result)), _) => {
                         self.applied(entry, seq, result, deferred, run)?;
-                        if deferred.is_none()
-                            && !run.stream.paused()
-                            && let Some(prefix) =
-                                plan.as_mut().and_then(|p| p.prefixes.applied(index))
-                        {
+                        if let Some(prefix) = plan.as_mut().and_then(|p| {
+                            run.stream
+                                .prefix(run.barriers(*deferred), &mut p.prefixes, index)
+                        }) {
                             self.save_prefix(run, prefix).await?;
                             stop.set(run.stream.paused());
                         }

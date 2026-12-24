@@ -3,16 +3,24 @@
 use super::*;
 use futures_util::stream::FuturesUnordered;
 use std::{cell::Cell, future::poll_fn, task::Poll};
-use sync_core::scheduler::window::{Capacity, Delivery, Next, Pending, Window as Scheduler};
+use sync_core::{
+    planner::{
+        Planner,
+        execution::{Command, Event, Input, Update},
+    },
+    scheduler::window::{Capacity, Delivery, Next, Pending},
+};
 
 pub(super) trait Job {
-    fn entry_id(&self) -> Result<Id, &'static str>;
+    fn paths(&self) -> Vec<String>;
+    fn entry_id(&self) -> &str;
+    fn input(&self, vault: Id) -> Result<Input<'_>, &'static str>;
     fn interactive(&self) -> bool {
         false
     }
 }
 
-enum Event<T> {
+enum Signal<T> {
     Wake,
     Finished(Delivery, T),
     Flush,
@@ -27,21 +35,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         stop: &Cell<bool>,
         saves: Option<&crate::scheduler::SaveSignal>,
         mut pending: VecDeque<J>,
-        start: impl Fn(J) -> F,
+        start: impl Fn(J, Command, sync_core::Token) -> F,
         mut observe: impl AsyncFnMut(Window<'_, J, F::Output>) -> Result<(), H::Error>,
     ) -> Result<(), H::Error> {
         let capacity = || Capacity {
             preparation: self.blocks.preparation_window(direction),
             committing: self.blocks.waiting_metadata(),
         };
-        let mut scheduler = Scheduler::new(pending.len(), saves.is_some());
+        let mut planner = Planner::stream(pending.len(), saves.is_some());
         let mut active = FuturesUnordered::new();
         let result = async {
             loop {
                 if stop.get() {
-                    scheduler.stop();
+                    planner.observe(Event::Stop);
                 }
-                let event = match scheduler.next(capacity(), !pending.is_empty()) {
+                let event = match planner.next(capacity(), !pending.is_empty()) {
                     Next::Offer(slot) => {
                         self.check()?;
                         observe(Window::Admitting {
@@ -49,71 +57,109 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                             slot,
                         })
                         .await?;
-                        if stop.get()
-                            || pending
-                                .front()
-                                .is_none_or(|job| !slot.accepts(job.interactive()))
+                        if !planner.offered(slot, pending.front().map(Job::interactive), stop.get())
                         {
-                            scheduler.decline();
                             continue;
                         }
                         // Page reads, progress and save promotion can re-enter
                         // the host. Check the lifetime again before admission.
                         self.check()?;
-                        let job = pending.pop_front().unwrap();
-                        let entry = job.entry_id().map_err(H::invalid)?;
-                        let delivery = scheduler
-                            .admit(crate::engine::entry_id(entry), job.interactive())
-                            .map_err(|_| H::invalid("Invalid v3 worker admission"))?;
-                        let work = start(job);
+                        let job = pending.front().unwrap();
+                        let id = job.entry_id();
+                        let entry = id.parse().map_err(H::invalid)?;
+                        // A progress callback can fence an entry after the page read.
+                        let input = if self.blocks.coordinator.recovery_pending(id) {
+                            Input::RecoveryPending
+                        } else {
+                            job.input(self.blocks.vault).map_err(H::invalid)?
+                        };
+                        let Some((delivery, command)) = planner
+                            .dispatch(
+                                crate::engine::entry_id(entry),
+                                job.interactive(),
+                                input,
+                                job.paths(),
+                            )
+                            .map_err(|err| match err {
+                                sync_core::scheduler::window::Error::InvalidJournal => {
+                                    H::invalid("Unresolved v3 queued edit")
+                                }
+                                _ => H::invalid("Invalid v3 worker admission"),
+                            })?
+                        else {
+                            // An active worker holds the name. Retain the candidate
+                            // until a completion releases its reservations.
+                            continue;
+                        };
+                        #[cfg(feature = "test-support")]
+                        self.blocks.host.planned_file(
+                            delivery.token().entry,
+                            crate::scheduler::trace::File::Admit {
+                                delivery: delivery.token().sequence,
+                                worker: command.into(),
+                                interactive: job.interactive(),
+                            },
+                        );
+                        let work = start(pending.pop_front().unwrap(), command, delivery.token());
                         active.push(async move { (delivery, work.await) });
                         continue;
                     }
                     Next::NoCapacity => return Err(H::invalid("No v3 worker capacity")),
                     Next::Done => return Ok(()),
-                    Next::Flush => Event::Flush,
+                    Next::Flush => Signal::Flush,
                     Next::Poll => {
                         poll_fn(|cx| {
                             if !stop.get() && saves.is_some_and(|signal| signal.changed(cx.waker()))
                             {
-                                return Poll::Ready(Event::Wake);
+                                return Poll::Ready(Signal::Wake);
                             }
                             let before = capacity();
                             match active.poll_next_unpin(cx) {
                                 Poll::Ready(Some((key, result))) => {
-                                    return Poll::Ready(Event::Finished(key, result));
+                                    return Poll::Ready(Signal::Finished(key, result));
                                 }
                                 Poll::Ready(None) => unreachable!("scheduler owns a live delivery"),
                                 Poll::Pending => {}
                             }
-                            if (pending.is_empty() || stop.get())
+                            if (stop.get() || planner.flush_tail(!pending.is_empty()))
                                 && let Some(batches) = &self.blocks.batches
                             {
                                 batches.flush_tail(active.len());
                             }
-                            match scheduler.pending(before, capacity(), !pending.is_empty()) {
+                            match planner.pending(before, capacity(), !pending.is_empty()) {
                                 Pending::Wait => Poll::Pending,
-                                Pending::Recheck => Poll::Ready(Event::Wake),
-                                Pending::Flush => Poll::Ready(Event::Flush),
+                                Pending::Recheck => Poll::Ready(Signal::Wake),
+                                Pending::Flush => Poll::Ready(Signal::Flush),
                             }
                         })
                         .await
                     }
                 };
                 match event {
-                    Event::Wake => scheduler.wake(),
-                    Event::Flush => {
-                        observe(Window::Flush).await?;
-                        scheduler.flushed();
+                    Signal::Wake => {
+                        planner.observe(Event::Wake);
                     }
-                    Event::Finished(delivery, output) if scheduler.complete(delivery) => {
+                    Signal::Flush => {
+                        observe(Window::Flush).await?;
+                        planner.observe(Event::Flushed);
+                    }
+                    Signal::Finished(delivery, output)
+                        if planner.observe(Event::Finished(delivery)) == Update::Accept =>
+                    {
+                        #[cfg(feature = "test-support")]
+                        self.blocks.host.planned_file(
+                            delivery.token().entry,
+                            crate::scheduler::trace::File::Complete {
+                                delivery: delivery.token().sequence,
+                            },
+                        );
                         let mut flush = false;
                         observe(Window::Finished(output, &mut flush)).await?;
                         if flush {
-                            scheduler.request_flush();
+                            planner.observe(Event::RequestFlush);
                         }
                     }
-                    Event::Finished(..) => {}
+                    Signal::Finished(..) => {}
                 }
             }
         }

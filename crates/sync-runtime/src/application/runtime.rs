@@ -4,7 +4,7 @@ use crate::{
     coordinator::Coordinator,
     operations::Operations,
     scheduler::{
-        self, Tick, Timer,
+        self, Command, Tick,
         connection::{
             Abort, Connections, Host, Isolated, Lifetime, Lifetimes, Socket, check_session,
             isolated,
@@ -274,7 +274,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .borrow_mut()
             .start()
             .map_err(H::invalid)?;
-        if started {
+        if self.core.scheduler.schedule.borrow().needs_handshake() {
             self.links.ensure(&self.core.scheduler, host).await?;
         }
         self.core.scheduler.refresh_polling(host);
@@ -414,20 +414,24 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             return Ok(());
         };
         let scheduler = &self.core.scheduler;
-        match timer {
-            Timer::Periodic => self.periodic_cycle(host).await?,
-            Timer::Push => scheduler.push_due(host).await?,
-            Timer::SnapshotRetry => self.retry_snapshots(host).await?,
-            Timer::SyncRetry => scheduler.retry_due(host).await?,
-            Timer::Reconnect => self.links.ensure(scheduler, host).await?,
-            Timer::Poll => {
+        match scheduler.timer_fired(timer) {
+            Command::Periodic => {
+                self.periodic_cycle(host, super::TransferRequest::AUTOMATIC)
+                    .await?
+            }
+            Command::RetrySnapshots => self.retry_snapshots(host).await?,
+            Command::Reconnect => self.links.ensure(scheduler, host).await?,
+            Command::Poll => {
                 scheduler
                     .track_session(scheduler.poll_sources(host, async || {
                         let watch = scheduler.watch_store();
-                        Self::scan_files(host, &watch).await.map(Into::into)
+                        self.scan_files(host, &watch)
+                            .await
+                            .map(|scan| (&scan).into())
                     }))
                     .await
             }
+            command => scheduler.respond(host, command).await?,
         }
         Ok(())
     }

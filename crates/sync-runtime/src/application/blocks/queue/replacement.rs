@@ -77,6 +77,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Action::Defer);
         }
         self.admit(path, false).await?;
+        if self.coordinator.recovery_pending(&row.entry_id) {
+            return Ok(Action::Defer);
+        }
         self.persist(Some(intent), installed(row)).await?;
         Ok(Action::Done)
     }
@@ -116,7 +119,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 self.admit(path, false).await?;
                 Ok(self.can_create_at(row, path)
                     && self.still_owns_files(intent, paths, &[path]).await?
-                    && !writer.exists(path).await?)
+                    && !writer.exists(path).await?
+                    && !self.coordinator.recovery_pending(&row.entry_id))
             };
             let created = match stage {
                 Replacement::Direct(s) => s.publish(&self.host, path, None, op, journal).await?,

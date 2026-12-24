@@ -2,7 +2,7 @@ use super::{
     execution::{Execution, Terminal},
     *,
 };
-use sync_simulation_host::replay::events::{Event, Status, Work};
+use sync_simulation_host::replay::events::{Command, Event, File, Status, Turn, Work};
 
 fn short() -> Scenario {
     let mut s = Scenario::generate(7);
@@ -30,6 +30,116 @@ fn execution_evidence_is_mandatory_only_for_new_traces() {
     assert_eq!(replay(&json).unwrap_err(), "missing execution evidence");
     json.as_object_mut().unwrap().remove("version");
     assert_eq!(replay(&json).unwrap(), run.result.unwrap());
+}
+
+#[test]
+fn only_legacy_execution_records_can_omit_planner_commands() {
+    let run = record(short());
+    let mut trace = run.trace;
+    let mut legacy = trace.clone();
+    legacy.version = 2;
+    assert!(legacy.clone().replay().unwrap_err().contains("legacy"));
+    legacy.execution.as_mut().unwrap().commands = None;
+    let json = serde_json::to_string(&legacy).unwrap();
+    assert!(!json.contains("\"commands\""));
+    let restored: Trace = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.replay().unwrap(), run.result.unwrap());
+    trace.execution.as_mut().unwrap().commands = None;
+    assert_eq!(trace.replay().unwrap_err(), "missing planner commands");
+}
+
+#[test]
+fn replay_rejects_changes_to_the_logical_plan_even_with_identical_io() {
+    let run = record(short());
+    run.result.unwrap();
+    let original = run.trace;
+    let recorded = original
+        .execution
+        .as_ref()
+        .unwrap()
+        .commands
+        .as_ref()
+        .unwrap();
+    let end = recorded.len();
+    let at = recorded
+        .iter()
+        .position(|step| {
+            matches!(
+                step.command,
+                Command::File {
+                    action: File::Admit { .. },
+                    ..
+                }
+            )
+        })
+        .expect("file admission");
+    let next = recorded
+        .iter()
+        .position(|step| step != &recorded[0])
+        .unwrap();
+    for (case, step) in [
+        (0, end - 1),
+        (1, end),
+        (2, 0),
+        (3, at),
+        (4, at),
+        (5, at),
+        (6, 0),
+    ] {
+        let mut trace = original.clone();
+        let commands = trace.execution.as_mut().unwrap().commands.as_mut().unwrap();
+        match case {
+            0 => {
+                commands.pop();
+            }
+            1 => commands.push(commands[0].clone()),
+            2 => commands.swap(0, next),
+            3 => commands[at].command = Command::Turn(Turn::Stop),
+            4 => commands[at].after += 1,
+            5 => {
+                let Command::File { entry, .. } = &mut commands[at].command else {
+                    panic!()
+                };
+                entry.clear();
+            }
+            _ => commands.clear(),
+        }
+        assert_eq!(
+            trace.replay().unwrap_err(),
+            format!("replay diverged at planner command {step}")
+        );
+    }
+}
+
+#[test]
+fn replay_distinguishes_recovery_decisions_before_the_next_io() {
+    let run = record(Scenario::generate_with_edits(7, true));
+    run.result.unwrap();
+    let actual = run.trace.execution.unwrap();
+    for (issued, substitute) in [
+        (File::RefreshQueued, File::RecoverReceipt),
+        (File::ResumeRefresh, File::ResumeDefer),
+        (File::RecoverDownload, File::Download),
+        (File::VerifyJournal, File::CheckSource),
+    ] {
+        let mut changed = actual.clone();
+        let (index, action) = changed
+            .commands
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, step)| match &mut step.command {
+                Command::File { action, .. } if *action == issued => Some((i, action)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {issued:?}"));
+        *action = substitute;
+        assert_eq!(
+            changed.verify(&actual).unwrap_err(),
+            format!("replay diverged at planner command {index}")
+        );
+    }
 }
 
 #[test]
@@ -88,7 +198,10 @@ fn terminal_outcome_checks_content_identity_writes_and_typed_failures() {
                 outcome.ids.insert(hidden.into(), "private-entry-id".into());
             }
         }
-        let execution = Execution::new(expected.events.clone(), &run.result);
+        let execution = Execution::new(
+            (expected.events.clone(), expected.commands.clone().unwrap()),
+            &run.result,
+        );
         let json = serde_json::to_string(&execution).unwrap();
         assert!(!json.contains("private-") && !json.contains("note.md"));
         assert_eq!(
@@ -105,7 +218,7 @@ fn terminal_outcome_checks_content_identity_writes_and_typed_failures() {
         run.trace.replay().unwrap_err(),
         "replay diverged in terminal outcome"
     );
-    let failed = |phase, cause| Execution::new(vec![], &Err(Failure { phase, cause }));
+    let failed = |phase, cause| Execution::new((vec![], vec![]), &Err(Failure { phase, cause }));
     let first = failed(
         Phase::Timeline,
         sync_simulation_host::Error::Http(hidden.into()),
@@ -132,6 +245,38 @@ fn controlled_turns_keep_actual_worker_results_across_worlds_and_restarts() {
     let outcome = run.result.unwrap();
     let evidence = run.trace.execution.as_ref().unwrap();
     let events = &evidence.events;
+    let commands = evidence.commands.as_ref().unwrap();
+    assert!(
+        commands
+            .windows(2)
+            .all(|pair| pair[0].after <= pair[1].after)
+    );
+    assert!(commands.iter().all(|step| step.after <= events.len()));
+    assert!(
+        commands
+            .iter()
+            .any(|step| matches!(step.command, Command::Turn(Turn::Pull)))
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|step| matches!(step.command, Command::Turn(Turn::Push { .. })))
+    );
+    let file = |accept: fn(File) -> bool| {
+        commands.iter().any(|step| {
+            matches!(
+                step.command, Command::File { action, .. } if accept(action)
+            )
+        })
+    };
+    assert!(file(|action| matches!(action, File::Admit { .. })));
+    assert!(file(|action| matches!(action, File::Complete { .. })));
+    assert!(file(|action| action == File::Seal));
+    assert!(file(|action| action == File::Install));
+    assert!(file(|action| action == File::Download));
+    assert!(file(|action| action == File::Fetch));
+    let serialized = serde_json::to_string(commands).unwrap();
+    assert!(!serialized.contains(".md") && !serialized.contains("00000000-0000-4000"));
     assert!(
         events
             .iter()

@@ -1,6 +1,7 @@
 use super::*;
 use crate::scheduler::{Timer, connection::Change};
 use requests::Job;
+use sync_core::planner::control::time::Update;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Activation {
@@ -22,17 +23,19 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         Ok(())
     }
     pub(super) fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
+        let scheduler = &self.core.scheduler;
+        let epoch = self.session.epoch.get();
         let delay = h.interval_ms();
-        if self.session.enabled.get()
-            && !self.core.scheduler.rules_pending()
-            && delay > 0.
-            && !self.core.scheduler.timers.armed(Timer::Periodic)
-        {
-            self.core
-                .scheduler
-                .timers
-                .set(h, Timer::Periodic, Some(delay));
+        if !self.session.current(epoch) {
+            return;
         }
+        let update = Update::periodic(
+            delay,
+            self.session.enabled.get(),
+            scheduler.rules_pending(),
+            scheduler.timers.armed(Timer::Periodic),
+        );
+        scheduler.timers.apply(h, update);
     }
     pub async fn start_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         self.activate(h, Activation::Start).await
@@ -73,7 +76,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 } else {
                     TransferRequest::START
                 };
-                return self.realtime(h, transfer, Source::Startup).await;
+                return self.realtime(h, transfer, Source::Startup).await.map(drop);
             }
         }
         let result = async {
@@ -88,20 +91,26 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             {
                 return Ok(());
             }
-            let started = self.start(h).await?;
-            if !self.can_sync(h, epoch) {
-                return Ok(());
-            }
-            if resume && !started {
+            // An active run may still need its first handshake on a new
+            // attachment. Resume it once, preserving any delay it arms.
+            if resume && self.active() {
+                if !self.can_sync(h, epoch) {
+                    return Ok(());
+                }
                 self.resume(h).await?;
+            } else {
+                self.start(h).await?;
             }
             if !self.can_sync(h, epoch) {
                 return Ok(());
             }
             if periodic && state.enabled.get() {
-                self.periodic_cycle(h).await?;
+                self.periodic_cycle(h, TransferRequest::AUTOMATIC).await?;
             } else if !periodic && was_periodic {
-                self.core.scheduler.sync_now(h).await?;
+                self.core
+                    .scheduler
+                    .sync_after_scan(h, TransferRequest::AUTOMATIC.mode())
+                    .await?;
             }
             Ok(())
         }
@@ -135,16 +144,21 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
         if periodic {
             self.session.enabled.set(true);
-            self.periodic_cycle(h).await
+            self.periodic_cycle(h, TransferRequest::SYNC_NOW).await
         } else {
             self.sync_snapshots(h, Source::Manual).await
         }
     }
-    pub(crate) async fn periodic_cycle(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+    pub(super) async fn periodic_cycle(
+        &self,
+        h: &impl ApplicationHost<S>,
+        request: TransferRequest,
+    ) -> Result<(), S::Error> {
         let state = &self.session;
         let epoch = state.epoch.get();
         while let Some(previous) = state.periodic.get() {
             if previous.epoch == epoch {
+                previous.request(request);
                 return previous.join().await;
             }
             let _ = previous.join().await;
@@ -157,6 +171,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Ok(());
         }
         let job = Job::new(epoch, h);
+        job.request(request);
         state.periodic.set(&job);
         let _finish = OnDrop(|| {
             state.periodic.remove(&job);
@@ -166,10 +181,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         });
         job.run(async {
             let result = async {
-                self.scan_cycle(h, Source::Periodic).await?;
+                let scan = self.scan_cycle(h, Source::Periodic).await?;
                 if self.can_sync(h, epoch)
-                    && self.core.scheduler.sync_now(h).await?
+                    && self
+                        .core
+                        .scheduler
+                        .sync_after_scan(h, job.transfer.get().mode())
+                        .await?
                     && state.current(epoch)
+                    && self.scan_complete(&scan)
                 {
                     h.report(Event::SyncCompleted {
                         source: Source::Periodic,

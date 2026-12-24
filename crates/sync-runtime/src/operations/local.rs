@@ -1,6 +1,6 @@
 use super::{Attachment, FileHost, Operations};
+use crate::reconcile::Summary;
 use crate::{SessionStore, reconcile};
-use crate::{reconcile::Summary, scheduler::lifecycle::Changes};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,11 +12,12 @@ pub struct ScanResult {
     pub files_queued_for_delete: usize,
 }
 
-impl From<ScanResult> for Changes {
-    fn from(result: ScanResult) -> Self {
+impl From<&ScanResult> for sync_core::planner::control::scan::Scan {
+    fn from(result: &ScanResult) -> Self {
         Self {
-            files_queued_for_upsert: result.files_queued_for_upsert,
-            files_queued_for_delete: result.files_queued_for_delete,
+            upserts: result.files_queued_for_upsert,
+            deletes: result.files_queued_for_delete,
+            deferred_reads: result.deferred_reads,
         }
     }
 }

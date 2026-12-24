@@ -4,7 +4,7 @@ use alloc::{collections::BTreeSet, format, string::String};
 
 /// A batch may touch either a file or its ancestors. The host supplies
 /// portable alias keys. The original authenticated spelling stays with it.
-#[derive(Default)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Reservations(BTreeSet<String>);
 
 pub fn overlap(a: &str, b: &str) -> bool {
@@ -33,6 +33,22 @@ impl Reservations {
             .range(prefix..)
             .next()
             .is_none_or(|p| !overlap(p, key))
+    }
+
+    // One delivery may hold both spellings of a case-only rename. Check
+    // against other deliveries as a unit, never against its own source.
+    pub(crate) fn acquire(&mut self, paths: &[String]) -> bool {
+        if paths.iter().any(|path| !self.available(path)) {
+            return false;
+        }
+        self.0.extend(paths.iter().cloned());
+        true
+    }
+
+    pub(crate) fn release(&mut self, paths: &[String]) {
+        for path in paths {
+            self.0.remove(path);
+        }
     }
 
     /// A rejected rename must not hold either side of the move.

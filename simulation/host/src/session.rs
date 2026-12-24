@@ -336,6 +336,10 @@ impl Host for Device {
 }
 
 impl scheduler::Control for Device {
+    #[cfg(feature = "correctness")]
+    fn planned_turn(&self, turn: scheduler::trace::Turn<'_>) {
+        self.clock.planned_turn(turn);
+    }
     type Error = Error;
     fn scheduled(&self, _deferred: bool) -> Result<()> {
         #[cfg(feature = "correctness")]

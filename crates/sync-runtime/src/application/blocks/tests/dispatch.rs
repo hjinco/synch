@@ -240,3 +240,32 @@ fn a_transfer_journal_never_becomes_a_metadata_proof_on_a_rename() {
         Ok(Work::Resolve(_, Proof::Transfer))
     ));
 }
+
+#[test]
+fn previewing_a_reopen_keeps_the_same_edit_guards_without_consuming_the_receipt() {
+    use UploadPhase::{Committing, Planning, Sending};
+    for phase in [None, Some(Planning), Some(Sending), Some(Committing)] {
+        for variant in 0..5 {
+            let (mut state, _) = create(phase);
+            match variant {
+                0 => (),
+                1 => state.local = None,
+                2 => state.local.as_mut().unwrap().hash = Some("cd".repeat(32)),
+                3 => state.base.hash = Some("ef".repeat(32)),
+                _ => {
+                    state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
+                        status: Status::Blocked,
+                        blocked_reason: Some("incompatible_path".into()),
+                    })
+                }
+            }
+            let original = state.clone();
+            let mut queued = state.clone();
+            queued.dirty.as_mut().unwrap().reopen();
+            let preview = state.editable_after_reopen(KeyVersion::MIN);
+            assert_eq!(preview, queued.editable_v3(KeyVersion::MIN));
+            assert_eq!(preview, variant == 0);
+            assert_eq!(state, original);
+        }
+    }
+}

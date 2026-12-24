@@ -241,15 +241,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (Some(path), Some(info)) = (row.path.as_deref(), row.v3.as_ref()) else {
             return false;
         };
-        info.length.is_some_and(|length| {
-            self.host.writes(path).installs(
-                path,
-                info.content_ref,
-                length,
-                previous,
-                self.host.reader(),
-            )
-        })
+        !self.coordinator.recovery_pending(&row.entry_id)
+            && info.length.is_some_and(|length| {
+                self.host.writes(path).installs(
+                    path,
+                    info.content_ref,
+                    length,
+                    previous,
+                    self.host.reader(),
+                )
+            })
     }
 
     async fn install_reserved(
@@ -268,6 +269,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Independent installs can share this lookup before issuing a GET.
         // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
+        if self.coordinator.recovery_pending(&row.entry_id) {
+            return Ok(Installation::Deferred);
+        }
         if !read_only
             && observed.is_none()
             && let Some(draft) = owner.local_draft()
@@ -281,20 +285,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         let old = owner.state;
-        let replay =
-            match crate::engine::installation(old.as_ref(), &row, &remote.encrypted_metadata)
-                .map_err(H::invalid)?
-            {
-                Install::Installed => return Ok(Installation::Applied),
-                Install::Acknowledge => {
-                    let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
-                    self.acknowledge(journal, row, remote.entry_id, false)
-                        .await?;
-                    return Ok(Installation::Applied);
-                }
-                Install::Download => false,
-                Install::Recover => true,
-            };
+        let install = crate::engine::installation(old.as_ref(), &row, &remote.encrypted_metadata)
+            .map_err(H::invalid)?;
+        #[cfg(feature = "test-support")]
+        self.planned_row(&row.entry_id, install);
+        let replay = match install {
+            Install::Installed => return Ok(Installation::Applied),
+            Install::Acknowledge => {
+                let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
+                self.acknowledge(journal, row, remote.entry_id, false)
+                    .await?;
+                return Ok(Installation::Applied);
+            }
+            Install::Download => false,
+            Install::Recover => true,
+        };
         // An interrupted copy can leave a short prefix or an unrelated edit.
         // Only a verified revision can finish the journal.
         let previous = old.as_ref().and_then(installed_file);
@@ -303,50 +308,68 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // Use the admitted stat even for legacy rows without a stored size.
         let prior_length = previous.map(|_| cost.verification_limit);
-        let available = self.can_install(&row, prior_length);
-        if (available || replay) && self.host.writer().exists(path).await? {
-            if !replay && previous.is_none() {
-                return Ok(Installation::Deferred);
-            }
-            if replay
-                && self
-                    .host
-                    .reader()
-                    .is_some_and(|r| r.verifies(target.length()))
-            {
-                // Replay may see either side of an interrupted replacement.
-                let mut live = self.host.clone();
-                live.limit_verification(target.length().max(cost.verification_limit));
-                let unchanged = if live.fits_verification(path).await? {
-                    let hash = self
-                        .stage(ResourceStage::ReadAndHash, live.local_hash(path))
-                        .await?;
-                    if row.hash.as_ref() == Some(&hash) {
-                        self.admit(path, false).await?;
-                        self.persist(old, installed(row)).await?;
-                        return Ok(Installation::Applied);
+        let supported = self.can_install(&row, prior_length);
+        use sync_core::planner::pull::install::{Download, Next};
+        let plan = Download {
+            replay,
+            installed_source: previous.is_some(),
+            supported,
+            read_only,
+        };
+        let exists = (supported || replay) && self.host.writer().exists(path).await?;
+        let can_verify = replay
+            && exists
+            && self
+                .host
+                .reader()
+                .is_some_and(|r| r.verifies(target.length()));
+        let mut next = plan.inspect(exists, can_verify);
+        loop {
+            #[cfg(feature = "test-support")]
+            self.planned_row(&row.entry_id, next);
+            next = match next {
+                Next::VerifyJournal => {
+                    // Replay may see either side of an interrupted replacement.
+                    let mut live = self.host.clone();
+                    live.limit_verification(target.length().max(cost.verification_limit));
+                    let hash = if live.fits_verification(path).await? {
+                        Some(
+                            self.stage(ResourceStage::ReadAndHash, live.local_hash(path))
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    plan.observed(
+                        hash.as_deref(),
+                        row.hash.as_deref(),
+                        previous.and_then(|r| r.hash.as_deref()),
+                    )
+                }
+                Next::CheckSource => plan.checked(self.host.fits_verification(path).await?),
+                Next::AlreadyInstalled => {
+                    self.admit(path, false).await?;
+                    if self.coordinator.recovery_pending(&row.entry_id) {
+                        return Ok(Installation::Deferred);
                     }
-                    previous.and_then(|r| r.hash.as_ref()) == Some(&hash)
-                } else {
-                    false
-                };
-                if !unchanged {
-                    if !read_only && let Some(journal) = old {
-                        return Box::pin(self.recover_append(journal, target, cost)).await;
-                    }
+                    self.persist(old, installed(row)).await?;
+                    return Ok(Installation::Applied);
+                }
+                Next::RecoverAppend => {
+                    let Some(journal) = old else {
+                        return Ok(Installation::Deferred);
+                    };
+                    return Box::pin(self.recover_append(journal, target, cost)).await;
+                }
+                Next::Recheck => return Ok(Installation::changed(old)),
+                Next::Defer => return Ok(Installation::Deferred),
+                Next::Unsupported => {
+                    self.host
+                        .installation_deferred(InstallDeferral::UnsupportedWrite)?;
                     return Ok(Installation::Deferred);
                 }
-            } else if previous.is_none() {
-                return Ok(Installation::Deferred);
-            }
-            if !self.host.fits_verification(path).await? {
-                return Ok(Installation::changed(old));
-            }
-        }
-        if !available {
-            self.host
-                .installation_deferred(InstallDeferral::UnsupportedWrite)?;
-            return Ok(Installation::Deferred);
+                Next::Fetch => break,
+            };
         }
         let block = match target.payload {
             Payload::Direct(block)
@@ -373,6 +396,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.admit(path, false).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalidated(TransferChange::Destination));
+        }
+        if self.coordinator.recovery_pending(&row.entry_id) {
+            return Ok(Installation::Deferred);
         }
         self.publish(path, old, row, prior_length, replay, (content, plain))
             .await
@@ -463,7 +489,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Installation::Deferred);
         }
         self.admit(path, false).await?;
-        if !already_installed && !self.can_install(&row, prior_length) {
+        if self.coordinator.recovery_pending(&row.entry_id)
+            || (!already_installed && !self.can_install(&row, prior_length))
+        {
             return Ok(Installation::Deferred);
         }
         let prior = old.as_ref().and_then(|s| s.remote.clone());
@@ -484,6 +512,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         self.admit(path, false).await?;
+        if self.coordinator.recovery_pending(&row.entry_id) {
+            return Ok(Installation::Deferred);
+        }
         let revision = row.revision;
         self.persist(Some(intent), installed(row)).await?;
         self.host

@@ -93,11 +93,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     pub(super) async fn commit_moves(&self, writes: Vec<PushWrite>) -> Result<(), H::Error> {
-        self.check_generation()?;
-        if !store::run(self.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
+        if !self.write_set(writes).await? {
             return Err(H::invalid("Remote change journal changed"));
         }
         Ok(())

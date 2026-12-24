@@ -18,6 +18,11 @@ use sync_core::incoming::{
     Finish,
     admission::{self, Admission as Lookup},
 };
+use sync_core::planner::{
+    Planner,
+    pull::{Context as PullContext, Deferred, Prepare},
+    recovery::{Recover, Snapshot},
+};
 
 // An interrupted rename can instead be carrying an edit or replacing
 // unmodified content. Only a conflict has a draft to refresh in place.
@@ -317,11 +322,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await
             .map_err(Into::into)?;
         let mut state = match admission::admit(
-            record.as_ref().map(plan::record),
+            record.as_ref().map(crate::engine::record),
             row.deleted,
             self.read_only,
         ) {
-            Lookup::Finish(action) => return Ok(action.into()),
+            Lookup::Finish(action) => {
+                #[cfg(feature = "test-support")]
+                blocks
+                    .host
+                    .planned_file(crate::engine::entry_id(revision.entry_id), action.into());
+                return Ok(action.into());
+            }
             Lookup::PendingOnReplica => {
                 return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
             }
@@ -329,53 +340,70 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .ok_or_else(|| H::invalid("Missing entry observation"))?
                 .state(),
         };
-        if !state.keys_available(blocks.version)
-            || state.dirty.as_ref().is_some_and(|p| p.displacing())
-        {
-            return Ok(Action::Defer);
-        }
-        if let Some(output) = state.merge_output() {
-            let Some(current) = Box::pin(self.recover_merge_output(&state, &row, output)).await?
-            else {
-                return Ok(Action::Defer);
+        let mut recovery = Planner::recover(row.revision);
+        loop {
+            let snapshot = Snapshot {
+                base: state.base.revision,
+                install: state
+                    .remote
+                    .as_ref()
+                    .filter(|r| r.v3.is_some())
+                    .map(|r| (r.revision, r)),
+                merge: state.merge_output(),
+                editable_delete: state
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.op == Operation::Delete)
+                    && state.editable_v3(blocks.version),
+                blocked: state.has_chained_move()
+                    || !state.keys_available(blocks.version)
+                    || state.dirty.as_ref().is_some_and(|p| p.displacing())
+                    || blocks.coordinator.recovery_pending(&state.entry_id),
             };
-            state = current;
-        }
-        // A move may leave a durable vacancy. Resolve that vacancy under
-        // a fresh snapshot before handing the head to the ordinary planner.
-        while let Some(old) = state.remote.as_ref().filter(|old| {
-            old.v3.is_some() && state.base.revision < old.revision && old.revision < row.revision
-        }) {
-            if !Box::pin(self.recover_install(&state, old, &row)).await? {
-                return Ok(Action::Defer);
+            let command = recovery.next(snapshot);
+            #[cfg(feature = "test-support")]
+            if let Some(step) = crate::scheduler::trace::File::recovery(&command) {
+                blocks
+                    .host
+                    .planned_file(crate::engine::entry_id(revision.entry_id), step);
             }
-            let Some(current) = store::by_id(blocks.tables, &row.entry_id)
-                .await
-                .map_err(Into::into)?
-            else {
-                return Ok(Action::Defer);
-            };
-            if !plan::record(&current).recovered(
-                old.revision,
-                state.local.is_some(),
-                self.read_only,
-            ) {
-                return Ok(Action::Defer);
+            match command {
+                Recover::Defer => return Ok(Action::Defer),
+                Recover::Merge(output) => {
+                    let Some(current) =
+                        Box::pin(self.recover_merge_output(&state, &row, output, false)).await?
+                    else {
+                        return Ok(Action::Defer);
+                    };
+                    state = current;
+                }
+                Recover::Install(old) => {
+                    if !Box::pin(self.recover_install(&state, old, &row)).await? {
+                        return Ok(Action::Defer);
+                    }
+                    let Some(current) = store::by_id(blocks.tables, &row.entry_id)
+                        .await
+                        .map_err(Into::into)?
+                    else {
+                        return Ok(Action::Defer);
+                    };
+                    if !recovery.advanced(
+                        old.revision,
+                        state.local.is_some(),
+                        crate::engine::record(&current),
+                        self.read_only,
+                    ) {
+                        return Ok(Action::Defer);
+                    }
+                    state = current.state();
+                }
+                Recover::CheckReplacement => {
+                    if let Some(edit) = self.replacement_before_pull(&state).await? {
+                        state = edit;
+                    }
+                }
+                Recover::Apply => break,
             }
-            state = current.state();
-            if !state.keys_available(blocks.version) {
-                return Ok(Action::Defer);
-            }
-        }
-        if row.revision > state.base.revision
-            && state
-                .dirty
-                .as_ref()
-                .is_some_and(|p| p.op == Operation::Delete)
-            && state.editable_v3(blocks.version)
-            && let Some(edit) = self.replacement_before_pull(&state).await?
-        {
-            state = edit;
         }
         let pending =
             (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
@@ -386,23 +414,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Err(e) if blocks.host.defer_install_error(&e)? => Action::Defer,
             other => other?,
         };
-        match action {
-            Action::Defer | Action::Rescan(_) => {
-                // Protect an existing edit before another read can outgrow
-                // its reservation. A clean source may instead become dirty
-                // for the first time during the rescan.
-                if let Some(path) = pending {
-                    self.hold_edit(revision, path).await?;
-                    if let Action::Rescan(scan) = action {
-                        blocks.rescan_source(*scan, self.read_only).await?;
-                    }
-                } else if let Action::Rescan(scan) = action {
-                    self.rescan(*scan, revision, self.read_only).await?;
+        let scan = match action {
+            Action::Rescan(scan) => Some(scan),
+            Action::Defer => None,
+            other => return Ok(other),
+        };
+        match Planner::deferred(pending, scan) {
+            Deferred::Protect { name, then_scan } => {
+                self.hold_edit(revision, name).await?;
+                if let Some(scan) = then_scan {
+                    blocks.rescan_source(*scan, self.read_only).await?;
                 }
-                Ok(Action::Defer)
             }
-            other => Ok(other),
+            Deferred::Scan(scan) => self.rescan(*scan, revision, self.read_only).await?,
+            Deferred::Wait => {}
         }
+        Ok(Action::Defer)
     }
 
     async fn plan_and_apply(
@@ -433,7 +460,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 None,
             )
         };
-        let place = |state: &StateRow, plan| {
+        let place = |state: &StateRow, plan: Plan| {
+            #[cfg(feature = "test-support")]
+            host.planned_file(crate::engine::entry_id(revision.entry_id), (&plan).into());
             paths::place(state, path, row.deleted, plan, || {
                 state.conflict_path_for(&row)
             })
@@ -441,36 +470,45 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         };
         let mut placement = place(&state, plan)?;
         let paths = &placement.paths;
-        if paths.moved()
+        let managed_move = paths.moved()
             && (host.config_path(&paths.source)? != rules::ConfigPath::Ordinary
                 || host.config_path(&paths.base)? != rules::ConfigPath::Ordinary
-                || !row.deleted && host.config_path(path)? != rules::ConfigPath::Ordinary)
-        {
-            return Ok(Action::Defer);
-        }
-        if let (Plan::Conflict { merge }, Some(name)) = (placement.plan, placement.copy.as_deref())
-            && state.base.revision > 0
-            && let Incoming::File(remote, target) = incoming
-        {
-            if let Some(strategy) = merge
-                && let Some(result) =
-                    Box::pin(self.try_merge(&state, remote, target, strategy)).await?
-            {
-                return Ok(result);
-            }
-            if placement.align_before_copy(
-                state.remote.as_ref() == Some(&row),
-                state.merge_output().is_some(),
-            ) {
-                if let Some(moved) =
-                    Box::pin(self.align_before_conflict(&state, &row, paths.owned(), name)).await?
+                || !row.deleted && host.config_path(path)? != rules::ConfigPath::Ordinary);
+        match placement.prepare(PullContext {
+            has_base: state.base.revision > 0,
+            live_payload: matches!(incoming, Incoming::File(..)),
+            managed_move,
+            replay: state.remote.as_ref() == Some(&row),
+            merge_output: state.merge_output().is_some(),
+        }) {
+            Prepare::Defer => return Ok(Action::Defer),
+            Prepare::Ready => {}
+            Prepare::Conflict { merge, align } => {
+                let Incoming::File(remote, target) = incoming else {
+                    return Err(H::invalid("Missing conflict payload"));
+                };
+                let name = placement
+                    .copy
+                    .as_deref()
+                    .ok_or_else(|| H::invalid("Missing conflict path"))?;
+                if let Some(strategy) = merge
+                    && let Some(result) =
+                        Box::pin(self.try_merge(&state, remote, target, strategy)).await?
                 {
-                    state = moved;
-                    let updated = plan_change(&state, &row, path, &incoming, config_delete)
-                        .map_err(H::invalid)?;
-                    placement = place(&state, updated)?;
-                } else if state.merge_output().is_some() {
-                    return Ok(Action::Defer);
+                    return Ok(result);
+                }
+                if align {
+                    if let Some(moved) =
+                        Box::pin(self.align_before_conflict(&state, &row, paths.owned(), name))
+                            .await?
+                    {
+                        state = moved;
+                        let updated = plan_change(&state, &row, path, &incoming, config_delete)
+                            .map_err(H::invalid)?;
+                        placement = place(&state, updated)?;
+                    } else if state.merge_output().is_some() {
+                        return Ok(Action::Defer);
+                    }
                 }
             }
         }

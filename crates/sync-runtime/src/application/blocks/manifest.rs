@@ -39,9 +39,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
             .await?;
         let resources = target.edit_resources(Some(&old));
-        let (write, mut pending) = self.dispatch(&target, old.clone(), transfer.transfer, &sealed);
+        let proposal = self.dispatch(&target, old.clone(), transfer.transfer, &sealed);
         let fresh = upload::Fresh { legacy: None };
-        let journal = journal::Journal::new(self, transfer, &sealed, &pending);
+        let journal = journal::Journal::new(self, transfer, &sealed, &proposal.1);
         let mut upload = Transfer::new(self, &target, transfer, &manifest, journal, &source);
         // Parts are still owned by an editable draft. Only publish the
         // dispatch marker once the entire declaration is durable.
@@ -56,7 +56,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.verify_edit(&target, &old, EditCheck::Publish).await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
-        self.write_block(write).await?;
+        let mut pending = self.advance(proposal).await?;
+        self.upload_command(
+            &pending,
+            transfer.transfer,
+            sync_core::planner::push::Payload::Manifest,
+        )?;
         drop(guard);
         let result = Box::pin(upload.run(plan, Hold::retain(sending))).await;
         source.release_bytes();

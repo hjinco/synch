@@ -31,6 +31,11 @@ impl Observation {
     /// Inspect the reconciliation before pricing or staging any effects.
     /// A plan alone never authorizes a write to the filesystem.
     pub fn resolve(self) -> Result<Decision, Error> {
+        self.validate()?;
+        Ok(self.decision())
+    }
+
+    pub(crate) fn validate(self) -> Result<(), Error> {
         self.base.validate()?;
         self.remote.validate()?;
         if self.remote.revision < self.base.revision
@@ -38,7 +43,7 @@ impl Observation {
         {
             return Err(Error::InvalidRevision);
         }
-        Ok(self.decision())
+        Ok(())
     }
 
     pub(crate) fn decision(self) -> Decision {

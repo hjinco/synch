@@ -9,7 +9,8 @@ use std::{
 // for that same result, including errors from the host's error reporter.
 pub(super) struct Job<E> {
     pub(super) epoch: u64,
-    transfer: Cell<TransferRequest>,
+    pub(super) transfer: Cell<TransferRequest>,
+    scanned: Cell<bool>,
     done: SerialQueue,
     result: RefCell<Option<Result<(), E>>>,
     invalid: fn(&'static str) -> E,
@@ -22,10 +23,14 @@ impl<E: Clone> Job<E> {
         Rc::new(Self {
             epoch,
             transfer: Cell::default(),
+            scanned: Cell::new(false),
             done: Default::default(),
             result: Default::default(),
             invalid: H::invalid,
         })
+    }
+    pub(super) fn request(&self, request: TransferRequest) {
+        self.transfer.set(self.transfer.get().merge(request));
     }
     pub(super) async fn join(&self) -> Result<(), E> {
         self.done.reserve().wait().await;
@@ -73,11 +78,7 @@ impl<E> Slot<E> {
     }
 }
 
-#[derive(Debug, PartialEq)]
-enum ScanRequest<T> {
-    Join(T),
-    Queue { previous: Option<T> },
-}
+use sync_core::planner::control::scan::Request as ScanRequest;
 
 fn select_scan<T>(
     running: impl Fn() -> Option<T>,
@@ -88,14 +89,7 @@ fn select_scan<T>(
     // Manual polling needs a fresh listing. Reading host settings can change
     // the rules or cancel a scan, so select from the slots after the callback.
     let fresh = !request.start_session && running().is_some() && polling();
-    let previous = running();
-    if !fresh && let Some(job) = previous {
-        return ScanRequest::Join(job);
-    }
-    match queued() {
-        Some(job) => ScanRequest::Join(job),
-        None => ScanRequest::Queue { previous },
-    }
+    ScanRequest::select(running(), fresh, queued)
 }
 
 // A polling host can have both a running listing and a queued follow-up.
@@ -229,12 +223,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                     return Ok(());
                 }
                 let watch = self.core.scheduler.watch_store();
-                let result = Self::scan_files(h, &watch).await;
+                let result = self.scan_files(h, &watch).await;
                 if !state.current(job.epoch) {
                     return Ok(());
                 }
                 // A removed symlink may expose remote files without a local mutation.
-                let result = result.and_then(|_| self.core.scheduler.notify_local(h));
+                let result = result.and_then(|scan| {
+                    self.core.scheduler.scanned((&scan).into());
+                    self.core.scheduler.notify_local(h)
+                });
                 if let Err(e) = result {
                     h.failure(e, "reconcile").await?;
                 }
@@ -250,23 +247,27 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         h: &impl ApplicationHost<S>,
         transfer: TransferRequest,
         source: Source,
-    ) -> Result<(), S::Error> {
+    ) -> Result<bool, S::Error> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
-        let request = state.scans.select(transfer, || h.polling());
+        // A pass already in progress may have visited a deferred path
+        // before this request marked it for verification.
+        let retry = state.snapshots.borrow().running();
+        let request = state.scans.select(transfer, || retry || h.polling());
         if !state.current(epoch) {
-            return Ok(());
+            return Ok(false);
         }
         let previous = match request {
             ScanRequest::Join(job) => {
-                job.transfer.set(job.transfer.get().merge(transfer));
-                return job.join().await;
+                job.request(transfer);
+                job.join().await?;
+                return Ok(job.scanned.get());
             }
             ScanRequest::Queue { previous } => previous,
         };
         let job = Job::new(epoch, h);
-        job.transfer.set(transfer);
+        job.request(transfer);
         job.run(async {
             let running = state
                 .scans
@@ -280,6 +281,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                     let _running = running;
                     self.scan_cycle(h, source).await?
                 };
+                job.scanned.set(true);
                 if !self.can_sync(h, job.epoch) {
                     return Ok(());
                 }
@@ -306,7 +308,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             }
             Ok(())
         })
-        .await
+        .await?;
+        Ok(job.scanned.get())
     }
     pub(super) fn clear_subscriptions(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         self.links.change(h, Change::Storage(false))?;

@@ -1,12 +1,33 @@
 //! Resolve local and remote claims together. A move may release its old
 //! name while a separate create waits for that name to become available.
 use super::*;
+mod index;
 use sync_core::planner::ownership::{Edit, Name, Overlap as Relation, Owner, Remote as Known};
 use sync_vault_store::Record;
 
 // A completed name rotation releases the old path while the verified
 // base bytes are still waiting for a newer payload at the new path.
 pub(super) fn rotated_payload(state: &StateRow) -> bool {
+    state.dirty.is_none() && journal_at_local(state)
+}
+
+// The queued edit must still describe the verified local bytes. An active
+// upload, a displacement or a partial draft cannot participate in a swap.
+pub(super) fn rotation_source(state: &StateRow, local: &Row) -> bool {
+    local.hash.is_some()
+        && match &state.dirty {
+            None => local.hash == state.base.hash && local.v3 == state.base.v3,
+            Some(p) => {
+                p.queued_block()
+                    && p.blocked.is_none()
+                    && p.upload_attempt().is_none()
+                    && !p.displacing()
+                    && p.matches_v3_edit(local, &state.base)
+            }
+        }
+}
+
+pub(super) fn journal_at_local(state: &StateRow) -> bool {
     let (Some(head), Some(local)) = (&state.remote, &state.local) else {
         return false;
     };
@@ -20,11 +41,8 @@ pub(super) fn rotated_payload(state: &StateRow) -> bool {
         && head.v3.is_some()
         && head.path != base.path
         && head.path.is_some()
-        && state.dirty.is_none()
         && local.live_path() == head.path.as_deref()
-        && local.hash.is_some()
-        && local.hash == base.hash
-        && local.v3 == base.v3
+        && rotation_source(state, local)
 }
 
 enum Overlap {
@@ -177,6 +195,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let bound = state.dirty.is_some() && state.matches_upload(self.vault);
         Owner {
+            journal_at_local: matches!(
+                remote,
+                Known::Journal {
+                    released_source: true
+                }
+            ) && state.keys_available(self.version)
+                && journal_at_local(state),
             base,
             local,
             remote,
@@ -316,6 +341,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let id = expected.entry_id.parse().map_err(H::invalid)?;
         let owner = self.ownership(id, paths).await?;
         self.check_generation()?;
-        Ok(owner.permits(touched) && owner.state.as_ref() == Some(expected))
+        Ok(!self.coordinator.recovery_pending(&expected.entry_id)
+            && owner.permits(touched)
+            && owner.state.as_ref() == Some(expected))
     }
 }

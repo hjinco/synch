@@ -13,8 +13,30 @@ struct Job {
 }
 
 impl window::Job for Job {
-    fn entry_id(&self) -> Result<Id, &'static str> {
-        self.state.entry_id.parse()
+    fn paths(&self) -> Vec<String> {
+        let Some(write) = write(&self.state) else {
+            // A legacy delete may still have a later local replacement.
+            return self
+                .state
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .map(rules::path_alias_key)
+                .into_iter()
+                .collect();
+        };
+        let (first, second) = write.aliases(rules::path_alias_key);
+        match second {
+            Some(other) => vec![first, other],
+            None => vec![first],
+        }
+    }
+    fn entry_id(&self) -> &str {
+        &self.state.entry_id
+    }
+    fn input(&self, vault: Id) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+        let pending = crate::engine::pending(&self.state, vault)?.ok_or("Missing queued edit")?;
+        Ok(sync_core::planner::execution::Input::Pending(pending))
     }
     fn interactive(&self) -> bool {
         self.interactive
@@ -95,18 +117,14 @@ fn fresh_metadata(state: &StateRow) -> bool {
 }
 
 fn claim(paths: &mut Claims, state: &StateRow, allow_metadata: bool) -> bool {
-    let (source, target) = match write(state) {
-        Some(Write::File(path)) => (path, None),
-        Some(Write::Metadata { source, target }) if allow_metadata && fresh_metadata(state) => {
-            (source, target)
-        }
-        _ => return false,
+    let Some(write) = write(state) else {
+        return false;
     };
-    paths.reserve(
-        &state.entry_id,
-        rules::path_alias_key(source),
-        target.map(rules::path_alias_key),
-    )
+    if matches!(write, Write::Metadata { .. }) && !(allow_metadata && fresh_metadata(state)) {
+        return false;
+    }
+    let (source, target) = write.aliases(rules::path_alias_key);
+    paths.reserve(&state.entry_id, source, target)
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {

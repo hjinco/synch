@@ -68,9 +68,17 @@ async function performMove(
       if (to !== null && await storage.exists(to)) return false;
       await ensureDirectory(storage, dir);
     } else {
-      // An older client may have used the forward capture for a conflict
-      // after a merge. A separate capture, even an empty one, takes priority.
-      if (/-[0-9]+-f$/.test(operation) && !await storage.exists(dir)) dir = dir.slice(0, -2);
+      if (/-[0-9]+-f$/.test(operation)) {
+        const forward = dir.slice(0, -2);
+        if (to === from) {
+          // The earlier rotation can retain a different capture. Restore
+          // only this conflict or its rollback, even if a directory is empty.
+          if (await storage.exists(forward + "-c")) dir = forward + "-c";
+        } else if (!await storage.exists(dir)) {
+          // Older clients could use the forward capture after a merge.
+          dir = forward;
+        }
+      }
       // Once a rollback has started, the forward copy may be out of date.
       // Only an equal-path restore can consume the rollback capture.
       if (!dir.endsWith("-c") && !dir.endsWith("-f") && await storage.exists(dir + "-c")) {

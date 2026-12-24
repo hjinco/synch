@@ -947,3 +947,57 @@ fn a_delayed_watcher_cannot_replace_a_newer_move_or_infer_a_delete_from_a_missin
     drop(entries);
     assert!(load().is_err());
 }
+
+#[test]
+fn chained_rotation_binds_the_verified_source_and_cannot_be_cleared_by_a_stale_write() {
+    let store = Memory::default();
+    let vault = ID.parse().unwrap();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let first = store.get(ENTRY).unwrap().state();
+    let mut before = first.clone();
+    before.remote.as_mut().unwrap().revision += 1;
+    before.remote.as_mut().unwrap().path = Some("b.md".into());
+    before.local.as_mut().unwrap().path = Some("b.md".into());
+    let mut head = first.remote.clone().unwrap();
+    head.revision += 2;
+    assert!(PushWrite::prepare_chained_move(first.clone(), head.clone(), vault).is_none());
+    let commit = |w| block_on(run(&store, Op::CommitPush(vec![w]))).unwrap();
+    assert!(commit(PushWrite::observed(
+        Some(first),
+        before.clone().into(),
+        false
+    )));
+    let (write, expected) = PushWrite::prepare_chained_move(before, head, vault).unwrap();
+    assert!(commit(write));
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let record = reopened.get(ENTRY).unwrap();
+    let state = record.state();
+    assert_eq!(state, expected);
+    assert!(record.has_chained_move() && state.resuming_move(vault));
+    assert!(!state.resuming_move(MUTATION.parse().unwrap()));
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.local.as_mut().unwrap().path = Some("another.md".into()),
+        |s| s.local.as_mut().unwrap().hash = Some("00".repeat(32)),
+        |s| s.remote.as_mut().unwrap().revision += 1,
+        |s| s.base.revision -= 1,
+        |s| s.chained_move = None,
+    ];
+    let mut next = state.clone();
+    next.local.as_mut().unwrap().path = state.remote.as_ref().unwrap().path.clone();
+    let commit = |w| block_on(run(&reopened, Op::CommitPush(vec![w]))).unwrap();
+    for change in changes {
+        let mut changed = state.clone();
+        change(&mut changed);
+        assert!(!changed.resuming_move(vault));
+        assert!(!commit(PushWrite::observed(
+            Some(changed),
+            next.clone().into(),
+            false
+        )));
+    }
+    let host = json!({"expected":state, "next":next, "blob":false});
+    assert!(!commit(serde_json::from_value(host).unwrap()));
+    assert!(commit(PushWrite::observed(Some(state), next.into(), false)));
+    assert!(!reopened.get(ENTRY).unwrap().has_chained_move());
+}

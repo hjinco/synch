@@ -7,6 +7,9 @@ use super::{
 };
 use crate::{application::blocks::TransferChange, local::events::EventGate};
 use replacement::Replacement;
+use sync_core::planner::pull::install::{
+    Apply as Command, Displaced, Occupied, Replacement as Check,
+};
 use sync_vault_io::Writer;
 use sync_vault_store::{RemoteRow, StateRow, Tables};
 
@@ -24,6 +27,12 @@ pub(super) struct Apply<'a, H: Host, T, M, W> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
     Apply<'_, H, T, M, W>
 {
+    pub(super) fn blocked(&self, state: &StateRow, row: &RemoteRow) -> bool {
+        let coordinator = &self.blocks.coordinator;
+        coordinator.recovery_pending(&row.entry_id)
+            || (row.entry_id != state.entry_id && coordinator.recovery_pending(&state.entry_id))
+    }
+
     pub(super) async fn run(
         self,
         state: StateRow,
@@ -41,6 +50,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             .blocks
             .ownership(self.change.revision.entry_id, &paths.owned())
             .await?;
+        if self.blocked(&state, &row) {
+            return Ok(Action::Defer);
+        }
         if let Some(file) = self.change.draft {
             if owner.local_draft() != Some(&state)
                 || !self.blocks.host.writer().exists(&paths.source).await?
@@ -57,25 +69,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             return Err(H::invalidated(TransferChange::RemoteEdit));
         }
         if let Some(moved) = owner.replacing_move() {
-            // A deletion or remote move can release the name. Only install
-            // a live successor at its new, vacant path. The old path already
-            // belongs to a different local file.
-            if row.v3.is_none()
-                || !matches!(self.change.plan, Plan::Acknowledge { .. })
-                || !state
+            let displaced = Displaced {
+                versioned: row.v3.is_some(),
+                authorized: state
                     .dirty
                     .as_ref()
-                    .is_some_and(|p| p.queued_block() || dispatch::matches_echo(p, &row, envelope))
-            {
-                return Ok(Action::Defer);
-            }
-            if !row.deleted
-                && (!paths.moved()
-                    || moved.base.path == row.path
-                    || self.ready.is_none()
-                    || self.blocks.host.writer().exists(&paths.target).await?)
-            {
-                return Ok(Action::Defer);
+                    .is_some_and(|p| p.queued_block() || dispatch::matches_echo(p, &row, envelope)),
+                deleted: row.deleted,
+                moved: paths.moved(),
+                claimed: moved.base.path == row.path,
+                staged: self.ready.is_some(),
+            };
+            match displaced.resolve(self.change.plan) {
+                Occupied::Defer => return Ok(Action::Defer),
+                Occupied::CheckVacancy
+                    if self.blocks.host.writer().exists(&paths.target).await? =>
+                {
+                    return Ok(Action::Defer);
+                }
+                Occupied::CheckVacancy | Occupied::Retire => {}
             }
             let next = resolved(&state, &row, false);
             self.blocks.persist(Some(state), next).await?;
@@ -106,14 +118,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let install = paths.install();
         // An unrelated destination must remain untouched, even if it has
         // the same bytes. Only a journal can prove a previous publication.
-        if change.replacing
-            && paths.source != install
-            && writer.exists(install).await?
-            && (!self.replay || exists)
-        {
+        let check = Check {
+            replay: self.replay,
+            recorded: matches!(change.incoming, Incoming::Recorded),
+            replacing: change.replacing,
+            source_exists: exists,
+        };
+        if check.check_destination(paths.source != install) && writer.exists(install).await? {
             return Ok(Action::Defer);
         }
-        let recorded = matches!(change.incoming, Incoming::Recorded);
         // The separate draft at the old name may have been moved or
         // deleted since the remote bytes were published. Probe the local
         // destination under the journal even if planning now chose the base.
@@ -122,23 +135,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         } else {
             install
         };
-        if change.may_have_published(&state)
-            && change.replacing
-            && !recorded
-            && self.replay
+        let confirmed = check.check_publication()
+            && change.may_have_published(&state)
             && (change.conflict.is_none() || paths.source == published)
             && writer.exists(published).await?
-            && self.blocks.matches_incoming(&row, published).await?
-        {
-            return self.finish_published(state, row, published).await;
+            && self.blocks.matches_incoming(&row, published).await?;
+        match check.apply(change.plan, confirmed) {
+            Command::FinishPublished => self.finish_published(state, row, published).await,
+            Command::Defer => Ok(Action::Defer),
+            Command::Accept { same } => self.accept(state, row, exists, same).await,
+            Command::Move => self.move_local(state, row, exists).await,
         }
-        if recorded && exists {
-            return Ok(Action::Defer);
-        }
-        if let Plan::Acknowledge { same } = *change.plan {
-            return self.accept(state, row, exists, same).await;
-        }
-        self.move_local(state, row, exists).await
     }
 
     async fn finish_published(

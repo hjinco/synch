@@ -2,32 +2,14 @@
 //! descriptors, path spellings and merge implementation on the host.
 use super::{Incoming, dispatch, pricing, revision};
 use crate::engine;
-use sync_core::incoming::admission::{Pending, Record};
 use sync_core::{
-    Policy,
-    incoming::{self, Edit, Head, Journal, Next, Snapshot, Source},
+    incoming::{self, Edit, Head, Journal, Snapshot, Source},
+    planner::{Planner, pull::Comparison},
 };
 use sync_merge::MergeStrategy;
 use sync_vault_store::{RemoteRow, StateRow};
 
 pub(super) type Plan = incoming::Plan<MergeStrategy>;
-
-pub(super) fn record(row: &sync_vault_store::Record) -> Record {
-    Record {
-        base: row.base_revision,
-        remote: row.remote_revision,
-        local_known: row.local_known,
-        remote_known: row.remote_known,
-        restore_intent: row.restore_intent().is_some(),
-        pending: if row.has_pending() {
-            Pending::Complete
-        } else if row.dirty {
-            Pending::Partial
-        } else {
-            Pending::Clean
-        },
-    }
-}
 
 fn journal(state: &StateRow, row: &RemoteRow) -> Journal {
     let Some(previous) = &state.remote else {
@@ -124,40 +106,31 @@ pub(super) fn plan_change(
         config_delete,
         editable: config_delete && state.editable_v3(crate::VAULT_KEY_VERSION),
     };
-    let comparison = match snapshot.inspect() {
-        Next::Planned(plan) => return Ok(plan),
-        Next::Compare(comparison) => comparison,
-    };
-    let local = state.local.as_ref().ok_or("Missing local observation")?;
-    let strategy = match incoming {
-        Incoming::File(remote, _) => {
-            let source = local.live_path().unwrap_or(base_path);
-            let destination = if path == base_path { source } else { path };
-            // A rename cannot change the merge algorithm or turn a
-            // dispatched edit into an unsent one.
-            crate::conflict::merge_for_text_writer(destination).filter(|strategy| {
-                [base_path, source]
-                    .iter()
-                    .all(|p| crate::rules::merge_strategy(p) == Some(*strategy))
-                    && state.dirty.as_ref().is_some_and(|p| {
-                        dispatch::can_merge(p, remote.revision, remote.content_ref)
-                    })
-            })
-        }
-        _ => None,
-    };
-    let policy = Policy {
-        merge_text: strategy.is_some(),
-        ..Policy::default()
-    };
-    let resolution = engine::receive(state, row, policy)?;
-    comparison
-        .resolve(
-            resolution,
-            local.hash == row.hash,
-            pricing::previous_length(local),
-            row.v3.as_ref().and_then(|v| v.length),
-            strategy,
-        )
-        .map_err(|_| "Inconsistent move length")
+    Planner::change(snapshot, || {
+        let local = state.local.as_ref().ok_or("Missing local observation")?;
+        let strategy = match incoming {
+            Incoming::File(remote, _) => {
+                let source = local.live_path().unwrap_or(base_path);
+                let destination = if path == base_path { source } else { path };
+                // A rename cannot change the merge algorithm or turn a
+                // dispatched edit into an unsent one.
+                crate::conflict::merge_for_text_writer(destination).filter(|strategy| {
+                    [base_path, source]
+                        .iter()
+                        .all(|p| crate::rules::merge_strategy(p) == Some(*strategy))
+                        && state.dirty.as_ref().is_some_and(|p| {
+                            dispatch::can_merge(p, remote.revision, remote.content_ref)
+                        })
+                })
+            }
+            _ => None,
+        };
+        Ok(Comparison {
+            view: engine::view(state, Some(row))?,
+            same_digest: local.hash == row.hash,
+            previous_length: pricing::previous_length(local),
+            incoming_length: row.v3.as_ref().and_then(|v| v.length),
+            merge: strategy,
+        })
+    })
 }

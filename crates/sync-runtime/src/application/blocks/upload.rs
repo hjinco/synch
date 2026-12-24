@@ -6,7 +6,13 @@ use sync_content::v3::{
     MIN_BLOCK, OVERHEAD, SealedRevision,
     plan::{Origin, Root, Scope},
 };
-use sync_core::publication::Submission;
+use sync_core::{
+    planner::{
+        Planner,
+        push::{self as plan, AfterCheck, Body, Seal, SourceCheck},
+    },
+    publication::Submission,
+};
 use sync_vault_store::{Record, UploadPhase};
 
 mod recovery;
@@ -16,6 +22,10 @@ use sync_core::publication::recovery::{Block, Context, Resume, Status as BlockSt
 /// Only an attempt that has never sent a commit can be rolled back.
 pub(super) struct Fresh {
     pub(super) legacy: Option<Box<Record>>,
+}
+
+fn finish(result: &Result<u64, ServerRejection>) -> plan::Finish {
+    Planner::published(result.as_ref().map(|_| ()).map_err(recovery::reason))
 }
 
 fn block_status(
@@ -96,29 +106,31 @@ pub(super) fn fresh_direct(draft: &StateRow, length: u64) -> bool {
     let Some(pending) = &draft.dirty else {
         return false;
     };
-    if length > MIN_BLOCK as u64
-        || !pending.queued_block()
-        || pending.upload_attempt().is_some()
-        || !matches!(
+    let fresh = pending.queued_block()
+        && pending.upload_attempt().is_none()
+        && matches!(
             pending.v3.as_ref().and_then(|v| v.content_ref),
             Some(ContentRef::Block(_))
-        )
-    {
-        return false;
-    }
-    if draft.base.revision == 0 {
-        return draft.base.v3.is_none() && draft.remote.is_none();
-    }
-    draft.remote_matches_live_v3_base()
-        && draft
-            .local
-            .as_ref()
-            .is_some_and(|l| l.path == draft.base.path)
-        && draft.base.hash != pending.hash
+        );
+    let base = if draft.base.revision == 0 && draft.base.v3.is_none() && draft.remote.is_none() {
+        plan::Base::New
+    } else if draft.remote_matches_live_v3_base()
         && matches!(
             draft.base.v3.as_ref().and_then(|v| v.content_ref),
             Some(ContentRef::Block(_))
         )
+    {
+        plan::Base::Block {
+            same_name: draft
+                .local
+                .as_ref()
+                .is_some_and(|l| l.path == draft.base.path),
+            same_digest: draft.base.hash == pending.hash,
+        }
+    } else {
+        plan::Base::Other
+    };
+    Planner::seal(base, fresh, length, MIN_BLOCK as u64) == Seal::Direct
 }
 
 impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
@@ -148,14 +160,16 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         path: &str,
         base: u64,
         expected: FileDigest,
-        verified: Option<&StateRow>,
+        queued: Option<(&StateRow, Body)>,
         interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
         self.admit(path, true).await?;
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let direct = verified.is_some_and(|draft| fresh_direct(draft, expected.length));
+        let direct = queued.is_some_and(|(draft, body)| {
+            body == Body::Seal && fresh_direct(draft, expected.length)
+        });
         let Some(cost) = self.attempt_cost(path, expected.length, direct) else {
             return Ok(None);
         };
@@ -178,7 +192,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             .grant()?
             .hold(0)?
             .scope(Box::pin(
-                attempt.push_reserved(entry, path, base, expected, verified, direct),
+                attempt.push_reserved(entry, path, base, expected, queued, direct),
             ))
             .await
     }
@@ -189,11 +203,12 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         path: &str,
         base: u64,
         expected: FileDigest,
-        verified: Option<&StateRow>,
+        queued: Option<(&StateRow, Body)>,
         direct: bool,
     ) -> Result<Option<u64>, H::Error> {
-        if self.coordinator.recovery_pending(&entry.to_string()) {
-            return Err(H::invalid("Finish local recovery before uploading"));
+        let verified = queued.map(|(state, _)| state);
+        if self.defer_upload(&entry.to_string(), verified.is_some())? {
+            return Ok(None);
         }
         // The queue authenticated this draft. start_plan checks the exact
         // entry and path ownership under lock before the first local write.
@@ -253,9 +268,22 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         }) {
             return Err(H::invalid("Incompatible pending mutation"));
         }
+        let body = match queued {
+            Some((_, body)) => body,
+            None => {
+                let work = old
+                    .as_ref()
+                    .filter(|state| state.dirty.is_some())
+                    .map(|state| crate::engine::outgoing(state, self.vault))
+                    .transpose()
+                    .map_err(H::invalid)?;
+                Body::restore(work).map_err(|_| H::invalid("Incompatible pending mutation"))?
+            }
+        };
         // Only a dispatched root is authoritative. Resolve it before
         // allocating new IDs or relying on the source still being readable.
-        if let Some(prior) = pending.filter(|p| !p.queued_block()) {
+        if let Some(previous) = body.previous() {
+            let prior = pending.ok_or_else(|| H::invalid("Missing dispatched upload"))?;
             let reference = prior
                 .v3
                 .as_ref()
@@ -265,8 +293,11 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 transfer: prior.mutation_id.parse().map_err(H::invalid)?,
                 root: *reference.root_id(),
             };
+            if previous != crate::engine::mutation(transfer.transfer) {
+                return Err(H::invalid("Upload operation changed"));
+            }
             let state = old.as_mut().unwrap();
-            if state.sending() {
+            if matches!(body, Body::Resume(_)) {
                 // A detached begin may still be heading to the server.
                 // Wait before interpreting a missing upload as a lost reply.
                 drop(Coordinator::transfer(self.vault, transfer.transfer).await);
@@ -336,6 +367,18 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             .fresh::<H>()
     }
 
+    pub(super) fn upload_command(
+        &self,
+        snapshot: &StateRow,
+        operation: Id,
+        payload: plan::Payload,
+    ) -> Result<plan::Upload, H::Error> {
+        crate::engine::outgoing(snapshot, self.vault)
+            .map_err(H::invalid)?
+            .upload(crate::engine::mutation(operation), payload)
+            .map_err(|_| H::invalidated(TransferChange::UploadEdit))
+    }
+
     async fn push_block(
         &self,
         target: &File,
@@ -355,9 +398,9 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let fresh = if let BlockUpload::Resume(resume) = &body {
             resume.rollback.then_some(Fresh { legacy: None })
         } else {
-            let (write, pending) = self.dispatch(target, snapshot.clone(), mutation, &sealed);
-            self.write_block(write).await?;
-            *snapshot = pending;
+            *snapshot = self
+                .advance(self.dispatch(target, snapshot.clone(), mutation, &sealed))
+                .await?;
             Some(Fresh { legacy: None })
         };
         drop(guard);
@@ -366,19 +409,25 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             transfer: mutation,
             root: target.direct().map_err(H::invalid)?.id,
         };
-        let direct = matches!(body, BlockUpload::New(_))
-            && snapshot
-                .base
-                .path
-                .as_ref()
-                .is_none_or(|p| p == &target.path);
+        let payload = match &body {
+            BlockUpload::New(_) => plan::Payload::Block {
+                moved: snapshot
+                    .base
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p != &target.path),
+            },
+            BlockUpload::Reuse => plan::Payload::Reused,
+            BlockUpload::Resume(_) => plan::Payload::Retry,
+        };
+        let command = self.upload_command(snapshot, mutation, payload)?;
         let state = self
             .upload(target, transfer, &sealed, body, Hold::retain(sending))
             .await?;
         if matches!(state, UploadState::Cancelled) {
             return Ok(UploadOutcome::Replan);
         }
-        let commits = if direct {
+        let commits = if command == plan::Upload::Batchable {
             self.commit_queue(target)?
         } else {
             None
@@ -439,31 +488,46 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                     .await
             }
         };
-        if !matches!(current, Ok(true)) {
-            drop(guard);
-            if let Some(fresh) = fresh {
-                self.cancel_fresh(target, transfer, pending, fresh).await?;
-                return current;
+        let source = match current {
+            Ok(true) => SourceCheck::Current,
+            Ok(false) => SourceCheck::Changed,
+            Err(_) => SourceCheck::Unreadable,
+        };
+        let next = submission.checked(source, fresh.is_some());
+        #[cfg(feature = "test-support")]
+        self.host.planned_file(
+            crate::engine::entry_id(target.revision.entry_id),
+            next.into(),
+        );
+        match next {
+            AfterCheck::Cancel => {
+                drop(guard);
+                self.cancel_fresh(target, transfer, pending, fresh.unwrap())
+                    .await?;
+                return current.map(|_| false);
             }
-            return Err(current
-                .err()
-                .unwrap_or_else(|| H::invalidated(TransferChange::UploadSource)));
+            AfterCheck::KeepJournal => {
+                return Err(current
+                    .err()
+                    .unwrap_or_else(|| H::invalidated(TransferChange::UploadSource)));
+            }
+            AfterCheck::RecordCommit | AfterCheck::Replay => {}
         }
         self.admit(path, true).await?;
         // After this CAS even a lost reply can only be resolved as this
         // exact commit. Older unmarked dispatches are already ambiguous.
-        if submission == Submission::VerifyAndMark {
+        if next == AfterCheck::RecordCommit {
             let mut input: StateInput = pending.clone().into();
             // The receipt window starts with the first possible commit.
             input.dirty.as_mut().unwrap().created_at = self.host.now();
-            let (write, committing) = PushWrite::upload(
-                Some(pending.clone()),
-                input,
-                UploadPhase::Committing,
-                self.vault,
-            );
-            self.write_block(write).await?;
-            *pending = committing;
+            *pending = self
+                .advance(PushWrite::upload(
+                    Some(pending.clone()),
+                    input,
+                    UploadPhase::Committing,
+                    self.vault,
+                ))
+                .await?;
         }
         drop(guard);
         Ok(true)
@@ -496,7 +560,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
-        if accepted.is_ok() {
+        if finish(&accepted) == plan::Finish::Acknowledge {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, true).await?;
             self.acknowledge(
@@ -531,7 +595,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         // Only an identity-checked rejection proves this request did not
         // commit. A transport error or malformed reply keeps the exact
         // dispatch journal for receipt or authenticated echo recovery.
-        if matches!(result, Err(e) if e.code == "stale_revision") {
+        if finish(result) == plan::Finish::Reopen {
             self.reject_dispatch(journal).await?;
         }
         Ok(())

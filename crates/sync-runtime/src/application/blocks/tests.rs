@@ -18,6 +18,7 @@ use sync_vault_io::test_support::MemoryWriter;
 use sync_vault_store::fixture::block_on;
 use zeroize::Zeroizing;
 
+const SETTING: &str = "test-managed-settings.json";
 const PATH: &str = "notes/private.md";
 fn id(n: u32) -> Id {
     format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()
@@ -54,6 +55,7 @@ struct Server {
     lose_ack: Cell<bool>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
+    defer_on_get: Cell<Option<Id>>,
     save_on_get: Cell<Option<&'static [u8]>>,
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
@@ -338,7 +340,9 @@ impl Host for Client {
         })
     }
     fn config_path(&self, path: &str) -> Result<rules::ConfigPath, String> {
-        Ok(if rules::forbidden(path, ".obsidian") {
+        Ok(if path == SETTING {
+            rules::ConfigPath::Enabled
+        } else if rules::forbidden(path, ".obsidian") {
             rules::ConfigPath::Private
         } else {
             rules::ConfigPath::Ordinary
@@ -610,6 +614,14 @@ impl http::Host for Client {
                 frame.push(0);
             }
             return Ok((200, Reply::Ciphertext(frame)));
+        }
+        if r.method() == "GET"
+            && r.download_limit().is_some()
+            && let Some(entry) = s.defer_on_get.take()
+        {
+            self.0
+                .coordinator
+                .deferred_recovery([entry.to_string()].into());
         }
         // A listing may mix leased manifest requests with direct blocks.
         if r.path().contains("/reads/")

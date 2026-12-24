@@ -474,3 +474,211 @@ fn edited_rotation_resumes_after_each_write_and_a_newer_revision() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn an_edited_rotation_preserves_the_local_edit_of_the_same_member() -> Result<()> {
+    for skip in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+        edited_members(false, false, skip, FollowUp::None)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edited_rotation_can_merge_both_members_and_recognizes_identical_saves() -> Result<()> {
+    for same in [false, true] {
+        edited_members(true, same, None, FollowUp::None)?;
+        for skip in 0..if same { 3 } else { 7 } {
+            edited_members(true, same, Some(skip), FollowUp::None)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edited_rotation_can_follow_a_newer_rename_after_reopening() -> Result<()> {
+    edited_members(true, false, Some(2), FollowUp::Rename)
+}
+
+#[test]
+fn an_edited_rotation_can_revert_to_its_original_names_after_reopening() -> Result<()> {
+    for skip in 0..7 {
+        for follow_up in [FollowUp::Return, FollowUp::Rewrite(None)] {
+            edited_members(true, false, Some(skip), follow_up)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edited_rotation_returns_after_an_intervening_content_change() -> Result<()> {
+    edited_members(true, false, Some(2), FollowUp::Rewrite(None))?;
+    for skip in 0..3 {
+        edited_members(true, false, Some(2), FollowUp::Rewrite(Some(skip)))?;
+        edited_members(false, false, Some(2), FollowUp::Rewrite(Some(skip)))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edited_rotation_recovers_a_second_three_member_cycle() -> Result<()> {
+    for skip in 0..4 {
+        let mut world = World::pair()?;
+        let paths = ["a.md", "b.md", "c.md"];
+        let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B"), ("c.md", b"C")])?;
+        for path in paths {
+            world.write(1, path, format!("offline {path}").as_bytes())?;
+        }
+        rotate_names(&world, &paths)?;
+        for path in paths {
+            world.write(0, path, format!("online {path}").as_bytes())?;
+        }
+        world.push(0)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, 3)?;
+        rotate_names(&world, &paths)?;
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+        world.sync_in_order(1, 0)?;
+        let files = world.files(1);
+        assert_eq!(files.len(), 6);
+        let settled = world.expect_stable()?;
+        for (i, path) in paths.into_iter().enumerate() {
+            assert_eq!(
+                files[path],
+                format!("online {}", paths[(i + 1) % 3]).as_bytes()
+            );
+            assert_eq!(
+                files
+                    .values()
+                    .filter(|bytes| **bytes == format!("offline {path}").as_bytes())
+                    .count(),
+                1
+            );
+            assert_eq!(settled[path], ids[paths[(i + 2) % 3]]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edited_rotation_can_return_after_publishing_a_merge() -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"draft"), ("b.md", b"B")])?;
+    world.write(0, "a.md", b"a\nb\nc\n")?;
+    world.push(0)?;
+    world.pull_all()?;
+    world.write(1, "a.md", b"mine\nb\nc\n")?;
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.write(0, "b.md", b"a\nb\ntheirs\n")?;
+    world.push(0)?;
+    world.interrupt_on(1, Request::Pull, Fault::AfterWrite, 3)?;
+    assert_eq!(world.files(1)["b.md"], b"mine\nb\ntheirs\n");
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.sync_in_order(1, 0)?;
+    let settled = world.expect_files(&[("a.md", b"mine\nb\ntheirs\n"), ("b.md", b"B")])?;
+    assert_eq!(settled, ids);
+    world.expect_stable()?;
+    Ok(())
+}
+
+enum FollowUp {
+    None,
+    Rename,
+    Return,
+    Rewrite(Option<u8>),
+}
+
+fn edited_members(both: bool, same: bool, skip: Option<u8>, follow_up: FollowUp) -> Result<()> {
+    let mut world = World::pair()?;
+    let ids = world.seed(&[("a.md", b"A"), ("b.md", b"B")])?;
+    world.write(
+        1,
+        "b.md",
+        if same {
+            b"edited B".as_slice()
+        } else {
+            b"offline B"
+        },
+    )?;
+    if both {
+        world.write(
+            1,
+            "a.md",
+            if same {
+                b"edited A".as_slice()
+            } else {
+                b"offline A"
+            },
+        )?;
+    }
+    rotate_names(&world, &["a.md", "b.md"])?;
+    world.write(0, "a.md", b"edited B")?;
+    if both {
+        world.write(0, "b.md", b"edited A")?;
+    }
+    world.push(0)?;
+    if let Some(skip) = skip {
+        world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+    }
+    let expected_b = if matches!(follow_up, FollowUp::Rewrite(_)) {
+        world.write(0, "a.md", b"latest B")?;
+        world.push(0)?;
+        b"latest B"
+    } else {
+        b"edited B"
+    };
+    let (left, right) = match follow_up {
+        FollowUp::Return | FollowUp::Rewrite(_) => {
+            rotate_names(&world, &["a.md", "b.md"])?;
+            if let FollowUp::Rewrite(Some(skip)) = follow_up {
+                world.interrupt_on(1, Request::Pull, Fault::AfterWrite, skip)?;
+            }
+            ("b.md", "a.md")
+        }
+        FollowUp::Rename => {
+            world.rename(0, "a.md", "c.md")?;
+            world.push(0)?;
+            world.rename(0, "b.md", "d.md")?;
+            world.push(0)?;
+            ("c.md", "d.md")
+        }
+        FollowUp::None => ("a.md", "b.md"),
+    };
+    world.sync_in_order(1, 0)?;
+    let files = world.files(1);
+    assert_eq!(
+        files.len(),
+        2 + if same {
+            0
+        } else if both {
+            2
+        } else {
+            1
+        }
+    );
+    assert_eq!(files[left], expected_b);
+    assert_eq!(
+        files[right],
+        if both { b"edited A".as_slice() } else { b"A" }
+    );
+    if !same {
+        assert_eq!(
+            files
+                .values()
+                .filter(|b| b.as_slice() == b"offline B")
+                .count(),
+            1
+        );
+        if both {
+            assert_eq!(
+                files
+                    .values()
+                    .filter(|b| b.as_slice() == b"offline A")
+                    .count(),
+                1
+            );
+        }
+    }
+    let settled = world.expect_stable()?;
+    assert_eq!(settled[left], ids["b.md"]);
+    assert_eq!(settled[right], ids["a.md"]);
+    Ok(())
+}

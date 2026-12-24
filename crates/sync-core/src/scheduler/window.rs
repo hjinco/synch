@@ -1,8 +1,8 @@
 //! Bounded streaming admissions. The indexed store supplies work in order
 //! and retains the durable journals. Only the current deliveries live here.
 //! All callbacks, including wakes without a completion, enter one owner.
-use crate::{EntryId, Token};
-use alloc::collections::BTreeMap;
+use crate::{EntryId, Token, namespace::claims::Reservations};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
@@ -56,12 +56,19 @@ pub enum Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Delivery(Token);
 
+impl Delivery {
+    pub fn token(self) -> Token {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NoOffer,
     Busy,
     NotForeground,
     Exhausted,
+    InvalidJournal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +76,9 @@ pub struct Window {
     initial: usize,
     saves: bool,
     sequence: u64,
-    active: BTreeMap<EntryId, Delivery>,
+    active: BTreeMap<EntryId, (Delivery, Vec<String>)>,
+    reservations: Reservations,
+    blocked: bool,
     foreground: Option<Delivery>,
     offer: Option<Slot>,
     probing: bool,
@@ -78,12 +87,14 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(initial: usize, saves: bool) -> Self {
+    pub(crate) fn new(initial: usize, saves: bool) -> Self {
         Self {
             initial,
             saves,
             sequence: 0,
             active: BTreeMap::new(),
+            reservations: Reservations::default(),
+            blocked: false,
             foreground: None,
             offer: None,
             probing: true,
@@ -123,48 +134,67 @@ impl Window {
     }
 
     /// Issue at most one worker per identity, even across page refills.
-    pub fn admit(&mut self, entry: EntryId, save: bool) -> Result<Delivery, Error> {
+    pub(crate) fn reserve(
+        &mut self,
+        entry: EntryId,
+        save: bool,
+        paths: Vec<String>,
+    ) -> Result<Delivery, Error> {
         let slot = self.offer.take().ok_or(Error::NoOffer)?;
         if !slot.accepts(save) {
             return Err(Error::NotForeground);
         }
-        if self.active.contains_key(&entry) {
+        let sequence = self.sequence.checked_add(1).ok_or(Error::Exhausted)?;
+        if self.active.contains_key(&entry) || !self.reservations.acquire(&paths) {
             return Err(Error::Busy);
         }
-        self.sequence = self.sequence.checked_add(1).ok_or(Error::Exhausted)?;
+        self.sequence = sequence;
         let delivery = Delivery(Token {
             entry,
             sequence: self.sequence,
         });
-        self.active.insert(entry, delivery);
+        self.active.insert(entry, (delivery, paths));
         if slot == Slot::SaveOnly {
             self.foreground = Some(delivery);
         }
         Ok(delivery)
     }
 
-    pub fn decline(&mut self) {
+    pub(crate) fn decline(&mut self) {
         self.offer = None;
         self.probing = false;
     }
 
-    pub fn stop(&mut self) {
+    pub(crate) fn blocked(&mut self) {
+        self.decline();
+        self.blocked = true;
+    }
+
+    /// A queued peer waiting for a claimed path cannot fill a batch.
+    /// Drain the active tail to let it release the claim.
+    pub fn flush_tail(&self, queued: bool) -> bool {
+        self.blocked || self.stopped || !queued
+    }
+
+    pub(crate) fn stop(&mut self) {
         self.stopped = true;
         self.decline();
     }
 
-    pub fn wake(&mut self) {
+    pub(crate) fn wake(&mut self) {
         self.probing = true;
     }
 
     /// Return false for an obsolete or duplicate delivery. It cannot release
     /// a successor's slot, publish progress, or advance the durable cursor.
-    pub fn complete(&mut self, delivery: Delivery) -> bool {
+    pub(crate) fn complete(&mut self, delivery: Delivery) -> bool {
         let entry = delivery.0.entry;
-        if self.active.get(&entry) != Some(&delivery) {
+        if self.active.get(&entry).map(|(d, _)| *d) != Some(delivery) {
             return false;
         }
-        self.active.remove(&entry);
+        let (_, paths) = self.active.remove(&entry).unwrap();
+        self.reservations.release(&paths);
+        self.blocked = false;
         if self.foreground == Some(delivery) {
             self.foreground = None;
         }
@@ -172,11 +202,11 @@ impl Window {
         true
     }
 
-    pub fn request_flush(&mut self) {
+    pub(crate) fn request_flush(&mut self) {
         self.flush = true;
     }
 
-    pub fn flushed(&mut self) {
+    pub(crate) fn flushed(&mut self) {
         self.flush = false;
         self.wake();
     }
@@ -195,3 +225,6 @@ impl Window {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

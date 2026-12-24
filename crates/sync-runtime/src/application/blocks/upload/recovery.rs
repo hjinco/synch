@@ -3,6 +3,14 @@
 use super::*;
 use sync_core::publication::recovery::{Changed, Journal, Rejection, Resolution};
 
+pub(super) fn reason(rejection: &ServerRejection) -> Rejection {
+    match rejection.code.as_str() {
+        "invalid_upload" | "upload_expired" => Rejection::InvalidTransfer,
+        "stale_revision" => Rejection::Stale,
+        _ => Rejection::Other,
+    }
+}
+
 pub(in crate::application::blocks) fn journal(state: &StateRow) -> Journal {
     if state.sending() {
         Journal::Sending
@@ -20,11 +28,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         rejection: &ServerRejection,
         context: Context,
     ) -> Resolution {
-        let reason = match rejection.code.as_str() {
-            "invalid_upload" | "upload_expired" => Rejection::InvalidTransfer,
-            "stale_revision" => Rejection::Stale,
-            _ => Rejection::Other,
-        };
+        let reason = reason(rejection);
         let Some(check) = reason.check(context) else {
             return Resolution::Propagate;
         };

@@ -2,6 +2,7 @@
 //! snapshot regardless of the order in which hash workers finish.
 use super::*;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use sync_core::planner::{Planner, push::Read};
 
 pub(super) async fn list<S: Scan>(
     io: &S,
@@ -55,20 +56,17 @@ pub(super) async fn observe<S: Scan>(
         }
         summary.files_scanned += 1;
         let (source, existing) = owners.source(entries, &file.path);
-        if source.can_reuse_hash()
-            && existing
+        let cached = || {
+            existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
                 .is_some()
-            && !io.recheck_snapshot(&file.path)
-        {
-            continue;
+                && !io.recheck_snapshot(&file.path)
+        };
+        match Planner::read_source(source, cached, || io.can_hash(&file)) {
+            Read::Cached => {}
+            Read::Hash => requested.push(file),
+            Read::Defer { possible_move } => *possible_rename |= possible_move,
         }
-        if !io.can_hash(&file) {
-            // A new, unreadable path could be a rename of a missing owner.
-            *possible_rename |= source.could_hide_move();
-            continue;
-        }
-        requested.push(file);
     }
     #[cfg(feature = "test-support")]
     io.phase("hashingMs")?;

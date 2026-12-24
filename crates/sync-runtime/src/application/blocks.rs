@@ -109,6 +109,8 @@ impl TransferChange {
 
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
+    #[cfg(feature = "test-support")]
+    fn planned_file(&self, _entry: sync_core::EntryId, _command: crate::scheduler::trace::File) {}
     type Error: Clone;
     type Bytes: Bytes + Clone + manifest::DownloadBuffer;
     type Crypto: Crypto<Bytes = Self::Bytes, Error = Self::Error>;
@@ -342,6 +344,23 @@ pub trait Host: Clone + 'static {
     ) -> Result<bool, Self::Error> {
         self.move_checked(path, Some(path), hash, revision).await
     }
+    /// A conflict can have its own protected capture, even at the
+    /// revision used by an earlier rotation. A rollback in progress
+    /// takes priority over either forward operation.
+    async fn restore_conflict_capture(
+        &self,
+        path: &str,
+        hash: &str,
+        revision: Revision,
+        aligned: bool,
+    ) -> Result<bool, Self::Error> {
+        if aligned {
+            self.move_aligned_conflict(path, Some(path), hash, revision)
+                .await
+        } else {
+            self.restore_capture(path, hash, revision).await
+        }
+    }
     /// Only a failure before publication can defer an individual download.
     fn staging_deferral(_error: &Self::Error) -> Option<InstallDeferral> {
         None
@@ -436,6 +455,16 @@ pub struct Blocks<'a, H: Host, T> {
     tables: &'a T,
     rejections: &'a dyn receipt::Rejections<H::Error>,
     coordinator: &'a Coordinator,
+}
+
+#[cfg(feature = "test-support")]
+impl<H: Host, T> Blocks<'_, H, T> {
+    fn planned_row(&self, entry: &str, command: impl Into<crate::scheduler::trace::File>) {
+        if let Ok(id) = entry.parse() {
+            self.host
+                .planned_file(crate::engine::entry_id(id), command.into());
+        }
+    }
 }
 
 impl<S: crate::application::pull::PullStore> Attachment<S> {
@@ -717,12 +746,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await
     }
 
+    /// Commit related entries atomically. The last owner can lose the
+    /// session while the store is publishing the transaction. Leave that
+    /// evidence for the new owner without reporting a stale completion.
+    async fn write_set(&self, writes: Vec<PushWrite>) -> Result<bool, H::Error> {
+        self.check_generation()?;
+        let applied = store::run(self.tables, Op::CommitPush(writes))
+            .await
+            .map_err(Into::into)?;
+        self.check_generation()?;
+        Ok(applied)
+    }
+
     async fn write_block(&self, write: PushWrite) -> Result<(), H::Error> {
         self.check_generation()?;
         if !self.write_journal(write).await? {
             return Err(H::invalid("Block snapshot changed"));
         }
-        Ok(())
+        // The transaction may have committed while the caller lost the
+        // session. Leave its durable evidence for the next owner.
+        self.check_generation()
+    }
+
+    /// A host transition owns the exact encrypted request and its projected
+    /// successor together. Return the successor only after the CAS and
+    /// lifetime check. No second scheduler database is needed for replay.
+    async fn advance(&self, (write, next): (PushWrite, StateRow)) -> Result<StateRow, H::Error> {
+        self.write_block(write).await?;
+        Ok(next)
     }
 }
 

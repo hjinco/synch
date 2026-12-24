@@ -9,7 +9,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::scheduler::Timer;
+pub use sync_runtime::scheduler::trace::File;
+use sync_runtime::scheduler::trace::Turn as Issued;
+use sync_runtime::scheduler::{Timer, trace::EntryId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -266,10 +268,67 @@ impl From<&Error> for Problem {
     }
 }
 
+/// Keep the full ordered selection even when every selected file is
+/// already current and no individual worker is needed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Turn {
+    Pull,
+    Push { priority: Vec<String> },
+    Stop,
+    Recover { entries: Vec<String> },
+}
+
+impl From<Issued<'_>> for Turn {
+    fn from(turn: Issued<'_>) -> Self {
+        let anonymize = |ids: &[String]| {
+            ids.iter()
+                .map(|entry| match entry.parse::<sync_content::v3::Id>() {
+                    Ok(id) => crate::digest(&id.bytes()),
+                    Err(_) => crate::digest(entry.as_bytes()),
+                })
+                .collect()
+        };
+        match turn {
+            Issued::Pull => Self::Pull,
+            Issued::Push(ids) => Self::Push {
+                priority: anonymize(ids),
+            },
+            Issued::Stop => Self::Stop,
+            Issued::Recover(ids) => Self::Recover {
+                entries: anonymize(ids),
+            },
+        }
+    }
+}
+
+/// Number of host events preceding each planner command. Keeping this
+/// separate preserves event positions used by receipts, timers and tickets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Planned {
+    pub after: usize,
+    pub peer: u64,
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Command {
+    Turn(Turn),
+    File { entry: String, action: File },
+}
+
+#[derive(Default)]
+struct History {
+    events: Vec<Event>,
+    commands: Vec<Planned>,
+}
+
 /// Scoped to one explorer run. Sharing this across its successive worlds
 /// preserves their boundaries even on an assertion or an early return.
 #[derive(Clone, Default)]
-pub struct Recording(Rc<RefCell<Vec<Event>>>);
+pub struct Recording(Rc<RefCell<History>>);
 
 impl Recording {
     /// Identify a ready ticket for a peer-priority scheduling experiment.
@@ -277,6 +336,7 @@ impl Recording {
     pub fn ticket_peer(&self, ticket: u64) -> Option<u64> {
         self.0
             .borrow()
+            .events
             .iter()
             .rev()
             .take_while(|e| !matches!(e, Event::World(_)))
@@ -289,11 +349,26 @@ impl Recording {
     }
 
     pub fn take(&self) -> Vec<Event> {
-        self.0.take()
+        self.0.take().events
+    }
+
+    pub fn take_execution(&self) -> (Vec<Event>, Vec<Planned>) {
+        let history = self.0.take();
+        (history.events, history.commands)
+    }
+
+    fn planned(&self, peer: u64, command: Command) {
+        let mut history = self.0.borrow_mut();
+        let after = history.events.len();
+        history.commands.push(Planned {
+            after,
+            peer,
+            command,
+        });
     }
 
     pub(crate) fn push(&self, event: Event) -> usize {
-        let mut events = self.0.borrow_mut();
+        let events = &mut self.0.borrow_mut().events;
         let id = events.len();
         events.push(event);
         id
@@ -367,6 +442,21 @@ impl Registration {
 }
 
 impl Clock {
+    pub(crate) fn planned_turn(&self, turn: Issued<'_>) {
+        if let Some(log) = self.recording() {
+            log.planned(self.peer_id(), Command::Turn(turn.into()));
+        }
+    }
+
+    pub(crate) fn planned_file(&self, entry: EntryId, action: File) {
+        if let Some(log) = self.recording() {
+            // Simulator identities are deterministic across worlds. Hash the
+            // synthetic ID, never the filename or the encrypted payload.
+            let entry = crate::digest(&entry.0.to_be_bytes());
+            log.planned(self.peer_id(), Command::File { entry, action });
+        }
+    }
+
     pub(crate) fn event(&self, event: impl FnOnce(u64) -> Event) {
         if let Some(log) = self.recording() {
             log.push(event(self.peer_id()));
@@ -408,5 +498,24 @@ impl Clock {
             delay_ms: delay,
         });
         Some(Registration(log, id))
+    }
+}
+
+#[test]
+fn turn_selection_preserves_order_and_identity_without_plaintext() {
+    let ids = [
+        "00000000-0000-4000-8000-000000000002".to_string(),
+        "legacy-key".to_string(),
+    ];
+    let reversed = [ids[1].clone(), ids[0].clone()];
+    let replaced = [ids[0].clone(), "another-key".to_string()];
+    for command in [Issued::Push, Issued::Recover] {
+        let selected = Turn::from(command(&ids));
+        assert_ne!(selected, Turn::from(command(&reversed)));
+        assert_ne!(selected, Turn::from(command(&replaced)));
+        let json = serde_json::to_string(&selected).unwrap();
+        assert!(!ids.iter().any(|id| json.contains(id)));
+        let entry = ids[0].parse::<sync_content::v3::Id>().unwrap();
+        assert!(json.contains(&crate::digest(&entry.bytes())));
     }
 }

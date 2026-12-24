@@ -35,6 +35,8 @@ pub enum Action<I> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {
     Continue,
+    AwaitLocal,
+    Pending,
     Idle,
     Done,
 }

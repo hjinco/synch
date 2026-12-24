@@ -4,8 +4,15 @@
 //!
 //! Never build a new set over a running publication. Resume the containing
 //! scheduler journal first. Only verified observations belong in this view.
+pub mod control;
+pub mod execution;
+pub mod index;
 pub mod ownership;
 pub mod paths;
+pub mod pull;
+pub mod push;
+pub mod recovery;
+pub mod state;
 
 use crate::{
     Action, Binding, Entry, EntryId, Event, Observation, PathId, Token,

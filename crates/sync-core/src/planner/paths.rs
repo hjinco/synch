@@ -129,6 +129,15 @@ impl<'a> Write<'a> {
         }
     }
 
+    /// Page grouping and live admission must reserve the same spellings.
+    /// A rename touching its own alias runs alone, holding both spellings.
+    pub fn aliases(self, alias: impl Fn(&str) -> String) -> (String, Option<String>) {
+        match self {
+            Self::File(path) => (alias(path), None),
+            Self::Metadata { source, target } => (alias(source), target.map(alias)),
+        }
+    }
+
     pub fn file(&self) -> Option<&'a str> {
         match self {
             Self::File(path) => Some(*path),

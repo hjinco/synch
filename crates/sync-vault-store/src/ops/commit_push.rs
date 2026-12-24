@@ -22,6 +22,8 @@ pub struct PushWrite {
     #[serde(skip)]
     merge_output: Option<Value>,
     #[serde(skip)]
+    chained_move: Option<Box<Value>>,
+    #[serde(skip)]
     displacement: Option<Box<Value>>,
     #[serde(skip)]
     retire: Option<Retirement>,
@@ -48,7 +50,9 @@ impl Expected {
 
     fn matches(&self, record: Option<&Record>) -> bool {
         match self {
-            Self::Host(value) => same_snapshot(record, value),
+            Self::Host(value) => {
+                !record.is_some_and(Record::has_chained_move) && same_snapshot(record, value)
+            }
             Self::Observed(state) => record.map(Record::state).as_ref() == state.as_deref(),
         }
     }
@@ -78,12 +82,40 @@ impl PushWrite {
             queue_block: false,
             upload_attempt: None,
             merge_output: None,
+            chained_move: None,
             displacement: None,
             retire: None,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
         }
+    }
+
+    /// Publish only as part of the complete cycle. The marker makes an
+    /// interrupted exchange distinguishable from a queued local rename.
+    pub fn prepare_chained_move(
+        expected: StateRow,
+        head: crate::RemoteRow,
+        vault: Id,
+    ) -> Option<(Self, StateRow)> {
+        let previous = expected.remote.as_ref()?;
+        if expected.has_chained_move()
+            || head.entry_id != expected.entry_id
+            || previous.deleted
+            || previous.v3.is_none()
+            || previous.revision <= expected.base.revision
+            || previous.revision >= head.revision
+            || previous.path.as_deref()? != expected.local.as_ref()?.live_path()?
+        {
+            return None;
+        }
+        let mut next = expected.clone();
+        next.remote = Some(head);
+        let marker = Box::new(next.chained_move_binding(vault)?);
+        let mut write = Self::observed(Some(expected), next.clone().into(), false);
+        next.chained_move = Some(marker.clone());
+        write.chained_move = Some(marker);
+        Some((write, next))
     }
 
     /// Preserve the original edit and the new remote path across the
@@ -273,6 +305,13 @@ pub(super) fn apply(
         // one mutation so unrelated writes can never mark a later upload unsent.
         let replaced = record.pending_mutation_id.as_ref()
             != current.and_then(|r| r.pending_mutation_id.as_ref());
+        if let Some(marker) = &write.chained_move {
+            record
+                .extra
+                .insert(Record::CHAINED_MOVE.into(), marker.as_ref().clone());
+        } else {
+            record.extra.remove(Record::CHAINED_MOVE);
+        }
         if let Some(marker) = &write.displacement {
             record
                 .extra

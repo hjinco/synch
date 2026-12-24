@@ -1,48 +1,11 @@
-use super::mutation;
+use super::{mutation, state};
 use crate::realtime::V3Proof;
 use sync_content::{
     Operation,
     v3::{Id, SealedRevision},
 };
-use sync_core::{
-    Mutation,
-    publication::{Phase, Proof, Work},
-};
-use sync_vault_store::{PendingRow, RemoteRow, RevisionInfo, StateRow, UploadPhase};
-
-/// An operation handle is meaningful only with the original StateRow.
-/// Keep V2 requests in their own receipt domain, even after negotiating V3.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Publication {
-    Legacy,
-    Block { operation: Mutation, phase: Phase },
-}
-
-pub(crate) fn publication(
-    state: &StateRow,
-    vault: Id,
-) -> Result<Option<Publication>, &'static str> {
-    let Some(p) = &state.dirty else {
-        return Ok(None);
-    };
-    if !state.matches_upload(vault) || p.entry_id != state.entry_id {
-        return Err("Upload attempt changed");
-    }
-    if p.v3.is_none() {
-        return Ok(Some(Publication::Legacy));
-    }
-    let phase = match p.upload_phase() {
-        Some(UploadPhase::Planning) => Phase::Queued,
-        Some(UploadPhase::Sending) => Phase::Sending,
-        Some(UploadPhase::Committing) => Phase::Submitted,
-        None if p.queued_block() => Phase::Queued,
-        None => Phase::Submitted,
-    };
-    Ok(Some(Publication::Block {
-        operation: mutation(p.mutation_id.parse()?),
-        phase,
-    }))
-}
+use sync_core::publication::{Proof, Work};
+use sync_vault_store::{PendingRow, RemoteRow, RevisionInfo, StateRow};
 
 pub(crate) fn direct_successor(pending: &PendingRow, revision: u64) -> bool {
     pending.base_revision.checked_add(1) == Some(revision)
@@ -87,26 +50,10 @@ pub(crate) fn metadata_only(state: &StateRow, info: &RevisionInfo) -> bool {
 /// against the legacy protocol or explicitly converted before this point.
 pub(crate) fn outgoing(state: &StateRow, vault: Id) -> Result<Work, &'static str> {
     let invalid = "Unresolved v3 queued edit";
-    let Some(Publication::Block { operation, phase }) = publication(state, vault)? else {
-        return Err(invalid);
-    };
-    let pending = state.dirty.as_ref().ok_or(invalid)?;
-    let local = state.local.as_ref().ok_or(invalid)?;
-    let info = pending.v3.as_deref().ok_or(invalid)?;
-    if pending.blocked.is_some()
-        || pending.displacing()
-        || !pending.matches_source(local, &state.base)
-        || state.entry_id != local.entry_id
-        || state.entry_id != state.base.entry_id
-    {
-        return Err(invalid);
-    }
-    let proof = if metadata_only(state, info) {
-        Proof::Metadata
-    } else {
-        Proof::Transfer
-    };
-    phase.plan(operation, proof).map_err(|_| invalid)
+    state::pending(state, vault)?
+        .ok_or(invalid)?
+        .outgoing()
+        .map_err(|_| invalid)
 }
 
 /// The same check guards grouped sends, one-off sends and receipt replay.

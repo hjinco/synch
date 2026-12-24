@@ -225,6 +225,14 @@ impl Device {
 }
 
 impl Host for Device {
+    #[cfg(feature = "correctness")]
+    fn planned_file(
+        &self,
+        entry: sync_runtime::scheduler::trace::EntryId,
+        action: sync_runtime::scheduler::trace::File,
+    ) {
+        self.clock.planned_file(entry, action);
+    }
     type Error = Error;
     type Bytes = Vec<u8>;
     type Crypto = MappedCrypto<Error>;

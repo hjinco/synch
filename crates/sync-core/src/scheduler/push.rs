@@ -5,7 +5,7 @@ use super::{pages::*, window::Slot};
 use crate::planner::paths::Window;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Saves(Vec<String>);
 
 impl Saves {

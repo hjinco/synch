@@ -7,3 +7,5 @@
 ## Fixed
 
 - Fixed an `Unresolved v3 revision` error when you kept typing during an upload. Synch now syncs the latest save automatically.
+- Fixed a sync stall when two files swapped names on one device and the same file was edited on both devices.
+- Fixed an early sync completion report when you saved another edit during manual sync.

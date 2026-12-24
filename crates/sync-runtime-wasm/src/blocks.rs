@@ -72,8 +72,21 @@ impl blocks::Session for Run {
     }
 }
 
-fn undo_operation(revision: sync_content::v3::Revision) -> String {
-    format!("{}-{}-c", revision.entry_id, revision.revision)
+enum Capture {
+    Move,
+    AlignedConflict,
+    Undo,
+}
+
+impl Capture {
+    fn key(self, revision: sync_content::v3::Revision) -> String {
+        let suffix = match self {
+            Self::Move => "",
+            Self::AlignedConflict => "-f",
+            Self::Undo => "-c",
+        };
+        format!("{}-{}{suffix}", revision.entry_id, revision.revision)
+    }
 }
 
 impl Direct {
@@ -447,7 +460,7 @@ impl blocks::Host for Direct {
         hash: &str,
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
-        let operation = format!("{}-{}", revision.entry_id, revision.revision);
+        let operation = Capture::Move.key(revision);
         self.move_verified(from, to, hash, &operation).await
     }
     async fn move_aligned_conflict(
@@ -457,7 +470,7 @@ impl blocks::Host for Direct {
         hash: &str,
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
-        let operation = format!("{}-{}-f", revision.entry_id, revision.revision);
+        let operation = Capture::AlignedConflict.key(revision);
         self.move_verified(from, to, hash, &operation).await
     }
     async fn undo_conflict_move(
@@ -468,7 +481,7 @@ impl blocks::Host for Direct {
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
         // Protected storage retains the forward capture for open handles.
-        self.move_verified(copy, Some(destination), hash, &undo_operation(revision))
+        self.move_verified(copy, Some(destination), hash, &Capture::Undo.key(revision))
             .await
     }
     async fn begin_download(
@@ -520,4 +533,19 @@ impl blocks::manifest::SnapshotHost for Direct {
             .until(opening, wasm_bindgen_futures::spawn_local)
             .await
     }
+}
+
+#[test]
+fn an_aligned_conflict_and_its_rollback_do_not_reuse_the_rotation_capture() {
+    use sync_content::{Operation, v3::Revision};
+    let id = "00000000-0000-4000-8000-000000000001";
+    let revision = Revision {
+        entry_id: id.parse().unwrap(),
+        revision: 7,
+        op: Operation::Upsert,
+        content_ref: None,
+    };
+    assert_eq!(Capture::Move.key(revision), format!("{id}-7"));
+    assert_eq!(Capture::AlignedConflict.key(revision), format!("{id}-7-f"));
+    assert_eq!(Capture::Undo.key(revision), format!("{id}-7-c"));
 }

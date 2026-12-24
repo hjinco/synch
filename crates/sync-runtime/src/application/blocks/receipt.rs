@@ -5,12 +5,7 @@ use crate::{application::pull::PullStore, pull::Marker};
 use futures_util::future::LocalBoxFuture;
 use sync_core::publication::recovery::{Context, Resolution};
 
-pub(super) enum Receipt {
-    Accepted,
-    Moved,
-    Rejected,
-    Deferred,
-}
+pub(super) use sync_core::planner::recovery::dispatch::Receipt;
 
 pub(super) trait Rejections<E> {
     fn hold(&self, marker: Marker) -> LocalBoxFuture<'_, Result<(), E>>;
@@ -63,7 +58,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Receipt, H::Error> {
         let invalid = || H::invalid("Invalid v3 receipt journal");
         let p = state.dirty.as_ref().ok_or_else(invalid)?;
-        if !self.receipt_valid(p.created_at) {
+        if self.coordinator.recovery_pending(&state.entry_id) || !self.receipt_valid(p.created_at) {
             return Ok(Receipt::Deferred);
         }
         let info = p.v3.as_ref().ok_or_else(invalid)?;
@@ -122,12 +117,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Ok((guard, replaced))
         };
         drop(verify().await?);
-        if !attempt.receipt_valid(p.created_at) {
+        if self.coordinator.recovery_pending(&state.entry_id)
+            || !attempt.receipt_valid(p.created_at)
+        {
             return Ok(Receipt::Deferred);
         }
         match attempt.send_commit(mutation, &sealed, proof).await? {
             Ok(_) => {
                 let (_guard, replaced) = verify().await?;
+                if self.coordinator.recovery_pending(&state.entry_id) {
+                    return Ok(Receipt::Deferred);
+                }
                 let row = RemoteRow {
                     entry_id: state.entry_id.clone(),
                     revision: revision.revision,

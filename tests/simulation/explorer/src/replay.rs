@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
 use sync_simulation_host::replay::events::Recording;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 fn legacy_version() -> u8 {
     1
 }
@@ -92,10 +92,15 @@ pub fn record(s: Scenario) -> Run {
 
 impl Trace {
     pub fn replay(self) -> Result<Outcome, String> {
-        // Only pre-upgrade traces may omit execution evidence.
+        // Never silently downgrade a damaged trace. V1 recorded selections,
+        // V2 also recorded host I/O, V3 requires the actual planner commands.
         match (self.version, &self.execution) {
-            (1, None) | (VERSION, Some(_)) => (),
-            (VERSION, None) => return Err("missing execution evidence".into()),
+            (1, None) => (),
+            (2, Some(execution)) if execution.commands.is_none() => (),
+            (2, Some(_)) => return Err("unexpected planner commands in legacy trace".into()),
+            (VERSION, Some(execution)) if execution.commands.is_some() => (),
+            (VERSION, Some(_)) => return Err("missing planner commands".into()),
+            (2 | VERSION, None) => return Err("missing execution evidence".into()),
             (1, Some(_)) => return Err("unexpected execution evidence in legacy trace".into()),
             (other, _) => return Err(format!("unsupported replay version {other}")),
         }
@@ -160,7 +165,7 @@ fn run(s: Scenario, mut select: impl FnMut(&[u64]) -> u64 + 'static) -> Run {
     Run {
         trace: Trace {
             version: VERSION,
-            execution: Some(Execution::new(recording.take(), &result)),
+            execution: Some(Execution::new(recording.take_execution(), &result)),
             scenario: s,
             activity,
             decisions: log.take(),
