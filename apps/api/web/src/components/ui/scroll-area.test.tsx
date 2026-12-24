@@ -190,7 +190,9 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Actions for Personal notes" }));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for Personal notes" }));
+    await user.keyboard("{ArrowDown}");
     const menu = await screen.findByRole("menu");
     const deleteItem = within(menu).getByRole("menuitem", { name: "Delete" });
 
@@ -200,12 +202,9 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
 
     const copyItem = within(menu).getByRole("menuitem", { name: "Copy vault ID" });
     expect(within(menu).getAllByRole("menuitem")).toEqual([copyItem, deleteItem]);
-    if (document.activeElement !== copyItem) {
-      await user.keyboard("{ArrowDown}");
-    }
-    expect(document.activeElement).toBe(copyItem);
+    await waitFor(() => expect(document.activeElement).toBe(copyItem));
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(deleteItem);
+    await waitFor(() => expect(document.activeElement).toBe(deleteItem));
   });
 
   it.each([false, true])("renders SelectContent without focusable or group scroll wrappers (touch=%s)", async (isTouch) => {
