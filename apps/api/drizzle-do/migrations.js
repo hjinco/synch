@@ -13,6 +13,7 @@ import m0010 from './0010_sync_v3_objects.sql';
 import m0011 from './0011_read_transfer_root.sql';
 import m0012 from './0012_remove_file_size_limit.sql';
 import m0013 from './0013_health_counts.sql';
+import m0014 from './0014_health_snapshot_covering_indexes.sql';
 
   export default {
     journal,
@@ -30,7 +31,8 @@ m0009,
 m0010,
 m0011,
 m0012,
-m0013
+m0013,
+m0014
     }
   }
   

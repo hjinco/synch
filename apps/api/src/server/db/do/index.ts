@@ -133,6 +133,12 @@ export const blobs = sqliteTable(
 		index("idx_blobs_pending_io").on(table.ioUntil, table.blobId)
 			.where(sql`${table.ioUntil} IS NOT NULL`),
 		index("idx_blobs_state_delete_after").on(table.state, table.deleteAfter),
+		index("idx_blobs_state_delete_after_cov")
+			.on(table.state, table.deleteAfter, table.ioUntil, table.blobId)
+			.where(sql`${table.state} = 'pending_delete' AND ${table.ioUntil} IS NULL`),
+		index("idx_blobs_state_kind_uploaded")
+			.on(table.state, table.kind, table.lastUploadedAt, table.blobId)
+			.where(sql`${table.state} = 'staged' AND ${table.kind} = 'whole'`),
 	],
 );
 
@@ -182,6 +188,7 @@ export const localVaultConnections = sqliteTable(
 	(table) => [
 		uuidCheck(table.localVaultId),
 		primaryKey({ columns: [table.userId, table.localVaultId] }),
+		index("idx_local_vault_connections_last_connected_at").on(table.lastConnectedAt),
 	],
 );
 
