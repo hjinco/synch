@@ -210,7 +210,9 @@ export class MockButtonComponent {
   text = "";
   disabled = false;
   destructive = false;
-  private clickCallback: (() => void | Promise<void>) | null = null;
+  private clickCallback: (() => unknown) | null = null;
+
+  constructor(private readonly dismiss?: () => void) {}
 
   setButtonText(value: string): this {
     this.text = value;
@@ -231,7 +233,7 @@ export class MockButtonComponent {
     return this;
   }
 
-  onClick(callback: () => void | Promise<void>): this {
+  onClick(callback: () => unknown): this {
     this.clickCallback = callback;
     return this;
   }
@@ -243,7 +245,8 @@ export class MockButtonComponent {
 
     this.buttonEl.addClass("mod-loading");
     try {
-      await this.clickCallback?.();
+      const keepOpen = await this.clickCallback?.();
+      if (!keepOpen) this.dismiss?.();
     } finally {
       this.buttonEl.removeClass("mod-loading");
     }
@@ -568,6 +571,19 @@ export class Modal {
   onOpen(): void {}
 
   onClose(): void {}
+}
+
+export class ConfirmationModal extends Modal {
+  addButton(configure: (button: MockButtonComponent) => void): this {
+    const button = new MockButtonComponent(() => this.close());
+    buttonComponents.push(button);
+    configure(button);
+    return this;
+  }
+
+  addCancelButton(text: string): this {
+    return this.addButton((button) => button.setButtonText(text));
+  }
 }
 
 export class Component {

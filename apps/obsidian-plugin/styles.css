@@ -639,6 +639,15 @@ button.synch-status-bar-button:focus-visible {
   margin: 0 0 1rem;
 }
 
+.synch-create-vault {
+  padding-block-start: var(--size-4-3);
+}
+
+.synch-create-vault .synch-modal-error:empty {
+  margin: 0;
+  min-height: 0;
+}
+
 .synch-modal-error {
   color: var(--text-error);
   font-size: var(--font-ui-small);

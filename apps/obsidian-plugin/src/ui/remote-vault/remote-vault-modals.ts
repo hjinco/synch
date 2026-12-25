@@ -1,4 +1,4 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, ConfirmationModal, Modal, Setting } from "obsidian";
 
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import {
@@ -22,7 +22,7 @@ export async function openCreateRemoteVaultModal(
   return await modal.openAndWait();
 }
 
-class CreateRemoteVaultModal extends Modal {
+class CreateRemoteVaultModal extends ConfirmationModal {
   private resolver: ((value: CreateRemoteVaultInput | null) => void) | null = null;
   private result: CreateRemoteVaultInput | null = null;
   private vaultName: string;
@@ -35,6 +35,7 @@ class CreateRemoteVaultModal extends Modal {
     super(app);
     this.vaultName = initialVaultName;
     this.organizationId = organizations[0]?.id;
+    this.buildForm();
   }
 
   async openAndWait(): Promise<CreateRemoteVaultInput | null> {
@@ -44,9 +45,9 @@ class CreateRemoteVaultModal extends Modal {
     });
   }
 
-  onOpen(): void {
+  private buildForm(): void {
     const { contentEl } = this;
-    contentEl.empty();
+    contentEl.addClass("synch-create-vault");
     let createButton: { setDisabled(value: boolean): unknown } | null = null;
     const updateCreateButtonState = (): void => {
       const validationError = this.getValidationError();
@@ -160,17 +161,16 @@ class CreateRemoteVaultModal extends Modal {
     });
     updatePasswordError();
 
-    new Setting(contentEl)
-      .addButton((button) => {
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        });
-      })
-      .addButton((button) => {
-        button.setButtonText(t("vault.create")).setCta().onClick(submitCreate);
-        createButton = button;
-        updateCreateButtonState();
+    this.addCancelButton(t("cancel"));
+    this.addButton((button) => {
+      button.setButtonText(t("vault.create")).setCta().onClick(async () => {
+        await submitCreate();
+        // The form owns closing so cancelling the backup prompt keeps the inputs.
+        return true;
       });
+      createButton = button;
+      updateCreateButtonState();
+    });
   }
 
   onClose(): void {

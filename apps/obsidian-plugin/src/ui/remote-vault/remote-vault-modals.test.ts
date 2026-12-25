@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from "bun:test";
 
 import {
   findButton,
+  findLatestButton,
+  getOpenModals,
   getCreatedElementTexts,
   getCreatedElements,
   getDropdownComponents,
@@ -41,6 +43,23 @@ describe("create vault modal", () => {
     await confirmPasswordInput?.change("vault-password");
 
     expect(createButton?.disabled).toBe(true);
+  });
+
+  it("keeps the form open when the backup prompt is cancelled", async () => {
+    const result = openCreateRemoteVaultModal(new App(), "Personal");
+    const [, password, confirmation] = getTextComponents();
+    await password!.change("correct horse battery staple");
+    await confirmation!.change("correct horse battery staple");
+
+    const create = findButton(t("vault.create"))!;
+    const pending = create.click();
+    await findLatestButton(t("cancel"))!.click();
+    await pending;
+
+    expect(getOpenModals()).toHaveLength(1);
+    expect(create.disabled).toBe(false);
+    await findButton(t("cancel"))!.click();
+    await expect(result).resolves.toBeNull();
   });
 
   it.each([
