@@ -156,6 +156,10 @@ describe("SynchPluginController Setup URI & health checks", () => {
       openExportDeviceSetup,
       openVersionHistoryPane: vi.fn(async () => {}),
       openConflictPane: vi.fn(async () => {}),
+      openSyncLogs: vi.fn(),
+      openDeletedFiles: vi.fn(),
+      isSyncEnabled: () => true,
+      setSyncEnabled: vi.fn(async () => {}),
       syncNow: vi.fn(async () => {}),
     });
 

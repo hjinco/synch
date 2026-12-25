@@ -237,7 +237,6 @@ export const en = {
     "server.saved": "Server URL saved.",
     "server.savedCloud": "Default server selected.",
     "server.saveFailed": ({ message }: { message: string }) => `Server settings could not be saved: ${message}`,
-    "server.signOutToChange": "Sign out to switch servers.",
     "server.verified": "Verified",
     "server.version": "Server version",
     "server.versionUnknown": "Unknown",

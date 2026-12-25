@@ -27,6 +27,8 @@ function createCommandController(
     createRemoteVaultFromPrompt: vi.fn(async () => {}),
     connectRemoteVaultFromPrompt: vi.fn(async () => {}),
     disconnectRemoteVault: vi.fn(async () => {}),
+    hasConnectedRemoteVault: () => true,
+    openExportDeviceSetup: vi.fn(async () => {}),
     openVersionHistoryPane: vi.fn(async () => {}),
     openConflictPane: vi.fn(async () => {}),
     openSyncLogs: vi.fn(),
