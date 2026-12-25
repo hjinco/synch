@@ -288,6 +288,7 @@ describe("connect vault onboarding", () => {
     const { selectTeamVault, flow } = setup();
     await selectTeamVault();
 
+    expect(getSettings().filter((row) => row.settingEl.classes.includes("synch-password-field"))).toHaveLength(1);
     const activeInput = getTextComponents().at(-1)!;
     const activeToggle = getExtraButtonComponents().at(-1)!;
     expect(activeInput.inputEl.type).toBe("password");
@@ -344,7 +345,7 @@ describe("connect vault onboarding", () => {
     await expect(result).resolves.toBe(false);
   });
 
-  it("shows a merge and backup warning for non-empty personal vaults and blocks connect until confirmed", async () => {
+  it("warns about merging and lets Enter connect without a backup toggle", async () => {
     const { item, selectTeamVault, flow } = setup();
     item.vault.personal = true;
     item.vault.shared = false;
@@ -353,26 +354,10 @@ describe("connect vault onboarding", () => {
     const { result } = await selectTeamVault();
     expect(getCreatedElementTexts()).toContain(t("vault.nonEmptyPersonalWarning"));
 
-    const connectBtn = button(t("vault.connect"));
-    expect(connectBtn.disabled).toBe(true);
-
-    // Pressing Enter or clicking before confirming does not submit
+    expect(getToggleComponents()).toHaveLength(0);
+    expect(button(t("vault.connect")).disabled).toBe(false);
     await getTextComponents().at(-1)?.change("my password");
     await getTextComponents().at(-1)?.pressKey("Enter");
-    await connectBtn.click();
-    expect(flow.connect).not.toHaveBeenCalled();
-
-    // Toggling confirmation enables connect, and unchecking disables it again
-    const confirmToggle = getToggleComponents().at(-1);
-    expect(confirmToggle?.value).toBe(false);
-    await confirmToggle?.change(true);
-    expect(connectBtn.disabled).toBe(false);
-
-    await confirmToggle?.change(false);
-    expect(connectBtn.disabled).toBe(true);
-
-    await confirmToggle?.change(true);
-    await connectBtn.click();
     expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
     await expect(result).resolves.toBe(true);
   });

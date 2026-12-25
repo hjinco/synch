@@ -26,7 +26,7 @@ export class ConnectVaultModal extends Modal {
   private createRequested = false;
   private busy = false;
   private closed = false;
-  private controls: Array<{ button: ButtonComponent; isDisabled?: () => boolean }> = [];
+  private controls: ButtonComponent[] = [];
   private errorRegion!: FormErrorRegion;
   private bodyEl!: HTMLElement;
   private selectedId: string | null = null;
@@ -84,38 +84,19 @@ export class ConnectVaultModal extends Modal {
     return row;
   }
 
-  private addButton(
-    setting: Setting,
-    label: string,
-    action: () => Promise<void> | void,
-    cta = false,
-    isDisabled?: () => boolean,
-  ): ButtonComponent {
+  private addButton(setting: Setting, label: string, action: () => Promise<void> | void, cta = false): ButtonComponent {
     let control!: ButtonComponent;
     setting.addButton((button) => {
-      button
-        .setButtonText(label)
-        .setDisabled(this.busy || (isDisabled?.() ?? false))
-        .onClick(() => this.run(action, button));
+      button.setButtonText(label).setDisabled(this.busy).onClick(() => this.run(action, button));
       if (cta) button.setCta();
-      this.controls.push({ button, isDisabled });
+      this.controls.push(button);
       control = button;
     });
     return control;
   }
 
-  private primary(
-    label: string,
-    action: () => Promise<void> | void,
-    isDisabled?: () => boolean,
-  ): ButtonComponent {
-    return this.addButton(this.row("synch-connect-primary"), label, action, true, isDisabled);
-  }
-
-  private syncControlDisabledState(): void {
-    this.controls.forEach(({ button, isDisabled }) => {
-      button.setDisabled(this.busy || (isDisabled?.() ?? false));
-    });
+  private primary(label: string, action: () => Promise<void> | void): ButtonComponent {
+    return this.addButton(this.row("synch-connect-primary"), label, action, true);
   }
 
   private hasModalFocus(): boolean {
@@ -154,7 +135,7 @@ export class ConnectVaultModal extends Modal {
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
     this.errorRegion.setError(null);
-    this.syncControlDisabledState();
+    this.controls.forEach((control) => control.setDisabled(this.busy));
     try {
       this.flow.assertCurrentAccount();
       await action();
@@ -163,7 +144,7 @@ export class ConnectVaultModal extends Modal {
     } finally {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
-      this.syncControlDisabledState();
+      this.controls.forEach((control) => control.setDisabled(this.busy));
       if (this.connected || this.createRequested) {
         this.close();
       } else if (!this.closed) {
@@ -318,31 +299,20 @@ export class ConnectVaultModal extends Modal {
     });
   }
 
-  private passwordForm(vaultId: string, enrollment: boolean, requireMergeConfirmation = false): void {
+  private passwordForm(vaultId: string, enrollment: boolean, showMergeWarning: boolean): void {
     let password = "";
     let confirmation = "";
-    let mergeConfirmed = !requireMergeConfirmation;
     let submitButton: ButtonComponent;
     const submit = async (): Promise<void> => {
-      if (requireMergeConfirmation && !mergeConfirmed) return;
       await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
       this.connected = true;
     };
-    if (requireMergeConfirmation) {
+    if (showMergeWarning) {
       const warning = this.bodyEl.createDiv({ cls: "synch-connect-warning" });
       const warningIcon = warning.createSpan({ cls: "synch-connect-warning-icon" });
       setIcon(warningIcon, "triangle-alert");
       warningIcon.setAttribute("aria-hidden", "true");
       warning.createEl("p", { text: t("vault.nonEmptyPersonalWarning"), cls: "synch-connect-warning-text" });
-
-      this.row("synch-connect-confirm")
-        .setName(t("vault.nonEmptyPersonalConfirm"))
-        .addToggle((toggle) => {
-          toggle.setValue(false).onChange((value) => {
-            mergeConfirmed = value;
-            this.syncControlDisabledState();
-          });
-        });
     }
     let passwordInputEl!: HTMLInputElement;
     const passwordRow = this.row("synch-connect-field")
@@ -373,7 +343,6 @@ export class ConnectVaultModal extends Modal {
     submitButton = this.primary(
       t(enrollment ? "vault.saveAndConnect" : "vault.connect"),
       submit,
-      () => requireMergeConfirmation && !mergeConfirmed,
     );
   }
 }

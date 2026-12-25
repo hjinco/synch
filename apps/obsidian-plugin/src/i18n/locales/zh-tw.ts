@@ -16,7 +16,6 @@ export const zhTw = {
     "vault.requestHelp": "需要新請求？",
     "vault.invitedNeedsEmpty": "受邀 vault 只能連線至空的本機 vault。請建立新的 Obsidian vault，在其中啟用 Synch 後重新連線。",
     "vault.nonEmptyPersonalWarning": "同步時會合併本機和伺服器上的檔案。請在連線前備份。",
-    "vault.nonEmptyPersonalConfirm": "我已備份並同意合併檔案",
     "vault.saveAndConnect": "儲存密碼並連線",
 
     "sharing.organization": "組織",

@@ -11,7 +11,6 @@ export const en = {
     "vault.requestHelp": "Need a new request?",
     "vault.invitedNeedsEmpty": "Invited vaults can only connect to an empty local vault. Create a new Obsidian vault, enable Synch there, and connect again.",
     "vault.nonEmptyPersonalWarning": "Sync will merge files on this device and the server. Back up this vault before connecting.",
-    "vault.nonEmptyPersonalConfirm": "I’ve backed up this vault and agree to merge files",
     "vault.saveAndConnect": "Save password and connect",
     "sharing.organization": "Organization",
     "sharing.title": "Vault sharing",

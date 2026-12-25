@@ -9,6 +9,7 @@ export function addPasswordRevealToggle(
   let revealed = false;
   let toggleButton!: ExtraButtonComponent;
 
+  setting.settingEl.addClass("synch-password-field");
   setting.addExtraButton((button) => {
     toggleButton = button;
     button.extraSettingsEl.addClass("synch-password-toggle");

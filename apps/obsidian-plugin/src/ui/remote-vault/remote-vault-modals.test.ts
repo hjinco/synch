@@ -141,6 +141,7 @@ describe("create vault modal", () => {
     void openCreateRemoteVaultModal(new App(), "Personal");
 
     const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    expect(getSettings().filter((row) => row.settingEl.classes.includes("synch-password-field"))).toHaveLength(2);
     const [passwordToggle, confirmToggle] = getExtraButtonComponents();
 
     expect(passwordInput?.inputEl.type).toBe("password");

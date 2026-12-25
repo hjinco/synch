@@ -16,7 +16,6 @@ export const de = {
     "vault.requestHelp": "Neue Anfrage nötig?",
     "vault.invitedNeedsEmpty": "Eingeladene Vaults können nur mit einem leeren lokalen Vault verbunden werden. Erstelle einen neuen Obsidian-Vault, aktiviere dort Synch und verbinde ihn erneut.",
     "vault.nonEmptyPersonalWarning": "Beim Synchronisieren werden Dateien auf diesem Gerät und dem Server zusammengeführt. Sichere den Vault vor dem Verbinden.",
-    "vault.nonEmptyPersonalConfirm": "Ich habe den Vault gesichert und stimme dem Zusammenführen zu",
     "vault.saveAndConnect": "Passwort speichern und verbinden",
 
     "sharing.organization": "Organisation",

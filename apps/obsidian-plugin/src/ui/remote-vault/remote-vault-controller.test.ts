@@ -102,14 +102,14 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
 describe("connection flow wiring", () => {
   beforeEach(resetObsidianMocks);
 
-  it("requires confirmation for a personal vault with existing files before connecting and starting sync", async () => {
+  it("warns before connecting a non-empty personal vault and starting sync", async () => {
     const { controller, deps, bootstrap } = connectionFixture("owner", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
     await nextTask();
     await latestButton("Notes").click();
     expect(getCreatedElementTexts()).toContain(t("vault.nonEmptyPersonalWarning"));
-    expect(latestButton(t("vault.connect")).disabled).toBe(true);
-    await getToggleComponents().at(-1)?.change(true);
+    expect(getToggleComponents()).toHaveLength(0);
+    expect(latestButton(t("vault.connect")).disabled).toBe(false);
     await getTextComponents().at(-1)?.change("my password");
     await latestButton(t("vault.connect")).click();
     await result;

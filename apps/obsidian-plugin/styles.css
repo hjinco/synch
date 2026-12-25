@@ -1202,22 +1202,43 @@ button.synch-status-bar-button:focus-visible {
   margin: 0;
 }
 
-.synch-connect-field .setting-item-control {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-}
-
 .synch-connect-field input {
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
-  width: auto;
   min-height: 40px;
 }
 
-.synch-password-toggle {
-  flex-shrink: 0;
+.synch-password-field .setting-item-control {
+  --synch-reveal-size: 28px;
+  position: relative;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.synch-password-field .setting-item-control input {
+  box-sizing: border-box;
+  min-width: 0;
+  padding-inline-end: calc(var(--synch-reveal-size) + 10px);
+}
+
+.synch-password-field .synch-password-toggle {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: var(--synch-reveal-size);
+  height: var(--synch-reveal-size);
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+}
+
+.synch-password-field .synch-password-toggle:is(:hover, :focus-visible) {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .synch-connect .synch-connect-primary {
@@ -1299,18 +1320,6 @@ button.synch-status-bar-button:focus-visible {
   margin: 0;
 }
 
-.synch-connect .synch-connect-confirm {
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 12px;
-}
-
-.synch-connect-confirm .setting-item-name {
-  font-size: var(--font-ui-small);
-  font-weight: var(--font-normal);
-  line-height: 1.4;
-}
-
 .synch-connect .synch-modal-error {
   margin: 14px 0 0;
 }
@@ -1324,9 +1333,12 @@ button.synch-status-bar-button:focus-visible {
     min-height: 44px;
   }
 
-  .synch-connect .synch-password-toggle {
-    min-width: 44px;
-    min-height: 44px;
+  .synch-password-field .setting-item-control {
+    --synch-reveal-size: 44px;
+  }
+
+  .synch-password-field .setting-item-control input {
+    min-height: 48px;
   }
 }
 

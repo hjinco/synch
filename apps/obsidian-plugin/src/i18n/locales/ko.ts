@@ -11,7 +11,6 @@ export const ko = {
     "vault.requestHelp": "새 요청이 필요한가요?",
     "vault.invitedNeedsEmpty": "초대받은 vault는 비어 있는 로컬 vault에만 연결할 수 있습니다. 새 Obsidian vault를 만들고 Synch를 활성화한 뒤 다시 연결하세요.",
     "vault.nonEmptyPersonalWarning": "동기화를 시작하면 이 기기와 서버의 파일이 합쳐집니다. 연결 전에 백업하세요.",
-    "vault.nonEmptyPersonalConfirm": "백업했습니다. 파일을 합쳐도 됩니다.",
     "vault.saveAndConnect": "비밀번호 저장 후 연결",
     "sharing.organization": "조직",
     "sharing.title": "Vault 공유",

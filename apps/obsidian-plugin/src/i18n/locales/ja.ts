@@ -16,7 +16,6 @@ export const ja = {
     "vault.requestHelp": "新しい申請が必要ですか？",
     "vault.invitedNeedsEmpty": "招待されたvaultは空のローカルvaultにのみ接続できます。新しいObsidian vaultを作成し、Synchを有効にして接続してください。",
     "vault.nonEmptyPersonalWarning": "同期を始めると、この端末とサーバーのファイルが統合されます。接続前にバックアップしてください。",
-    "vault.nonEmptyPersonalConfirm": "バックアップを済ませ、ファイルの統合に同意します",
     "vault.saveAndConnect": "パスワードを保存して接続",
 
     "sharing.organization": "組織",
