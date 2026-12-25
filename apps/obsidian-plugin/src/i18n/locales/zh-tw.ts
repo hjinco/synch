@@ -17,9 +17,6 @@ export const zhTw = {
     "vault.invitedNeedsEmpty": "受邀 vault 只能連線至空的本機 vault。請建立新的 Obsidian vault，在其中啟用 Synch 後重新連線。",
     "vault.nonEmptyPersonalWarning": "同步時會合併本機和伺服器上的檔案。請在連線前備份。",
     "vault.nonEmptyPersonalConfirm": "我已備份並同意合併檔案",
-    "sync.initialSyncBanner": "Vault 已連線 — 同步已暫停。請在開始首次同步前檢查下方的檔案同步規則。本機檔案將與遠端檔案合併。",
-    "sync.pausedBeforeInitialSync": "首次同步前已暫停",
-    "sync.pausedBeforeInitialSyncNamed": ({ name }: { name: string }) => `已連線至 ${name} · 首次同步前已暫停`,
     "vault.saveAndConnect": "儲存密碼並連線",
 
     "sharing.organization": "組織",

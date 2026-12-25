@@ -23,7 +23,7 @@ export interface SynchRemoteVaultControllerDeps {
   createVaultAccessContext: () => Promise<VaultAccessContext>;
   hasConnectedRemoteVault: () => boolean;
   initializeSyncStoreForActiveRemoteVault: () => Promise<void>;
-  pauseSyncForInitialSetup: () => Promise<void>;
+  ensureAutoSyncState: () => Promise<void>;
   resetSyncConnection: () => Promise<void>;
   notifyError: (error: unknown, contextKey: SynchErrorContextKey) => void;
 }
@@ -57,8 +57,8 @@ export class SynchRemoteVaultController {
       }
 
       await this.deps.remoteVaultManager.createRemoteVault(input);
-      await this.deps.pauseSyncForInitialSetup();
       await this.deps.initializeSyncStoreForActiveRemoteVault();
+      await this.deps.ensureAutoSyncState();
     } catch (error) {
       this.deps.notifyError(error, "error.vaultCreation");
     } finally {
@@ -95,8 +95,8 @@ export class SynchRemoteVaultController {
         },
       );
       if (connected) {
-        await this.deps.pauseSyncForInitialSetup();
         await this.deps.initializeSyncStoreForActiveRemoteVault();
+        await this.deps.ensureAutoSyncState();
       }
     } catch (error) {
       this.deps.notifyError(error, "error.vaultConnection");

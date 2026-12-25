@@ -17,9 +17,6 @@ export const ja = {
     "vault.invitedNeedsEmpty": "招待されたvaultは空のローカルvaultにのみ接続できます。新しいObsidian vaultを作成し、Synchを有効にして接続してください。",
     "vault.nonEmptyPersonalWarning": "同期を始めると、この端末とサーバーのファイルが統合されます。接続前にバックアップしてください。",
     "vault.nonEmptyPersonalConfirm": "バックアップを済ませ、ファイルの統合に同意します",
-    "sync.initialSyncBanner": "Vaultに接続しました — 同期は一時停止中です。初回同期を開始する前に、下のファイル同期ルールを確認してください。ローカルファイルはリモートファイルとマージされます。",
-    "sync.pausedBeforeInitialSync": "初回同期前に一時停止中",
-    "sync.pausedBeforeInitialSyncNamed": ({ name }: { name: string }) => `${name} に接続済み · 初回同期前に一時停止中`,
     "vault.saveAndConnect": "パスワードを保存して接続",
 
     "sharing.organization": "組織",

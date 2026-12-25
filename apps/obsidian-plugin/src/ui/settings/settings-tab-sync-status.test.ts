@@ -465,50 +465,6 @@ describe("SynchSettingTab sync status", () => {
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
-  it("shows the setup-ready banner, primary Start sync CTA, and editable rules before initial sync", async () => {
-    const setSyncEnabled = vi.fn(async () => {});
-    openConnectedSettingsTab({
-      getSyncState: () => "paused",
-      isSyncEnabled: () => false,
-      isPendingInitialSync: () => true,
-      getRemoteVaultName: () => "Personal Notes",
-      setSyncEnabled,
-    });
-
-    expect(getSettingClasses()[0]).toContain("synch-initial-sync-banner");
-    expect(getCreatedElements().some((element) => element.text === t("sync.initialSyncBanner"))).toBe(true);
-    expect(getSettingNames()).toContain(t("sync.label"));
-    expect(getSettingNames()).toContain(t("fileSync.header"));
-    expect(getSettingNames()).toContain(t("excluded.header"));
-    expect(getSettingNames()).toContain(t("hiddenFolders.header"));
-    expect(getSettingNames()).toContain(t("configSync.header"));
-    expect(getSettingNames()).toContain(t("sync.frequency"));
-    expect(getSettingNames()).toContain(t("sync.conflictPolicy"));
-
-    expect(getSettingDescriptions()[1]).toBe(
-      t("sync.pausedBeforeInitialSyncNamed", { name: "Personal Notes" }),
-    );
-    const disconnectBtn = findButton(t("sync.disconnect"));
-    const startBtn = findButton(t("sync.start"));
-    expect(disconnectBtn).toBeDefined();
-    expect(startBtn).toBeDefined();
-    expect(startBtn?.buttonEl.classes).toContain("mod-cta");
-
-    await startBtn?.click();
-    expect(setSyncEnabled).toHaveBeenCalledWith(true);
-  });
-
-  it("shows a fallback paused-before-initial-sync description when the vault name is not yet loaded", () => {
-    openConnectedSettingsTab({
-      getSyncState: () => "paused",
-      isSyncEnabled: () => false,
-      isPendingInitialSync: () => true,
-      getRemoteVaultName: () => null,
-    });
-
-    expect(getSettingDescriptions()[1]).toBe(t("sync.pausedBeforeInitialSync"));
-  });
-
   it("can retry saving a pause without starting sync", async () => {
     const setSyncEnabled = vi.fn(async (_enabled: boolean) => {}).mockRejectedValueOnce(new Error("disk full"));
     openConnectedSettingsTab({

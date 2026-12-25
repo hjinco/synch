@@ -43,7 +43,7 @@ describe("SynchRemoteVaultController", () => {
       createVaultAccessContext: vi.fn(),
       hasConnectedRemoteVault: () => false,
       initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-      pauseSyncForInitialSetup: vi.fn(async () => {}),
+      ensureAutoSyncState: vi.fn(async () => {}),
       resetSyncConnection: vi.fn(async () => {}),
       notifyError: vi.fn(),
     });
@@ -92,7 +92,7 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
     })),
     hasConnectedRemoteVault: () => false,
     initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-    pauseSyncForInitialSetup: vi.fn(async () => {}),
+    ensureAutoSyncState: vi.fn(async () => {}),
     resetSyncConnection: vi.fn(async () => {}),
     notifyError: vi.fn(),
   };
@@ -102,7 +102,7 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
 describe("connection flow wiring", () => {
   beforeEach(resetObsidianMocks);
 
-  it("requires confirmation for a personal vault with existing files and pauses sync after connecting", async () => {
+  it("requires confirmation for a personal vault with existing files before connecting and starting sync", async () => {
     const { controller, deps, bootstrap } = connectionFixture("owner", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
     await nextTask();
@@ -114,12 +114,12 @@ describe("connection flow wiring", () => {
     await latestButton(t("vault.connect")).click();
     await result;
     expect(bootstrap).toHaveBeenCalledOnce();
-    expect(deps.pauseSyncForInitialSetup).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
+    expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
     expect(deps.notifyError).not.toHaveBeenCalled();
   });
 
-  it("pauses sync for initial setup after creating a remote vault", async () => {
+  it("applies the current sync setting after creating a remote vault", async () => {
     const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
     const result = controller.createRemoteVaultFromPrompt();
     await nextTask();
@@ -132,8 +132,8 @@ describe("connection flow wiring", () => {
     await latestButton(t("vault.backupConfirm")).click();
     await result;
     expect(createRemoteVault).toHaveBeenCalledOnce();
-    expect(deps.pauseSyncForInitialSetup).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
+    expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
     expect(deps.notifyError).not.toHaveBeenCalled();
   });
 
@@ -147,7 +147,7 @@ describe("connection flow wiring", () => {
     getOpenModals().at(-1)?.close();
     await result;
     expect(bootstrap).not.toHaveBeenCalled();
-    expect(deps.pauseSyncForInitialSetup).not.toHaveBeenCalled();
+    expect(deps.ensureAutoSyncState).not.toHaveBeenCalled();
   });
 
   it("prevents overlapping setup flows and allows reopening after cancellation", async () => {

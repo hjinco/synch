@@ -15,7 +15,6 @@
 - Limit Vault sharing and access requests to the connected vault.
 - Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
 - Check `/health` before saving a custom server URL and show an error if the server is unreachable or invalid.
-- Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.
 - Warn and require confirmation before connecting a personal remote vault to a non-empty local vault.
 - Show the self-hosted server URL and version in one row after sign-in.
 - Show just the remote vault name in Account settings, including after restarting Obsidian.

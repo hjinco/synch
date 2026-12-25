@@ -17,20 +17,6 @@ export function populateSyncPausedSetting(setting: Setting, message: string): vo
   setting.setName(t("sync.paused")).setDesc(message);
 }
 
-export function populateInitialSyncBannerSetting(setting: Setting): void {
-  setting.settingEl.addClass("synch-initial-sync-banner");
-  setting.setName("").setDesc("");
-  setting.descEl.empty();
-  const content = setting.descEl.createDiv({ cls: "synch-initial-sync-banner-content" });
-  const icon = content.createSpan({ cls: "synch-initial-sync-banner-icon" });
-  setIcon(icon, "triangle-alert");
-  icon.setAttribute("aria-hidden", "true");
-  content.createSpan({
-    cls: "synch-initial-sync-banner-text",
-    text: t("sync.initialSyncBanner"),
-  });
-}
-
 export function populateVaultConnectSetting(
   setting: Setting,
   controller: SynchSettingsController,
@@ -57,19 +43,12 @@ export function populateSyncStatusSetting(
   syncSetting: Setting,
   controller: SynchSettingsController,
 ): SyncRowSettingControls {
-  const getSyncDescription = (): string => {
-    if (controller.isPendingInitialSync() && !controller.isSyncEnabled()) {
-      const vaultName = controller.getRemoteVaultName();
-      return vaultName
-        ? t("sync.pausedBeforeInitialSyncNamed", { name: vaultName })
-        : t("sync.pausedBeforeInitialSync");
-    }
-    return formatSyncDescription(
+  const getSyncDescription = (): string =>
+    formatSyncDescription(
       controller.getSyncState(),
       controller.getSyncPercent(),
       controller.getSyncProgress(),
     );
-  };
   const initialSyncState = controller.getSyncState();
   const initialSyncDescription = getSyncDescription();
   syncSetting.setName(t("sync.label")).setDesc(initialSyncDescription);
@@ -120,15 +99,11 @@ export function populateSyncStatusSetting(
     );
   }
   const enabled = controller.isSyncEnabled();
-  const pendingInitialSync = controller.isPendingInitialSync();
-  syncSetting.addButton((button) => {
+  syncSetting.addButton((button) =>
     button
       .setButtonText(enabled ? t("sync.stop") : t("sync.start"))
-      .onClick(() => setSyncEnabled(!enabled));
-    if (!enabled && pendingInitialSync) {
-      button.setCta();
-    }
-  });
+      .onClick(() => setSyncEnabled(!enabled)),
+  );
   syncSetting.addButton((button) =>
     button
       .setButtonText(t("sync.now"))

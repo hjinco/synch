@@ -54,12 +54,6 @@ describe("normalizeSynchPluginSettings", () => {
     expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: "false" }).syncEnabled).toBe(true);
   });
 
-  it("defaults pendingInitialSync to false for upgraded vaults and preserves persisted boolean values", () => {
-    expect(normalize({}).pendingInitialSync).toBe(false);
-    expect(normalize({ pendingInitialSync: true }).pendingInitialSync).toBe(true);
-    expect(normalize({ pendingInitialSync: "true" }).pendingInitialSync).toBe(false);
-  });
-
   it("normalizes vault configuration sync settings", () => {
     expect(
       normalize({

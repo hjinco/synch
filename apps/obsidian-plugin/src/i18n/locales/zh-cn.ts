@@ -17,9 +17,6 @@ export const zhCn = {
     "vault.invitedNeedsEmpty": "受邀 vault 只能连接到空的本地 vault。请新建 Obsidian vault，在其中启用 Synch 后重新连接。",
     "vault.nonEmptyPersonalWarning": "同步时会合并本机和服务器上的文件。请在连接前备份。",
     "vault.nonEmptyPersonalConfirm": "我已备份并同意合并文件",
-    "sync.initialSyncBanner": "Vault 已连接 — 同步已暂停。请在开始首次同步前检查下方的文件同步规则。本地文件将与远程文件合并。",
-    "sync.pausedBeforeInitialSync": "首次同步前已暂停",
-    "sync.pausedBeforeInitialSyncNamed": ({ name }: { name: string }) => `已连接到 ${name} · 首次同步前已暂停`,
     "vault.saveAndConnect": "保存密码并连接",
 
     "sharing.organization": "组织",
