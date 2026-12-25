@@ -10,6 +10,7 @@
 
 ## Changed
 
+- Limit Vault sharing and access requests to the connected vault.
 - Show the self-hosted server URL and version in one row after sign-in.
 - Show just the remote vault name in Account settings, including after restarting Obsidian.
 - Skip automatic Version History refreshes while the Version History pane is hidden, and load the active file’s history when the pane is revealed.

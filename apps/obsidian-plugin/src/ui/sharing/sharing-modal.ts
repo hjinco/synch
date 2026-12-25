@@ -79,29 +79,21 @@ export class SharingModal extends Modal {
       refreshButton.buttonEl.addClass("mod-loading");
     });
     try {
-      const organizations = await this.manager.client.organizations();
+      const vaultId = this.activeSession()?.summary.vaultId;
+      const organizations = vaultId ? await this.manager.client.organizations() : [];
       if (this.closed) return;
       loading.remove();
-      let vaultCount = 0;
-      for (const organization of organizations) {
-        const vaults = organization.vaults.filter(
-          (vault) =>
-            vault.status === "active" || vault.status === "pending_key",
-        );
-        if (!vaults.length) continue;
-        vaultCount += vaults.length;
-        for (const vault of vaults) {
-          try {
-            await this.renderVault(body, vault, organization.sharing.enabled, organization.name);
-            if (this.closed) return;
-          } catch (error) {
-            body.createEl("p", {
-              text: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+      if (!vaultId || this.activeSession()?.summary.vaultId !== vaultId) {
+        body.createEl("p", { text: t("sharing.notConnected"), cls: "synch-sharing-empty" });
+        return;
       }
-      if (!vaultCount) body.createEl("p", { text: t("sharing.noVaults"), cls: "synch-sharing-empty" });
+      for (const organization of organizations) {
+        const vault = organization.vaults.find((item) => item.id === vaultId);
+        if (!vault || (vault.status !== "active" && vault.status !== "pending_key")) continue;
+        await this.renderVault(body, vault, organization.sharing.enabled, organization.name);
+        return;
+      }
+      body.createEl("p", { text: t("sharing.unavailable"), cls: "synch-sharing-empty" });
     } catch (error) {
       if (this.closed) return;
       loading.remove();
@@ -125,12 +117,8 @@ export class SharingModal extends Modal {
     const heading = header.createDiv({ cls: "synch-sharing-vault-heading" });
     heading.createEl("h3", { text: vault.name });
     heading.createEl("p", { text: organizationName, cls: "synch-sharing-hint" });
-    const key =
-      this.activeSession()?.summary.vaultId === vault.id
-        ? this.activeSession()?.remoteVaultKey
-        : undefined;
     header.createSpan({
-      text: t(vault.status === "pending_key" ? "sharing.accessNeeded" : key ? "sharing.connected" : "sharing.notConnected"),
+      text: t(vault.status === "pending_key" ? "sharing.accessNeeded" : "sharing.connected"),
       cls: "synch-sharing-badge",
     });
     const access = section.createDiv({ cls: "synch-sharing-panel" });
@@ -143,12 +131,12 @@ export class SharingModal extends Modal {
       return;
     }
     const requests = await this.manager.client.requests(vault.id);
-    if (this.closed) return;
+    if (this.closed || this.activeSession()?.summary.vaultId !== vault.id) return;
     const pending = requests.filter((request) =>
-      vault.canManage && request.userId !== this.manager.userId &&
+      request.vaultId === vault.id && vault.canManage && request.userId !== this.manager.userId &&
       request.status === "pending" && request.purpose === "enrollment",
     );
-    for (const request of pending) this.approvalForm(access, vault, request, key);
+    for (const request of pending) this.approvalForm(access, vault, request);
     if (!pending.length && vault.status === "active") {
       const empty = access.createDiv({ cls: "synch-sharing-empty" });
       setIcon(empty.createSpan(), "users");
@@ -159,7 +147,6 @@ export class SharingModal extends Modal {
     parent: HTMLElement,
     vault: SharingVault,
     request: VaultKeyRequest,
-    key?: Uint8Array,
   ): void {
     const member = vault.members.find(
       (member) => member.userId === request.userId,
@@ -168,8 +155,7 @@ export class SharingModal extends Modal {
       .setName(
         `${member?.email ?? request.userId} · ${t("sharing.setup")}`,
       )
-      .setDesc(t(key ? "sharing.approveHelp" : "sharing.connectFirst"));
-    if (!key) return;
+      .setDesc(t("sharing.approveHelp"));
     let code = "";
     setting.addText((text) => {
       labelSettingControl(setting, text.inputEl, { label: t("sharing.code") });
@@ -180,7 +166,9 @@ export class SharingModal extends Modal {
     setting.addButton((button) => {
       button.setButtonText(t("sharing.approve")).setDisabled(this.busy).onClick(() =>
         this.run(button, async () => {
-          await this.manager.approve(request, key, code);
+          const session = this.activeSession();
+          if (session?.summary.vaultId !== vault.id) return;
+          await this.manager.approve(request, session.remoteVaultKey, code);
           new Notice(t("sharing.approved", {
             member: member?.email ?? request.userId,
             vault: vault.name,
