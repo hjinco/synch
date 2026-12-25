@@ -177,3 +177,44 @@ fn a_later_move_of_the_scanned_draft_is_not_the_original_rename() -> Result<()> 
     world.expect_stable()?;
     Ok(())
 }
+
+#[test]
+fn delayed_rename_over_an_identical_draft_keeps_published_history() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("a.md", b"same")])?;
+    world.write(0, "b.md", b"same")?;
+    world.delete_unnoticed(0, "b.md")?;
+    world.rename_unnoticed(0, "a.md", "b.md")?;
+    world.scan(0)?;
+    assert!(world.notify_rename(0, "a.md", "b.md")?);
+    world.reopen(0)?;
+    world.sync_in_order(0, 1)?;
+    let ids = world.expect_files(&[("b.md", b"same")])?;
+    assert_eq!(ids["b.md"], original["a.md"]);
+    assert_eq!(world.expect_stable()?, ids);
+    Ok(())
+}
+
+#[test]
+fn stale_rename_cannot_claim_an_unchanged_or_ambiguous_draft() -> Result<()> {
+    for ambiguous in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("a.md", b"same")])?;
+        world.write(0, "b.md", b"same")?;
+        world.delete_unnoticed(0, "a.md")?;
+        let mut expected = vec![("b.md", b"same".as_slice())];
+        if ambiguous {
+            world.write(0, "c.md", b"same")?;
+            world.write_unnoticed(0, "b.md", b"same");
+            world.write_unnoticed(0, "c.md", b"same");
+            expected.push(("c.md", b"same"));
+        }
+        world.scan(0)?;
+        assert!(!world.notify_rename(0, "a.md", "b.md")?);
+        world.sync_in_order(0, 1)?;
+        let ids = world.expect_files(&expected)?;
+        assert!(ids.values().all(|id| id != &original["a.md"]));
+        assert_eq!(world.expect_stable()?, ids);
+    }
+    Ok(())
+}

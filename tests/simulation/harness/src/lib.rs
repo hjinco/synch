@@ -181,7 +181,24 @@ impl World {
         let d = &self.devices[peer];
         self.clock.run(async {
             d.vault.rename(from, to).await?;
-            d.observe_rename(from, to).await.map(drop)
+            let result = d.observe_rename(from, to).await;
+            // A draft moved onto a pending deletion can remain indexed at
+            // its original name until the scan. Moving it back is a no-op.
+            if result == Err(Error::IgnoredEdit)
+                && !d.store.tracked(from)
+                && let Some(state) = d.store.local_state(to)
+                && state.base.revision == 0
+                && let (Some(row), Some(edit)) = (state.local, state.dirty)
+            {
+                let file = d.vault.file(to)?;
+                let hash = sync_simulation_host::digest(&file.bytes);
+                if row.cached_hash(to, file.stat()) == Some(&hash)
+                    && edit.hash.as_ref() == Some(&hash)
+                {
+                    return Ok(());
+                }
+            }
+            result.map(drop)
         })
     }
 

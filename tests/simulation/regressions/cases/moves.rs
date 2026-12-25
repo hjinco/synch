@@ -682,3 +682,19 @@ fn edited_members(both: bool, same: bool, skip: Option<u8>, follow_up: FollowUp)
     assert_eq!(settled[right], ids["a.md"]);
     Ok(())
 }
+
+#[test]
+fn a_draft_can_return_from_a_deleted_name_before_sync() -> Result<()> {
+    let mut world = World::pair()?;
+    let original = world.seed(&[("old.md", b"removed")])?;
+    world.write(0, "new.md", b"draft")?;
+    world.delete(0, "old.md")?;
+    world.rename(0, "new.md", "old.md")?;
+    world.rename(0, "old.md", "new.md")?;
+    world.reopen(0)?;
+    world.sync_in_order(0, 1)?;
+    let ids = world.expect_files(&[("new.md", b"draft")])?;
+    assert_ne!(ids["new.md"], original["old.md"]);
+    assert_eq!(world.expect_stable()?, ids);
+    Ok(())
+}

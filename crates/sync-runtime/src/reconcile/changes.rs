@@ -151,7 +151,7 @@ impl Changes {
             .retain(|u| self.positions.contains_key(&u.entry_id));
         self.group_replacements(entries);
         let updates = self.baselines.iter().chain(&self.updates);
-        let mut candidate = possible_move(updates.clone());
+        let candidate = possible_move(updates.clone(), entries);
         let mut ids: HashSet<_> = updates.clone().map(|u| u.entry_id.clone()).collect();
         let mut paths = self.displaced_paths;
         for write in &self.canceled_settings {
@@ -160,12 +160,6 @@ impl Changes {
         }
         if !ids.is_empty() {
             for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
-                if candidate
-                    .as_ref()
-                    .is_some_and(|c| c.draft == entry.entry_id)
-                {
-                    candidate = None;
-                }
                 paths.extend(entry.paths().cloned());
             }
             paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
@@ -199,27 +193,71 @@ impl Changes {
 // Only an explicit rename can confirm the pairing. With multiple
 // possible destinations a delayed watcher could be reading a new file
 // at an intermediate name, so leave independent identities alone.
-fn possible_move<'a>(updates: impl Iterator<Item = &'a Update>) -> Option<ScannedMove> {
+fn possible_move<'a>(
+    updates: impl Iterator<Item = &'a Update> + Clone,
+    entries: &[Entry],
+) -> Option<ScannedMove> {
     let mut create = None;
     let mut deletion = None;
-    for update in updates {
+    for update in updates.clone() {
         let Some(edit) = update.dirty.as_ref().filter(|d| d.pending.v3.is_some()) else {
             continue;
         };
         match edit.pending.op {
             crate::Operation::Upsert if edit.pending.base_revision != 0 => continue,
             crate::Operation::Upsert if create.is_none() => create = Some(update.local.as_ref()?),
-            crate::Operation::Delete if deletion.is_none() => deletion = Some(&edit.mutation_id),
+            crate::Operation::Delete if deletion.is_none() => {
+                deletion = Some((&update.entry_id, &edit.mutation_id))
+            }
             _ => return None,
         }
     }
-    let draft = create?;
+    let (source, mutation) = deletion?;
+    let draft = if let Some(row) = create {
+        if entries.iter().any(|e| e.entry_id == row.entry_id) {
+            return None;
+        }
+        row
+    } else {
+        refreshed_draft(updates, entries, source)?
+    };
     Some(ScannedMove {
-        deletion: deletion?.parse().ok()?,
+        deletion: mutation.parse().ok()?,
         draft: draft.entry_id.clone(),
         path: draft.live_path()?.to_owned(),
         hash: draft.hash.clone()?,
     })
+}
+
+// A missed move can leave a draft at the old name. Moving the published
+// file back refreshes that draft instead of creating one. Only remember
+// a unique stat refresh with the published bytes. The rename watcher
+// must still verify both live states before retiring the draft.
+fn refreshed_draft<'a>(
+    updates: impl Iterator<Item = &'a Update>,
+    entries: &[Entry],
+    source: &str,
+) -> Option<&'a Row> {
+    let published = entries
+        .iter()
+        .find(|e| e.entry_id == source)?
+        .remote
+        .as_ref()?;
+    let hash = published.hash.as_ref()?;
+    let mut refreshed = updates
+        .filter(|u| u.dirty.is_none() && !u.delete_entry)
+        .filter_map(|u| u.local.as_ref())
+        .filter(|row| row.hash.as_ref() == Some(hash) && row.v3.is_some());
+    let row = refreshed.next()?;
+    if refreshed.next().is_some() {
+        return None;
+    }
+    let prior = entries.iter().find(|e| e.entry_id == row.entry_id)?;
+    let old = prior.local.as_ref()?;
+    (prior.remote.is_none()
+        && old.live_hash(row.live_path()?) == Some(hash)
+        && (old.local_mtime != row.local_mtime || old.local_size != row.local_size))
+        .then_some(row)
 }
 
 fn merge_edit(base: &mut Update, update: Update) {

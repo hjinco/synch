@@ -207,7 +207,7 @@ pub(super) async fn over_claim<E: Events>(
 }
 
 /// An edited file cannot be paired by digest during the scan. Use only
-/// a subsequent explicit rename and the exact delete/create observations
+/// a subsequent explicit rename and the paired deletion and destination observations
 /// from that scan. Never merge an independent draft or a committed upload.
 pub(super) async fn after_scan<E: Events>(
     io: &E,
