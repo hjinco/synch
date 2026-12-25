@@ -343,6 +343,10 @@ export class SynchPluginController implements SynchSettingsController {
     return this.application.hasAuthenticatedSession();
   }
 
+  isChangingApiServer(): boolean {
+    return this.changingApiServer;
+  }
+
   isDeviceLoginInProgress(): boolean {
     return this.authManager.isDeviceLoginInProgress();
   }
@@ -710,6 +714,7 @@ export class SynchPluginController implements SynchSettingsController {
     // Keep login and competing changes out until the settings write has settled.
     this.changingApiServer = true;
     try {
+      this.emitUiEvent({ type: "server-save-state-changed" });
       const normalized = parseApiBaseUrlInput(value, getDefaultApiBaseUrl());
       const health = await checkServerHealth(normalized);
       if (!health.ok) {
@@ -726,6 +731,7 @@ export class SynchPluginController implements SynchSettingsController {
       }
     } finally {
       this.changingApiServer = false;
+      this.emitUiEvent({ type: "server-save-state-changed" });
     }
   }
 
@@ -734,10 +740,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async beginDeviceLogin(): Promise<void> {
-    if (this.changingApiServer) {
-      new Notice(t("server.changeInProgress"));
-      return;
-    }
+    if (this.changingApiServer) return;
 
     const previousToken = this.authManager.getAuthSessionToken();
     let loginStarted = false;

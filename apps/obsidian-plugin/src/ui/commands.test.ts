@@ -22,6 +22,7 @@ function createCommandController(
   return {
     showAuthStatus: vi.fn(async () => {}),
     showRemoteVaultStatus: vi.fn(async () => {}),
+    isChangingApiServer: () => false,
     beginDeviceLogin: vi.fn(async () => {}),
     signOutDevice: vi.fn(async () => {}),
     createRemoteVaultFromPrompt: vi.fn(async () => {}),
@@ -55,6 +56,21 @@ function registerCommands(overrides: Partial<SynchCommandController> = {}) {
 
 describe("registerSynchAccountCommands", () => {
   beforeEach(resetObsidianMocks);
+
+  it("disables sign-in commands until the server save finishes", () => {
+    let saving = true;
+    const { commands, controller } = registerCommands({ isChangingApiServer: () => saving });
+    const command = commands.get("sign-in-on-this-device");
+    expect(command?.checkCallback?.(true)).toBe(false);
+    expect(command?.checkCallback?.(false)).toBe(false);
+    expect(controller.beginDeviceLogin).not.toHaveBeenCalled();
+    expect(getNotices()).toEqual([]);
+
+    saving = false;
+    expect(command?.checkCallback?.(true)).toBe(true);
+    expect(command?.checkCallback?.(false)).toBe(true);
+    expect(controller.beginDeviceLogin).toHaveBeenCalledTimes(1);
+  });
 
   it("requires confirmation before disconnecting the vault from the command palette", async () => {
     const disconnectRemoteVault = vi.fn(async () => {});

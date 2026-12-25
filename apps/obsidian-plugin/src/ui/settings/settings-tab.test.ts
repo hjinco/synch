@@ -46,6 +46,31 @@ describe("SynchSettingTab", () => {
     expect(findButton(t("auth.signInOnThisDevice"))).toBeTruthy();
   });
 
+  it("disables sign-in during server saves without resetting the entered address", async () => {
+    let saving = false;
+    const tab = openSettingsTab({
+      getApiBaseUrl: () => "https://old.example.com",
+      isChangingApiServer: () => saving,
+    });
+    const signIn = findButton(t("auth.signInOnThisDevice"));
+    await getTextComponents()[0]?.change("https://new.example.com");
+    saving = true;
+    tab.handleUiEvent({ type: "server-save-state-changed" });
+    expect(signIn?.disabled).toBe(true);
+    expect(getNotices()).toEqual([]);
+    saving = false;
+    tab.handleUiEvent({ type: "server-save-state-changed" });
+    expect(signIn?.disabled).toBe(false);
+    expect(getTextComponents().at(-1)?.value).toBe("https://new.example.com");
+
+    saving = true;
+    tab.refresh();
+    expect(findLatestButton(t("auth.signInOnThisDevice"))?.disabled).toBe(true);
+    saving = false;
+    tab.handleUiEvent({ type: "server-save-state-changed" });
+    expect(findLatestButton(t("auth.signInOnThisDevice"))?.disabled).toBe(false);
+  });
+
   it("shows the idle sign-in action above server settings and persistent diagnostics when signed out", () => {
     openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 

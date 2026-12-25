@@ -134,6 +134,7 @@ export function createSettingsTab(
     hasAuthenticatedSession: () => false,
     isDeviceLoginInProgress: () => false,
     hasConnectedRemoteVault: () => false,
+    isChangingApiServer: () => false,
     beginDeviceLogin: vi.fn(async () => {}),
     cancelDeviceLogin: vi.fn(() => {}),
     signOutDevice: vi.fn(async () => {}),

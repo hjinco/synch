@@ -2,7 +2,7 @@ import { AuthClient } from "@synch/sync-client/auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
-import { createMockPlugin, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
+import { createMockPlugin, getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
 import { SynchPluginController } from "./plugin-controller";
 
 describe("SynchPluginController server health checks", () => {
@@ -22,13 +22,17 @@ describe("SynchPluginController server health checks", () => {
       storedData = next as Record<string, unknown>;
     });
 
+    const saveStates: boolean[] = [];
     const controller = new SynchPluginController({
       plugin,
       refreshUi: () => {},
+      emitUiEvent: (event) => {
+        if (event.type === "server-save-state-changed") saveStates.push(controller.isChangingApiServer());
+      },
     });
     await controller.initialize(Promise.resolve());
     await controller.waitForStartup();
-    return { controller, plugin };
+    return { controller, plugin, saveStates };
   }
 
   it("blocks updateApiBaseUrl when /health fails and preserves the previous server URL", async () => {
@@ -45,7 +49,7 @@ describe("SynchPluginController server health checks", () => {
   });
 
   it("blocks sign-in through the health check and settings write, then uses the saved server", async () => {
-    const { controller, plugin } = await setup();
+    const { controller, plugin, saveStates } = await setup();
     const start = vi.spyOn(AuthClient.prototype, "startDeviceAuthorization").mockRejectedValue(new Error("offline"));
     const health = Promise.withResolvers<void>();
     const saving = Promise.withResolvers<void>();
@@ -68,8 +72,11 @@ describe("SynchPluginController server health checks", () => {
       await saving.promise;
       await controller.beginDeviceLogin();
       expect(start).not.toHaveBeenCalled();
+      expect(saveStates).toEqual([true]);
+      expect(getNotices()).toEqual([]);
       saved.resolve();
       await change;
+      expect(saveStates).toEqual([true, false]);
       await controller.beginDeviceLogin();
       expect(start).toHaveBeenCalledWith("https://new.example.com");
     } finally {
@@ -81,10 +88,11 @@ describe("SynchPluginController server health checks", () => {
   });
 
   it("keeps the old server available for login after an offline health check", async () => {
-    const { controller } = await setup();
+    const { controller, saveStates } = await setup();
     const start = vi.spyOn(AuthClient.prototype, "startDeviceAuthorization").mockRejectedValue(new Error("offline"));
     setRequestUrlMock(async () => { throw new Error("offline"); });
     await expect(controller.updateApiBaseUrl("https://new.example.com")).rejects.toThrow("Could not reach");
+    expect(saveStates).toEqual([true, false]);
     await controller.beginDeviceLogin();
     expect(start).toHaveBeenCalledWith("https://existing.example.com");
     await controller.stop();

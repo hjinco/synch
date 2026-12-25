@@ -6,6 +6,7 @@ import { confirmDisconnectVault, confirmSignOut } from "./modals/confirm-modal";
 export interface SynchCommandController {
   showAuthStatus(): Promise<void>;
   showRemoteVaultStatus(): Promise<void>;
+  isChangingApiServer(): boolean;
   beginDeviceLogin(): Promise<void>;
   signOutDevice(): Promise<void>;
   createRemoteVaultFromPrompt(): Promise<void>;
@@ -104,7 +105,11 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
   plugin.addCommand({
     id: "sign-in-on-this-device",
     name: t("auth.signInOnThisDevice"),
-    callback: () => controller.beginDeviceLogin(),
+    checkCallback: (checking) => {
+      if (controller.isChangingApiServer()) return false;
+      if (!checking) void controller.beginDeviceLogin();
+      return true;
+    },
   });
   plugin.addCommand({
     id: "sign-out-on-this-device",

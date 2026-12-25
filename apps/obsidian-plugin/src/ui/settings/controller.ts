@@ -61,6 +61,7 @@ export interface SynchSettingsController {
   hasAuthenticatedSession(): boolean;
   isDeviceLoginInProgress(): boolean;
   hasConnectedRemoteVault(): boolean;
+  isChangingApiServer(): boolean;
   beginDeviceLogin(): Promise<void>;
   cancelDeviceLogin(): void;
   signOutDevice(): Promise<void>;
