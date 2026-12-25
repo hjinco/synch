@@ -110,11 +110,6 @@ export function buildSynchSettingDefinitions(
     ...pluginUpdateDefinitions(host),
   ];
 
-  const serverVersion: SettingDefinition<SynchSettingControlKey> = {
-    name: t("server.version"),
-    render: (setting) => host.serverVersion.render(setting, apiBaseUrl),
-  };
-
   if (!hasAuthenticatedSession) {
     const apiBaseUrlOptions: ApiBaseUrlSettingOptions = {
       canChangeApiBaseUrl: !isDeviceLoginInProgress && !hasConnectedRemoteVault,
@@ -146,23 +141,13 @@ export function buildSynchSettingDefinitions(
       ],
     });
 
-    const serverItems: SettingDefinition<SynchSettingControlKey>[] = [
-      {
-        name: t("server.mode"),
-        render: (setting) => {
-          populateServerModeSetting(setting, controller, apiBaseUrlOptions);
-        },
-      },
-    ];
-    if (apiBaseUrlOptions.showSelfHostedServerUrl) {
+    const serverItems = serverControls(controller, apiBaseUrlOptions);
+    if (!isOfficialCloud) {
       serverItems.push({
-        name: t("server.url"),
-        render: (setting) => {
-          populateServerUrlSetting(setting, controller, apiBaseUrlOptions);
-        },
+        name: t("server.version"),
+        render: (setting) => host.serverVersion.render(setting, apiBaseUrl),
       });
     }
-    if (!isOfficialCloud) serverItems.push(serverVersion);
     definitions.push({
       type: "group",
       heading: t("server.heading"),
@@ -220,13 +205,12 @@ export function buildSynchSettingDefinitions(
   }
 
   if (!isOfficialCloud) {
-    definitions.push(
-      {
-        name: t("server.current"),
-        desc: t("server.currentSignedInDesc", { url: apiBaseUrl }),
-      },
-      serverVersion,
-    );
+    const description = t("server.currentSignedInDesc", { url: apiBaseUrl });
+    definitions.push({
+      name: t("server.current"),
+      aliases: [t("server.version")],
+      render: (setting) => host.serverVersion.render(setting, apiBaseUrl, description),
+    });
   }
 
   // Onboarding follows the current connection state, including after disconnect.
@@ -558,63 +542,65 @@ function buildFileSyncItems(
   return items;
 }
 
-/**
- * Zero or one definitions: the row exists only while an update is available
- * or required. Absent rows are omitted rather than hidden with a `visible`
- * predicate, because hidden rows keep an element whose divider still shows.
- * The update check that can make the row appear is kicked off in
- * buildSynchSettingDefinitions.
- */
+function serverControls(
+  controller: SynchSettingsController,
+  options: ApiBaseUrlSettingOptions,
+): SettingDefinition<SynchSettingControlKey>[] {
+  const items: SettingDefinition<SynchSettingControlKey>[] = [
+    {
+      name: t("server.mode"),
+      render: (setting) => populateServerModeSetting(setting, controller, options),
+    },
+  ];
+  if (options.showSelfHostedServerUrl) {
+    items.push({
+      name: t("server.url"),
+      render: (setting) => populateServerUrlSetting(setting, controller, options),
+    });
+  }
+  return items;
+}
+
 function buildPendingNetworkDefinitions(
   host: SynchSettingDefinitionsHost,
   apiBaseUrl: string,
   isOfficialCloud: boolean,
 ): SettingDefinitionItem<SynchSettingControlKey>[] {
   const { controller } = host;
-  const offlineServerOptions: ApiBaseUrlSettingOptions = {
-    canChangeApiBaseUrl: false,
-    hasConnectedRemoteVault: false,
-    isDeviceLoginInProgress: false,
-    showSelfHostedServerUrl: !isOfficialCloud,
-    onShowSelfHostedServerUrlChange: () => {},
+  const signOut: SettingDefinition<SynchSettingControlKey> = {
+    name: isOfficialCloud ? t("account") : t("server.current"),
+    desc: isOfficialCloud ? "" : t("server.currentSignedInDesc", { url: apiBaseUrl }),
+    render: (setting) => {
+      setting.addButton((button) =>
+        button.setButtonText(t("auth.signOut")).setDestructive().onClick(async () => {
+          if (!(await confirmSignOut(host.app))) return;
+          button.setDisabled(true);
+          try {
+            await controller.signOutDevice();
+          } finally {
+            host.requestRefresh();
+          }
+        }),
+      );
+    },
   };
 
-  const serverItems: SettingDefinition<SynchSettingControlKey>[] = [
-    {
-      name: t("server.current"),
-      desc: isOfficialCloud
-        ? t("server.currentOfflineCloudDesc")
-        : t("server.currentOfflineSelfHostedDesc", { url: apiBaseUrl }),
-      render: (setting) => {
-        setting.addButton((button) =>
-          button.setButtonText(t("auth.signOut")).setDestructive().onClick(async () => {
-            if (!(await confirmSignOut(host.app))) return;
-            button.setDisabled(true);
-            try {
-              await controller.signOutDevice();
-            } finally {
-              host.requestRefresh();
-            }
+  const accountOrServer: SettingDefinitionItem<SynchSettingControlKey> = isOfficialCloud
+    ? signOut
+    : {
+        type: "group",
+        heading: t("server.heading"),
+        items: [
+          signOut,
+          ...serverControls(controller, {
+            canChangeApiBaseUrl: false,
+            hasConnectedRemoteVault: false,
+            isDeviceLoginInProgress: false,
+            showSelfHostedServerUrl: true,
+            onShowSelfHostedServerUrlChange: () => {},
           }),
-        );
-      },
-    },
-    {
-      name: t("server.mode"),
-      render: (setting) => {
-        populateServerModeSetting(setting, controller, offlineServerOptions);
-      },
-    },
-  ];
-
-  if (!isOfficialCloud) {
-    serverItems.push({
-      name: t("server.url"),
-      render: (setting) => {
-        populateServerUrlSetting(setting, controller, offlineServerOptions);
-      },
-    });
-  }
+        ],
+      };
 
   return [
     ...pluginUpdateDefinitions(host),
@@ -647,11 +633,7 @@ function buildPendingNetworkDefinitions(
         });
       },
     },
-    {
-      type: "group",
-      heading: t("server.heading"),
-      items: serverItems,
-    },
+    accountOrServer,
     ...diagnosticsDefinitions(host),
   ];
 }
@@ -674,6 +656,13 @@ function diagnosticsDefinitions(
   ];
 }
 
+/**
+ * Zero or one definitions: the row exists only while an update is available
+ * or required. Absent rows are omitted rather than hidden with a `visible`
+ * predicate, because hidden rows keep an element whose divider still shows.
+ * The update check that can make the row appear is kicked off in
+ * buildSynchSettingDefinitions.
+ */
 function pluginUpdateDefinitions(
   host: SynchSettingDefinitionsHost,
 ): SettingDefinitionItem<SynchSettingControlKey>[] {

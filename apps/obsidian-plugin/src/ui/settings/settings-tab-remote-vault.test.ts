@@ -115,7 +115,7 @@ describe("SynchSettingTab remote vault settings", () => {
   it("shows Account group with destructive Sign out and Disconnect buttons while connected", () => {
     const tab = openConnectedSettingsTab({
       getAuthStatusLabel: () => t("auth.signedIn", { name: "Alex Rivera" }),
-      getRemoteVaultStatusLabel: () => t("vault.loaded", { label: "Personal" }),
+      getRemoteVaultStatusLabel: () => "Personal",
       getSyncIntervalMs: () => 60_000,
     });
 
@@ -131,7 +131,7 @@ describe("SynchSettingTab remote vault settings", () => {
       ]),
     );
     expect(getSettingDescriptions()).toContain(t("auth.signedIn", { name: "Alex Rivera" }));
-    expect(getSettingDescriptions()).toContain(t("vault.loaded", { label: "Personal" }));
+    expect(getSettingDescriptions()).toContain("Personal");
 
     // Sync row contains only routine sync actions before Account buttons.
     expect(buttonTexts().slice(0, 2)).toEqual([t("sync.stop"), t("sync.now")]);

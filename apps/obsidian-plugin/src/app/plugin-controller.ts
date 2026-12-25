@@ -346,9 +346,8 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getRemoteVaultStatusLabel(): string {
-    return formatRemoteVaultStatusLabel(
-      this.remoteVaultManager.getRemoteVaultStatus(),
-    );
+    const status = this.remoteVaultManager.getRemoteVaultStatus();
+    return status.state === "loaded" ? status.label : formatRemoteVaultStatusLabel(status);
   }
 
   async showRemoteVaultStatus(): Promise<void> {
@@ -366,7 +365,9 @@ export class SynchPluginController implements SynchSettingsController {
       if (signal.aborted || token !== this.authManager.getAuthSessionToken() ||
           session !== this.remoteVaultManager.getActiveSession()) return;
     }
-    new Notice(name ? t("vault.loaded", { label: name }) : this.getRemoteVaultStatusLabel());
+    new Notice(name
+      ? t("vault.loaded", { label: name })
+      : formatRemoteVaultStatusLabel(this.remoteVaultManager.getRemoteVaultStatus()));
   }
 
   private connectedVaultId(): string | null {

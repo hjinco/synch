@@ -66,9 +66,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       url: "http://127.0.0.1:8787/v1/sync/token",
       headers: expect.objectContaining({ authorization: "Bearer stored-token" }),
     }));
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
   });
 
   it.each([401, 403])("retains the stored vault when HTTP %s is followed by a rejected login", async status => {
@@ -233,9 +231,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("auth.signedIn", { name: "user@example.com" }),
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(startSync).not.toHaveBeenCalled();
@@ -275,9 +271,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("auth.signedIn", { name: "user@example.com" }),
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(startSync).toHaveBeenCalledTimes(1);
   });
@@ -346,6 +340,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       await controller.ensureVaultSettings();
       expect(controller.getOrganizationRole()).toBe("admin");
       request.mockClear();
+      expect(controller.getRemoteVaultStatusLabel()).toBe("Work");
       await controller.showRemoteVaultStatus();
       expect(request).not.toHaveBeenCalled();
       expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "Work" }));

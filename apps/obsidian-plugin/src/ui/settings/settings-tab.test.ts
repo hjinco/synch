@@ -86,9 +86,7 @@ describe("SynchSettingTab", () => {
 
     expect(getSettingNames()).toEqual([
       t("network.required"),
-      t("server.heading"),
-      t("server.current"),
-      t("server.mode"),
+      t("account"),
       t("diagnostics.groupHeading"),
       t("diagnostics.header"),
     ]);
@@ -154,7 +152,7 @@ describe("SynchSettingTab", () => {
       t("network.unreachableDesc", { url: "https://sync.example.com" }),
     );
     expect(getSettingDescriptions()).toContain(
-      t("server.currentOfflineSelfHostedDesc", { url: "https://sync.example.com" }),
+      t("server.currentSignedInDesc", { url: "https://sync.example.com" }),
     );
     expect(getToggleComponents()[0]?.value).toBe(true);
     expect(getToggleComponents()[0]?.disabled).toBe(true);
@@ -434,6 +432,9 @@ describe("SynchSettingTab", () => {
   });
 
   it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {
+    const server = t("server.currentSignedInDesc", { url: "https://custom.test/api/" });
+    const loadedDesc = `${server} · 2026.12.13.1`;
+    const unknownDesc = `${server} · ${t("server.versionUnknown")}`;
     const health = { ok: true, service: "synch-api" };
     const request = vi.fn()
       .mockResolvedValueOnce({ status: 200, json: { ...health, version: "2026.12.13.1" } })
@@ -444,8 +445,8 @@ describe("SynchSettingTab", () => {
     const offline = Promise.withResolvers<void>();
     const setDesc = Setting.prototype.setDesc;
     const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (this: Setting, value) {
-      if (value === "2026.12.13.1") loaded.resolve();
-      if (value === t("server.versionUnknown")) offline.resolve();
+      if (value === loadedDesc) loaded.resolve();
+      if (value === unknownDesc) offline.resolve();
       return setDesc.call(this, value);
     });
     onTestFinished(() => { spy.mockRestore(); });
@@ -453,9 +454,10 @@ describe("SynchSettingTab", () => {
     tab.getSettingDefinitions();
     expect(request).not.toHaveBeenCalled();
     tab.open();
-    expect(getSettingNames()).toContain(t("server.version"));
+    expect(getSettingNames()).toContain(t("server.current"));
+    expect(getSettingNames()).not.toContain(t("server.version"));
     await loaded.promise;
-    expect(getSettingDescriptions()).toContain("2026.12.13.1");
+    expect(getSettingDescriptions()).toContain(loadedDesc);
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
     tab.refresh();
     expect(request).toHaveBeenCalledTimes(1);
@@ -464,7 +466,7 @@ describe("SynchSettingTab", () => {
     tab.open();
     expect(request).toHaveBeenCalledTimes(2);
     await offline.promise;
-    expect(getSettingDescriptions()).toContain(t("server.versionUnknown"));
+    expect(getSettingDescriptions()).toContain(unknownDesc);
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(3);
