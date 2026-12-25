@@ -98,11 +98,24 @@ export class ConnectVaultModal extends ConfirmationModal {
     return control;
   }
 
-  private primary(label: string, action: () => Promise<void> | void): ButtonComponent {
+  private addFooterButton(
+    label: string,
+    action: () => Promise<void> | void,
+    kind: "primary" | "back" = "primary",
+  ): ButtonComponent {
     let control!: ButtonComponent;
     this.buttonContainerEl.hidden = false;
     this.addButton((button) => {
-      button.setButtonText(label).setCta().setDisabled(this.busy).onClick(async () => {
+      button.setButtonText(label);
+      if (kind === "back") {
+        button.setSecondary();
+        const icon = button.buttonEl.createSpan({ prepend: true, cls: "synch-connect-back-icon" });
+        icon.setAttribute("aria-hidden", "true");
+        setIcon(icon, "arrow-left");
+      } else {
+        button.setCta();
+      }
+      button.setDisabled(this.busy).onClick(async () => {
         await this.run(action, button);
         return true;
       });
@@ -207,7 +220,7 @@ export class ConnectVaultModal extends ConfirmationModal {
     if (!items.length) {
       this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
       if (this.onCreateVault) {
-        this.primary(t("vault.create"), () => {
+        this.addFooterButton(t("vault.create"), () => {
           this.createRequested = true;
         });
       }
@@ -220,10 +233,10 @@ export class ConnectVaultModal extends ConfirmationModal {
   private async renderAccess(item: ConnectableVault): Promise<void> {
     this.resetScreen();
     try {
-      this.addRowButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
+      this.addFooterButton(t("vault.allVaults"), async () => {
         this.selectedId = null;
         await this.refresh();
-      });
+      }, "back");
       if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
       this.setTitle(item.vault.name);
       const blocked = await this.flow.blockingReason(item);
@@ -263,7 +276,7 @@ export class ConnectVaultModal extends ConfirmationModal {
         this.addRowButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
           await this.copyVerificationCode(code);
         });
-        this.primary(t("vault.checkApproval"), () => this.refresh());
+        this.addFooterButton(t("vault.checkApproval"), () => this.refresh());
         const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
         help.createEl("summary", { text: t("vault.requestHelp") });
         this.renderRestart(vault.id, help);
@@ -274,7 +287,7 @@ export class ConnectVaultModal extends ConfirmationModal {
         return;
       }
       this.bodyEl.createEl("p", { text: t("sharing.requestHelp"), cls: "synch-connect-hint" });
-      this.primary(t("sharing.request"), async () => {
+      this.addFooterButton(t("sharing.request"), async () => {
         await this.flow.request(vault.id);
         await this.refresh();
       });
@@ -349,7 +362,7 @@ export class ConnectVaultModal extends ConfirmationModal {
       });
       addPasswordRevealToggle(confirmRow, confirmInputEl);
     }
-    submitButton = this.primary(
+    submitButton = this.addFooterButton(
       t(enrollment ? "vault.saveAndConnect" : "vault.connect"),
       submit,
     );

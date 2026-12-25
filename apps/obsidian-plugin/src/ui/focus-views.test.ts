@@ -35,6 +35,11 @@ class DomButtonComponent {
     return this;
   }
 
+  setSecondary(): this {
+    this.buttonEl.classList.add("mod-secondary");
+    return this;
+  }
+
   setCta(): this {
     this.buttonEl.classList.add("mod-cta");
     return this;
@@ -584,15 +589,15 @@ describe("ConnectVaultModal screen transition focus", () => {
     expect(modal.contentEl.querySelector("h2")).toBeNull();
     expect(modal.contentEl.querySelector('input[type="password"]')).not.toBeNull();
     expect(modal.buttonContainerEl.hidden).toBe(false);
-    expect(modal.buttonContainerEl.querySelectorAll("button")).toHaveLength(1);
+    expect(modal.buttonContainerEl.querySelectorAll("button")).toHaveLength(2);
     const accessHeading = modal.titleEl;
     expect(accessHeading.textContent).toBe("Team notes");
     expect(accessHeading.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(accessHeading);
 
     // Activate Back button to return to the vault list screen.
-    const backButton = modal.contentEl.querySelector<HTMLButtonElement>(
-      ".synch-connect-back button",
+    const backButton = modal.buttonContainerEl.querySelector<HTMLButtonElement>(
+      "button.mod-secondary",
     )!;
     backButton.focus();
     backButton.click();

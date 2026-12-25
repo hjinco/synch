@@ -1054,8 +1054,7 @@ button.synch-status-bar-button:focus-visible {
 }
 
 .synch-connect-choice .setting-item-info,
-.synch-connect-secondary .setting-item-info,
-.synch-connect-back .setting-item-info {
+.synch-connect-secondary .setting-item-info {
   display: none;
 }
 
@@ -1127,15 +1126,12 @@ button.synch-status-bar-button:focus-visible {
   height: 18px;
 }
 
-.synch-connect .synch-connect-back {
-  margin-bottom: 20px;
+.synch-connect-back-icon {
+  display: inline-flex;
+  margin-inline-end: var(--size-4-1);
+  --icon-size: var(--icon-s);
 }
 
-.synch-connect-back .setting-item-control {
-  justify-content: flex-start;
-}
-
-.synch-connect-back button,
 .synch-connect-secondary button {
   color: var(--text-muted);
   background: transparent;
@@ -1146,7 +1142,6 @@ button.synch-status-bar-button:focus-visible {
   white-space: normal;
 }
 
-.synch-connect-back button:hover,
 .synch-connect-secondary button:hover {
   color: var(--text-normal);
 }

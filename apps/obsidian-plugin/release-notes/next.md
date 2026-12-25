@@ -7,7 +7,7 @@
 
 ## Changed
 
-- Use Obsidian’s built-in title bar and footer buttons for plugin dialogs.
+- Use Obsidian’s built-in title bar and footer buttons for plugin dialogs. Move “All vaults” to the connection dialog footer with a back arrow.
 - Give Create vault more space below the title and full-width password fields.
 - Prefill the local Obsidian vault name and show the password recovery warning only beside the password field.
 - Check `/health` before saving a custom server URL and show an error if the server is unreachable or invalid.
