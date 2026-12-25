@@ -45,10 +45,10 @@ pub(in crate::push) enum Verified {
 }
 
 #[derive(Default)]
-pub struct Uploads(RefCell<HashSet<(String, String)>>);
+pub(crate) struct Uploads(RefCell<HashSet<(String, String)>>);
 
 impl Uploads {
-    pub fn forget(&self, vault: &str, blob: &str) {
+    pub(in crate::push) fn forget(&self, vault: &str, blob: &str) {
         self.0.borrow_mut().remove(&(vault.into(), blob.into()));
     }
 
@@ -101,7 +101,7 @@ impl Uploads {
     }
 
     #[cfg(test)]
-    pub(crate) async fn stage<T: Transfer>(
+    pub(in crate::push) async fn stage<T: Transfer>(
         &self,
         transfer: &T,
         vault: &str,

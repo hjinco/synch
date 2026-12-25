@@ -1,6 +1,6 @@
 //! Commit an authenticated rename or deletion without starting a transfer.
 use super::*;
-use crate::realtime::V3Proof;
+use sync_core::planner::push::{AfterMetadata, Metadata};
 use sync_vault_store::PendingRow;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -12,6 +12,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         pending: &PendingRow,
         entry: Id,
         info: &RevisionInfo,
+        command: Metadata,
     ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Invalid metadata-only edit");
         let blocks = &self.blocks;
@@ -52,6 +53,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Err(invalid());
         }
+        let first = command == Metadata::Verify;
         let mut resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: vec![source.into()],
@@ -75,9 +77,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let attempt = reserve().await?;
         let blocks = &attempt;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        if blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(None);
+        }
         // A file can reappear before dispatch, even if it is too large
         // to scan. Only a separate published move can have this name.
-        if deleted && pending.queued_block() {
+        if deleted && first {
             blocks.admit(source, true).await?;
             if blocks.host.writer().exists(source).await?
                 && !blocks.ownership(entry, &[source]).await?.replaced_by_move()
@@ -94,8 +99,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // Check the live files on both sides of the first dispatch.
             // Once dispatched, only the journal can identify the request.
             // A later save is reconciled when its receipt is acknowledged.
-            let appeared = pending.queued_block() && blocks.host.writer().exists(source).await?;
-            if pending.queued_block() && !deleted {
+            let appeared = first && blocks.host.writer().exists(source).await?;
+            if first && !deleted {
                 if !blocks.host.writer().exists(path).await? {
                     return Err(changed());
                 }
@@ -132,7 +137,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             self.check()?;
             blocks.check(source, true)?;
             blocks.check(path, true)?;
-            Ok(true)
+            Ok(!blocks.coordinator.recovery_pending(&state.entry_id))
         };
         let mut journal = state.clone();
         if !verify(state).await? {
@@ -142,41 +147,40 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         // Never let an offline edit supersede a request that might have reached
         // the server. A retry reuses the dispatched ID and the exact envelope.
-        let mutation = if pending.queued_block() {
-            let mutation = blocks.host.uuid()?;
-            let p = journal.dirty.as_mut().ok_or_else(invalid)?;
-            p.dispatch_metadata(mutation, blocks.host.now());
-            blocks
-                .persist(Some(state.clone()), journal.clone().into())
-                .await?;
-            let verified = verify(&journal).await.and_then(|ready| {
-                ready
-                    .then_some(())
-                    .ok_or_else(|| H::invalid("Metadata journal changed"))
-            });
-            if let Err(error) = verified {
-                // Nothing has been sent yet. Restore editability if the file
-                // changed while the dispatch record was being persisted.
-                // A watcher scan may have skipped the dispatched row.
-                let _rescan = blocks.rescan_after_dispatch();
+        let mutation = match command.verified(|| blocks.receipt_valid(pending.created_at)) {
+            AfterMetadata::Dispatch => {
+                let mutation = blocks.host.uuid()?;
+                let p = journal.dirty.as_mut().ok_or_else(invalid)?;
+                p.dispatch_metadata(mutation, blocks.host.now());
                 blocks
-                    .write_block(
-                        PushWrite::observed(Some(journal), state.clone().into(), false)
-                            .queue_block(),
-                    )
+                    .persist(Some(state.clone()), journal.clone().into())
                     .await?;
-                return Err(error);
+                let verified = verify(&journal).await;
+                if !matches!(verified, Ok(true)) {
+                    // Nothing has been sent yet. Restore editability if the file
+                    // changed while the dispatch record was being persisted.
+                    // A watcher scan may have skipped the dispatched row.
+                    let _rescan = blocks.rescan_after_dispatch();
+                    blocks
+                        .write_block(
+                            PushWrite::observed(Some(journal), state.clone().into(), false)
+                                .queue_block(),
+                        )
+                        .await?;
+                    return match verified {
+                        Ok(_) if blocks.coordinator.recovery_pending(&state.entry_id) => Ok(None),
+                        Ok(_) => Err(H::invalid("Metadata journal changed")),
+                        Err(error) => Err(error),
+                    };
+                }
+                mutation
             }
-            mutation
-        } else {
-            if !blocks.receipt_valid(pending.created_at) {
-                return Ok(None);
-            }
-            pending.mutation_id.parse().map_err(H::invalid)?
+            AfterMetadata::Replay(id) => Id::from_bytes(id.0.to_be_bytes()).map_err(H::invalid)?,
+            AfterMetadata::Defer => return Ok(None),
         };
         drop(guard);
         let (seq, attempt) = if let Some(commits) = self.blocks.metadata_commits()
-            && pending.queued_block()
+            && first
         {
             // The immutable journal is enough to resolve a lost response.
             // Do not pin file buffers or a payload slot across the round trip.
@@ -189,7 +193,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             (seq, reserve().await?)
         } else {
             let seq = blocks
-                .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly, &journal)
+                .commit_journal(mutation, &sealed, &journal)
                 .await?
                 .map_err(|e| blocks.host.rejected(e))?;
             (seq, attempt)
@@ -222,7 +226,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if !owner.permits(&[path]) {
                 return Err(H::invalidated(TransferChange::PathOwner));
             }
-            let _rescan = (!pending.queued_block()).then(|| blocks.rescan_after_dispatch());
+            let _rescan = (!first).then(|| blocks.rescan_after_dispatch());
             blocks.acknowledge(journal, row, entry, true).await?;
         }
         Ok(Some(seq))

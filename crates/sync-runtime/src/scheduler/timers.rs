@@ -1,137 +1,110 @@
-//! Hosts schedule callbacks. Rust decides which callbacks may still run.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+//! Platform registrations may fire synchronously during cancellation or
+//! registration. Host callbacks never run while the planner is borrowed.
+use std::{cell::RefCell, rc::Rc};
+pub use sync_core::planner::control::time::Timer;
+use sync_core::planner::control::time::{Alarm, Gates, Timers as Registrations, Update};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Timer {
-    Poll,
-    Periodic,
-    Push,
-    SyncRetry,
-    SnapshotRetry,
-    Reconnect,
-}
-
-struct Registration {
-    timer: Timer,
-    delay: f64,
-}
-
-/// One registration. Even identical delays must distinguish old callbacks
-/// that the host already queued before cancellation.
+/// The owner also distinguishes equal numeric registrations in two vaults.
 #[derive(Clone)]
-pub struct Tick(Rc<Registration>);
+pub struct Tick {
+    owner: Rc<()>,
+    alarm: Alarm,
+}
+
 impl Tick {
-    /// Let a virtual clock select a specific registered callback for fault
-    /// injection. The runtime still validates the registration on delivery.
     #[cfg(feature = "test-support")]
     pub fn kind(&self) -> Timer {
-        self.0.timer
+        self.alarm.timer
     }
-
     pub fn repeats(&self) -> bool {
-        self.0.timer == Timer::Poll
+        self.alarm.repeats()
     }
     pub fn delay(&self) -> f64 {
-        self.0.delay
+        self.alarm.delay_ms
     }
 }
 
 pub type CancelTimer = Box<dyn FnOnce()>;
-struct Pending {
-    tick: Tick,
-    cancel: Option<CancelTimer>,
+pub trait Clock {
+    fn schedule(&self, tick: Tick) -> CancelTimer;
 }
 
 #[derive(Default)]
-pub struct Timers(RefCell<BTreeMap<Timer, Pending>>);
+pub struct Timers {
+    owner: Rc<()>,
+    registrations: RefCell<Registrations<CancelTimer>>,
+}
+
 impl Timers {
-    fn current(&self, tick: &Tick) -> bool {
-        self.0
-            .borrow()
-            .get(&tick.0.timer)
-            .is_some_and(|p| Rc::ptr_eq(&p.tick.0, &tick.0))
-    }
     pub(crate) fn accept(&self, tick: Tick) -> Option<Timer> {
-        if !self.current(&tick) {
+        if !Rc::ptr_eq(&self.owner, &tick.owner) {
             return None;
         }
-        // Disarm before the handler can schedule its successor.
-        if !tick.repeats() {
-            self.0.borrow_mut().remove(&tick.0.timer);
-        }
-        Some(tick.0.timer)
+        self.registrations.borrow_mut().fire(tick.alarm)
     }
     pub(crate) fn cancel(&self, timer: Timer) {
-        let pending = self.0.borrow_mut().remove(&timer);
-        if let Some(cancel) = pending.and_then(|p| p.cancel) {
+        let pending = self.registrations.borrow_mut().cancel(timer);
+        if let Some(cancel) = pending {
             cancel();
         }
     }
     pub(super) fn cancel_store_work(&self) {
-        let mut pending = self.0.borrow_mut();
-        let old = [
-            Timer::Push,
-            Timer::SyncRetry,
-            Timer::SnapshotRetry,
-            Timer::Periodic,
-        ]
-        .map(|timer| pending.remove(&timer));
-        drop(pending);
-        for cancel in old.into_iter().flatten().filter_map(|p| p.cancel) {
+        let handles = self.registrations.borrow_mut().replace_store();
+        for cancel in handles {
             cancel();
         }
     }
     pub(super) fn cancel_all(&self) {
-        // Detach the whole set before any cancellation callback can reenter.
-        let pending = self.0.take();
-        for cancel in pending.into_values().filter_map(|p| p.cancel) {
+        let handles = self.registrations.borrow_mut().stop();
+        for cancel in handles {
             cancel();
         }
+    }
+    pub(crate) fn gates(&self) -> Gates {
+        self.registrations.borrow().gates()
     }
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.registrations.borrow().is_empty()
     }
     #[cfg(test)]
-    pub(crate) fn delay(&self, t: Timer) -> Option<f64> {
-        self.0.borrow().get(&t).map(|p| p.tick.delay())
+    pub(crate) fn delay(&self, timer: Timer) -> Option<f64> {
+        self.registrations
+            .borrow()
+            .get(timer)
+            .map(|alarm| alarm.delay_ms)
     }
     #[cfg(test)]
-    pub(crate) fn tick(&self, t: Timer) -> Tick {
-        self.0.borrow()[&t].tick.clone()
+    pub(crate) fn tick(&self, timer: Timer) -> Tick {
+        Tick {
+            owner: self.owner.clone(),
+            alarm: self.registrations.borrow().get(timer).unwrap(),
+        }
     }
-}
+    pub fn armed(&self, timer: Timer) -> bool {
+        self.registrations.borrow().get(timer).is_some()
+    }
 
-pub trait Clock {
-    fn schedule(&self, tick: Tick) -> CancelTimer;
-}
-impl Timers {
-    pub fn armed(&self, t: Timer) -> bool {
-        self.0.borrow().contains_key(&t)
+    pub(crate) fn apply(&self, clock: &impl Clock, update: Update) {
+        if let Update::Set { timer, delay_ms } = update {
+            self.set(clock, timer, delay_ms);
+        }
     }
-    pub fn set(&self, clock: &impl Clock, t: Timer, delay: Option<f64>) {
-        let next = delay.map(|delay| Tick(Rc::new(Registration { timer: t, delay })));
-        let old = match &next {
-            Some(tick) => self.0.borrow_mut().insert(
-                t,
-                Pending {
-                    tick: tick.clone(),
-                    cancel: None,
-                },
-            ),
-            None => self.0.borrow_mut().remove(&t),
-        };
-        // Neither host call runs under a borrow. Either may replace this timer.
-        if let Some(cancel) = old.and_then(|p| p.cancel) {
+
+    pub fn set(&self, clock: &impl Clock, timer: Timer, delay: Option<f64>) {
+        let (old, next) = self.registrations.borrow_mut().replace(timer, delay);
+        if let Some(cancel) = old {
             cancel();
         }
-        let Some(tick) = next.filter(|tick| self.current(tick)) else {
+        let Some(alarm) = next.filter(|alarm| self.registrations.borrow().current(*alarm)) else {
             return;
         };
-        let cancel = clock.schedule(tick.clone());
-        if self.current(&tick) {
-            self.0.borrow_mut().get_mut(&t).unwrap().cancel = Some(cancel);
-        } else {
+        let cancel = clock.schedule(Tick {
+            owner: self.owner.clone(),
+            alarm,
+        });
+        let late = self.registrations.borrow_mut().attach(alarm, cancel);
+        if let Some(cancel) = late {
             cancel();
         }
     }

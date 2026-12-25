@@ -1431,3 +1431,37 @@ fn a_cancelled_metadata_dispatch_rescans_an_edit_missed_by_the_watcher() {
         assert_eq!(client.0.server.commits.borrow().len(), before + 1);
     }
 }
+
+#[test]
+fn a_fence_during_the_move_journal_defers_without_rolling_back() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for delete in [false, true] {
+        let (a, b) = pair();
+        let server = &a.0.server;
+        a.change((!delete).then_some((MOVED, b"initial".as_slice())));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        server.page(34, true);
+        let queue = b.queue();
+        b.0.tables.faults.pause(Point::EntryStored, 1);
+        let mut pull = Box::pin(queue.pull(None));
+        assert!(pull.as_mut().now_or_never().is_none());
+        b.0.tables.faults.assert_paused(Point::EntryStored);
+        let journal = b.state();
+        b.0.coordinator
+            .deferred_recovery([journal.entry_id.clone()].into());
+        b.0.tables.faults.resume();
+        block_on(pull).unwrap();
+        assert_eq!(b.state(), journal);
+        assert_eq!(b.received(), b"initial");
+        assert!(!b.writer().files.borrow().contains_key(MOVED));
+        assert_eq!(b.0.cursor.get(), 33);
+
+        b.0.coordinator.deferred_recovery(Default::default());
+        server.page(34, true);
+        block_on(queue.pull(None)).unwrap();
+        assert!(!b.writer().files.borrow().contains_key(PATH));
+        assert_eq!(b.writer().files.borrow().contains_key(MOVED), !delete);
+        assert_eq!(b.0.cursor.get(), 34);
+    }
+}

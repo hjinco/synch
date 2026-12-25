@@ -24,7 +24,7 @@ impl<H: Host> Files<'_, H> {
         if state.as_ref().is_some_and(StateRow::has_v3) {
             return Err(H::invalid("Cannot replay a legacy journal over v3 state"));
         }
-        let entries = state.map(EntryState::from).unwrap_or_default();
+        let entries = state.map(metadata::entry).unwrap_or_default();
         let files = Files {
             host: self.host,
             reservation: self.reservation.clone(),

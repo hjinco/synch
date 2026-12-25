@@ -1,11 +1,33 @@
 //! Resolve local and remote claims together. A move may release its old
 //! name while a separate create waits for that name to become available.
 use super::*;
+mod index;
+use sync_core::planner::ownership::{Edit, Name, Overlap as Relation, Owner, Remote as Known};
 use sync_vault_store::Record;
 
 // A completed name rotation releases the old path while the verified
 // base bytes are still waiting for a newer payload at the new path.
 pub(super) fn rotated_payload(state: &StateRow) -> bool {
+    state.dirty.is_none() && journal_at_local(state)
+}
+
+// The queued edit must still describe the verified local bytes. An active
+// upload, a displacement or a partial draft cannot participate in a swap.
+pub(super) fn rotation_source(state: &StateRow, local: &Row) -> bool {
+    local.hash.is_some()
+        && match &state.dirty {
+            None => local.hash == state.base.hash && local.v3 == state.base.v3,
+            Some(p) => {
+                p.queued_block()
+                    && p.blocked.is_none()
+                    && p.upload_attempt().is_none()
+                    && !p.displacing()
+                    && p.matches_v3_edit(local, &state.base)
+            }
+        }
+}
+
+pub(super) fn journal_at_local(state: &StateRow) -> bool {
     let (Some(head), Some(local)) = (&state.remote, &state.local) else {
         return false;
     };
@@ -19,11 +41,8 @@ pub(super) fn rotated_payload(state: &StateRow) -> bool {
         && head.v3.is_some()
         && head.path != base.path
         && head.path.is_some()
-        && state.dirty.is_none()
         && local.live_path() == head.path.as_deref()
-        && local.hash.is_some()
-        && local.hash == base.hash
-        && local.v3 == base.v3
+        && rotation_source(state, local)
 }
 
 enum Overlap {
@@ -129,144 +148,77 @@ fn unsent_legacy_upsert(state: &StateRow) -> bool {
         && pending.matches_source(local, &state.base)
 }
 
-fn unsent_legacy_create(state: &StateRow, path: &str) -> bool {
-    state.base.revision == 0
-        && state.base.path.is_none()
-        && state.remote.is_none()
-        && state.local.as_ref().and_then(Row::live_path) == Some(path)
-        && unsent_legacy_upsert(state)
+fn name(path: &str) -> Name<'_> {
+    Name {
+        path,
+        alias: rules::path_alias_key(path),
+    }
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    // A journaled replacement may already point at the newer authenticated
-    // head. The installed base still identifies the source of the move.
-    fn shares_source(&self, moved: &StateRow, draft: &StateRow) -> bool {
-        let Some(base) = moved.base.path.as_deref() else {
-            return false;
-        };
-        if moved.base.deleted
-            || moved
-                .local
-                .as_ref()
-                .and_then(|l| l.path.as_deref())
-                .is_none_or(|path| rules::path_alias_key(path) == rules::path_alias_key(base))
-        {
-            return false;
-        }
-        // Conversion and publication can happen in separate turns. Keep
-        // the new file at the source independent throughout both steps.
-        let create = self.queued_create(draft, base) || unsent_legacy_create(draft, base);
-        if moved.base.v3.is_none() {
-            return create
-                && unsent_legacy_upsert(moved)
-                && moved.remote.as_ref().is_some_and(|r| {
-                    moved.base.matches_live_source(r) && r.path == moved.base.path
-                });
-        }
-        (create || self.following_move(moved, draft, base))
-            && (moved.remote_matches_live_v3_base()
-                || moved
-                    .remote
-                    .as_ref()
-                    .is_some_and(|r| r.v3.is_some() && r.revision > moved.base.revision))
-            && moved
-                .dirty
-                .as_ref()
-                .is_some_and(|p| p.op == Operation::Upsert && p.v3.is_some())
-    }
-
-    // A third published file may have moved into the old name while
-    // the first move was being recovered. Its own base must be separate
-    // from both ends of the move. Never treat a swap as a free path.
-    fn following_move(&self, moved: &StateRow, next: &StateRow, path: &str) -> bool {
-        let Some(original) = next.base.path.as_deref() else {
-            return false;
-        };
-        let key = rules::path_alias_key(original);
-        key != rules::path_alias_key(path)
-            && moved
-                .local
-                .as_ref()
-                .and_then(Row::live_path)
-                .is_some_and(|p| rules::path_alias_key(p) != key)
-            && next.local.as_ref().and_then(Row::live_path) == Some(path)
-            && next
-                .dirty
-                .as_ref()
-                .is_some_and(|p| p.queued_block() && p.op == Operation::Upsert)
-            && next.remote_matches_live_v3_base()
-            && next.editable_v3(self.version)
-            && next.matches_upload(self.vault)
-    }
-
-    fn queued_create(&self, draft: &StateRow, path: &str) -> bool {
-        draft.base.revision == 0
-            && draft.base.path.is_none()
-            && draft.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path)
-            && draft.dirty.as_ref().is_some_and(|p| p.queued_block())
-            && draft.editable_v3(self.version)
-            && draft.matches_upload(self.vault)
-    }
-
-    // Once a move or deletion releases the remote name, it is
-    // absent from both live indexes. An independent create there may
-    // have committed before the interrupted move can finish.
-    fn source_was_published(moved: &StateRow, other: &StateRow) -> bool {
-        let Some(base) = moved.base.path.as_deref() else {
-            return false;
-        };
-        let away = |name: &str| rules::path_alias_key(name) != rules::path_alias_key(base);
-        moved.base.v3.is_some()
-            && !moved.base.deleted
-            && moved
-                .local
-                .as_ref()
-                .and_then(|l| l.live_path())
-                .is_some_and(away)
-            && moved.remote.as_ref().is_some_and(|r| {
-                r.v3.is_some()
-                    && r.revision > moved.base.revision
-                    && (r.deleted || r.path.as_deref().is_some_and(away))
-            })
-            && other.remote_matches_live_v3_base()
-            && other.base.path.as_deref() == Some(base)
-            && other.local.as_ref().and_then(|l| l.live_path()) == Some(base)
-    }
-
-    fn replaces_delete(&self, draft: &StateRow, deletion: &StateRow) -> bool {
-        deletion
-            .dirty
+    // Only competing records need this projection. A displacement proof
+    // is bound to the particular peer, never just to its former spelling.
+    fn owner<'s>(&self, state: &'s StateRow, peer: Option<&StateRow>) -> Owner<'s> {
+        let base = state.base.path.as_deref().map(name);
+        let local = state
+            .local
             .as_ref()
-            .is_some_and(|p| p.op == Operation::Delete)
-            && deletion.editable_v3(self.version)
-            && deletion.matches_upload(self.vault)
-            && deletion
-                .base
-                .path
-                .as_deref()
-                .is_some_and(|p| self.queued_create(draft, p))
-    }
-
-    fn moves_onto_delete(&self, moved: &StateRow, deletion: &StateRow) -> bool {
-        let Some(path) = moved.local.as_ref().and_then(Row::live_path) else {
-            return false;
+            .and_then(|l| l.path.as_deref())
+            .map(name);
+        let remote = match &state.remote {
+            None => Known::Unknown,
+            Some(_) if state.remote_matches_live_v3_base() => Known::Installed,
+            Some(r) if state.base.matches_live_source(r) && r.path == state.base.path => {
+                Known::LegacyBase
+            }
+            Some(r) if r.v3.is_some() && r.revision > state.base.revision => Known::Journal {
+                released_source: r.deleted
+                    || r.path.as_deref().is_some_and(|p| {
+                        base.as_ref()
+                            .is_some_and(|n| n.alias != rules::path_alias_key(p))
+                    }),
+            },
+            _ => Known::Other,
         };
-        moved.base.path.as_deref().is_some_and(|base| base != path)
-            && moved.remote_matches_live_v3_base()
-            && moved
-                .dirty
-                .as_ref()
-                .is_some_and(|p| p.op == Operation::Upsert)
-            && (moved.editable_v3(self.version)
-                || moved.keys_available(self.version)
-                    && deletion
-                        .entry_id
-                        .parse()
-                        .ok()
-                        .and_then(|id| moved.displacement(self.vault, id))
-                        .is_some())
-            && moved.matches_upload(self.vault)
-            && deletion.deleting_v3_path(path, self.version)
+        let edit = match &state.dirty {
+            None => Edit::None,
+            Some(p) if p.op == Operation::Delete => Edit::Delete {
+                verified: base
+                    .as_ref()
+                    .is_some_and(|n| state.deleting_v3_path(n.path, self.version)),
+            },
+            Some(p) => Edit::Upsert {
+                versioned: p.v3.is_some(),
+                queued: p.queued_block(),
+                unsent_legacy: unsent_legacy_upsert(state),
+            },
+        };
+        let bound = state.dirty.is_some() && state.matches_upload(self.vault);
+        Owner {
+            journal_at_local: matches!(
+                remote,
+                Known::Journal {
+                    released_source: true
+                }
+            ) && state.keys_available(self.version)
+                && journal_at_local(state),
+            base,
+            local,
+            remote,
+            edit,
+            live: state.local.as_ref().and_then(Row::live_path).is_some(),
+            new: state.base.revision == 0,
+            legacy: state.base.v3.is_none(),
+            deleted: state.base.deleted,
+            editable: bound && state.editable_v3(self.version),
+            displaced_by_peer: bound
+                && state.dirty.as_ref().is_some_and(|p| p.displacing())
+                && state.keys_available(self.version)
+                && peer
+                    .and_then(|other| other.entry_id.parse().ok())
+                    .and_then(|id| state.displacement(self.vault, id))
+                    .is_some(),
+        }
     }
 
     // A save hint can select the second move first. Wait until the
@@ -283,23 +235,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         Ok(rows.into_iter().flatten().any(|r| {
             let previous = r.state();
-            // A reciprocal move is not a recreated source. Both entries
-            // must wait for a closed group, including on receipt replay.
-            let moving = previous.entry_id != moved.entry_id
-                && previous.remote_matches_live_v3_base()
-                && previous.base.path.as_deref() == Some(path)
-                && previous
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|p| p.op == Operation::Upsert)
-                && previous
-                    .local
-                    .as_ref()
-                    .and_then(Row::live_path)
-                    .is_some_and(|dest| dest != path);
-            moving
-                || self.moves_onto_delete(moved, &previous)
-                || self.shares_source(&previous, moved)
+            self.owner(moved, Some(&previous)).waits_for(
+                &self.owner(&previous, None),
+                previous.entry_id == moved.entry_id,
+            )
         }))
     }
 
@@ -317,31 +256,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Overlap::Other;
         }
         let competing = other.state();
-        let Some(state) = state else {
-            // A first scan can assign an independent ID before the first pull.
-            // Never absorb a published owner, a move or a possible dispatch.
-            // A validated planning attempt is still queued. Sending and
-            // committing attempts cannot pass queued_create.
-            if let Some(path) = competing.local.as_ref().and_then(Row::live_path)
-                && (self.queued_create(&competing, path) || unsent_legacy_create(&competing, path))
-            {
-                return Overlap::LocalDraft(Box::new(competing));
-            }
-            return Overlap::Other;
-        };
-        if self.shares_source(state, &competing) {
-            Overlap::RecreatedSource(Box::new(other))
-        } else if Self::source_was_published(state, &competing) {
-            Overlap::PublishedSource
-        } else if self.moves_onto_delete(&competing, state) {
-            Overlap::ReplacedByMove(Box::new(competing))
-        } else if self.shares_source(&competing, state) {
-            Overlap::WaitingForRename
-        } else if self.replaces_delete(state, &competing) || self.replaces_delete(&competing, state)
-        {
-            Overlap::QueuedReplacement(Box::new(competing))
-        } else {
-            Overlap::Other
+        let current = state.map(|s| self.owner(s, None));
+        let peer = self.owner(&competing, state);
+        match Owner::overlap(current.as_ref(), &peer) {
+            Relation::LocalDraft => Overlap::LocalDraft(Box::new(competing)),
+            Relation::RecreatedSource => Overlap::RecreatedSource(Box::new(other)),
+            Relation::PublishedSource => Overlap::PublishedSource,
+            Relation::ReplacedByMove => Overlap::ReplacedByMove(Box::new(competing)),
+            Relation::WaitingForRename => Overlap::WaitingForRename,
+            Relation::QueuedReplacement => Overlap::QueuedReplacement(Box::new(competing)),
+            Relation::Other => Overlap::Other,
         }
     }
 
@@ -417,6 +341,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let id = expected.entry_id.parse().map_err(H::invalid)?;
         let owner = self.ownership(id, paths).await?;
         self.check_generation()?;
-        Ok(owner.permits(touched) && owner.state.as_ref() == Some(expected))
+        Ok(!self.coordinator.recovery_pending(&expected.entry_id)
+            && owner.permits(touched)
+            && owner.state.as_ref() == Some(expected))
     }
 }

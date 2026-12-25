@@ -1,17 +1,19 @@
 mod baselines;
 mod changes;
+mod observation;
 mod owners;
 mod selection;
 mod service;
 #[cfg(test)]
 mod tests;
+mod transfers;
 
 use crate::local::{requires_base, server_backed};
 use crate::rules::Exclusion;
 use baselines::restore_baselines;
 use changes::Changes;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use sync_vault_store::Stat;
 

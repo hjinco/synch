@@ -1,6 +1,7 @@
 import { Notice, Setting } from "obsidian";
 import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
+import { labelSettingControl } from "../../accessible-form";
 import { submitOnEnter } from "../../keyboard";
 import type { SynchSettingsController } from "../controller";
 
@@ -74,6 +75,7 @@ export function populateServerUrlSetting(
     .setName(t("server.url"))
     .setDesc(t("server.urlDesc"))
     .addText((text) => {
+      labelSettingControl(setting, text.inputEl);
       text
         .setPlaceholder(t("server.placeholder"))
         .setValue(visibleApiBaseUrl)

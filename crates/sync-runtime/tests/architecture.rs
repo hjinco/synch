@@ -29,7 +29,7 @@ enum Layer {
 
 fn layer(module: &str) -> Layer {
     match module {
-        "checkpoint" | "coordinator" | "memory" | "mutation" => Layer::Foundation,
+        "engine" | "coordinator" | "memory" | "mutation" => Layer::Foundation,
         "conflict" => Layer::Domain,
         "local" | "recovery" => Layer::Local,
         "pull" | "push" | "reconcile" => Layer::Transfer,
@@ -275,6 +275,29 @@ fn production_graph() -> &'static Graph {
 #[test]
 fn production_modules_respect_dependency_layers() {
     check_layers(production_graph());
+}
+
+#[test]
+fn scheduling_and_connection_lifetimes_leave_writer_selection_to_the_protocol_adapter() {
+    // Management code may expose the negotiated protocol for diagnostics.
+    // Branching on it here could select a new writer for an admitted batch.
+    struct Boundary<'a>(&'a str);
+    impl<'ast> Visit<'ast> for Boundary<'_> {
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            assert!(
+                !matches!(
+                    ident.to_string().as_str(),
+                    "V2" | "V3" | "push_legacy" | "pull_legacy" | "push_v2" | "pull_v3"
+                ),
+                "version-specific dispatch in {} via {ident}",
+                self.0
+            );
+        }
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application");
+    for name in ["driver.rs", "runtime.rs", "isolated.rs"] {
+        Boundary(name).visit_file(&source(&dir.join(name)));
+    }
 }
 
 #[test]

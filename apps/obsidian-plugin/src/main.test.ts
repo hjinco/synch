@@ -14,8 +14,10 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, createMockPlugin, findLatestButton, getCreatedElements, getNotices, getOpenModals, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
+import { DeletedFilesModal } from "./ui/settings/modals";
+import { SyncLogsModal } from "./ui/settings/sync-logs-modal";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
 afterEach(() => {
@@ -57,6 +59,43 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
+});
+
+it("wires file-open, active-leaf-change, and layout-change to version history refresh handlers", () => {
+  const plugin = createPlugin();
+  const listeners = new Map<string, () => void>();
+  Object.assign(plugin.app, {
+    workspace: {
+      on: vi.fn((event: string, callback: () => void) => {
+        listeners.set(event, callback);
+        return { event };
+      }),
+    },
+  });
+  Object.assign(plugin, {
+    registerDomEvent: vi.fn(),
+    registerEvent: vi.fn(),
+  });
+  vi.stubGlobal("activeDocument", { visibilityState: "visible" });
+  const controller = {
+    queueAutoSyncResume: vi.fn(),
+    refreshVersionHistoryViews: vi.fn(),
+    refreshVisibleVersionHistoryViews: vi.fn(),
+  };
+
+  plugin["registerConnectivityEvents"](controller as never);
+
+  expect(listeners.has("file-open")).toBe(true);
+  expect(listeners.has("active-leaf-change")).toBe(true);
+  expect(listeners.has("layout-change")).toBe(true);
+
+  listeners.get("file-open")?.();
+  expect(controller.refreshVersionHistoryViews).toHaveBeenCalledTimes(1);
+  expect(controller.refreshVisibleVersionHistoryViews).toHaveBeenCalledTimes(0);
+
+  listeners.get("active-leaf-change")?.();
+  listeners.get("layout-change")?.();
+  expect(controller.refreshVisibleVersionHistoryViews).toHaveBeenCalledTimes(2);
 });
 
 async function loadPlugin({
@@ -240,7 +279,7 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
   try {
     app.layout.resolve();
     await app.peer.pageRequested;
-    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(getNotices()).toEqual([startupNotice]);
 
     app.peer.sockets[0]!.emit("close", { code: 1006, reason: "network lost" });
@@ -341,7 +380,7 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
       storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
     });
     await app.peer.pageRequested;
-    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(socket.closed).toBe(false);
   } finally {
     app.peer.page.resolve();
@@ -403,7 +442,9 @@ it.each(["https://api.synch.run", "https://self-hosted.example.org"])(
       await app.noticeHidden;
       expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({ name: t("sync.paused") }));
       const disconnect = app.commands.get("disconnect-vault")!.callback!;
-      await disconnect();
+      const pendingDisconnect = disconnect();
+      await findLatestButton(t("vault.disconnect"))?.click();
+      await pendingDisconnect;
       expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({
         name: t("sync.label"), aliases: [t("vault.create"), t("vault.connect")],
       }));
@@ -425,4 +466,18 @@ it("ignores a sync token denial received after unload", async () => {
   await manual;
   expect(app.peer.sockets).toEqual([]);
   expect(getNotices()).toEqual([]);
+});
+
+it("opens SyncLogsModal and DeletedFilesModal from Command Palette commands", async () => {
+  const app = await loadPlugin({ syncEnabled: false });
+  try {
+    app.commands.get("open-sync-logs")?.callback?.();
+    app.commands.get("open-deleted-files")?.callback?.();
+
+    const modals = getOpenModals();
+    expect(modals.some((modal) => modal instanceof SyncLogsModal)).toBe(true);
+    expect(modals.some((modal) => modal instanceof DeletedFilesModal)).toBe(true);
+  } finally {
+    app.plugin.onunload();
+  }
 });

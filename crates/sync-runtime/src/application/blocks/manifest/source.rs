@@ -53,6 +53,11 @@ pub trait Source {
     }
     fn release_bytes(&mut self) {}
     async fn check(&self) -> Result<(), Self::Error>;
+    /// Only a verified content mismatch can supersede a fresh upload.
+    /// Keep read failures and ambiguous identity changes as errors.
+    async fn check_current(&self) -> Result<bool, Self::Error> {
+        self.check().await.map(|()| true)
+    }
 }
 
 pub struct PagePlan {
@@ -322,13 +327,16 @@ where
         self.pages = Pages::default();
     }
     async fn check(&self) -> Result<(), H::Error> {
+        if !self.check_current().await? {
+            return Err(H::invalidated(TransferChange::UploadSource));
+        }
+        Ok(())
+    }
+    async fn check_current(&self) -> Result<bool, H::Error> {
         let (hash, length) = self
             .host
             .upload_digest(&self.path, self.expected.length)
             .await?;
-        if length != self.expected.length || hash != digest(&self.expected.sha256) {
-            return Err(H::invalidated(TransferChange::UploadSource));
-        }
-        Ok(())
+        Ok(length == self.expected.length && hash == digest(&self.expected.sha256))
     }
 }

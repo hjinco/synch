@@ -1,27 +1,25 @@
 //! Translate persisted journals and entry rows into the metadata consumed by
 //! recovery decisions. This boundary never opens files or reads ciphertext.
 use super::{DownloadIntent, MergeIntent, Row};
-use crate::recovery::{DownloadMetadata, EntryState, Local, MergeMetadata, Pending};
+use sync_core::journal::{DownloadMetadata, EntryState, Local, MergeMetadata, Pending};
 use sync_vault_store::StateRow;
 
-impl From<StateRow> for EntryState {
-    fn from(state: StateRow) -> Self {
-        Self {
-            remote_revision: state.remote.as_ref().map(|r| r.revision),
-            remote_blob_id: state.remote.and_then(|r| r.blob_id),
-            local: state.local.map(|r| Local {
-                path: r.path,
-                hash: r.hash,
-                deleted: r.deleted,
-            }),
-            pending: state.dirty.map(|p| Pending {
-                mutation_id: p.mutation_id,
-                op: p.op,
-                base_revision: p.base_revision,
-                base_blob_id: p.base_blob_id,
-                hash: p.hash,
-            }),
-        }
+pub(super) fn entry(state: StateRow) -> EntryState {
+    EntryState {
+        remote_revision: state.remote.as_ref().map(|r| r.revision),
+        remote_blob_id: state.remote.and_then(|r| r.blob_id),
+        local: state.local.map(|r| Local {
+            path: r.path,
+            hash: r.hash,
+            deleted: r.deleted,
+        }),
+        pending: state.dirty.map(|p| Pending {
+            mutation_id: p.mutation_id,
+            upsert: p.op == crate::Operation::Upsert,
+            base_revision: p.base_revision,
+            base_blob_id: p.base_blob_id,
+            hash: p.hash,
+        }),
     }
 }
 

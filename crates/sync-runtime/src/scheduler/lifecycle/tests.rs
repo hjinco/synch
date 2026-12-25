@@ -18,7 +18,7 @@ fn admission_distinguishes_stopped_shared_and_disposed() {
     let run = s.status().generation;
     s.stop();
     s.start().unwrap();
-    assert!(s.reconnect(run, 1., 2.).is_none());
+    assert!(s.reconnect(run, (Some(1.), Some(2.))).is_none());
     s.dispose();
     s.stop();
     assert!(s.start().is_err());
@@ -119,8 +119,9 @@ fn polling_excludes_overlap_releases_on_cancel_and_ignores_a_stopped_run() {
     assert!(first.as_mut().now_or_never().is_none());
     let changed = async || {
         Ok::<_, ()>(Changes {
-            files_queued_for_upsert: 1,
-            files_queued_for_delete: 0,
+            deferred_reads: false,
+            upserts: 1,
+            deletes: 0,
         })
     };
     assert_eq!(poll(&s, run, changed).now_or_never(), Some(Ok(false)));

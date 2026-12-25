@@ -132,9 +132,9 @@ impl<E> Prepared<E> {
         Some(&target.path)
     }
 
-    pub(super) fn independent(&self, paths: &mut Paths) -> bool {
+    pub(super) fn independent(&self, paths: &mut Installs) -> bool {
         matches!(&self.target, Ok(Some(target))
-            if self.watch.current(&target.resources()) && paths.add(&target.path))
+            if self.watch.current(&target.resources()) && target.reserve_install(paths))
     }
 
     pub(super) fn install(self, index: usize, entry: Listed) -> Result<Install, &'static str> {

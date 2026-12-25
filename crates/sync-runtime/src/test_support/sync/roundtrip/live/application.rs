@@ -938,3 +938,290 @@ fn checking_sync_permission_cannot_start_a_session_for_a_replacement_store() {
         assert!(a.engine.links.session().is_none());
     })
 }
+
+#[test]
+fn a_second_clean_start_cannot_report_completion_before_the_first_handshake() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.live.initializing.close();
+        let mut first = Box::pin(a.engine.start_auto_sync(&a));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut second = Box::pin(a.engine.start_auto_sync(&a));
+        let done = second.as_mut().now_or_never();
+        let completions = || {
+            a.live
+                .events
+                .borrow()
+                .iter()
+                .filter(|event| *event == "sync_completed")
+                .count()
+        };
+        assert_eq!(scans(&a), 2);
+        assert_eq!(completions(), 0);
+        a.live.initializing.open();
+        first.await.unwrap();
+        if let Some(done) = done {
+            done.unwrap();
+        } else {
+            second.await.unwrap();
+        }
+        assert_eq!(completions(), 1);
+    });
+}
+
+#[test]
+fn a_failed_listing_retains_the_snapshot_budget_even_if_the_error_reporter_fails() {
+    crate::test_support::run_ready(async {
+        for fail_report in [false, true] {
+            let (a, _) = pair();
+            a.engine.start_auto_sync(&a).await.unwrap();
+            let timers = &a.engine.core.scheduler.timers;
+            a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
+            a.live.fail_scan.set(true);
+            a.live.fail_report.set(fail_report);
+            let retry = || a.engine.tick(&a, timers.tick(Timer::SnapshotRetry));
+            assert_eq!(retry().await.is_err(), fail_report);
+            assert!(a.engine.snapshots_pending());
+            assert_eq!(timers.delay(Timer::SnapshotRetry), Some(3000.));
+            retry().await.unwrap();
+            assert!(!a.engine.snapshots_pending());
+            assert!(!timers.armed(Timer::SnapshotRetry));
+        }
+    });
+}
+
+#[test]
+fn manual_completion_waits_for_an_admitted_watcher_before_the_debounce_is_armed() {
+    use crate::local::events::Change;
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.start_connected().await.unwrap();
+        a.edit(PATH, "first").await;
+        a.live.events.take();
+        a.commit_reply().close();
+        let mut sync = Box::pin(a.engine.sync_now(&a));
+        assert!(sync.as_mut().now_or_never().is_none());
+        a.disk().put("later.md", "latest");
+        a.disk().gates.event_read.close();
+        let mut edit = Box::pin(a.queue_event("later.md", Change::Create));
+        assert!(edit.as_mut().now_or_never().is_none());
+        let scheduler = &a.engine.core.scheduler;
+        assert!(!scheduler.timers.armed(Timer::Push));
+        a.commit_reply().open();
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert!(!scheduler.sync_busy());
+        a.disk().gates.event_read.open();
+        assert_eq!(edit.await.unwrap(), "queued");
+        sync.await.unwrap();
+        assert!(scheduler.timers.armed(Timer::Push));
+        assert!(
+            !a.live
+                .events
+                .borrow()
+                .iter()
+                .any(|e| e == "idle" || e == "sync_completed")
+        );
+        a.engine
+            .tick(&a, scheduler.timers.tick(Timer::Push))
+            .await
+            .unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("later.md").as_deref(), Some("latest"));
+    });
+}
+
+#[test]
+fn scan_callbacks_cannot_publish_into_a_restarted_session_on_the_same_store() {
+    crate::test_support::run_ready(async {
+        for (on, expected) in [
+            ("sync_started", 0),
+            ("syncing", 0),
+            ("scan_io", 0),
+            ("sync_reconciled", 1),
+        ] {
+            let (device, _) = pair();
+            let a = Rc::new(device);
+            let restart = a.during_callback(on, async |a| {
+                a.engine.stop(&*a, true).unwrap();
+                a.engine.start(&*a).await.unwrap()
+            });
+            let result = a
+                .engine
+                .sync_once(&*a, |_| panic!("published a stale scan"))
+                .await;
+            assert_eq!(
+                result.err().as_deref(),
+                Some(crate::scheduler::SESSION_STORE_CHANGED)
+            );
+            assert!(restart.await);
+            assert!(a.engine.links.session().is_some());
+            assert_eq!(scans(&a), expected);
+        }
+    });
+}
+
+#[test]
+fn a_clean_replacement_store_requires_its_own_handshake_before_completion() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let store = a.engine.detach_store().unwrap();
+        a.engine.set_store(store, Default::default());
+        assert!(a.engine.links.session().is_none());
+        a.live.events.take();
+        a.live.initializing.close();
+        let mut next = Box::pin(a.engine.start_auto_sync(&a));
+        assert!(next.as_mut().now_or_never().is_none());
+        assert!(
+            !a.live
+                .events
+                .borrow()
+                .iter()
+                .any(|event| event == "sync_completed")
+        );
+        a.live.initializing.open();
+        next.await.unwrap();
+        assert_eq!(a.live.opens.get(), 2);
+        assert!(a.engine.links.session().is_some());
+        assert!(
+            a.live
+                .events
+                .borrow()
+                .iter()
+                .any(|event| event == "sync_completed")
+        );
+    })
+}
+
+#[test]
+fn resuming_a_replaced_store_does_not_consume_the_first_reconnect_delay() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let store = a.engine.detach_store().unwrap();
+        a.engine.set_store(store, Default::default());
+        a.live.offline.set(true);
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        assert_eq!(a.live.opens.get(), 2);
+        assert_eq!(a.live.errors.take(), ["offline"]);
+        let timers = &a.engine.core.scheduler.timers;
+        assert_eq!(timers.delay(Timer::Reconnect), Some(500.));
+        a.live.offline.set(false);
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        assert_eq!(a.live.opens.get(), 3);
+        assert!(a.engine.links.session().is_some());
+        assert!(!timers.armed(Timer::Reconnect));
+    });
+}
+
+#[test]
+fn automatic_scans_queue_edits_without_repeating_a_failed_handshake() {
+    for (periodic, resume) in [(false, false), (true, true), (true, false)] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            a.engine.start_auto_sync(&a).await.unwrap();
+            let store = a.engine.detach_store().unwrap();
+            a.engine.set_store(store, Default::default());
+            a.disk().put(PATH, "waiting for connection");
+            if periodic {
+                a.live.interval.set(60_000.);
+            }
+            a.live.offline.set(true);
+            a.live.events.take();
+            if resume {
+                a.engine.resume_auto_sync(&a).await.unwrap();
+            } else {
+                a.engine.start_auto_sync(&a).await.unwrap();
+            }
+            assert_eq!(scans(&a), 1);
+            assert!(a.engine.has_pending_mutations().await.unwrap());
+            assert_eq!(a.live.opens.get(), 2, "periodic={periodic} resume={resume}");
+            assert_eq!(a.live.errors.take(), ["offline"]);
+            assert!(
+                !a.live
+                    .events
+                    .borrow()
+                    .iter()
+                    .any(|event| event == "sync_completed")
+            );
+            let timers = &a.engine.core.scheduler.timers;
+            assert_eq!(timers.delay(Timer::Reconnect), Some(500.));
+            assert_eq!(timers.armed(Timer::Periodic), periodic);
+            a.live.offline.set(false);
+            if periodic {
+                // Explicit sync can still bypass a pending reconnect.
+                a.engine.sync_now(&a).await.unwrap();
+            } else {
+                a.fire_reconnect().await;
+            }
+            assert_eq!(a.live.opens.get(), 3);
+            assert!(!timers.armed(Timer::Reconnect));
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(
+                b.disk().text(PATH).as_deref(),
+                Some("waiting for connection")
+            );
+        });
+    }
+}
+
+#[test]
+fn a_manual_request_joining_an_automatic_scan_can_reconnect_immediately() {
+    for periodic in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            if periodic {
+                a.live.interval.set(60_000.);
+            }
+            a.live.offline.set(true);
+            a.engine.start_auto_sync(&a).await.unwrap();
+            let timers = &a.engine.core.scheduler.timers;
+            assert_eq!(a.live.opens.get(), 1);
+            assert!(timers.armed(Timer::Reconnect));
+            a.live.offline.set(false);
+            a.live.scanning.close();
+            let mut automatic = Box::pin(async {
+                if periodic {
+                    a.engine.tick(&a, timers.tick(Timer::Periodic)).await
+                } else {
+                    a.engine.start_auto_sync(&a).await
+                }
+            });
+            assert!(automatic.as_mut().now_or_never().is_none());
+            let mut manual = Box::pin(a.engine.sync_now(&a));
+            assert!(manual.as_mut().now_or_never().is_none());
+            a.live.scanning.open();
+            automatic.await.unwrap();
+            manual.await.unwrap();
+            assert_eq!(scans(&a), 2);
+            assert_eq!(a.live.opens.get(), 2);
+            assert!(!timers.armed(Timer::Reconnect));
+            assert!(a.engine.links.session().is_some());
+        });
+    }
+}
+
+#[test]
+fn an_automatic_snapshot_retry_keeps_a_reconnect_armed_during_the_scan() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let scheduler = &a.engine.core.scheduler;
+        a.engine.defer_snapshot(&a, PATH.into(), "listing".into());
+        a.live.scanning.close();
+        let mut retry = Box::pin(
+            a.engine
+                .tick(&a, scheduler.timers.tick(Timer::SnapshotRetry)),
+        );
+        assert!(retry.as_mut().now_or_never().is_none());
+        a.engine.links.disconnected(scheduler, &a).unwrap();
+        a.live.scanning.open();
+        retry.await.unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        assert!(scheduler.timers.armed(Timer::Reconnect));
+        assert!(a.engine.links.session().is_none());
+        a.fire_reconnect().await;
+        assert_eq!(a.live.opens.get(), 2);
+        assert!(a.engine.links.session().is_some());
+    });
+}

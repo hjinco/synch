@@ -39,6 +39,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         });
     }
 
+    // A queue can postpone one entry. A caller uploading a single file
+    // needs to know why its request cannot run yet.
+    pub(super) fn defer_upload(&self, entry: &str, queued: bool) -> Result<bool, H::Error> {
+        if !self.coordinator.recovery_pending(entry) {
+            Ok(false)
+        } else if queued {
+            Ok(true)
+        } else {
+            Err(H::invalid("Finish local recovery before uploading"))
+        }
+    }
+
     /// A scan has no remote effects. Give each restart a new operation so
     /// incomplete parts and late completions cannot belong to the next plan.
     pub(super) async fn start_plan(
@@ -79,6 +91,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             resources.paths.push(base.clone());
         }
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        if self.defer_upload(&resources.entries[0], verified)? {
+            return Ok(None);
+        }
         self.admit(path, true).await?;
         let current = if verified
             && old
@@ -107,6 +122,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.edit_snapshot(entry, path, old.as_ref(), EditCheck::Publish)
                 .await?
         };
+        if self.defer_upload(&resources.entries[0], verified)? {
+            return Ok(None);
+        }
         if current != old {
             return Err(H::invalidated(TransferChange::UploadPlan));
         }
@@ -115,9 +133,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _rescan = previous
             .is_some_and(|p| !p.queued_block())
             .then(|| self.rescan_after_dispatch());
-        let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
-        self.write_block(write).await?;
-        Ok(Some(state))
+        self.advance(PushWrite::upload(
+            old,
+            next,
+            UploadPhase::Planning,
+            self.vault,
+        ))
+        .await
+        .map(Some)
     }
 
     // The local move was deleted before dispatch. Its authenticated
@@ -151,10 +174,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (edit, queued) = PushWrite::queued_edit(deletion.clone(), next);
         let writes = vec![PushWrite::retire_draft(draft.clone()), edit];
         let _rescan = self.rescan_after_dispatch();
-        if !store::run(self.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
+        if !self.write_set(writes).await? {
             return Err(H::invalid("Replacement changed before planning"));
         }
         Ok(queued)

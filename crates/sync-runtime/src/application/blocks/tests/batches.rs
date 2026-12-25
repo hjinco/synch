@@ -902,3 +902,102 @@ fn a_save_in_the_direct_prefix_of_a_mixed_page_can_pass_a_stalled_upload() {
     assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
     assert_eq!(stages.pipeline_usage(), Default::default());
 }
+
+#[test]
+fn an_invalidated_owner_cannot_advance_after_the_store_commits() {
+    use crate::test_support::faults::Point;
+    use sync_vault_store::UploadPhase;
+    let server = Rc::default();
+    let client = uploader(&server, 1);
+    let blocks = client.blocks();
+    let old = client.state();
+    let proposal = PushWrite::upload(
+        Some(old.clone()),
+        old.into(),
+        UploadPhase::Planning,
+        blocks.vault,
+    );
+    let faults = &client.0.tables.faults;
+    faults.pause(Point::EntryStored, 1);
+    let mut step = Box::pin(blocks.advance(proposal));
+    assert!(step.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::EntryStored);
+    client.stages().unwrap().invalidate();
+    faults.resume();
+    assert!(run_ready(step).is_err());
+    assert_eq!(
+        client.state().dirty.unwrap().upload_phase(),
+        Some(UploadPhase::Planning)
+    );
+    assert!(server.batch_put.requests.borrow().is_empty());
+    assert!(server.commits.borrow().is_empty());
+}
+
+#[test]
+fn a_late_recovery_fence_defers_even_a_worker_already_admitted() {
+    let server = Rc::default();
+    let client = uploader(&server, 2);
+    let saved = client.state();
+    let deferred = Cell::new(false);
+    let report = |progress: crate::Progress| {
+        if progress.total_entries == 2 && progress.completed_entries == 0 && !deferred.replace(true)
+        {
+            client
+                .0
+                .coordinator
+                .deferred_recovery([id(2).to_string(), id(3).to_string()].into());
+        }
+        Ok(())
+    };
+    let mut q = queue(&client);
+    q.report = &report;
+    let result = run_ready(q.push(vec![], || false)).unwrap();
+    assert!(deferred.get());
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(server.batch_put.requests.borrow().is_empty());
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.state(), saved);
+    client.0.coordinator.deferred_recovery(Default::default());
+    assert_eq!(
+        run_ready(q.push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        2
+    );
+}
+
+#[test]
+fn invalidation_during_an_atomic_group_commit_preserves_the_rows_but_fences_success() {
+    use crate::test_support::faults::Point;
+    use sync_vault_store::UploadPhase;
+    let server = Rc::default();
+    let client = uploader(&server, 2);
+    let blocks = client.blocks();
+    let writes = (2..4)
+        .map(|n| {
+            let old = client.0.tables.get(&id(n).to_string()).unwrap().state();
+            PushWrite::upload(
+                Some(old.clone()),
+                old.into(),
+                UploadPhase::Planning,
+                blocks.vault,
+            )
+            .0
+        })
+        .collect();
+    let faults = &client.0.tables.faults;
+    faults.pause(Point::EntryStored, 1);
+    let mut step = Box::pin(blocks.write_set(writes));
+    assert!(step.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::EntryStored);
+    client.stages().unwrap().invalidate();
+    faults.resume();
+    assert!(run_ready(step).is_err());
+    for n in 2..4 {
+        let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
+        assert_eq!(
+            state.dirty.unwrap().upload_phase(),
+            Some(UploadPhase::Planning)
+        );
+    }
+}

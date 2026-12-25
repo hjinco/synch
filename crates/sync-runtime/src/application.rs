@@ -5,21 +5,22 @@ use crate::{
     scheduler::{StoreWatch, connection::Socket},
 };
 use std::cell::Cell;
+use sync_core::planner::control::scan::{Next as AfterScan, Scan, TransferRequest};
 pub mod activity;
 pub mod blocks;
-mod transfers;
-pub use transfers::{Downloads, UploadContent};
+mod protocol;
+pub use protocol::{Downloads, LegacyHost, LegacyTransfers, Replica, Upload, UploadContent};
 mod driver;
 mod events;
 mod isolated;
 pub use isolated::AuxiliaryHost;
 pub mod pull;
-pub use driver::{LegacyHost, LegacyTransfers, TransferHost, Upload};
+pub use driver::TransferHost;
 pub use events::{Handshake, SessionFiles};
 mod resources;
 pub use resources::LiveSession;
 mod runtime;
-pub use runtime::{Replica, SessionHost, SyncRuntime};
+pub use runtime::{SessionHost, SyncRuntime};
 mod command;
 mod lifecycle;
 mod local;
@@ -74,36 +75,6 @@ impl<E> Session<E> {
     }
     fn current(&self, epoch: u64) -> bool {
         self.epoch.get() == epoch
-    }
-}
-
-// A shared listing must honor both a startup and a manual request, even on
-// a clean device. The original caller still determines the reported source.
-#[derive(Clone, Copy, Default)]
-struct TransferRequest {
-    start_session: bool,
-    sync_even_if_clean: bool,
-}
-
-impl TransferRequest {
-    const START: Self = Self {
-        start_session: true,
-        sync_even_if_clean: false,
-    };
-    const SYNC_NOW: Self = Self {
-        start_session: false,
-        sync_even_if_clean: true,
-    };
-    const START_AND_SYNC: Self = Self {
-        start_session: true,
-        sync_even_if_clean: true,
-    };
-
-    fn merge(self, other: Self) -> Self {
-        Self {
-            start_session: self.start_session || other.start_session,
-            sync_even_if_clean: self.sync_even_if_clean || other.sync_even_if_clean,
-        }
     }
 }
 
@@ -163,10 +134,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     // Opening the host's scan I/O may itself replace the attachment. Do not
     // reserve a local queue slot for the replacement on behalf of this scan.
     async fn scan_files(
+        &self,
         host: &impl ApplicationHost<S>,
         watch: &StoreWatch,
     ) -> Result<ScanResult, S::Error> {
+        let epoch = self.session.epoch.get();
         let io = watch.call(T::changed, || Ok(host.scan_io()))?;
+        if !self.session.current(epoch) {
+            return Err(T::changed());
+        }
         watch
             .during(T::changed, async || queue_scan(io)?.await)
             .await
@@ -177,21 +153,36 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         source: Source,
     ) -> Result<ScanResult, S::Error> {
+        // Reporting progress can synchronously stop and restart the same
+        // store. A fresh attachment watch alone cannot detect that restart.
+        let epoch = self.session.epoch.get();
         let watch = self.core.scheduler.watch_store();
+        let check = || {
+            self.session
+                .current(epoch)
+                .then_some(())
+                .ok_or_else(T::changed)
+        };
         watch.call(T::changed, || host.report(Event::SyncStarted { source }))?;
+        check()?;
         if !matches!(source, Source::Startup) {
             watch.call(T::changed, || host.syncing())?;
+            check()?;
         }
-        let scan = Self::scan_files(host, &watch).await?;
+        let scan = self.scan_files(host, &watch).await?;
+        check()?;
+        self.core.scheduler.scanned((&scan).into());
         watch.call(T::changed, || {
             host.report(Event::SyncReconciled {
                 source,
                 scan: &scan,
             })
         })?;
+        check()?;
         if let Some(wait) = self.core.local_barrier() {
             wait.await;
             watch.check(T::changed)?;
+            check()?;
         }
         Ok(scan)
     }
@@ -210,7 +201,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 .transfer_cycle(host, epoch, &scan, TransferRequest::START_AND_SYNC)
                 .await?
                 && !self.has_pending_mutations().await?
-                && self.session.current(epoch);
+                && self.session.current(epoch)
+                && self.scan_complete(&scan);
             if complete {
                 host.report(Event::SyncCompleted {
                     source: Source::Manual,
@@ -227,6 +219,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     fn can_sync(&self, host: &impl ApplicationHost<S>, epoch: u64) -> bool {
         self.session.current(epoch) && host.can_sync() && self.session.current(epoch)
+    }
+
+    fn scan_complete(&self, scan: &ScanResult) -> bool {
+        self.core
+            .scheduler
+            .after_scan(scan.into(), self.snapshots_pending())
     }
 
     async fn transfer_cycle(
@@ -247,15 +245,20 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Ok(false);
         }
         self.arm_snapshots(host);
-        let needed = request.sync_even_if_clean
-            || scan.files_queued_for_upsert > 0
-            || scan.files_queued_for_delete > 0
-            || self.has_pending_mutations().await?;
-        // A deferred read must not short-circuit transfers for other files.
+        let observed = Scan::from(scan);
+        let mut next = observed.next(request.sync_even_if_clean(), None);
+        if next == AfterScan::CheckStore {
+            let pending = self.has_pending_mutations().await?;
+            next = observed.next(false, Some(pending));
+        }
         Ok(current()
-            && (!needed || self.core.scheduler.sync_now(host).await?)
+            && (next == AfterScan::Clean
+                || self
+                    .core
+                    .scheduler
+                    .sync_after_scan(host, request.mode())
+                    .await?)
             && current()
-            && !scan.deferred_reads
-            && !self.snapshots_pending())
+            && self.scan_complete(scan))
     }
 }

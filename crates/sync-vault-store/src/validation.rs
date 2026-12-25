@@ -8,6 +8,53 @@ use sync_content::v3::{EncryptedRevision, Id, KeyVersion};
 use sync_platform::MAX_SAFE_INTEGER;
 
 impl StateRow {
+    // The installed source is not the base path during a chained rotation.
+    // Bind it to the same entry, vault, local bytes and exact incoming
+    // revision. An ordinary unsent rename must never imply a disk capture.
+    pub(super) fn chained_move_binding(&self, vault: Id) -> Option<serde_json::Value> {
+        let local = self.local.as_ref()?;
+        let remote = self.remote.as_ref()?;
+        if self.base.revision == 0
+            || self.base.deleted
+            || self.base.v3.is_none()
+            || remote.deleted
+            || remote.v3.is_none()
+            || remote.revision <= self.base.revision
+            || local.live_path()? == remote.path.as_deref()?
+            || local.live_path()? == self.base.path.as_deref()?
+            || local.hash.is_none()
+            || local.v3.is_none()
+        {
+            return None;
+        }
+        let snapshot = serde_json::to_vec(&(
+            vault,
+            &self.entry_id,
+            &self.base,
+            remote,
+            &local.path,
+            &local.hash,
+            &local.v3,
+            &self.dirty,
+        ))
+        .ok()?;
+        Some(
+            STANDARD
+                .encode(sync_content::v3::FileDigest::of(&snapshot).sha256)
+                .into(),
+        )
+    }
+
+    pub fn has_chained_move(&self) -> bool {
+        self.chained_move.is_some()
+    }
+
+    pub fn resuming_move(&self, vault: Id) -> bool {
+        self.chained_move
+            .as_deref()
+            .is_some_and(|marker| self.chained_move_binding(vault).as_ref() == Some(marker))
+    }
+
     /// Bind only stable source and revision fields. A host may refresh its
     /// stat cache independently of the upload. The sealed revision is still
     /// authenticated separately before any replay.
@@ -193,6 +240,17 @@ impl StateRow {
     /// Only a fully installed base or an unsent draft can accept an edit.
     /// Never discard an ambiguous transfer or interrupted installation.
     pub fn editable_v3(&self, key: KeyVersion) -> bool {
+        self.editable(key, false)
+    }
+
+    /// Preview the same row after PendingRow::reopen, without copying its
+    /// encrypted data. The caller still needs a definitive outcome before
+    /// actually clearing a dispatch or replacing any part of the record.
+    pub fn editable_after_reopen(&self, key: KeyVersion) -> bool {
+        self.dirty.is_some() && self.editable(key, true)
+    }
+
+    fn editable(&self, key: KeyVersion, reopened: bool) -> bool {
         if !self.keys_available(key) {
             return false;
         }
@@ -201,10 +259,11 @@ impl StateRow {
         };
         if let Some(p) = &self.dirty {
             if p.displacing()
-                || p.upload_attempt
-                    .as_ref()
-                    .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION)
-                || !p.queued_block
+                || !reopened
+                    && (!p.queued_block
+                        || p.upload_attempt
+                            .as_ref()
+                            .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION))
                 || p.blocked.is_some()
                 || !p.matches_v3_edit(local, &self.base)
             {

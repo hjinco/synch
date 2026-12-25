@@ -81,6 +81,25 @@ describe("AuthManager", () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it("does not announce sign-out if local deletion fails after server revocation", async () => {
+    await sessionTokenStore.write("saved");
+    const notify = vi.fn();
+    const manager = createManager({
+      sessionTokenStore, notify,
+      authClient: { getAuthenticatedUser: async () => testUser, signOut: async () => {} },
+    });
+    await manager.initialize();
+    vi.spyOn(sessionTokenStore, "clear").mockRejectedValueOnce(new Error("Storage unavailable"));
+    expect(await manager.signOutDevice()).toBe("clear_failed");
+    expect(notify).not.toHaveBeenCalledWith({ type: "signed_out" });
+    expect(await sessionTokenStore.read()).toBe("saved");
+
+    expect(await manager.signOutDevice()).toBe("signed_out");
+    expect(notify).toHaveBeenCalledWith({ type: "signed_out" });
+    expect(await sessionTokenStore.read()).toBe("");
+    expect(await manager.signOutDevice()).toBe("anonymous");
+  });
+
   it.each(["success", "failure"])("ignores a verifier %s after sign-out without checking the old account", async result => {
     await sessionTokenStore.write("stored-token");
     const started = Promise.withResolvers<void>();

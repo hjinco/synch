@@ -151,6 +151,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             resources.entries.push(local.entry_id.clone());
         }
+        let blocked = || {
+            resources
+                .entries
+                .iter()
+                .any(|id| blocks.coordinator.recovery_pending(id))
+        };
         let local = current
             .as_ref()
             .or(draft.as_ref())
@@ -249,6 +255,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 })
                 .await?;
             if !applied {
+                if blocked() {
+                    return Ok(Installation::Deferred);
+                }
                 return Ok(Installation::changed(owners.current));
             }
         } else {
@@ -264,22 +273,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(Installation::changed(owners.current));
         }
         blocks.admit(path, false).await?;
+        if blocked() {
+            return Ok(Installation::Deferred);
+        }
         let Owners { current, draft } = owners;
         let mut writes = Vec::new();
         if let Some(draft) = draft {
             writes.push(PushWrite::retire_draft(draft));
         }
         writes.push(PushWrite::observed(current, installed(row), false));
-        Ok(
-            if store::run(blocks.tables, Op::CommitPush(writes))
-                .await
-                .map_err(Into::into)?
-            {
-                Installation::Applied
-            } else {
-                Installation::Deferred
-            },
-        )
+        Ok(if blocks.write_set(writes).await? {
+            Installation::Applied
+        } else {
+            Installation::Deferred
+        })
     }
 
     async fn config_owners(&self, entry: Id, path: &str) -> Result<Option<Owners>, H::Error> {
@@ -331,7 +338,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(None);
             }
         }
-        if current.is_some() && draft.is_some() {
+        let coordinator = &self.blocks.coordinator;
+        if coordinator.recovery_pending(&id)
+            || draft
+                .as_ref()
+                .is_some_and(|d| coordinator.recovery_pending(&d.entry_id))
+            || (current.is_some() && draft.is_some())
+        {
             return Ok(None);
         }
         Ok(Some(Owners { current, draft }))

@@ -44,11 +44,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Some(name) = state.base.path.as_deref().filter(|name| *name != path) {
             self.admit(name, true).await?;
         }
-        let (write, queued) = PushWrite::queued_edit(state.clone(), next);
-        if !queued.editable_v3(crate::VAULT_KEY_VERSION) {
+        if self.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(Outcome::Deferred);
+        }
+        let proposal = PushWrite::queued_edit(state.clone(), next);
+        if !proposal.1.editable_v3(crate::VAULT_KEY_VERSION) {
             return Err(H::invalid("Invalid converted v3 edit"));
         }
-        self.write_block(write).await?;
+        let queued = self.advance(proposal).await?;
         Ok(Outcome::Converted(Box::new(queued)))
     }
 }

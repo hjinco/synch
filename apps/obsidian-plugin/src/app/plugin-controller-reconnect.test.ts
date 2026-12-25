@@ -115,7 +115,7 @@ it.each([
       expect(request).toEqual({ vaultId: nextId, localVaultId: nextConnection?.localVaultId });
     }
     expect(controller.hasConnectedRemoteVault()).toBe(true);
-    expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.loaded", { label: vault.name }));
+    expect(controller.getRemoteVaultStatusLabel()).toBe(vault.name);
     expect(await readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual({ remoteVaultKey: nextKey.remoteVaultKey });
     expect(getNotices().map((notice) => notice.message)).not.toContain(t("vault.remoteAccessUnavailable"));

@@ -7,6 +7,7 @@ import {
   getCreatedElementTexts,
   getCreatedElements,
   getNotices,
+  getSettings,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -19,7 +20,7 @@ const request: VaultKeyRequest = {
   publicKey: "server-key", purpose: "enrollment", status: "approved",
   envelopeJson: null, approvedBy: "admin", createdAt: 1, expiresAt: 2,
 };
-function setup(connected = false) {
+function setup(connected = true) {
   const vault: SharingVault = {
     id: "vault", name: "test", personal: false, canManage: true,
     status: "active", shared: true, members: [],
@@ -29,19 +30,19 @@ function setup(connected = false) {
     userId: "me",
     client: {
       organizations: vi.fn(async () => [organization]),
-      requests: vi.fn(async (): Promise<VaultKeyRequest[]> => []),
+      requests: vi.fn(async (_vaultId: string): Promise<VaultKeyRequest[]> => []),
     },
     localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
     recipientVerificationCode: vi.fn(async () => "verified-local-code"),
     approve: vi.fn(async () => {}),
   };
   const modal = new SharingModal(new App(), manager as unknown as SharingManager, () => connected ? { summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession : null, () => true, vi.fn());
-  return { organization, manager, modal };
+  return { organization, manager, modal, disconnect: () => { connected = false; } };
 }
 beforeEach(resetObsidianMocks);
 
 it("shows approval and refresh spinners until their requests complete", async () => {
-  const { manager, modal } = setup(true);
+  const { manager, modal } = setup();
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   let finishApproval!: () => void;
   manager.approve.mockImplementation(() => new Promise((resolve) => { finishApproval = resolve; }));
@@ -78,7 +79,7 @@ it("shows approval and refresh spinners until their requests complete", async ()
 });
 
 it("reports approval failures without a success notification", async () => {
-  const { manager, modal } = setup(true);
+  const { manager, modal } = setup();
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   manager.approve.mockRejectedValue(new Error("Invalid verification code"));
   modal.open();
@@ -93,7 +94,7 @@ it("shows connection status and an empty state without tabs", async () => {
   modal.open();
   await tick();
   expect(getCreatedElementTexts()).toContain(t("sharing.noRequests"));
-  expect(getCreatedElementTexts()).toContain(t("sharing.notConnected"));
+  expect(getCreatedElementTexts()).toContain(t("sharing.connected"));
   const tabs = getCreatedElements().filter(element => element.attributes.role === "tab");
   expect(tabs).toHaveLength(0);
 });
@@ -110,7 +111,7 @@ it("leaves personal requests and password setup to Connect vault", async () => {
 });
 
 it("does not offer password recovery approval to administrators", async () => {
-  const { manager, modal } = setup(true);
+  const { manager, modal } = setup();
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending", purpose: "recovery" }]);
   modal.open();
   await tick();
@@ -120,11 +121,16 @@ it("does not offer password recovery approval to administrators", async () => {
 });
 
 it("keeps member approval available to connected administrators", async () => {
-  const { manager, modal } = setup(true);
+  const { manager, modal } = setup();
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   modal.open();
   await tick();
+  const codeInput = getTextComponents()[0]!;
+  const approvalSetting = getSettings().find((s) => s.descEl.text === t("sharing.approveHelp"))!;
   expect(getTextComponents().map(input => input.placeholder)).toEqual([t("sharing.code")]);
+  expect(codeInput.inputEl.getAttribute("aria-label")).toBe(t("sharing.code"));
+  expect(codeInput.inputEl.getAttribute("aria-labelledby")).toBeNull();
+  expect(codeInput.inputEl.getAttribute("aria-describedby")).toBe(approvalSetting.descEl.id);
   expect(buttonTexts()).toContain(t("sharing.approve"));
   expect(getCreatedElementTexts()).not.toContain(t("sharing.noRequests"));
 });
@@ -155,5 +161,39 @@ it("explains an empty organization list", async () => {
   manager.client.organizations.mockResolvedValue([]);
   modal.open();
   await tick();
-  expect(getCreatedElementTexts()).toContain(t("sharing.noVaults"));
+  expect(getCreatedElementTexts()).toContain(t("sharing.unavailable"));
+});
+
+it("only lists and fetches requests for the connected vault across organizations", async () => {
+  const { manager, organization, modal } = setup();
+  const other = { ...organization.vaults[0]!, id: "other", name: "Other" };
+  manager.client.organizations.mockResolvedValue([
+    { ...organization, name: "Other team", vaults: [other] },
+    { ...organization, vaults: [{ ...other, id: "invited", status: "pending_key" }, ...organization.vaults] },
+  ]);
+  modal.open();
+  await tick();
+  expect(getCreatedElementTexts()).toContain("test");
+  expect(getCreatedElementTexts()).not.toContain("Other");
+  expect(getCreatedElementTexts()).not.toContain("Other team");
+  expect(manager.client.requests.mock.calls).toEqual([["vault"]]);
+});
+
+it("skips sharing lookups without a connection", async () => {
+  const { manager, modal } = setup(false);
+  modal.open();
+  await tick();
+  expect(getCreatedElementTexts()).toContain(t("sharing.notConnected"));
+  expect(manager.client.organizations).not.toHaveBeenCalled();
+  expect(manager.client.requests).not.toHaveBeenCalled();
+});
+
+it("does not approve a request after disconnecting", async () => {
+  const { manager, modal, disconnect } = setup();
+  manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
+  modal.open();
+  await tick();
+  disconnect();
+  await findLatestButton(t("sharing.approve"))!.click();
+  expect(manager.approve).not.toHaveBeenCalled();
 });

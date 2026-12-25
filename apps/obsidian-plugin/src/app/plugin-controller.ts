@@ -7,6 +7,8 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
+import { DeletedFilesModal } from "../ui/settings/modals";
+import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
@@ -79,6 +81,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly plugin = this.deps.plugin;
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
   private needsMoreStorage = false;
+  private pendingConnectionRetry: Promise<void> | null = null;
   private readonly vaultSettingsService = new SynchVaultSettingsService({
     getRemoteVaultId: () => this.connectedVaultId(),
     getApiBaseUrl: () => this.getApiBaseUrl(),
@@ -310,6 +313,26 @@ export class SynchPluginController implements SynchSettingsController {
     return this.startup.isPending ? { state: "checking" } : this.authManager.getReadiness();
   }
 
+  retryConnection(): Promise<void> {
+    this.pendingConnectionRetry ??= this.runConnectionRetry().finally(() => {
+      this.pendingConnectionRetry = null;
+    });
+    return this.pendingConnectionRetry;
+  }
+
+  private async runConnectionRetry(): Promise<void> {
+    try {
+      const readiness = await this.authManager.refreshReadiness();
+      if (readiness.state === "pending_network") {
+        this.syncController.markOffline();
+        return;
+      }
+      await this.readinessCoordinator.ensureAutoSyncState();
+    } finally {
+      this.refreshUi();
+    }
+  }
+
   hasAuthenticatedSession(): boolean {
     return this.application.hasAuthenticatedSession();
   }
@@ -323,9 +346,8 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getRemoteVaultStatusLabel(): string {
-    return formatRemoteVaultStatusLabel(
-      this.remoteVaultManager.getRemoteVaultStatus(),
-    );
+    const status = this.remoteVaultManager.getRemoteVaultStatus();
+    return status.state === "loaded" ? status.label : formatRemoteVaultStatusLabel(status);
   }
 
   async showRemoteVaultStatus(): Promise<void> {
@@ -343,7 +365,9 @@ export class SynchPluginController implements SynchSettingsController {
       if (signal.aborted || token !== this.authManager.getAuthSessionToken() ||
           session !== this.remoteVaultManager.getActiveSession()) return;
     }
-    new Notice(name ? t("vault.loaded", { label: name }) : this.getRemoteVaultStatusLabel());
+    new Notice(name
+      ? t("vault.loaded", { label: name })
+      : formatRemoteVaultStatusLabel(this.remoteVaultManager.getRemoteVaultStatus()));
   }
 
   private connectedVaultId(): string | null {
@@ -381,6 +405,33 @@ export class SynchPluginController implements SynchSettingsController {
 
   subscribeSyncLogs(listener: () => void): () => void {
     return this.diagnostics.subscribe(listener);
+  }
+
+  openSyncLogs(): void {
+    new SyncLogsModal(this.plugin.app, {
+      getSyncLogs: () => this.getSyncLogs(),
+      clearSyncLogs: () => this.clearSyncLogs(),
+      subscribeSyncLogs: (listener) => this.subscribeSyncLogs(listener),
+    }).open();
+  }
+
+  openDeletedFiles(): void {
+    new DeletedFilesModal(this.plugin.app, {
+      listDeletedFiles: async (before, limit) =>
+        await this.listDeletedFiles(before, limit),
+      previewDeletedFile: async (entryId, fallbackPath) =>
+        await this.previewDeletedFile(entryId, fallbackPath),
+      restoreDeletedFiles: async (files) => {
+        const result = await this.restoreDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+      purgeDeletedFiles: async (files) => {
+        const result = await this.purgeDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+    }).open();
   }
 
   private syncEnabledRequest = 0;
@@ -599,7 +650,10 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async updateApiBaseUrl(value: string): Promise<void> {
-    if (this.hasAuthenticatedSession()) {
+    if (
+      this.hasAuthenticatedSession() ||
+      this.getAuthReadiness().state === "pending_network"
+    ) {
       throw new Error("Sign out before changing the API server.");
     }
     if (this.isDeviceLoginInProgress()) {
@@ -643,9 +697,10 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async signOutDevice(): Promise<void> {
+    let result;
     try {
       await this.remoteVaultController.disconnectRemoteVault();
-      await this.authManager.signOutDevice();
+      result = await this.authManager.signOutDevice();
     } finally {
       this.subscriptionService.clearSubscriptionStatus();
       this.clearSyncTokenState();
@@ -653,6 +708,12 @@ export class SynchPluginController implements SynchSettingsController {
       await this.sessionStore.saveStoredRemoteVaultKeySecret(null);
       await this.readinessCoordinator.resetSyncConnection();
       this.clearStorageIssue();
+      this.refreshUi();
+    }
+    if (result === "clear_failed") {
+      new Notice(t("auth.signOutFailed"));
+    } else if (result === "local_only") {
+      new Notice(t("auth.signedOutLocally"));
     }
   }
 
@@ -794,6 +855,10 @@ export class SynchPluginController implements SynchSettingsController {
 
   refreshVersionHistoryViews(): void {
     this.versionHistoryController.refreshViews();
+  }
+
+  refreshVisibleVersionHistoryViews(): void {
+    this.versionHistoryController.refreshVisibleViewsIfNeeded();
   }
 
   private refreshUi(): void {

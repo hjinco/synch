@@ -1,10 +1,10 @@
+use super::{Replica, protocol};
 use crate::{
     SessionStore,
     coordinator::Coordinator,
-    operations::{FileOperation, Operations, PullMode, ScanHost, queue_scan},
-    pull::{Options, PullService, Workspace},
+    operations::Operations,
     scheduler::{
-        self, Tick, Timer,
+        self, Command, Tick,
         connection::{
             Abort, Connections, Host, Isolated, Lifetime, Lifetimes, Socket, check_session,
             isolated,
@@ -16,36 +16,6 @@ use std::{cell::RefCell, rc::Rc};
 
 pub(super) const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
     Use a fresh backup directory or resolve the pending changes with `synch sync` first.";
-
-/// Platform operations for a one-shot replica. The runtime owns admission,
-/// mutation checks, cursor validation and the lifetime of the isolated socket.
-#[allow(async_fn_in_trait)]
-pub trait Replica<T>: Isolated {
-    type Workspace: Workspace<Error = Self::Error>;
-
-    /// A v2-only workspace must never decode a v3 listing.
-    async fn pull_v3(
-        &self,
-        _attachment: &crate::operations::Attachment<T>,
-        _rules: crate::operations::FileVersion,
-        _socket: Self::Socket,
-    ) -> Result<(), Self::Error> {
-        Err(Self::Socket::protocol_error())
-    }
-
-    /// Keep platform resources and progress reporting alive until the pull finishes.
-    async fn with_workspace(
-        &self,
-        attachment: &crate::operations::Attachment<T>,
-        rules: crate::operations::FileVersion,
-        socket: Self::Socket,
-        work: impl AsyncFnOnce(
-            &Self::Workspace,
-            Options,
-            crate::pull::Check<'_, Self::Error>,
-        ) -> Result<(), Self::Error>,
-    ) -> Result<(), Self::Error>;
-}
 
 pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error>
@@ -189,64 +159,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         .await
         .map(Option::unwrap_or_default)
     }
-
-    pub(crate) async fn pull<
-        R: ScanHost<FileStore = T, Error = S::Error>,
-        I: Workspace<Error = S::Error>,
-        B: std::borrow::Borrow<I>,
-    >(
-        &self,
-        host: &R,
-        attachment: crate::operations::Attachment<T>,
-        mode: PullMode,
-        open: impl FnOnce(T, FileOperation<R>) -> (B, Options),
-    ) -> Result<(), S::Error> {
-        self.core.pull(host, attachment, mode, open).await
-    }
-
-    pub(crate) async fn push<
-        R: ScanHost<FileStore = T, Error = S::Error>,
-        H: crate::push::adapter::Host<Error = S::Error>,
-    >(
-        &self,
-        host: &R,
-        attachment: crate::operations::Attachment<T>,
-        batch: crate::push::adapter::Batch<'_, S::Error>,
-        authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
-        open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
-    ) -> Result<crate::push::service::PushResult, S::Error> {
-        let changed = || host.store_changed("push");
-        let watch = &attachment.watch;
-        self.core.ensure_transfer_scan(host, watch, "push").await?;
-        watch
-            .during(changed, async || host.replay_files(&attachment).await)
-            .await?;
-        let policy = attachment.file_operation(host, "push")?;
-        if !self.core.scanned() {
-            return Err(host.changed());
-        }
-        (batch.report)(crate::push::progress::Progress::default().snapshot())?;
-        let (vault, cursor) = policy
-            .prepare_push(authorize, async || attachment.store.cursor().await)
-            .await?;
-        let io = watch.call(changed, || {
-            open(attachment.store.clone(), policy.clone(), vault.clone())
-        })?;
-        self.uploads
-            .drain(
-                io,
-                cursor,
-                batch,
-                crate::push::adapter::Session {
-                    state: attachment.state,
-                    store: attachment.store,
-                    vault,
-                },
-                policy,
-                async || queue_scan(host.clone())?.await.map(drop),
-            )
-            .await
-    }
 }
 
 /// One session owns its queues and socket across starts, stops and store changes.
@@ -254,7 +166,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
     pub(crate) core: Operations,
-    uploads: crate::push::adapter::Uploads,
+    pub(super) legacy_uploads: crate::push::adapter::Uploads,
     pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
     store: RefCell<Option<(T, Coordinator)>>,
@@ -265,7 +177,7 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
         Self {
             session: Default::default(),
             core: Operations::default(),
-            uploads: Default::default(),
+            legacy_uploads: Default::default(),
             links: Connections::default(),
             activities: RefCell::default(),
             store: RefCell::new(None),
@@ -348,30 +260,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 &attachment.watch,
                 async || attachment.store.cursor().await,
                 true,
-                async |socket| {
-                    if socket.negotiated()?.protocol == crate::realtime::SyncProtocol::V3 {
-                        return Box::pin(io.pull_v3(&attachment, rules, socket)).await;
-                    }
-                    io.with_workspace(
-                        &attachment,
-                        rules,
-                        socket,
-                        async |workspace, mut options, check| {
-                            check_session::<I>(&watch)?;
-                            options.read_only = true;
-                            PullService::guarded(
-                                attachment.state.clone(),
-                                workspace,
-                                options,
-                                check,
-                            )
-                            .pull_once()
-                            .await?;
-                            check_session::<I>(&watch)
-                        },
-                    )
-                    .await
-                },
+                async |socket| protocol::replica(&io, &attachment, rules, socket, &watch).await,
             )
             .await
         }))
@@ -385,7 +274,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .borrow_mut()
             .start()
             .map_err(H::invalid)?;
-        if started {
+        if self.core.scheduler.schedule.borrow().needs_handshake() {
             self.links.ensure(&self.core.scheduler, host).await?;
         }
         self.core.scheduler.refresh_polling(host);
@@ -525,20 +414,24 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             return Ok(());
         };
         let scheduler = &self.core.scheduler;
-        match timer {
-            Timer::Periodic => self.periodic_cycle(host).await?,
-            Timer::Push => scheduler.push_due(host).await?,
-            Timer::SnapshotRetry => self.retry_snapshots(host).await?,
-            Timer::SyncRetry => scheduler.retry_due(host).await?,
-            Timer::Reconnect => self.links.ensure(scheduler, host).await?,
-            Timer::Poll => {
+        match scheduler.timer_fired(timer) {
+            Command::Periodic => {
+                self.periodic_cycle(host, super::TransferRequest::AUTOMATIC)
+                    .await?
+            }
+            Command::RetrySnapshots => self.retry_snapshots(host).await?,
+            Command::Reconnect => self.links.ensure(scheduler, host).await?,
+            Command::Poll => {
                 scheduler
                     .track_session(scheduler.poll_sources(host, async || {
                         let watch = scheduler.watch_store();
-                        Self::scan_files(host, &watch).await.map(Into::into)
+                        self.scan_files(host, &watch)
+                            .await
+                            .map(|scan| (&scan).into())
                     }))
                     .await
             }
+            command => scheduler.respond(host, command).await?,
         }
         Ok(())
     }

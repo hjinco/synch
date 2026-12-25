@@ -37,6 +37,12 @@ impl AppData {
         &self,
         change: impl FnOnce(&mut Credentials) -> Result<()>,
     ) -> Result<()> {
+        let _lock = self.lock_credentials()?;
+        let mut state = self.credentials()?;
+        change(&mut state)?;
+        self.save_credentials(&state)
+    }
+    pub(crate) fn lock_credentials(&self) -> Result<fs::File> {
         private_dir(self.path())?;
         let path = self.path().join("credentials.lock");
         check_file(&path)?;
@@ -46,10 +52,11 @@ impl AppData {
             .write(true)
             .open(path)?;
         lock.lock()?;
-        let mut state = self.credentials()?;
-        change(&mut state)?;
+        Ok(lock)
+    }
+    pub(crate) fn save_credentials(&self, state: &Credentials) -> Result<()> {
         let mut tmp = NamedTempFile::new_in(self.path())?;
-        serde_json::to_writer(&mut tmp, &state)?;
+        serde_json::to_writer(&mut tmp, state)?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.path().join("credentials.json"))
             .map_err(|e| e.error)?;

@@ -20,6 +20,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private storageRowControls: StorageRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
+  private isRetryingConnection = false;
 
   constructor(
     app: App,
@@ -34,7 +35,9 @@ export class SynchSettingTab extends PluginSettingTab {
     // after a vault disconnect). Drop the previous render's controls so
     // stale rows stop receiving UI events; rows still present re-register
     // their controls from their render callbacks.
+    this.syncRowControls?.dispose();
     this.syncRowControls = null;
+    this.storageRowControls?.dispose();
     this.storageRowControls = null;
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
@@ -82,7 +85,9 @@ export class SynchSettingTab extends PluginSettingTab {
   }
 
   hide(): void {
+    this.syncRowControls?.dispose();
     this.syncRowControls = null;
+    this.storageRowControls?.dispose();
     this.storageRowControls = null;
     this.serverVersion = new ServerVersionRow();
     super.hide();
@@ -96,6 +101,10 @@ export class SynchSettingTab extends PluginSettingTab {
       showSelfHostedServerUrl: this.showSelfHostedServerUrl,
       setShowSelfHostedServerUrl: (value) => {
         this.showSelfHostedServerUrl = value;
+      },
+      isRetryingConnection: this.isRetryingConnection,
+      setRetryingConnection: (value) => {
+        this.isRetryingConnection = value;
       },
       requestRefresh: () => this.refresh(),
       setSyncRowControls: (controls) => {

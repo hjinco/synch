@@ -62,6 +62,22 @@ pub fn submit<H: EventHost>(
     host: H,
     event: impl Source<Error = H::Error, File = H::File>,
 ) -> Result<impl Future<Output = Result<&'static str, H::Error>>, H::Error> {
+    let work = submit_detailed(host, event)?;
+    Ok(async move {
+        // Preserve the native and Wasm watcher contract.
+        Ok(match work.await? {
+            Some(outcome) if outcome.decision.schedules_work() => "queued",
+            Some(outcome) if outcome.operation == "delete" => "untracked-delete",
+            _ => "ignored",
+        })
+    })
+}
+
+/// None means the source expired or inspection found no event.
+pub fn submit_detailed<H: EventHost>(
+    host: H,
+    event: impl Source<Error = H::Error, File = H::File>,
+) -> Result<impl Future<Output = Result<Option<Outcome>, H::Error>>, H::Error> {
     host.operations().check_open().map_err(H::invalid)?;
     let version = host.operations().file_version();
     let kind = event.kind()?;
@@ -71,33 +87,30 @@ pub fn submit<H: EventHost>(
         async move |host, attachment| {
             let check = || version.check_host(host, "local work");
             let Some(Observed { path, change, file }) = resolve(&event, kind, &check).await? else {
-                return Ok("ignored");
+                return Ok(None);
             };
             let attachment =
                 attachment.ok_or_else(|| H::invalid("Sync store is not initialized."))?;
             let outcome = host.observe(attachment, path, change, file, &check).await?;
             check()?;
-            match outcome {
-                Outcome::Skipped(reason) => Ok(reason),
-                queued @ Outcome::Queued { .. } => {
-                    host.record(&QueuedEvent {
-                        kind: "local_file_queued",
-                        source: "event",
-                        change: &queued,
-                    })?;
-                    check()?;
-                    host.operations().record_save(&queued);
-                    host.notify()?;
-                    Ok("queued")
-                }
+            if outcome.decision.schedules_work() {
+                host.record(&QueuedEvent {
+                    kind: "local_file_queued",
+                    source: "event",
+                    change: &outcome,
+                })?;
+                check()?;
+                host.operations().record_save(&outcome);
+                host.notify()?;
             }
+            Ok(Some(outcome))
         },
     ))
 }
 
 impl super::Operations {
     pub(crate) fn record_save(&self, outcome: &Outcome) {
-        if let Outcome::Queued {
+        if let Outcome {
             operation: "create" | "modify",
             path,
             ..

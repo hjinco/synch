@@ -28,28 +28,18 @@ struct Ready {
 
 impl Ready {
     fn prepare(
+        vault: Id,
         id: Id,
         sealed: SealedRevision,
         journal: &StateRow,
     ) -> Result<(Self, usize), &'static str> {
-        let revision = sealed.revision();
         let invalid = || "Invalid commit journal";
         let pending = journal.dirty.as_ref().ok_or_else(invalid)?;
-        let metadata = pending
-            .v3
-            .as_deref()
-            .is_some_and(|v| dispatch::metadata_only(journal, v));
-        let dispatched = if metadata {
-            !pending.queued_block() && pending.upload_attempt().is_none()
-        } else {
-            journal.committing()
-        };
-        if !dispatched
-            || journal.upload_id() != Ok(id)
-            || journal.entry_id != revision.entry_id.to_string()
-            || journal.base.revision + 1 != revision.revision
-            || pending.encrypted_metadata != sealed.wire()
-        {
+        let proof = crate::engine::commit_proof(journal, vault, id, &sealed)?;
+        let metadata = matches!(proof, V3Proof::MetadataOnly);
+        // Pre-phase transfers can be resolved individually. Only a durable
+        // committing marker permits inclusion in a new transfer batch.
+        if !metadata && !journal.committing() || metadata && pending.upload_attempt().is_some() {
             return Err(invalid());
         }
         let source = if metadata {
@@ -123,7 +113,8 @@ impl<E: Clone> Commits<E> {
         sealed: SealedRevision,
         journal: &StateRow,
     ) -> Result<Decision, E> {
-        let (item, bytes) = Ready::prepare(id, sealed, journal).map_err(H::invalid)?;
+        let (item, bytes) =
+            Ready::prepare(blocks.vault, id, sealed, journal).map_err(H::invalid)?;
         let metadata = item.source.is_some();
         // Wide pipelines can fill a commit while earlier groups are on the
         // wire. A metadata-only group never needs a payload reservation.
@@ -226,9 +217,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             {
                 return Err(invalid());
             }
-            let (item, size) =
-                Ready::prepare(p.mutation_id.parse().map_err(H::invalid)?, sealed, state)
-                    .map_err(H::invalid)?;
+            let (item, size) = Ready::prepare(
+                self.vault,
+                p.mutation_id.parse().map_err(H::invalid)?,
+                sealed,
+                state,
+            )
+            .map_err(H::invalid)?;
             if size > LIMIT.bytes {
                 return Err(invalid());
             }

@@ -91,9 +91,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         write: PushWrite,
     ) -> Result<bool, H::Error> {
         let Some(journal) = self.journal() else {
-            return store::run(self.tables, Op::CommitPush(vec![write]))
-                .await
-                .map_err(Into::into);
+            return self.write_set(vec![write]).await;
         };
         let _prepared = self.pipeline.as_ref().and_then(|p| p.batch_slot());
         journal
@@ -108,11 +106,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     self.check_generation()?;
                     let count = jobs.len();
                     if count == 1 {
-                        return Ok(vec![
-                            store::run(self.tables, Op::CommitPush(jobs))
-                                .await
-                                .map_err(Into::into),
-                        ]);
+                        return Ok(vec![self.write_set(jobs).await]);
                     }
                     let Some(jobs) = store::Plan::try_commit_push(self.tables, jobs)
                         .await
@@ -124,12 +118,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     // snapshots individually so one stale edit cannot reject its peers.
                     let mut results = Vec::with_capacity(count);
                     for job in jobs {
-                        self.check_generation()?;
-                        results.push(
-                            store::run(self.tables, Op::CommitPush(vec![job]))
-                                .await
-                                .map_err(Into::into),
-                        );
+                        results.push(self.write_set(vec![job]).await);
                     }
                     Ok(results)
                 },

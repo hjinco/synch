@@ -3,18 +3,17 @@
 use super::*;
 use crate::{
     Progress,
-    checkpoint::PushCheckpoint,
     pull::{After, Request},
-    scheduler::{PushResult, Stale, StopReason},
+    scheduler::{PushResult, Stale},
 };
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::StreamExt;
 use http::batch::Direction;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
+use sync_core::scheduler::window::Slot;
 
 mod changes;
 mod config;
-mod cycles;
 mod intent;
 mod merge;
 mod metadata;
@@ -25,13 +24,9 @@ mod replacement;
 mod selection;
 mod stale;
 mod upgrade;
-const PAGE: usize = 100;
+mod window;
+use sync_core::scheduler::pages::{self, DESKTOP_LIST, LARGE_LIST, MAX_REFILLS, PAGE};
 const LEGACY_LIST: usize = 500;
-const LARGE_LIST: usize = 1_000;
-const DESKTOP_LIST: usize = 2_000;
-// Stop extending either direction periodically so aliases, ownership
-// claims and completed group indexes stay bounded even on very long runs.
-const MAX_REFILLS: usize = 7;
 
 pub type Page = crate::pull::Page<Listed>;
 
@@ -176,7 +171,7 @@ impl crate::pull::Page<Listed> {
 enum Window<'a, J, T> {
     Admitting {
         waiting: &'a mut VecDeque<J>,
-        may_start: &'a mut bool,
+        slot: Slot,
     },
     Finished(T, &'a mut bool),
     // No immediately ready completion remains. Flush any follow-up reads
@@ -211,22 +206,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // Group pending edits in pages of 100. Leave smaller budgets on
     // short pages, and keep targeted lookups at the 100-ID protocol limit.
     fn listing_window(&self) -> usize {
-        self.blocks
-            .host
-            .budget()
-            .resource_limits()
-            .map_or(PAGE, |limits| {
-                PAGE * (limits.bytes / (48 << 20)).clamp(1, 5) as usize
-            })
+        pages::listing_window(self.blocks.host.budget().resource_limits().map(|l| l.bytes))
     }
 
-    // Allow room for both the current listing and one prefetched page.
     fn pull_window(&self) -> usize {
-        match self.blocks.host.budget().resource_limits() {
-            Some(limits) if limits.large_desktop_budget() => DESKTOP_LIST,
-            Some(limits) if limits.wide_batches() => LARGE_LIST,
-            _ => self.listing_window(),
-        }
+        let limits = self.blocks.host.budget().resource_limits();
+        pages::pull_window(
+            limits.map(|l| l.bytes),
+            limits.is_some_and(|l| l.wide_batches()),
+            limits.is_some_and(|l| l.large_desktop_budget()),
+        )
     }
 
     fn snapshot_width(&self) -> usize {
@@ -268,109 +257,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .await
     }
 
-    // Dropping a future does not cancel a host copy or commit. On error,
-    // keep the locks of started operations until they settle, without
-    // starting queued peers or reporting progress past the failure.
-    async fn run_window<J, F: Future>(
-        &self,
-        direction: Direction,
-        stop: &std::cell::Cell<bool>,
-        saves: Option<&crate::scheduler::SaveSignal>,
-        mut pending: VecDeque<J>,
-        start: impl Fn(J) -> F,
-        mut observe: impl AsyncFnMut(Window<'_, J, F::Output>) -> Result<(), H::Error>,
-    ) -> Result<(), H::Error> {
-        let mut active = FuturesUnordered::new();
-        let limit = pending.len();
-        let mut foreground = false;
-        let mut flush = false;
-        let result = async {
-            loop {
-                // The final acknowledgement can expose a new save. Give it
-                // one admission check before releasing this window's claims.
-                while !stop.get() && (!pending.is_empty() || !active.is_empty() || saves.is_some())
-                {
-                    let window = self.blocks.preparation_window(direction);
-                    let width = window.unwrap_or(limit) + self.blocks.waiting_metadata();
-                    // Attachments waiting for bulk grants can fill the window
-                    // while protected capacity is idle. Allow one foreground
-                    // offer to reach admission. Every resource limit still applies.
-                    let extra = active.len() >= width;
-                    if extra && (saves.is_none() || window.is_none() || foreground) {
-                        break;
-                    }
-                    let mut may_start = !extra;
-                    self.check()?;
-                    observe(Window::Admitting {
-                        waiting: &mut pending,
-                        may_start: &mut may_start,
-                    })
-                    .await?;
-                    if !may_start {
-                        break;
-                    }
-                    let Some(job) = pending.pop_front() else {
-                        break;
-                    };
-                    if !stop.get() {
-                        foreground |= extra;
-                        let work = start(job);
-                        active.push(async move { (extra, work.await) });
-                    }
-                }
-                if active.is_empty() && !flush {
-                    return Ok(());
-                }
-                let item = std::future::poll_fn(|cx| {
-                    use std::task::Poll;
-                    if !stop.get() && saves.is_some_and(|signal| signal.changed(cx.waker())) {
-                        return Poll::Ready(None);
-                    }
-                    let waiting = || {
-                        self.blocks.waiting_metadata()
-                            + self.blocks.preparation_window(direction).unwrap_or(0)
-                    };
-                    let before = waiting();
-                    let next = active.poll_next_unpin(cx);
-                    if next.is_pending()
-                        && pending.is_empty()
-                        && let Some(batches) = &self.blocks.batches
-                    {
-                        batches.flush_tail(active.len());
-                    }
-                    if next.is_pending()
-                        && (flush || (!stop.get() && !pending.is_empty() && waiting() > before))
-                    {
-                        // A file joined a batch without a job finishing.
-                        return Poll::Ready(None);
-                    }
-                    next
-                })
-                .await;
-                let Some((extra, item)) = item else {
-                    if flush {
-                        observe(Window::Flush).await?;
-                        flush = false;
-                    }
-                    continue;
-                };
-                if extra {
-                    foreground = false;
-                }
-                observe(Window::Finished(item, &mut flush)).await?;
-            }
-        }
-        .await;
-        if result.is_err() {
-            stop.set(true);
-            while !active.is_empty() {
-                self.check()?;
-                active.next().await;
-            }
-        }
-        result
-    }
-
     async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {
         self.check()?;
         let page = self.blocks.host.list(request).await?;
@@ -390,35 +276,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 }
 
 #[derive(Default)]
-pub(super) struct Paths(std::collections::BTreeSet<String>);
+pub(super) struct Paths(sync_core::namespace::claims::Reservations);
 
 impl Paths {
-    pub(super) fn overlap(a: &str, b: &str) -> bool {
-        let under = |path: &str, root: &str| {
-            path.strip_prefix(root)
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
-        };
-        under(a, b) || under(b, a)
-    }
-
     pub(super) fn add(&mut self, path: &str) -> bool {
-        let key = rules::path_alias_key(path);
-        if key
-            .match_indices('/')
-            .any(|(i, _)| self.0.contains(&key[..i]))
-        {
-            return false;
-        }
-        let prefix = format!("{key}/");
-        if self
-            .0
-            .range(prefix..)
-            .next()
-            .is_some_and(|p| Self::overlap(p, &key))
-        {
-            return false;
-        }
-        self.0.insert(key)
+        self.0.reserve(rules::path_alias_key(path), None)
     }
 }
 

@@ -1,16 +1,49 @@
 //! Resolve blocked renames after the complete listing, or from durable
 //! installation records before pulling newer revisions.
 use super::*;
+use crate::engine;
 use crate::pull::{Marker, PathFilter};
-use cycles::Position;
+use sync_core::{
+    namespace::rotation,
+    planner::{
+        Planner,
+        index::Component,
+        pull::rotation::Rotation,
+        recovery::exchange::{self, Finish, Step},
+    },
+};
 
 pub(super) type Moves = BTreeMap<String, (u64, RemoteRow)>;
+
+pub(super) fn successor_source<'a>(record: &'a store::Record, head: &RemoteRow) -> Option<&'a str> {
+    if !record.has_pending_install() || record.remote_deleted || record.has_chained_move() {
+        return None;
+    }
+    exchange::successor_source(
+        record.base_path.as_deref(),
+        record.local_path.as_deref(),
+        record.remote_path.as_deref(),
+        head.path.as_deref()?,
+        head.revision > record.remote_revision,
+    )
+}
+
+pub(super) fn saved_move(row: &store::Record, vault: Id) -> Option<(&str, RemoteRow)> {
+    let source = row.local_path.as_deref()?;
+    let head = row.remote()?;
+    let verified = if row.has_chained_move() {
+        row.state().resuming_move(vault)
+    } else {
+        row.local_path == row.base_path
+    };
+    (verified && !head.deleted && head.path.as_deref()? != source).then_some((source, head))
+}
 
 fn rotations(moves: &Moves) -> Vec<Vec<&str>> {
     let edges = moves
         .iter()
         .filter_map(|(source, (_, head))| Some((source.as_str(), head.path.as_deref()?)));
-    cycles::cycles(edges)
+    rotation::cycles(edges)
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -67,10 +100,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         deferred: &mut Option<u64>,
         run: &mut Pull,
     ) -> Result<(), H::Error> {
-        let source = record.base_path.as_deref().unwrap();
+        let successor = successor_source(record, &target.row);
+        let source = successor.or(record.base_path.as_deref()).unwrap();
         let id = remote.entry_id;
         let row = target.row.clone();
-        let changed = !revision::same_content(&record.base(), &row);
+        let changed = successor.is_some() || !revision::same_content(&record.base(), &row);
         let result = if changed
             && store::local_at(self.blocks.tables, &target.path)
                 .await
@@ -80,6 +114,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // Defer expensive content downloads until all owners have moved.
             self.protect_uninstalled_path(target.revision, target.path.clone())
                 .await?;
+            if successor.is_some() && !Box::pin(self.before_exchange(record, &row)).await? {
+                return self.applied(id, seq, Ok(false), deferred, run);
+            }
             run.replacements.insert(id, (remote, target));
             Ok(false)
         } else {
@@ -102,7 +139,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     },
                 );
             }
-            run.installs.remove(&row.entry_id);
+            run.stream.moving(&row.entry_id);
             run.moves.insert(source.into(), (seq, row));
             return Ok(());
         }
@@ -134,7 +171,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await?;
         let mut sides = Vec::with_capacity(order.len());
         for (&source, records) in order.iter().zip(&rows) {
-            let Some(side) = Side::new(records, &moves[source].1, source, blocks.version) else {
+            let Some(side) = Side::new(
+                records,
+                &moves[source].1,
+                source,
+                blocks.version,
+                blocks.vault,
+            ) else {
                 return Ok(false);
             };
             if self.read_only && side.state.dirty.is_some() {
@@ -148,7 +191,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        cycles::order(&mut sides, |s| (&s.head.entry_id, &s.hash));
+        rotation::order(&mut sides, |s| (&s.head.entry_id, &s.hash));
         let limit = sides.iter().map(|s| s.length).max().unwrap();
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
@@ -164,11 +207,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         attempt.host.limit_verification(limit);
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
-        if !attempt.owns_cycle(&sides).await? {
+        let Some(component) = attempt.cycle_owners(&sides).await? else {
             return Ok(false);
-        }
+        };
+        let plan = plan_moves::<H>(&sides, component, cost)?;
         let _hold = self.events.hold(order.iter().copied());
-        attempt.exchange(sides).await
+        attempt.exchange(sides, plan).await
     }
 }
 
@@ -187,32 +231,29 @@ impl<'r> Side<'r> {
         head: &'r RemoteRow,
         source: &'r str,
         version: KeyVersion,
+        vault: Id,
     ) -> Option<Self> {
         let [record] = rows else { return None };
         let state = record.state();
         let local = state.local.as_ref()?;
-        let verified = match &state.dirty {
-            None => local.hash == state.base.hash && local.v3 == state.base.v3,
-            Some(p) => {
-                p.queued_block()
-                    && p.blocked.is_none()
-                    && p.upload_attempt().is_none()
-                    && !p.displacing()
-                    && state.merge_output().is_none()
-                    && p.matches_v3_edit(local, &state.base)
-            }
+        let journaled = state.remote.as_ref() == Some(head);
+        let eligible = if state.base.path.as_deref() == Some(source) {
+            !state.has_chained_move() && (state.remote_matches_live_v3_base() || journaled)
+        } else if journaled {
+            state.resuming_move(vault)
+        } else {
+            successor_source(record, head) == Some(source) && ownership::journal_at_local(&state)
         };
-        if !verified
+        if !eligible
+            || !ownership::rotation_source(&state, local)
+            || state.merge_output().is_some()
             || record.entry_id != head.entry_id
             || record.dirty != state.dirty.is_some()
-            || state.base.path.as_deref() != Some(source)
             || state.base.revision == 0
             || state.base.revision >= head.revision
             || state.base.v3.is_none()
-            || (!revision::same_content(&state.base, head) && state.dirty.is_some())
             || local.live_path() != Some(source)
             || !state.keys_available(version)
-            || !(state.remote_matches_live_v3_base() || state.remote.as_ref() == Some(head))
         {
             return None;
         }
@@ -235,16 +276,73 @@ impl<'r> Side<'r> {
         self.state.remote.as_ref() == Some(self.head)
     }
 
-    fn journal(&mut self) -> PushWrite {
+    fn journal(&mut self, vault: Id) -> Option<PushWrite> {
         let old = self.state.clone();
-        self.state.remote = Some(self.head.clone());
-        PushWrite::observed(Some(old), self.state.clone().into(), false)
+        if self.state.base.path.as_deref() != Some(self.source) {
+            let (write, next) = PushWrite::prepare_chained_move(old, self.head.clone(), vault)?;
+            self.state = next;
+            Some(write)
+        } else {
+            self.state.remote = Some(self.head.clone());
+            Some(PushWrite::observed(
+                Some(old),
+                self.state.clone().into(),
+                false,
+            ))
+        }
     }
 }
 
+// A metadata-only cycle can be restored from the same locked preimages.
+// Payload changes use the capture sequence first, keeping their heads
+// pending until a later installer authenticates the new bytes.
+fn plan_moves<H: Host>(
+    sides: &[Side<'_>],
+    component: Component<&StateRow>,
+    cost: u64,
+) -> Result<Option<Box<Rotation>>, H::Error> {
+    if sides.iter().any(|s| {
+        s.state.base.path.as_deref() != Some(s.source)
+            || s.head.hash.is_none()
+            || !revision::same_content(&s.state.base, s.head)
+    }) {
+        return Ok(None);
+    }
+    let targets: BTreeMap<_, _> = sides
+        .iter()
+        .map(|s| (s.head.entry_id.as_str(), s))
+        .collect();
+    let planner = component
+        .planner(|state| {
+            let side = targets
+                .get(state.entry_id.as_str())
+                .ok_or(sync_core::Error::Invariant)?;
+            let view =
+                engine::view(state, Some(side.head)).map_err(|_| sync_core::Error::Invariant)?;
+            Ok((
+                engine::entry_id(side.revision.entry_id),
+                view.observation(Default::default())?,
+            ))
+        })
+        .map_err(|_| H::invalid("Invalid rotation observation"))?;
+    let rotation = planner
+        .rotation(sides.len(), cost)
+        .map_err(|_| H::invalid("Incomplete rotation plan"))?;
+    let plan = if sides[0].journaled() {
+        rotation
+            .restore()
+            .map_err(|_| H::invalid("Invalid rotation journal"))?
+    } else {
+        rotation
+    };
+    Ok(Some(Box::new(plan)))
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    async fn owns_cycle(&self, sides: &[Side<'_>]) -> Result<bool, H::Error> {
-        let mut reads = Vec::with_capacity(2 * sides.len());
+    async fn cycle_owners<'s>(
+        &self,
+        sides: &'s [Side<'_>],
+    ) -> Result<Option<Component<&'s StateRow>>, H::Error> {
         for f in sides {
             self.admit(f.source, false).await?;
             let writes = self.host.writes(f.source);
@@ -252,42 +350,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 || !writes.rename
                 || self.coordinator.recovery_pending(&f.state.entry_id)
             {
-                return Ok(false);
+                return Ok(None);
             }
-            reads.extend([
-                Lookup::LocalPath(f.source.into()),
-                Lookup::RemotePath(f.source.into()),
-            ]);
         }
-        let owners = self.read_owners(reads).await?;
-        self.check_generation()?;
-        // After the journal commit, the next file already owns this
-        // destination remotely. Local claims rotate only at completion.
-        Ok(owners.len() == sides.len() * 2
-            && sides.iter().enumerate().all(|(i, side)| {
-                let remote = if side.journaled() {
-                    &sides[(i + 1) % sides.len()]
-                } else {
-                    side
-                };
-                matches!(owners[2*i].as_slice(), [r] if r.state()==side.state)
-                    && matches!(owners[2*i+1].as_slice(), [r] if r.state()==remote.state)
-            }))
+        // Both before and after a journaled rotation, each row must have
+        // exactly its own local and remote names in the locked component.
+        self.owned_component(sides.iter().map(|s| &s.state)).await
     }
 
-    async fn finish_side(&self, side: Side<'_>) -> Result<PushWrite, H::Error> {
+    async fn finish_side(&self, side: Side<'_>, finish: Finish) -> Result<PushWrite, H::Error> {
         // The rotation moved verified old bytes, not the newer payload.
         // Keep the authenticated head ahead of its base until the normal
         // installer verifies the replacement at the new local name.
-        if !revision::same_content(&side.state.base, side.head) {
+        if finish == Finish::AwaitPayload {
             let mut next: StateInput = side.state.clone().into();
             let local = next.local.as_mut().unwrap();
             local.path.clone_from(&side.head.path);
             local.local_mtime = None;
             return Ok(PushWrite::observed(Some(side.state), next, false));
         }
-        let mut next = installed(side.head.clone());
-        if Some(&side.hash) != side.head.hash.as_ref() {
+        let mut next = if finish == Finish::ReconcileEdit {
+            side.state.clone().into()
+        } else {
+            installed(side.head.clone())
+        };
+        if matches!(finish, Finish::CarryEdit | Finish::ReconcileEdit) {
             self.draft_edit(
                 &mut next,
                 side.revision.entry_id,
@@ -314,7 +401,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Before capture all sources must match. On restart the vacancy
     // separates completed destinations from untouched sources. A staged
     // adapter can also have captured the file immediately after the gap.
-    async fn position(&self, sides: &[Side<'_>]) -> Result<Option<Position>, H::Error> {
+    async fn exchange_steps(&self, sides: &[Side<'_>]) -> Result<Option<Vec<Step>>, H::Error> {
         let mut observed = Vec::with_capacity(sides.len());
         for side in sides {
             if !self.host.writer().exists(side.source).await? {
@@ -333,18 +420,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             observed.push(Some(hash));
         }
         let hashes: Vec<_> = sides.iter().map(|side| side.hash.as_str()).collect();
-        Ok(cycles::position(&hashes, &observed, sides[0].journaled()))
+        Ok(Planner::exchange(&hashes, &observed, sides[0].journaled()))
     }
 
-    async fn exchange(&self, mut sides: Vec<Side<'_>>) -> Result<bool, H::Error> {
-        let Some(position) = self.position(&sides).await? else {
+    async fn exchange(
+        &self,
+        mut sides: Vec<Side<'_>>,
+        plan: Option<Box<Rotation>>,
+    ) -> Result<bool, H::Error> {
+        let Some(steps) = self.exchange_steps(&sides).await? else {
             return Ok(false);
         };
         if !sides[0].journaled() {
-            self.commit_moves(sides.iter_mut().map(Side::journal).collect())
-                .await?;
+            let writes = sides
+                .iter_mut()
+                .map(|side| side.journal(self.vault))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| H::invalid("Invalid rotation preimage"))?;
+            self.commit_moves(writes).await?;
         }
-        if !self.move_files(&sides, position).await? {
+        let issued = plan.map(|plan| Box::new(plan.persisted()));
+        if !self.move_files(&sides, steps).await? {
             return Ok(false);
         }
         for side in &sides {
@@ -355,56 +451,85 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Ok(false);
             }
         }
-        if !self.owns_cycle(&sides).await? {
+        if self.cycle_owners(&sides).await?.is_none() {
             return Ok(false);
         }
+        let follow_up = if let Some(issued) = issued {
+            let mut verified = BTreeMap::new();
+            for side in &sides {
+                let target = side
+                    .head
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| H::invalid("Missing rotation path"))?;
+                verified.insert(
+                    engine::entry_id(side.revision.entry_id),
+                    engine::file(target, &side.hash).map_err(H::invalid)?,
+                );
+            }
+            Some(
+                issued
+                    .verified(&verified)
+                    .map_err(|_| H::invalid("Incomplete rotation verification"))?,
+            )
+        } else {
+            None
+        };
         let mut writes = Vec::with_capacity(sides.len());
         for side in sides {
             self.admit(side.source, false).await?;
-            writes.push(self.finish_side(side).await?);
+            let carry = follow_up.as_ref().map_or_else(
+                || Some(&side.hash) != side.head.hash.as_ref(),
+                |edits| edits.contains(&engine::entry_id(side.revision.entry_id)),
+            );
+            let finish = Finish::verified(
+                revision::same_content(&side.state.base, side.head),
+                side.state.dirty.is_some(),
+                carry,
+            );
+            writes.push(self.finish_side(side, finish).await?);
         }
         self.commit_moves(writes).await?;
         Ok(true)
     }
 
-    async fn move_files(&self, sides: &[Side<'_>], position: Position) -> Result<bool, H::Error> {
-        let (gap, staged) = match position {
-            Position::Vacant { gap, staged } => (gap, staged),
-            Position::Original => (0, false),
-            Position::Installed => return Ok(true),
-        };
-        if !self.owns_cycle(sides).await? {
+    async fn move_files(&self, sides: &[Side<'_>], steps: Vec<Step>) -> Result<bool, H::Error> {
+        if !steps.is_empty() && self.cycle_owners(sides).await?.is_none() {
             return Ok(false);
         }
-        let first = &sides[0];
-        // Repeating capture at an absent first path verifies the protected
-        // original under the same revision. Never use a visible temp name.
-        if gap == 0
-            && !self
-                .stage(
-                    ResourceStage::ReadAndHash,
-                    self.host
-                        .move_checked(first.source, None, &first.hash, first.revision),
-                )
-                .await?
-        {
-            return Ok(false);
-        }
-        for i in gap..sides.len() {
-            let to = sides[i].source;
-            let next = &sides[(i + 1) % sides.len()];
-            self.admit(to, false).await?;
-            self.admit(next.source, false).await?;
+        for step in steps {
+            let (from, to) = match step {
+                Step::Capture => (0, 0),
+                Step::Move { from, to } | Step::Restore { captured: from, to } => (from, to),
+            };
+            let file = &sides[from];
+            #[cfg(feature = "test-support")]
+            self.host
+                .planned_file(engine::entry_id(file.revision.entry_id), step.into());
+            let target = &sides[to];
+            self.admit(target.source, false).await?;
+            if from != to {
+                self.admit(file.source, false).await?;
+            }
             let moved = self
                 .stage(ResourceStage::ReadAndHash, async {
-                    if i + 1 == sides.len() || (i == gap && staged) {
-                        self.host
-                            .restore_capture(to, &next.hash, next.revision)
-                            .await
-                    } else {
-                        self.host
-                            .move_checked(next.source, Some(to), &next.hash, next.revision)
-                            .await
+                    if self.coordinator.recovery_pending(&file.state.entry_id)
+                        || self.coordinator.recovery_pending(&target.state.entry_id)
+                    {
+                        return Ok(false);
+                    }
+                    match step {
+                        Step::Restore { .. } => {
+                            self.host
+                                .restore_capture(target.source, &file.hash, file.revision)
+                                .await
+                        }
+                        Step::Move { .. } | Step::Capture => {
+                            let destination = (step != Step::Capture).then_some(target.source);
+                            self.host
+                                .move_checked(file.source, destination, &file.hash, file.revision)
+                                .await
+                        }
                     }
                 })
                 .await?;

@@ -27,6 +27,25 @@ describe("InMemorySyncDiagnostics", () => {
         '[2026-08-07T00:00:00.000Z] INFO sync_started source="manual"',
         '[2026-08-07T00:00:00.000Z] INFO sync_reconciled source="manual" filesScanned=3 filesQueuedForUpsert=1 filesQueuedForDelete=2',
       ].join("\n"),
+      records: [
+        {
+          timestamp: "2026-08-07T00:00:00.000Z",
+          level: "info",
+          event: "sync_started",
+          details: { source: "manual" },
+        },
+        {
+          timestamp: "2026-08-07T00:00:00.000Z",
+          level: "info",
+          event: "sync_reconciled",
+          details: {
+            source: "manual",
+            filesScanned: 3,
+            filesQueuedForUpsert: 1,
+            filesQueuedForDelete: 2,
+          },
+        },
+      ],
     });
   });
 
@@ -140,6 +159,9 @@ describe("InMemorySyncDiagnostics", () => {
     }
     const snapshot = diagnostics.getSnapshot();
     expect(snapshot.count).toBe(1000);
+    expect(snapshot.records).toHaveLength(1000);
+    expect(snapshot.records[0]?.details.path).toBe("note-1.md");
+    expect(snapshot.records[999]?.details.path).toBe("note-1000.md");
     expect(snapshot.text.length).toBeGreaterThan(65_536);
     expect(snapshot.text).not.toContain('"note-0.md"');
     expect(snapshot.text).toContain('"note-1000.md"');
@@ -168,6 +190,7 @@ describe("InMemorySyncDiagnostics", () => {
     expect(diagnostics.getSnapshot()).toEqual({
       count: 0,
       text: ["Synch sync diagnostics", 'pluginVersion="0.3.3"', "entries=0"].join("\n"),
+      records: [],
     });
     expect(listener).toHaveBeenCalledTimes(2);
 

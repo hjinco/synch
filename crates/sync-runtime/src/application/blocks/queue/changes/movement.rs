@@ -84,7 +84,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let destination = copy
             .map(|(_, name)| name)
             .or((!row.deleted && !change.replacing).then_some(paths.target.as_str()));
-        if !self.supported(&row, exists, destination) {
+        if self.blocked(&state, &row) || !self.supported(&row, exists, destination) {
             return Ok(Action::Defer);
         }
         if let Some(to) = destination {
@@ -104,6 +104,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         } else {
             None
         };
+        if self.blocked(&state, &row) {
+            return Ok(Action::Defer);
+        }
         let previous = state.remote.clone();
         self.record_head(&mut state, &row, Some(self.limit)).await?;
         (self.check)()?;
@@ -111,7 +114,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
         }
-        if !self.supported(&row, exists, destination) {
+        if self.blocked(&state, &row) || !self.supported(&row, exists, destination) {
             return Ok(Action::Defer);
         }
         // Suppress watcher echoes until the entry write completes, including
@@ -124,10 +127,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                     .map(|(_, name)| name),
             ),
         );
-        if !self
+        let moved = self
             .move_checked(&state, &row, exists, destination, &hash)
-            .await?
-        {
+            .await?;
+        // A recovery fence leaves the journal authoritative even if the
+        // writer did not start. Do not roll it back as a declined move.
+        if self.blocked(&state, &row) {
+            return Ok(Action::Defer);
+        }
+        if !moved {
             return Ok(Action::recheck(
                 previous.and_then(|r| Rescan::declined(state, r)),
             ));
@@ -229,8 +237,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 {
                     return Ok(false);
                 }
+                if self.blocked(state, row) {
+                    return Ok(false);
+                }
                 blocks.check(&paths.source, false)?;
-                if matches!(self.change.plan, Plan::Conflict(_))
+                if matches!(self.change.plan, Plan::Conflict { .. })
                     && paths.base != paths.source
                     && paths.source == paths.target
                 {

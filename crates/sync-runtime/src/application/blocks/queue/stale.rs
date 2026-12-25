@@ -1,9 +1,9 @@
 mod append;
 mod displaced;
 use super::dispatch::{BeforeRefresh, Decision};
-use super::receipt::Receipt;
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
+use sync_core::planner::recovery::dispatch::Resume;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     async fn protect_dispatch(
@@ -51,7 +51,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let mut state = record.state();
-        if state.dirty.as_ref().is_some_and(|p| p.displacing()) {
+        if state.has_chained_move() || state.dirty.as_ref().is_some_and(|p| p.displacing()) {
             return Ok(false);
         }
         if row.v3.is_some()
@@ -76,6 +76,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             replay.marked(id)
         })
         .map_err(H::invalid)?;
+        #[cfg(feature = "test-support")]
+        self.blocks.planned_row(&row.entry_id, &decision);
         let (entry, path, before) = match decision {
             Decision::Continue => {
                 if record.has_pending_install() && record.dirty == state.dirty.is_some() {
@@ -113,29 +115,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // A rejection can mark the old name before the winning revision
         // is known. Update that claim before any receipt or draft write.
         self.protect_dispatch(replay, entry, &path, row).await?;
-        if before != BeforeRefresh::Queued {
-            if before == BeforeRefresh::RecoverReceipt {
-                match self
-                    .blocks
+        let receipt = if before == BeforeRefresh::RecoverReceipt {
+            Some(
+                self.blocks
                     .recover_receipt(&state, &path, &resources)
-                    .await?
-                {
-                    Receipt::Accepted => return Ok(true),
-                    Receipt::Moved => {
-                        // Revisit the protected head after the scan assigns
-                        // the live names to their owners.
-                        if let Some(schedule) = self.schedule {
-                            schedule.borrow_mut().queue(crate::scheduler::Work::Pull);
-                        }
-                        return Ok(false);
-                    }
-                    Receipt::Deferred => return Ok(false),
-                    Receipt::Rejected => {}
+                    .await?,
+            )
+        } else {
+            None
+        };
+        self.check()?;
+        if self.blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(false);
+        }
+        let resume = before.resume(receipt);
+        #[cfg(feature = "test-support")]
+        self.blocks.planned_row(&row.entry_id, resume);
+        match resume {
+            Resume::Defer => return Ok(false),
+            Resume::Accepted => return Ok(true),
+            Resume::Rescan => {
+                // Revisit the protected head after the scan assigns live
+                // names to their owners.
+                if let Some(schedule) = self.schedule {
+                    schedule.borrow_mut().queue(crate::scheduler::Work::Pull);
                 }
+                return Ok(false);
             }
-            self.check()?;
-            self.blocks.reopen_dispatch(&state).await?;
-            state.dirty.as_mut().unwrap().reopen();
+            Resume::Reopen => {
+                self.blocks.reopen_dispatch(&state).await?;
+                state.dirty.as_mut().unwrap().reopen();
+            }
+            Resume::Refresh => {}
         }
         self.blocks.admit(&path, false).await?;
         self.blocks.refresh_edit(state, &path, resources).await?;

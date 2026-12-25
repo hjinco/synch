@@ -2,7 +2,7 @@
 //! Missing history or overlapping edits use the device policy. A failed
 //! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
-use crate::conflict::merge_for_text_writer;
+use sync_core::planner::pull::merge::{Evidence, Merge, Prepare, Result as Decision};
 use sync_merge::{MergeFailure, MergeStrategy};
 
 mod recovery;
@@ -15,6 +15,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         remote: &Remote,
         target: &Target,
+        strategy: MergeStrategy,
     ) -> Result<Option<Action>, H::Error> {
         let blocks = &self.blocks;
         let base_path = state.base.path.as_deref().unwrap_or(&target.path);
@@ -23,41 +24,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .as_ref()
             .and_then(|l| l.path.as_deref())
             .unwrap_or(base_path);
-        let path = if target.path == base_path {
-            source
-        } else {
-            &target.path
-        };
         let replay = state.remote.as_ref() == Some(&target.row);
-        let eligible = state
-            .dirty
-            .as_ref()
-            .is_some_and(|p| dispatch::can_merge(p, remote.revision, remote.content_ref));
-        if !eligible || replay && source == path && target.path == base_path {
-            return Ok(None);
-        }
-        // A superseding head can find the preimage already aligned at
-        // the destination while the original name belongs to a new file.
-        // Other in-place replays follow ordinary conflict recovery.
-        if replay
-            && source == path
-            && !blocks
-                .ownership(remote.entry_id, &[base_path, source])
-                .await?
-                .published_source()
-        {
-            return Ok(None);
-        }
-        let Some(strategy) = merge_for_text_writer(path) else {
-            return Ok(None);
+        let plan = Merge { replay };
+        let path = match plan.prepare(base_path, source, &target.path) {
+            Prepare::Preserve => return Ok(None),
+            Prepare::CheckPublished(path) => {
+                if !blocks
+                    .ownership(remote.entry_id, &[base_path, source])
+                    .await?
+                    .published_source()
+                {
+                    return Ok(None);
+                }
+                path
+            }
+            Prepare::ReadHistory(path) => path,
         };
-        // A rename must not reinterpret one side with a different algorithm.
-        if [source, base_path]
-            .into_iter()
-            .any(|p| rules::merge_strategy(p) != Some(strategy))
-        {
-            return Ok(None);
-        }
         blocks.admit(source, false).await?;
         blocks.admit(path, false).await?;
         let Some(base) = blocks
@@ -147,7 +129,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             attempt.admit(name, false).await?;
         }
         let owner = attempt.ownership(remote.entry_id, &paths).await?;
-        if !owner.permits(&[source, path]) || owner.state.as_ref() != Some(state) {
+        if attempt.coordinator.recovery_pending(&state.entry_id)
+            || !owner.permits(&[source, path])
+            || owner.state.as_ref() != Some(state)
+        {
             return Ok(Some(Action::Defer));
         }
         let source_exists = host.writer().exists(source).await?;
@@ -166,12 +151,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !source_exists && !host.writer().exists(path).await? {
             return Ok(None); // Replay a conflict copy or trash capture.
         }
+        let invalidated = || match plan.observed(Evidence::SourceChanged) {
+            Decision::Recheck => Some(Action::recheck(Rescan::source(state.clone()))),
+            _ => None,
+        };
         if !host.fits_verification(live).await? {
-            return Ok(if replay {
-                None
-            } else {
-                Some(Action::recheck(Rescan::source(state.clone())))
-            });
+            return Ok(invalidated());
         }
         let current = attempt
             .stage(ResourceStage::Disk, host.source(live))
@@ -181,27 +166,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if local_file.length != length
             || state.local.as_ref().and_then(|r| r.hash.as_ref()) != Some(&local_hash)
         {
-            return Ok(if replay {
-                None
-            } else {
-                Some(Action::recheck(Rescan::source(state.clone())))
-            });
+            return Ok(invalidated());
         }
         let merged = attempt
             .stage(ResourceStage::Cpu, async {
                 Ok(strategy.merge(&base, &current.to_vec(), &incoming))
             })
             .await?;
-        let merged = match merged {
-            Ok(merged) if host.writes(path).replace_text => merged,
-            Err(MergeFailure::Conflict) => return Ok(None),
-            Ok(_) | Err(MergeFailure::Capacity) => return Ok(Some(Action::Defer)),
+        let event = match &merged {
+            Ok(bytes) => Evidence::Merged {
+                same_as_remote: bytes == &incoming,
+                writable: host.writes(path).replace_text,
+            },
+            Err(MergeFailure::Conflict) => Evidence::Overlap,
+            Err(MergeFailure::Capacity) => Evidence::Capacity,
         };
+        let dirty = match plan.observed(event) {
+            Decision::Preserve => return Ok(None),
+            Decision::Defer => return Ok(Some(Action::Defer)),
+            Decision::Recheck => return Ok(invalidated()),
+            Decision::Write { queue_edit } => queue_edit,
+        };
+        let merged = merged.map_err(|_| H::invalid("Missing merge result"))?;
         let file = FileDigest::of(&merged);
         let mut row = target.row.clone();
         row.hash = Some(digest(&FileDigest::of(&incoming).sha256));
         let mut next = installed(row.clone());
-        let dirty = merged != incoming;
         if dirty {
             attempt
                 .draft_edit(&mut next, remote.entry_id, path, file)
@@ -250,12 +240,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .await?
                 || host.writer().exists(path).await?
                 || !attempt
-                    .stage(
-                        ResourceStage::ReadAndHash,
-                        host.move_checked(live, Some(path), &local_hash, target.revision),
-                    )
+                    .stage(ResourceStage::ReadAndHash, async {
+                        if attempt.coordinator.recovery_pending(&journal.entry_id) {
+                            return Ok(false);
+                        }
+                        host.move_checked(live, Some(path), &local_hash, target.revision)
+                            .await
+                    })
                     .await?
             {
+                if attempt.coordinator.recovery_pending(&journal.entry_id) {
+                    return Ok(Some(Action::Defer));
+                }
                 return Ok(Some(Action::recheck(
                     previous.and_then(|r| Rescan::declined(journal, r)),
                 )));
@@ -267,13 +263,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             // the conditional write has been verified, even on restart.
             let output = digest(&file.sha256);
             if journal.merge_output() != Some((output.as_str(), file.length, different_prefix)) {
-                let Some((write, prepared)) =
+                let Some(proposal) =
                     PushWrite::prepare_merge(journal, &output, file.length, different_prefix)
                 else {
                     return Ok(Some(Action::Defer));
                 };
-                attempt.write_block(write).await?;
-                journal = prepared;
+                journal = attempt.advance(proposal).await?;
             }
         } else if source != path {
             // The move and conditional write are separate operations. If
@@ -323,18 +318,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         attempt.check(path, true)?;
         if attempt
-            .stage(
-                ResourceStage::Disk,
-                host.writer().replace_held(
-                    path,
-                    &comparison.expected(&current),
-                    &text,
-                    attempt.grant()?.hold(0)?,
-                ),
-            )
+            .stage(ResourceStage::Disk, async {
+                if attempt.coordinator.recovery_pending(&journal.entry_id) {
+                    return Ok(None);
+                }
+                host.writer()
+                    .replace_held(
+                        path,
+                        &comparison.expected(&current),
+                        &text,
+                        attempt.grant()?.hold(0)?,
+                    )
+                    .await
+            })
             .await?
             != Some(true)
         {
+            if attempt.coordinator.recovery_pending(&journal.entry_id) {
+                return Ok(Some(Action::Defer));
+            }
             return Ok(Some(Action::recheck(Rescan::source(journal))));
         }
         if attempt
@@ -348,6 +350,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Ok(Some(Action::Defer));
         }
         attempt.admit(path, true).await?;
+        if attempt.coordinator.recovery_pending(&journal.entry_id) {
+            return Ok(Some(Action::Defer));
+        }
         if !dirty && path != target.path {
             return Ok(Some(attempt.finish_moved(journal, row, path, None).await?));
         }

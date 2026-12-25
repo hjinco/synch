@@ -70,7 +70,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !current() {
                 return Ok(());
             }
-            self.scan_cycle(h, Source::LocalChange).await?;
+            let scan = self.scan_cycle(h, Source::LocalChange).await?;
             if !self.can_sync(h, epoch) || rules.revision.get() != revision {
                 return Ok(());
             }
@@ -79,7 +79,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
             self.core.scheduler.set_rules_pending(false);
-            self.sync_selection(h, epoch).await
+            self.sync_selection(h, epoch, &scan).await
         }
         .await;
         match result {
@@ -92,8 +92,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         h: &impl ApplicationHost<S>,
         epoch: u64,
+        scan: &ScanResult,
     ) -> Result<(), S::Error> {
-        if self.core.scheduler.sync_now(h).await? && self.session.current(epoch) {
+        if self.core.scheduler.sync_now(h).await?
+            && self.session.current(epoch)
+            && self.scan_complete(scan)
+        {
             h.report(Event::SyncCompleted {
                 source: Source::LocalChange,
             })?;
@@ -146,9 +150,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if periodic {
                 return self.sync_now(h).await;
             }
-            self.scan_cycle(h, Source::LocalChange).await?;
+            let scan = self.scan_cycle(h, Source::LocalChange).await?;
             if current() {
-                self.sync_selection(h, epoch).await?;
+                self.sync_selection(h, epoch, &scan).await?;
             }
             Ok(())
         }

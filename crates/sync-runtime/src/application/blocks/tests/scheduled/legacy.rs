@@ -572,3 +572,123 @@ fn a_later_marker_batch_can_release_a_path_for_an_earlier_batch() {
         json!([id(2)])
     );
 }
+
+fn hashless_whole() -> Client {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    let entry = id(2);
+    let base = RemoteRow {
+        entry_id: entry.to_string(),
+        path: Some(PATH.into()),
+        revision: 1,
+        v3: Some(Box::new(RevisionInfo {
+            metadata_key_version: KeyVersion::MIN,
+            content_key_version: Some(KeyVersion::MIN),
+            content_ref: Some(ContentRef::WholeV2(id(4))),
+            length: None,
+        })),
+        blob_id: None,
+        hash: None,
+        deleted: false,
+        updated_at: 1.,
+    };
+    block_on(reader.blocks().persist(None, installed(base))).unwrap();
+    reader.write(b"old whole file");
+    reader
+}
+
+#[test]
+fn an_unverified_live_whole_file_does_not_authorize_removal() {
+    let reader = hashless_whole();
+    let before = reader.state();
+    let item = deletion(&reader, id(2), 2, PATH, None);
+    pull_deletion(&reader, &item).unwrap();
+    assert_eq!(reader.0.cursor.get(), 1);
+    assert_eq!(reader.received(), b"old whole file");
+    assert_eq!(reader.state(), before);
+}
+
+#[test]
+fn an_upgraded_delete_does_not_need_a_digest_for_the_absent_whole_file() {
+    let reader = hashless_whole();
+    let entry = id(2);
+    reader.change(None);
+    let reader = stale::restart(&reader);
+    assert!(reader.state().dirty.unwrap().queued_block());
+    let item = deletion(&reader, entry, 2, PATH, None);
+    pull_deletion(&reader, &item).unwrap();
+    assert_eq!(reader.0.cursor.get(), 2);
+    assert!(reader.writer().files.borrow().is_empty());
+    let state = reader.state();
+    assert!(state.dirty.is_none());
+    assert!(state.base.deleted);
+    assert_eq!(state.base.revision, 2);
+    assert_eq!(reader.0.server.gets.get(), 0);
+}
+
+#[test]
+fn an_unreadable_whole_draft_waits_for_new_evidence_without_scheduling_scans() {
+    let reader = Client::new(&Rc::default());
+    for (n, path, bytes) in [(2, PATH, b"old".as_slice()), (3, "peer.md", b"peer")] {
+        reader.write_at(path, bytes);
+        let write = block_on(
+            reader
+                .blocks()
+                .new_draft(id(n), path, FileDigest::of(bytes)),
+        )
+        .unwrap();
+        block_on(reader.blocks().write_block(write)).unwrap();
+    }
+    let mut row = reader.0.tables.get(&id(2).to_string()).unwrap();
+    let reference = Some(ContentRef::WholeV2(id(4)));
+    row.local_v3.as_mut().unwrap().content_ref = reference;
+    row.pending_v3.clone_from(&row.local_v3);
+    row.local_hash = None;
+    row.pending_hash = None;
+    row.pending_encrypted_metadata = Some(
+        block_on(Local(&reader).seal_draft(
+            Revision {
+                entry_id: id(2),
+                revision: 1,
+                op: Operation::Upsert,
+                content_ref: reference,
+            },
+            &Metadata {
+                path: PATH.into(),
+                content_key_version: Some(KeyVersion::MIN),
+                length: Some(3),
+                sha256: None,
+            },
+        ))
+        .unwrap(),
+    );
+    let saved = row.state();
+    assert!(saved.dirty.as_ref().unwrap().queued_block());
+    assert!(
+        block_on(store::run(
+            &reader.0.tables,
+            Op::Restore(vec![(row.entry_id.clone(), Some(row))])
+        ))
+        .unwrap()
+    );
+    reader.write(&[0; 512]);
+    reader.0.upload_limit.set(64);
+    let scans = Cell::new(0);
+    let q = reader.queue();
+    for expected in [1, 0] {
+        let report = block_on(q.push_with_scan(
+            vec![],
+            || false,
+            async || {
+                scans.set(scans.get() + 1);
+                Ok(())
+            },
+        ))
+        .unwrap();
+        assert_eq!(report.mutations_pushed, expected);
+        assert!(!report.has_more);
+        assert_eq!(scans.get(), 0);
+        assert_eq!(reader.state(), saved);
+    }
+    assert_eq!(reader.0.server.commits.borrow().len(), 1);
+}

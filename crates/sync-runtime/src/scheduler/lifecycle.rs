@@ -1,10 +1,9 @@
-use super::{Batch, Connection, Event, Execution, Schedule, Work};
-use serde::Deserialize;
+use super::{Command, Connection, Event, Input, Schedule, Work};
 use std::{cell::RefCell, rc::Rc};
 
 impl Schedule {
     pub fn disposed(&self) -> bool {
-        self.connection == Connection::Disposed
+        self.engine.connection() == Connection::Disposed
     }
 
     pub fn check_open(&self) -> Result<(), &'static str> {
@@ -16,7 +15,7 @@ impl Schedule {
     }
 
     pub(crate) fn read_only(&self) -> bool {
-        self.connection == Connection::ReadOnly
+        self.engine.connection() == Connection::ReadOnly
     }
 
     /// History borrows a live loop or opens an isolated socket while stopped.
@@ -32,36 +31,31 @@ impl Schedule {
         if self.shared_session()? {
             return Ok(false);
         }
-        self.generation += 1;
-        self.connection = Connection::Starting;
-        Ok(true)
+        Ok(self.engine.start())
+    }
+
+    pub(crate) fn needs_handshake(&self) -> bool {
+        self.engine.connection() == Connection::Starting
     }
 
     pub fn stop(&mut self) {
-        if !self.active() {
-            return;
-        }
-        self.connection = Connection::Stopped;
-        self.reset_transfers();
+        self.engine.stop();
+        self.detach_transfers();
     }
 
     pub(super) fn reset_transfers(&mut self) {
+        self.engine.replace_store();
+        self.detach_transfers();
+    }
+
+    fn detach_transfers(&mut self) {
         self.interrupt_push();
-        self.execution = Execution::Idle;
-        self.pending = Batch::default();
-        self.claims_pending = false;
-        self.running = Batch::default();
-        self.priority.clear();
-        self.saves.clear();
         self.save_signal = Default::default();
-        self.foreground = super::Foreground::Idle;
-        // Only a successful handshake resets the reconnect delay.
-        self.reset_retry();
     }
 
     pub fn dispose(&mut self) {
         self.stop();
-        self.connection = Connection::Disposed;
+        self.engine.dispose();
     }
 
     fn begin_read_only(&mut self, in_flight: bool) -> Result<(), &'static str> {
@@ -70,24 +64,22 @@ impl Schedule {
                 "Pull-only sync requires the auto-sync loop and all in-flight sync work to be stopped.",
             );
         }
-        self.connection = Connection::ReadOnly;
+        self.engine.read_only(true);
         Ok(())
     }
 
     fn finish_read_only(&mut self) {
-        if self.read_only() {
-            self.connection = Connection::Stopped;
-        }
+        self.engine.read_only(false);
     }
 
-    pub fn reconnect(&mut self, run: u64, base: f64, max: f64) -> Option<(f64, bool)> {
-        if !self.is_current(run) {
-            return None;
-        }
-        Some((
-            self.next_reconnect(base, max),
-            self.dispatch(Event::Reconnect).is_some(),
-        ))
+    pub fn reconnect(
+        &mut self,
+        run: u64,
+        delays: (Option<f64>, Option<f64>),
+    ) -> Option<(f64, bool)> {
+        self.engine
+            .reconnect(run, delays.into())
+            .map(|(retry, notify)| (retry.delay_ms, notify))
     }
 }
 
@@ -138,7 +130,7 @@ pub async fn initialize<I: Session>(
     if local > server {
         return Err(io.mismatch());
     }
-    schedule.borrow_mut().reset_reconnect();
+    schedule.borrow_mut().engine.handshake();
     io.subscribe()?;
     if !current() {
         return Ok(());
@@ -164,17 +156,12 @@ pub async fn initialize<I: Session>(
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Changes {
-    pub files_queued_for_upsert: usize,
-    pub files_queued_for_delete: usize,
-}
+pub(crate) use sync_core::planner::control::scan::Scan as Changes;
 
 struct Poll<'a>(&'a RefCell<Schedule>);
 impl Drop for Poll<'_> {
     fn drop(&mut self) {
-        self.0.borrow_mut().polling = false;
+        self.0.borrow_mut().engine.end_poll();
     }
 }
 
@@ -183,17 +170,15 @@ pub async fn poll<E>(
     run: u64,
     scan: impl AsyncFnOnce() -> Result<Changes, E>,
 ) -> Result<bool, E> {
-    if !schedule.borrow().is_current(run) || schedule.borrow().polling {
+    if !schedule.borrow_mut().engine.begin_poll(run) {
         return Ok(false);
     }
-    schedule.borrow_mut().polling = true;
     let _poll = Poll(schedule);
     let result = scan().await;
     if !schedule.borrow().is_current(run) {
         return Ok(false);
     }
-    let changes = result?;
-    Ok(changes.files_queued_for_upsert > 0 || changes.files_queued_for_delete > 0)
+    Ok(schedule.borrow_mut().observe(Input::ScanCompleted(result?)) == Command::Changed)
 }
 
 #[cfg(test)]

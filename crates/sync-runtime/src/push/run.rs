@@ -1,5 +1,6 @@
-use crate::{checkpoint::PushCheckpoint, push::queue::Queue};
+use crate::push::queue::Queue;
 use std::collections::HashSet;
+use sync_core::cursor::PushCheckpoint;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Completion {
@@ -29,29 +30,10 @@ pub enum Rejected {
     },
 }
 
-pub struct Stale {
-    pub entry_id: String,
-    pub base_revision: u64,
-}
-
-#[derive(Default)]
-pub struct PushResult {
-    pub cursor: u64,
-    pub mutations_pushed: usize,
-    pub mutations_requeued: u64,
-    pub files_created_or_updated: usize,
-    pub files_deleted: usize,
-    pub conflicts_created: u64,
-    pub should_pull_after_push: bool,
-    pub has_more: bool,
-    pub stale_mutations: Vec<Stale>,
-    pub stop_reason: Option<StopReason>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum StopReason {
-    StorageQuotaExceeded,
-}
+pub use sync_core::scheduler::{
+    push::run::{PushResult, Stale},
+    turns::StopReason,
+};
 
 /// Uploads may acknowledge revisions beyond a gap. Report the highest
 /// acknowledgement to the caller but persist only the contiguous prefix.

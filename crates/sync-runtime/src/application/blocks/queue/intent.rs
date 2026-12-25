@@ -1,6 +1,12 @@
 //! Resolve a stored local intent before admitting a transfer. The current
 //! file, edit base and operation must still match when the journal changes.
 use super::*;
+use crate::engine;
+use sync_core::planner::{
+    Planner,
+    execution::{Command, Input},
+    push,
+};
 use sync_vault_store::PendingRow;
 
 pub(super) enum Publication {
@@ -20,9 +26,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         pending: &PendingRow,
         head: Option<Listed>,
         interactive: bool,
+        mut command: Command,
+        delivery: sync_core::Token,
     ) -> Result<Publication, H::Error> {
+        // Recovery can also be deferred between admission and the worker's
+        // first poll. Never upgrade a legacy request under that fence.
+        if self.blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(Publication::Deferred);
+        }
         let converted;
-        let (state, pending) = if pending.v3.is_some() {
+        let (state, pending) = if command != Command::Upgrade {
             (state, pending)
         } else {
             converted = match Box::pin(self.upgrade_for_push(state, head)).await? {
@@ -31,19 +44,53 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 upgrade::Outcome::Deferred => return Ok(Publication::Deferred),
                 upgrade::Outcome::Converted(draft) => draft,
             };
+            let journal = engine::pending(&converted, self.blocks.vault)
+                .map_err(H::invalid)?
+                .ok_or_else(|| H::invalid("Missing converted journal"))?;
+            command = Planner::command(Input::Pending(journal))
+                .map_err(|_| H::invalid("Invalid converted journal"))?;
             (&*converted, converted.dirty.as_ref().unwrap())
         };
-        if !pending.displacing()
-            && (pending.queued_block()
-                || pending
-                    .v3
-                    .as_deref()
-                    .is_some_and(|v| dispatch::metadata_only(state, v)))
+        let work = match command {
+            Command::Publish(work) => work,
+            Command::Defer => return Ok(Publication::Deferred),
+            _ => return Err(H::invalid("Invalid publication command")),
+        };
+        let invalid = || H::invalid("Unresolved v3 queued edit");
+        let local = state.local.as_ref().ok_or_else(invalid)?;
+        let entry = pending.entry_id.parse().map_err(H::invalid)?;
+        if engine::entry_id(entry) != delivery.entry {
+            return Err(invalid());
+        }
+        let push = Planner::push(
+            delivery,
+            engine::local_image(local).map_err(H::invalid)?,
+            work,
+        );
+        let plan = push.plan().map_err(|_| invalid())?;
+        #[cfg(feature = "test-support")]
+        self.blocks.host.planned_file(delivery.entry, plan.into());
+        if plan != push::Command::AwaitHash
+            && work.needs_destination()
             && self.blocks.waits_for_destination(state).await?
         {
             return Ok(Publication::Waiting(Box::new(state.clone())));
         }
-        let result = self.publish_v3(state, pending, interactive).await?;
+        if self.blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(Publication::Deferred);
+        }
+        let result = match plan {
+            push::Command::AwaitHash => return Ok(Publication::Deferred),
+            push::Command::Metadata(command) => {
+                let info = pending.v3.as_ref().ok_or_else(invalid)?;
+                self.metadata_only(state, pending, entry, info, command)
+                    .await?
+            }
+            push::Command::Body(body) => {
+                self.execute_body(state, pending, entry, body, interactive)
+                    .await?
+            }
+        };
         if result.is_some()
             && let Some(path) = state
                 .local
@@ -60,26 +107,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }))
     }
 
-    async fn publish_v3(
+    async fn execute_body(
         &self,
         state: &StateRow,
         pending: &PendingRow,
+        entry: Id,
+        body: push::Body,
         interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
         let local = state.local.as_ref().ok_or_else(invalid)?;
-        let entry = pending.entry_id.parse().map_err(H::invalid)?;
-        if !pending.matches_source(local, &state.base) {
-            return Err(invalid());
-        }
-        let info = pending.v3.as_ref().ok_or_else(invalid)?;
-        if pending.displacing() {
-            return Ok(None);
-        }
-        if dispatch::metadata_only(state, info) {
-            return self.metadata_only(state, pending, entry, info).await;
-        }
         let path = local
             .path
             .as_deref()
@@ -95,7 +133,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             path,
             pending.base_revision,
             expected,
-            Some(state),
+            Some((state, body)),
             interactive,
         ))
         .await
@@ -107,37 +145,56 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         path: &str,
         pending: &PendingRow,
     ) -> Result<FileDigest, H::Error> {
+        if pending.queued_block() {
+            self.verify_draft(entry, path, pending).await
+        } else {
+            Self::recorded_digest(pending)
+        }
+    }
+
+    // Reopening a dispatch requires the same authenticated source as a
+    // fresh draft, even though the original journal is still submitted.
+    pub(super) async fn verify_draft(
+        &self,
+        entry: Id,
+        path: &str,
+        pending: &PendingRow,
+    ) -> Result<FileDigest, H::Error> {
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
         let info = pending.v3.as_ref().ok_or_else(invalid)?;
-        if pending.queued_block() {
-            let revision = Revision {
-                entry_id: entry,
-                op: pending.op,
-                revision: pending.base_revision.checked_add(1).ok_or_else(invalid)?,
-                content_ref: info.content_ref,
-            };
-            let envelope = sync_content::v3::EncryptedRevision::parse(&pending.encrypted_metadata)
-                .map_err(H::invalid)?;
-            let draft = blocks
-                .crypto(
-                    blocks
-                        .host
-                        .cipher()
-                        .v3(blocks.vault, blocks.version)
-                        .open_revision(revision, &envelope),
-                )
-                .await?;
-            if draft.path != path
-                || draft.length != info.length
-                || info.metadata_key_version != blocks.version
-                || info.content_key_version != Some(blocks.version)
-                || draft.content_key_version != info.content_key_version
-                || draft.sha256.as_ref().map(digest) != pending.hash
-            {
-                return Err(invalid());
-            }
+        let revision = Revision {
+            entry_id: entry,
+            op: pending.op,
+            revision: pending.base_revision.checked_add(1).ok_or_else(invalid)?,
+            content_ref: info.content_ref,
+        };
+        let envelope = sync_content::v3::EncryptedRevision::parse(&pending.encrypted_metadata)
+            .map_err(H::invalid)?;
+        let draft = blocks
+            .crypto(
+                blocks
+                    .host
+                    .cipher()
+                    .v3(blocks.vault, blocks.version)
+                    .open_revision(revision, &envelope),
+            )
+            .await?;
+        if draft.path != path
+            || draft.length != info.length
+            || info.metadata_key_version != blocks.version
+            || info.content_key_version != Some(blocks.version)
+            || draft.content_key_version != info.content_key_version
+            || draft.sha256.as_ref().map(digest) != pending.hash
+        {
+            return Err(invalid());
         }
+        Self::recorded_digest(pending)
+    }
+
+    fn recorded_digest(pending: &PendingRow) -> Result<FileDigest, H::Error> {
+        let invalid = || H::invalid("Unresolved v3 queued edit");
+        let info = pending.v3.as_ref().ok_or_else(invalid)?;
         let length = info.length.ok_or_else(invalid)?;
         Ok(FileDigest {
             length,

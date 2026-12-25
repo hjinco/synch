@@ -3,6 +3,7 @@
 //! the index once all replies have been checked.
 use super::*;
 use std::collections::BTreeMap;
+use sync_core::namespace::rotation::cycles;
 pub(super) type Waiting = BTreeMap<String, StateRow>;
 
 struct Dispatch {
@@ -16,18 +17,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     pub(super) fn publish_cycles(
         &self,
         waiting: &Waiting,
-        checkpoint: &mut PushCheckpoint,
-        progress: &mut Progress,
-        result: &mut PushResult,
+        run: &mut Run,
     ) -> impl Future<Output = Result<(), H::Error>> {
         Box::pin(async move {
             let edges = waiting.iter().filter_map(|(source, state)| {
                 Some((source.as_str(), state.local.as_ref()?.live_path()?))
             });
-            for order in cycles::cycles(edges) {
+            for order in cycles(edges) {
                 let states: Vec<_> = order.iter().map(|path| &waiting[*path]).collect();
-                self.publish_rotation(&states, checkpoint, progress, result)
-                    .await?;
+                self.publish_rotation(&states, run).await?;
             }
             Ok(())
         })
@@ -40,7 +38,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             entries: vec![],
             paths: vec![],
         };
-        let mut reads = Vec::new();
         let mut limit = 0;
         let invalid = || H::invalid("Invalid queued rotation");
         let mut replay = false;
@@ -70,10 +67,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             limit = limit.max(length);
             resources.entries.push(state.entry_id.clone());
             resources.paths.push(path.to_owned());
-            reads.extend([
-                Lookup::RemotePath(source.clone()),
-                Lookup::LocalPath(path.to_owned()),
-            ]);
         }
         let cost = blocks.move_cost(limit).ok_or_else(invalid)?;
         let mut attempt = blocks
@@ -86,7 +79,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .await?;
         attempt.host.limit_verification(limit);
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
-        let owners = blocks.read_owners(reads).await?;
+        if !blocks.owns_group(states.iter().copied()).await? {
+            return Err(H::invalidated(TransferChange::PathOwner));
+        }
         let mut journals = Vec::new();
         let mut edits = Vec::new();
         let mut writes = Vec::new();
@@ -94,11 +89,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let path = &resources.paths[i];
             self.check()?;
             attempt.admit(path, true).await?;
-            if !owners[2 * i..2 * i + 2]
-                .iter()
-                .all(|rows| matches!(rows.as_slice(),[r] if r.state()==*state))
-                || blocks.coordinator.recovery_pending(&state.entry_id)
-            {
+            if blocks.coordinator.recovery_pending(&state.entry_id) {
                 return Err(H::invalidated(TransferChange::PathOwner));
             }
             let mut journal = state.clone();
@@ -153,13 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         })
     }
 
-    async fn publish_rotation(
-        &self,
-        states: &[&StateRow],
-        checkpoint: &mut PushCheckpoint,
-        progress: &mut Progress,
-        result: &mut PushResult,
-    ) -> Result<(), H::Error> {
+    async fn publish_rotation(&self, states: &[&StateRow], run: &mut Run) -> Result<(), H::Error> {
         let blocks = &self.blocks;
         let invalid = || H::invalid("Invalid rotation dispatch");
         let Dispatch {
@@ -179,7 +164,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         for (journal, reply) in journals.iter().zip(&replies) {
             if matches!(reply, Err(e) if e.code == "stale_revision") {
                 blocks.record_rejection(journal, reply).await?;
-                result.stale_mutations.push(Stale {
+                run.stale(Stale {
                     entry_id: journal.entry_id.clone(),
                     base_revision: journal.base.revision,
                 });
@@ -188,8 +173,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if stale {
             self.selection.remember(true);
-            result.should_pull_after_push = true;
-            result.has_more = true;
             return Ok(());
         }
         let mut updates = Vec::new();
@@ -206,7 +189,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 let mut next = installed(head);
                 blocks.draft_edit(&mut next, entry, &path, file).await?;
                 updates.push(PushWrite::observed(Some(journal), next, false).queue_block());
-                result.has_more = true;
+                run.resume();
             } else {
                 updates.push(PushWrite::observed(Some(journal), installed(head), false));
             }
@@ -214,15 +197,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         blocks.commit_moves(updates).await?;
         for ((seq, state), path) in sequences.into_iter().zip(states).zip(&resources.paths) {
-            checkpoint.acknowledge(seq);
+            run.rotated(seq);
             blocks
                 .host
                 .file_completed(true, path, Operation::Upsert, state.base.revision + 1);
         }
-        progress.total_entries += states.len();
-        progress.completed_entries += states.len();
-        (self.report)(*progress)?;
-        result.has_more |= replay;
+        (self.report)(progress(run))?;
+        if replay {
+            run.resume();
+        }
         Ok(())
     }
 }

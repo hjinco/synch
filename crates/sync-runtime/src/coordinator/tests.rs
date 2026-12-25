@@ -249,6 +249,76 @@ fn a_deferred_move_wakes_once_after_its_owner_is_released() {
 }
 
 #[test]
+fn all_sources_wait_for_the_same_occupant_after_journal_restore() {
+    use sync_vault_store::{MoveDestination, ObservedMove};
+
+    let observed = |id: &str, path: &str, occupant: &str| ObservedMove {
+        entry: id.into(),
+        source: format!("{id}.md"),
+        hash: id.into(),
+        target: Some(MoveDestination {
+            path: path.into(),
+            hash: id.into(),
+            occupant: Some(occupant.into()),
+        }),
+    };
+    let vault = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    for order in [["a", "b"], ["b", "a"]] {
+        let state = Coordinator::default();
+        let mut moves = order.map(|id| observed(id, "dest.md", "owner")).to_vec();
+        moves.push(observed("c", "other.md", "owner"));
+        moves.push(observed("d", "dest.md", "other"));
+        state.restore_moves(vault, moves);
+        let watch = state.watch();
+        let scan = state.rescan_if_needed(async || {
+            assert_eq!(watch.wait_for_occupant("owner", "dest.md"), ["a", "b"]);
+            Ok::<_, ()>(())
+        });
+        assert_eq!(scan.now_or_never(), Some(Ok(true)));
+        for id in ["a", "b", "c", "d"] {
+            assert_eq!(
+                state.is_move_source(id, &format!("{id}.md")),
+                matches!(id, "a" | "b")
+            );
+        }
+        let rescan = || {
+            state
+                .rescan_if_needed(async || Ok::<_, ()>(()))
+                .now_or_never()
+        };
+        assert_eq!(rescan(), Some(Ok(false)));
+        drop(lock(&state, &keys(&["owner"], &[])));
+        assert!(state.awaiting_scan("dest.md", "a"));
+        assert!(state.awaiting_scan("dest.md", "b"));
+        assert_eq!(rescan(), Some(Ok(true)));
+        assert!(!state.awaiting_scan("dest.md", "a"));
+        assert!(!state.awaiting_scan("dest.md", "b"));
+        assert_eq!(rescan(), Some(Ok(false)));
+    }
+}
+
+#[test]
+fn a_released_occupant_requests_a_fresh_scan_only_for_matching_moves() {
+    let state = Coordinator::default();
+    state.rescan_move("a", "a.md", "dest.md", "one", Some("owner"));
+    state.rescan_move("b", "b.md", "dest.md", "two", Some("owner"));
+    let watch = state.watch();
+    drop(lock(&state, &keys(&["owner"], &[])));
+    let scan = state.rescan_if_needed(async || {
+        assert_eq!(watch.wait_for_occupant("owner", "dest.md"), ["a", "b"]);
+        Ok::<_, ()>(())
+    });
+    assert_eq!(scan.now_or_never(), Some(Ok(true)));
+    let retry = state.rescan_if_needed(async || {
+        assert!(watch.wait_for_occupant("owner", "other.md").is_empty());
+        Ok::<_, ()>(())
+    });
+    assert_eq!(retry.now_or_never(), Some(Ok(true)));
+    assert!(!state.awaiting_scan("dest.md", "one"));
+    assert!(!state.awaiting_scan("dest.md", "two"));
+}
+
+#[test]
 fn an_old_move_receipt_cannot_forget_a_newer_move_to_the_same_path() {
     let state = Coordinator::default();
     state.watch().defer_move("old", "final.md", "a");

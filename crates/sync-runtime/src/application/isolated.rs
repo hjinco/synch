@@ -1,17 +1,8 @@
 //! History and read-only pulls use distinct cancellation lifetimes. Both
 //! acquire credentials and open sockets through the same platform boundary.
-use super::{
-    LegacyHost, Replica, SessionHost, TransferHost, activity,
-    blocks::{
-        self,
-        session::{Drain, drain},
-    },
-};
-use crate::{
-    pull::{Check, Options},
-    scheduler::connection::*,
-};
-use std::{borrow::Borrow, rc::Rc};
+use super::{LegacyHost, SessionHost, TransferHost, blocks};
+use crate::scheduler::connection::*;
+use std::rc::Rc;
 
 #[allow(async_fn_in_trait)]
 pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + TransferHost<Socket = S> + Clone {
@@ -55,8 +46,8 @@ pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + TransferHost<Socket = S> + 
     }
 }
 
-struct Session<S: Socket, H: AuxiliaryHost<S>> {
-    host: H,
+pub(super) struct Session<S: Socket, H: AuxiliaryHost<S>> {
+    pub(super) host: H,
     lifetime: Rc<Lifetime<S, H::Abort>>,
 }
 impl<S: Socket, H: AuxiliaryHost<S>> Isolated for Session<S, H> {
@@ -83,48 +74,6 @@ impl<S: Socket, H: AuxiliaryHost<S>> Isolated for Session<S, H> {
     ) -> Result<S, S::Error> {
         self.host
             .open_isolated(token, cursor, self.lifetime.signal(), events)
-            .await
-    }
-}
-impl<S: Socket, H: AuxiliaryHost<S> + blocks::Session + LegacyHost> Replica<H::Store>
-    for Session<S, H>
-{
-    type Workspace = H::Workspace;
-    async fn pull_v3(
-        &self,
-        attachment: &crate::operations::Attachment<H::Store>,
-        version: crate::operations::FileVersion,
-        socket: S,
-    ) -> Result<(), S::Error> {
-        let host = &self.host;
-        host.runtime()
-            .activity(host.progress(), activity::Kind::Pull, async |activity| {
-                drain(host, &socket, attachment, activity, Drain::Replica(version))
-                    .await
-                    .map(drop)
-            })
-            .await
-    }
-
-    async fn with_workspace(
-        &self,
-        attachment: &crate::operations::Attachment<H::Store>,
-        version: crate::operations::FileVersion,
-        socket: S,
-        work: impl AsyncFnOnce(&Self::Workspace, Options, Check<'_, S::Error>) -> Result<(), S::Error>,
-    ) -> Result<(), S::Error> {
-        let host = &self.host;
-        host.runtime()
-            .activity(host.progress(), activity::Kind::Pull, async |activity| {
-                let policy = attachment.files_at(&host.files(), version, "pull")?;
-                let (io, options) = host.pull_workspace(
-                    attachment.store.clone(),
-                    policy.clone(),
-                    &socket,
-                    activity,
-                );
-                work(io.borrow(), options, &|phase| policy.check(phase)).await
-            })
             .await
     }
 }

@@ -3,6 +3,7 @@
 //! can only infer a unique match by content.
 pub(super) mod journal;
 use super::{Coordinator, Key, State, Watch};
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct DeferredMove {
     // Only an explicit rename notification identifies both paths.
@@ -11,6 +12,36 @@ pub(super) struct DeferredMove {
     hash: String,
     occupant: Option<String>,
     pub(super) waiting: bool,
+}
+
+impl DeferredMove {
+    fn replaces(&self, entry: &str, path: &str) -> bool {
+        self.occupant.as_deref() == Some(entry) && self.path == path
+    }
+}
+
+struct OccupantPlan {
+    sources: Vec<String>,
+    rescan: bool,
+}
+
+// Several moves can claim the same destination. Until the occupant's
+// receipt settles, none of their missing sources proves a deletion.
+fn plan_occupant(
+    moves: &HashMap<String, DeferredMove>,
+    changed: &HashSet<Key>,
+    entry: &str,
+    path: &str,
+) -> OccupantPlan {
+    let mut sources: Vec<_> = moves
+        .iter()
+        .filter(|(_, m)| m.replaces(entry, path))
+        .map(|(source, _)| source.clone())
+        .collect();
+    sources.sort_unstable();
+    // The occupant may already have released its lock during this scan.
+    let rescan = !sources.is_empty() && changed.contains(&Key::Entry(entry.to_owned()));
+    OccupantPlan { sources, rescan }
 }
 
 pub(crate) struct MoveTarget {
@@ -112,7 +143,7 @@ impl Coordinator {
             .borrow()
             .deferred_moves
             .values()
-            .any(|m| m.occupant.as_deref() == Some(entry) && m.path == path)
+            .any(|m| m.replaces(entry, path))
     }
 
     pub(crate) fn is_move_source(&self, entry: &str, path: &str) -> bool {
@@ -200,22 +231,16 @@ impl Watch {
         })
     }
 
-    // A watcher saw another published file move over an unconfirmed
-    // destination. Keep its source out of the missing-file pass until
-    // the old occupant has finished its own receipt.
-    pub(crate) fn wait_for_occupant(&self, entry: &str, path: &str) -> Option<String> {
+    pub(crate) fn wait_for_occupant(&self, entry: &str, path: &str) -> Vec<String> {
         let mut state = self.coordinator.0.borrow_mut();
-        let (source, m) = state
-            .deferred_moves
-            .iter_mut()
-            .find(|(_, m)| m.occupant.as_deref() == Some(entry) && m.path == path)?;
-        let source = source.clone();
-        let key = Key::Entry(entry.to_owned());
-        m.waiting = !self.changed.borrow().contains(&key);
-        if !m.waiting {
+        let plan = plan_occupant(&state.deferred_moves, &self.changed.borrow(), entry, path);
+        for source in &plan.sources {
+            state.deferred_moves.get_mut(source).unwrap().waiting = !plan.rescan;
+        }
+        if plan.rescan {
             state.rescan = Some(std::rc::Rc::new(()));
         }
-        Some(source)
+        plan.sources
     }
 
     pub(crate) fn defer_move(&self, entry: &str, path: &str, hash: &str) {

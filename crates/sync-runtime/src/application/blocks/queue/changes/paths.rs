@@ -3,72 +3,42 @@
 use super::Plan;
 use crate::coordinator::Resources;
 use sync_content::v3::Id;
+pub(super) use sync_core::planner::paths::Paths;
+use sync_core::planner::{
+    Planner,
+    paths::{Names, Placement},
+};
+use sync_merge::MergeStrategy;
 use sync_vault_store::StateRow;
 
-pub(super) struct Paths {
-    pub base: String,
-    pub source: String,
-    pub target: String,
-    pub keep_name: bool,
+pub(super) fn place(
+    state: &StateRow,
+    remote: &str,
+    deleted: bool,
+    plan: Plan,
+    conflict_name: impl FnOnce() -> Option<String>,
+) -> Result<Placement<MergeStrategy>, &'static str> {
+    Planner::place(
+        Names {
+            base: state.base.path.as_deref(),
+            local: state.local.as_ref().and_then(|l| l.path.as_deref()),
+            remote,
+            deleted,
+        },
+        plan,
+        conflict_name,
+    )
+    .ok_or("Missing conflict path")
 }
 
-impl Paths {
-    pub fn new(state: &StateRow, remote: &str, deleted: bool, plan: &Plan) -> Self {
-        let base = state.base.path.as_deref().unwrap_or(remote).to_owned();
-        let source = state
-            .local
-            .as_ref()
-            .and_then(|l| l.path.clone())
-            .unwrap_or_else(|| base.clone());
-        // A tombstone can follow an unseen rename. Its final spelling may
-        // already belong to another entry. Only touch the installed source.
-        let target = if deleted {
-            source.clone()
-        } else {
-            remote.to_owned()
-        };
-        let keep_name = plan.keeps_local_name(&base, &source, &target);
-        Self {
-            base,
-            source,
-            target,
-            keep_name,
-        }
+pub(super) fn resources(paths: &Paths, entry: &str, conflict: Option<(Id, &str)>) -> Resources {
+    let mut entries = vec![entry.into()];
+    if let Some((id, _)) = conflict {
+        entries.push(id.to_string());
     }
-
-    pub fn moved(&self) -> bool {
-        self.base != self.source || self.base != self.target
-    }
-
-    pub fn install(&self) -> &str {
-        if self.keep_name {
-            &self.source
-        } else {
-            &self.target
-        }
-    }
-
-    pub fn owned(&self) -> [&str; 3] {
-        [&self.base, &self.source, &self.target]
-    }
-
-    /// Lock the potential conflict copy too, but check its ownership
-    /// separately from the entry being moved.
-    pub fn resources(&self, entry: &str, conflict: Option<(Id, &str)>) -> Resources {
-        let mut resources = Resources {
-            entries: vec![entry.into()],
-            paths: vec![self.source.clone()],
-        };
-        for name in [&self.base, &self.target] {
-            if !resources.paths.contains(name) {
-                resources.paths.push(name.clone());
-            }
-        }
-        if let Some((id, name)) = conflict {
-            resources.entries.push(id.to_string());
-            resources.paths.push(name.into());
-        }
-        resources
+    Resources {
+        entries,
+        paths: paths.locks(conflict.map(|(_, name)| name)),
     }
 }
 
@@ -88,26 +58,32 @@ mod tests {
         .state()
     }
 
+    fn ordinary(state: &StateRow, path: &str, deleted: bool, plan: Plan) -> Paths {
+        place(state, path, deleted, plan, || unreachable!())
+            .unwrap()
+            .paths
+    }
+
     #[test]
     fn only_a_local_rename_redirects_an_incoming_replacement() {
         let local = state("local.md");
-        let paths = Paths::new(&local, "base.md", false, &Plan::ReplaceMoved);
+        let paths = ordinary(&local, "base.md", false, Plan::ReplaceMoved);
         assert_eq!(paths.install(), "local.md");
         assert_eq!(
-            paths.resources("entry", None).paths,
+            resources(&paths, "entry", None).paths,
             ["local.md", "base.md"]
         );
-        let paths = Paths::new(&local, "remote.md", false, &Plan::ReplaceMoved);
+        let paths = ordinary(&local, "remote.md", false, Plan::ReplaceMoved);
         assert_eq!(paths.install(), "remote.md");
         assert_eq!(
-            paths.resources("entry", None).paths,
+            resources(&paths, "entry", None).paths,
             ["local.md", "base.md", "remote.md"]
         );
 
-        let same = Paths::new(&state("base.md"), "base.md", false, &Plan::KeepName);
+        let same = ordinary(&state("base.md"), "base.md", false, Plan::KeepName);
         assert!(!same.moved());
         assert!(!same.keep_name);
-        assert_eq!(same.resources("entry", None).paths, ["base.md"]);
+        assert_eq!(resources(&same, "entry", None).paths, ["base.md"]);
     }
 
     #[test]
@@ -118,16 +94,19 @@ mod tests {
         local.path = None;
         let plan = Plan::Acknowledge { same: false };
 
-        let deleted = Paths::new(&state, "other.md", true, &plan);
+        let deleted = ordinary(&state, "other.md", true, plan);
         assert!(!deleted.moved());
         assert!(!plan.replaces_content(true));
-        assert_eq!(deleted.resources("entry", None).paths, ["base.md"]);
+        assert_eq!(resources(&deleted, "entry", None).paths, ["base.md"]);
 
-        let live = Paths::new(&state, "other.md", false, &plan);
+        let live = ordinary(&state, "other.md", false, plan);
         assert!(live.moved());
         assert!(plan.replaces_content(false));
         assert_eq!(live.install(), "other.md");
-        assert_eq!(live.resources("entry", None).paths, ["base.md", "other.md"]);
+        assert_eq!(
+            resources(&live, "entry", None).paths,
+            ["base.md", "other.md"]
+        );
     }
 
     #[test]
@@ -135,10 +114,19 @@ mod tests {
         let state = state("local.md");
         let name = "conflict.md";
         let copy: Id = "00000000-0000-4000-8000-000000000003".parse().unwrap();
-        let paths = Paths::new(&state, "reused.md", true, &Plan::Conflict(name.into()));
+        let placement = place(
+            &state,
+            "reused.md",
+            true,
+            Plan::Conflict { merge: None },
+            || Some(name.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(placement.copy.as_deref(), Some(name));
+        let paths = placement.paths;
         assert_eq!(paths.install(), "local.md");
         assert_eq!(paths.owned(), ["base.md", "local.md", "local.md"]);
-        let resources = paths.resources(&state.entry_id, Some((copy, name)));
+        let resources = resources(&paths, &state.entry_id, Some((copy, name)));
         assert_eq!(resources.paths, ["local.md", "base.md", name]);
         assert_eq!(resources.entries, [state.entry_id, copy.to_string()]);
     }

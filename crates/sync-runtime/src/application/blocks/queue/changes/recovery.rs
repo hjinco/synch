@@ -2,6 +2,9 @@
 //! what actually reached the vault before planning against the new head.
 use super::*;
 use crate::pull::PathFilter;
+use sync_core::planner::recovery::install::{
+    Install as RecoveryInstall, Original, Predecessor, Probe, Source, Verified,
+};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(in super::super) async fn recover_install(
@@ -10,6 +13,39 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         old: &RemoteRow,
         head: &RemoteRow,
     ) -> Result<bool, H::Error> {
+        self.inspect_install(state, old, Some(head)).await
+    }
+
+    pub(in super::super) async fn before_exchange(
+        &self,
+        record: &store::Record,
+        head: &RemoteRow,
+    ) -> Result<bool, H::Error> {
+        let state = record.state();
+        let Some(old) = &state.remote else {
+            return Ok(false);
+        };
+        if !ownership::journal_at_local(&state) || !state.keys_available(self.blocks.version) {
+            return Ok(false);
+        }
+        if let Some(output) = state.merge_output() {
+            return Ok(self
+                .recover_merge_output(&state, head, output, true)
+                .await?
+                .is_some());
+        }
+        // Only the previous publication is being checked. The next
+        // destination belongs to the full group and is locked there.
+        self.inspect_install(&state, old, None).await
+    }
+
+    async fn inspect_install(
+        &self,
+        state: &StateRow,
+        old: &RemoteRow,
+        successor: Option<&RemoteRow>,
+    ) -> Result<bool, H::Error> {
+        let head = successor.unwrap_or(old);
         let blocks = &self.blocks;
         let host = &blocks.host;
         let Some(path) = old.path.as_deref() else {
@@ -20,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && host.config_path(path)? == rules::ConfigPath::Enabled;
         let plan = plan_change(state, old, path, &Incoming::Recorded, config_delete)
             .map_err(H::invalid)?;
-        if matches!(plan, Plan::Finish(Action::Defer)) {
+        if matches!(plan, Plan::Finish(Finish::Defer)) {
             return Ok(false);
         }
         let local = state.local.as_ref().filter(|r| !r.deleted);
@@ -33,10 +69,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             path
         };
-        let candidate = match &plan {
-            Plan::Conflict(name) => Some(name.as_str()),
-            _ => None,
-        };
+        let copy = conflict_path(&plan, state, old).map_err(H::invalid)?;
+        let candidate = copy.as_deref();
         // A newer head cannot bypass a copy made by an older policy.
         // Keep just this entry pending if we cannot inspect the copy.
         if let Some(copy) = candidate
@@ -134,7 +168,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 destination,
                 candidate.unwrap_or(destination),
             ];
-            if !owner.permits(&touched) || owner.state.as_ref() != Some(state) {
+            if attempt.coordinator.recovery_pending(&state.entry_id)
+                || !owner.permits(&touched)
+                || owner.state.as_ref() != Some(state)
+            {
                 return Ok(false);
             }
             let writer = attempt.host.writer();
@@ -150,6 +187,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Some(name) => writer.exists(name).await?,
                 None => false,
             };
+            if successor.is_none() {
+                let published = present && attempt.matches_incoming(old, path).await?;
+                match Predecessor::inspect(present, published, candidate.is_some()) {
+                    Predecessor::Defer => return Ok(false),
+                    Predecessor::VerifyInGroup => return Ok(true),
+                    Predecessor::RecoverPublished => {}
+                    Predecessor::RestoreEdit => {
+                        let copy = match candidate {
+                            Some(copy) if writer.exists(copy).await? => Some(copy),
+                            _ => None,
+                        };
+                        let revision = Revision {
+                            entry_id: entry,
+                            revision: old.revision,
+                            op: Operation::Upsert,
+                            content_ref: old.v3.as_ref().and_then(|v| v.content_ref),
+                        };
+                        return attempt
+                            .restore_moved_edit(self.events, state, revision, path, copy, &paths)
+                            .await;
+                    }
+                }
+            }
             if state.base.revision == 0
                 && let Some((copy, id)) = candidate.zip(copy_id)
             {
@@ -196,72 +256,71 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     }
                 }
             }
-            if present && source != Some(destination) && exists {
-                return Ok(false);
-            }
-            if present {
-                let Some(name) = source else { return Ok(false) };
-                // The draft can disappear after publication. The journal,
-                // authenticated hash and copy must still agree at this name.
-                let check_publication = exists || moved_conflict;
-                return attempt
-                    .recover_source(
-                        owner,
-                        (old, head),
-                        name,
-                        check_publication,
-                        candidate.zip(copy_id),
-                        previous,
-                    )
-                    .await;
-            }
-            if source.is_none() {
-                if exists {
-                    if !attempt.matches_incoming(old, destination).await? {
+            let install = RecoveryInstall {
+                source: match (source, present) {
+                    (None, _) => Source::Untracked,
+                    (Some(_), false) => Source::Missing,
+                    (Some(name), true) => Source::Present {
+                        at_destination: name == destination,
+                    },
+                },
+                destination_exists: exists,
+                moved_conflict,
+            };
+            match install.probe(&plan) {
+                Probe::Defer => return Ok(false),
+                Probe::Retarget => return self.retarget_vacancy(state, head).await,
+                Probe::VerifySource { publication } => {
+                    let Some(name) = source else { return Ok(false) };
+                    return attempt
+                        .recover_source(
+                            owner,
+                            (old, head),
+                            name,
+                            publication,
+                            candidate.zip(copy_id),
+                            previous,
+                        )
+                        .await;
+                }
+                Probe::VerifyTarget => {
+                    let verified = attempt.matches_incoming(old, destination).await?;
+                    if attempt.coordinator.recovery_pending(&state.entry_id) {
                         return Ok(false);
                     }
-                    attempt
-                        .persist(Some(state.clone()), installed(old.clone()))
-                        .await?;
-                    return Ok(true);
-                }
-                return self.retarget_vacancy(state, head).await;
-            }
-            // A missing tracked file alone is never evidence of a move.
-            if matches!(plan, Plan::Finish(_)) {
-                return Ok(false);
-            }
-            if exists && matches!(plan, Plan::ReplaceMoved | Plan::Conflict(_)) {
-                if !attempt.matches_incoming(old, destination).await? {
-                    // A clean merge moves the verified local edit first.
-                    // Until the conditional write, the destination may hold
-                    // precisely those bytes instead of the remote revision.
-                    if let (Some(from), Some(copy)) = (source, candidate)
-                        && from != destination
-                        && !writer.exists(copy).await?
-                    {
-                        return Ok(attempt
-                            .recover_merge_move(
-                                state,
-                                entry,
-                                destination,
-                                previous,
-                                &paths,
-                                owner.published_source().then_some(head),
-                            )
-                            .await?
-                            .is_some());
+                    match install.verified(&plan, verified) {
+                        Verified::Defer => return Ok(false),
+                        Verified::Complete => {
+                            attempt
+                                .persist(Some(state.clone()), installed(old.clone()))
+                                .await?;
+                            return Ok(true);
+                        }
+                        Verified::CheckMergeMove => {
+                            // A clean merge moves the local bytes before the
+                            // conditional replacement. Never consume a live copy.
+                            if let (Some(from), Some(copy)) = (source, candidate)
+                                && from != destination
+                                && !writer.exists(copy).await?
+                            {
+                                return Ok(attempt
+                                    .recover_merge_move(
+                                        state,
+                                        entry,
+                                        destination,
+                                        previous,
+                                        &paths,
+                                        owner.published_source().then_some(head),
+                                    )
+                                    .await?
+                                    .is_some());
+                            }
+                            return Ok(false);
+                        }
+                        Verified::Replay => {}
                     }
-                    return Ok(false);
                 }
-                // Finish under the grant that covered the larger of the two
-                // files. A subsequent move only reserves the source length.
-                if matches!(plan, Plan::ReplaceMoved) {
-                    attempt
-                        .persist(Some(state.clone()), installed(old.clone()))
-                        .await?;
-                    return Ok(true);
-                }
+                Probe::Replay => {}
             }
         }
         // Reuse the exact revision, capture and deterministic conflict
@@ -344,7 +403,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .undo_conflict_move(copy, destination, hash, revision)
                     .await
             } else {
-                self.host.restore_capture(destination, hash, revision).await
+                let aligned = state.base.path.as_deref() != Some(destination)
+                    && state.remote.as_ref().and_then(|r| r.path.as_deref()) == Some(destination);
+                self.host
+                    .restore_conflict_capture(destination, hash, revision, aligned)
+                    .await
             }
         })
         .await
@@ -394,34 +457,40 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let hash = self
             .stage(ResourceStage::ReadAndHash, self.host.local_hash(name))
             .await?;
-        if check_publication && old.hash.as_ref() == Some(&hash) {
-            return Ok(matches!(
-                self.finish_moved(state, old.clone(), name, None).await?,
-                Action::Done
-            ));
-        }
-        // The operation stopped before publication. Roll back only
-        // an unchanged source, never a prefix or a subsequent save.
-        let base = &state.base;
-        if local.and_then(|r| r.hash.as_ref()) != Some(&hash) || base.deleted || base.revision == 0
-        {
+        if self.coordinator.recovery_pending(&state.entry_id) {
             return Ok(false);
         }
-        if owner.published_source() || ownership::rotated_payload(&state) {
-            // Restoring the old remote index would collide with the new
-            // file. The unchanged local edit can instead stay journaled
-            // against the authenticated head, without changing its base.
-            if !self
-                .can_retarget_published(base.path.as_deref(), name, head)
-                .await?
-            {
-                return Ok(false);
+        let base = &state.base;
+        match Original::inspect(
+            check_publication && old.hash.as_ref() == Some(&hash),
+            local.and_then(|r| r.hash.as_ref()) == Some(&hash),
+            !base.deleted && base.revision != 0,
+            owner.published_source() || ownership::rotated_payload(&state),
+        ) {
+            Original::Defer => return Ok(false),
+            Original::Installed => {
+                return Ok(matches!(
+                    self.finish_moved(state, old.clone(), name, None).await?,
+                    Action::Done
+                ));
             }
-            self.check_generation()?;
-            let mut next: StateInput = state.clone().into();
-            next.remote = Some(head.clone());
-            self.persist(Some(state), next).await?;
-            return Ok(true);
+            Original::Restore => {}
+            Original::Retarget => {
+                // Restoring the old remote index would collide with the new
+                // file. The unchanged local edit can instead stay journaled
+                // against the authenticated head, without changing its base.
+                if !self
+                    .can_retarget_published(base.path.as_deref(), name, head)
+                    .await?
+                {
+                    return Ok(false);
+                }
+                self.check_generation()?;
+                let mut next: StateInput = state.clone().into();
+                next.remote = Some(head.clone());
+                self.persist(Some(state), next).await?;
+                return Ok(true);
+            }
         }
         let previous = revision::from_base(base);
         self.check_generation()?;

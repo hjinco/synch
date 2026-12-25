@@ -58,8 +58,9 @@ impl Host {
         self.log("scan");
         self.scan.wait().await;
         Ok(lifecycle::Changes {
-            files_queued_for_upsert: 0,
-            files_queued_for_delete: 1,
+            deferred_reads: false,
+            upserts: 0,
+            deletes: 1,
         })
     }
 }
@@ -543,6 +544,8 @@ fn replacing_a_vault_retires_its_batch_before_handling_a_late_result() {
         ops.notify_local(&io).unwrap();
         ops.timers.set(&io, Timer::SyncRetry, Some(500.));
         ops.change_store();
+        assert!(ops.schedule.borrow().needs_handshake());
+        ops.schedule.borrow_mut().dispatch(Event::Connected);
         assert!(!ops.timers.armed(Timer::Push));
         assert!(!ops.timers.armed(Timer::SyncRetry));
         let mut next = std::pin::pin!(ops.push_due(&io));
@@ -571,4 +574,110 @@ fn local_notification_and_debounce_cancellation_cannot_enqueue_stale_work() {
     assert!(ops.timers.armed(Timer::Push));
     ops.flush_push(&io).unwrap();
     assert!(!ops.pending_work());
+}
+
+#[test]
+fn a_save_while_manual_sync_is_finishing_prevents_premature_completion() {
+    let (ops, io) = setup();
+    io.push.close();
+    let mut sync = std::pin::pin!(ops.sync_now(&io));
+    assert!(sync.as_mut().now_or_never().is_none());
+    let mut ticks = Vec::new();
+    for _ in 0..2 {
+        ops.notify_local(&io).unwrap();
+        ticks.push(ops.timers.tick(Timer::Push));
+    }
+    io.push.open();
+    assert!(!run(sync));
+    assert_eq!(io.calls.take(), ["pull", "push"]);
+    assert!(ops.timers.accept(ticks[0].clone()).is_none());
+    let timer = ops.timers.accept(ticks[1].clone()).unwrap();
+    run(ops.respond(&io, ops.timer_fired(timer)));
+    assert_eq!(io.calls.take(), ["push", "idle"]);
+    assert!(ops.timers.accept(ticks[1].clone()).is_none());
+}
+
+#[test]
+fn independent_vaults_never_share_an_equal_timer_registration() {
+    let (left, a) = setup();
+    let (right, b) = setup();
+    left.notify_local(&a).unwrap();
+    right.notify_local(&b).unwrap();
+    let tick = left.timers.tick(Timer::Push);
+    assert!(right.timers.accept(tick.clone()).is_none());
+    assert_eq!(left.timers.accept(tick), Some(Timer::Push));
+    assert!(right.timers.armed(Timer::Push));
+}
+
+#[test]
+fn a_watcher_already_hashing_blocks_completion_without_holding_the_drain() {
+    for changed in [true, false] {
+        let (ops, io) = setup();
+        io.push.close();
+        let mut sync = Box::pin(ops.sync_now(&io));
+        assert!(sync.as_mut().now_or_never().is_none());
+        let hashing = ops.local.reserve();
+        io.push.open();
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert_eq!(io.calls.take(), ["pull", "push"]);
+        assert!(!ops.sync_busy());
+        if changed {
+            ops.notify_local(&io).unwrap();
+        }
+        drop(hashing);
+        assert_eq!(run(sync), !changed);
+        if changed {
+            assert!(io.calls.take().is_empty());
+            assert!(ops.timers.armed(Timer::Push));
+        } else {
+            assert_eq!(io.calls.take(), ["idle"]);
+        }
+    }
+}
+
+#[test]
+fn a_deferred_scan_keeps_ready_and_transfer_status_pending_until_a_clean_scan() {
+    let (ops, io) = setup();
+    ops.scanned(lifecycle::Changes {
+        upserts: 1,
+        deletes: 0,
+        deferred_reads: true,
+    });
+    run(ops.connected(&io));
+    assert!(!run(ops.sync_now(&io)));
+    assert_eq!(io.calls.take(), ["deferred", "pull", "push", "deferred"]);
+    ops.scanned(lifecycle::Changes::default());
+    assert!(run(ops.sync_now(&io)));
+    assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+}
+
+#[test]
+fn ignored_watchers_admitted_during_idle_wait_are_rechecked_after_drain_or_connect() {
+    for draining in [true, false] {
+        let (ops, io) = setup();
+        let mut settled = Box::pin(async {
+            if draining {
+                assert!(ops.sync_now(&io).await?);
+            } else {
+                ops.connected(&io).await?;
+            }
+            Ok(())
+        });
+        if draining {
+            io.push.close();
+            assert!(settled.as_mut().now_or_never().is_none());
+            assert_eq!(io.calls.take(), ["pull", "push"]);
+        }
+        let first = ops.local.reserve();
+        io.push.open();
+        assert!(settled.as_mut().now_or_never().is_none());
+        assert!(!ops.sync_busy());
+        let second = ops.local.reserve();
+        drop(first);
+        assert!(settled.as_mut().now_or_never().is_none());
+        assert!(io.calls.borrow().is_empty());
+        drop(second);
+        run(settled);
+        assert_eq!(io.calls.take(), ["idle"]);
+    }
 }

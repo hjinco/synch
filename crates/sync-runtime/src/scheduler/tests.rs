@@ -1,4 +1,40 @@
 use crate::scheduler::{Action, Completed, Event, Schedule, Settled, Work};
+use sync_core::planner::control::{
+    Report, RetryPlan,
+    time::{Delays, Gates},
+};
+
+// Component tests execute a single command synchronously. The real drain
+// carries the dispatch token through host I/O instead.
+impl Schedule {
+    pub(crate) fn begin_batch(&mut self, run: u64) -> Option<Action> {
+        self.engine.begin(run).map(|issued| issued.action)
+    }
+
+    pub(crate) fn advance_batch(&mut self, run: u64, completed: Completed) -> Option<Action> {
+        if !self.is_current(run) {
+            return None;
+        }
+        match self.engine.completed(self.engine.issued()?, completed) {
+            Report::Next(next) => Some(next.action),
+            Report::Complete => None,
+            Report::Stale => panic!("wrong completion in synchronous turn"),
+        }
+    }
+
+    fn settle(&mut self, run: u64, retry: bool, blocked: bool, debounce: bool) -> Settled {
+        self.engine.settle(
+            run,
+            Gates {
+                retry,
+                debounce,
+                reconnect: false,
+                local: false,
+            },
+            blocked,
+        )
+    }
+}
 
 #[test]
 fn interrupted_batch_prioritizes_recovery_without_losing_new_notifications() {
@@ -7,7 +43,7 @@ fn interrupted_batch_prioritizes_recovery_without_losing_new_notifications() {
     let run = schedule.status().generation;
     schedule.queue(Work::Both);
     assert_eq!(schedule.begin_batch(run), Some(Action::Pull));
-    schedule.requeue(Some(vec!["owner".into()]));
+    schedule.engine.requeue(Some(vec!["owner".into()]));
     assert_eq!(
         schedule.begin_batch(run),
         Some(Action::Push {
@@ -45,7 +81,7 @@ fn late_completion_cannot_consume_a_restarted_batch() {
     schedule.queue(Work::Pull);
     assert_eq!(schedule.begin_batch(current), Some(Action::Pull));
     assert_eq!(schedule.advance_batch(old, Completed::Pull), None);
-    schedule.requeue(None);
+    schedule.engine.requeue(None);
     assert_eq!(schedule.begin_batch(current), Some(Action::Pull));
 }
 
@@ -76,19 +112,34 @@ fn connection_transitions_require_start_and_suppress_duplicates() {
 fn retry_and_reconnect_delays_have_separate_lifetimes() {
     let mut s = Schedule::default();
     s.start().unwrap();
+    let delays = Delays {
+        base: Some(100.),
+        max: Some(350.),
+    };
+    let retry = |s: &mut Schedule| {
+        let RetryPlan::Arm(r) = s.engine.retry(false, Gates::default(), false, delays) else {
+            panic!()
+        };
+        r
+    };
+    let reconnect = |s: &mut Schedule| {
+        s.engine
+            .reconnect(s.status().generation, delays)
+            .unwrap()
+            .0
+            .delay_ms
+    };
     assert_eq!(
-        (0..4)
-            .map(|_| s.next_retry(100., 350.).delay_ms)
-            .collect::<Vec<_>>(),
+        (0..4).map(|_| retry(&mut s).delay_ms).collect::<Vec<_>>(),
         [100., 200., 350., 350.]
     );
-    assert_eq!(s.next_reconnect(100., 350.), 100.);
+    assert_eq!(reconnect(&mut s), 100.);
     s.stop();
     s.start().unwrap();
-    assert_eq!(s.next_retry(100., 350.).attempt, 1);
-    assert_eq!(s.next_reconnect(100., 350.), 200.);
-    s.reset_reconnect();
-    assert_eq!(s.next_reconnect(100., 350.), 100.);
+    assert_eq!(retry(&mut s).attempt, 1);
+    assert_eq!(reconnect(&mut s), 200.);
+    s.engine.handshake();
+    assert_eq!(reconnect(&mut s), 100.);
 }
 
 #[test]
@@ -188,8 +239,9 @@ mod driver {
     impl Host {
         async fn scan(&self) -> Result<Changes> {
             Ok(Changes {
-                files_queued_for_upsert: 1,
-                files_queued_for_delete: 0,
+                deferred_reads: false,
+                upserts: 1,
+                deletes: 0,
             })
         }
     }
@@ -384,6 +436,43 @@ mod driver {
         let calls = h.calls.borrow();
         assert_eq!(calls.iter().filter(|c| **c == "pull").count(), 2);
         assert!(!calls.contains(&"push"));
+    }
+
+    #[test]
+    fn cancelling_an_unpolled_or_running_drain_preserves_the_unfinished_turn() {
+        for poll in [false, true] {
+            let host = Host::default();
+            let run = host.start();
+            host.pause_push_at.set(1);
+            let mut work = Box::pin(drain(&host.ops, run, &host));
+            if poll {
+                assert!(work.as_mut().now_or_never().is_none());
+            }
+            host.ops.schedule.borrow_mut().queue(Work::Pull);
+            drop(work);
+            let mut schedule = host.ops.schedule.borrow_mut();
+            assert!(schedule.status().pending_push);
+            assert_eq!(schedule.begin_batch(run), Some(Action::Pull));
+            assert!(matches!(
+                schedule.advance_batch(run, Completed::Pull),
+                Some(Action::Push { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn cancelling_an_old_drain_leaves_the_replacement_store_alone() {
+        let host = Host::default();
+        let run = host.start();
+        let old = drain(&host.ops, run, &host);
+        host.ops.change_store();
+        host.ops.schedule.borrow_mut().queue(Work::Pull);
+        let work = drain(&host.ops, run, &host);
+        drop(old);
+        let status = host.ops.schedule.borrow().status();
+        assert!(!status.pending_pull && !status.pending_push);
+        assert_eq!(work.now_or_never(), Some(Ok(())));
+        assert_eq!(*host.calls.borrow(), ["connect", "pull"]);
     }
 
     #[test]
@@ -750,7 +839,7 @@ fn a_paused_pull_resumes_after_one_foreground_push_or_a_failed_attempt() {
         assert!(!s.should_yield_push(run));
         assert_eq!(s.take_saves(), ["saved.md"]);
         if retry {
-            s.requeue(None);
+            s.engine.requeue(None);
         } else {
             assert_eq!(
                 s.advance_batch(

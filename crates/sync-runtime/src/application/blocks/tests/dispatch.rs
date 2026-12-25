@@ -155,6 +155,7 @@ fn only_the_exact_successor_of_a_dispatched_edit_can_be_an_echo() {
     assert!(matches_echo(&pending, &row, WIRE));
     assert!(!matches_echo(&pending, &row, "different"));
     let changes: &[fn(&mut RemoteRow)] = &[
+        |r| r.entry_id = id(9).to_string(),
         |r| r.deleted = true,
         |r| r.hash = None,
         |r| r.v3.as_mut().unwrap().length = Some(5),
@@ -190,4 +191,81 @@ fn replay_window_excludes_clock_rollback_and_exact_expiry() {
     assert!(receipt_valid(100., 86_400_099.));
     assert!(!receipt_valid(100., 86_400_100.));
     assert!(!receipt_valid(f64::NAN, 100.));
+}
+
+#[test]
+fn only_a_confirmed_install_can_skip_an_edit_of_the_current_revision() {
+    use crate::engine::installation;
+    use sync_core::installation::Install;
+    let (mut state, row) = create(Some(UploadPhase::Committing));
+    assert_eq!(
+        installation(Some(&state), &row, WIRE),
+        Ok(Install::Acknowledge)
+    );
+    assert!(installation(Some(&state), &row, "other").is_err());
+    state.remote = Some(row.clone());
+    state.base.revision = row.revision;
+    state.base.v3.clone_from(&row.v3);
+    state.base.hash.clone_from(&row.hash);
+    let pending = state.dirty.as_mut().unwrap();
+    pending.base_revision = row.revision;
+    pending.base_v3.clone_from(&row.v3);
+    pending.base_hash.clone_from(&row.hash);
+    assert_eq!(
+        installation(Some(&state), &row, "other"),
+        Ok(Install::Installed)
+    );
+    let mut different = row.clone();
+    different.v3.as_mut().unwrap().content_ref = Some(ContentRef::Block(id(9)));
+    assert!(installation(Some(&state), &different, "other").is_err());
+}
+
+#[test]
+fn a_transfer_journal_never_becomes_a_metadata_proof_on_a_rename() {
+    use crate::engine::outgoing;
+    use sync_core::publication::{Proof, Work};
+    let (mut state, row) = create(None);
+    state.base.path = Some("before.md".into());
+    state.base.deleted = false;
+    state.base.revision = 1;
+    state.base.v3 = row.v3;
+    state.base.hash = row.hash;
+    let pending = state.dirty.as_mut().unwrap();
+    pending.base_revision = 1;
+    pending.base_v3.clone_from(&state.base.v3);
+    pending.base_hash.clone_from(&state.base.hash);
+    let (_, journal) = PushWrite::upload(None, state.into(), UploadPhase::Committing, id(1));
+    assert!(matches!(
+        outgoing(&journal, id(1)),
+        Ok(Work::Resolve(_, Proof::Transfer))
+    ));
+}
+
+#[test]
+fn previewing_a_reopen_keeps_the_same_edit_guards_without_consuming_the_receipt() {
+    use UploadPhase::{Committing, Planning, Sending};
+    for phase in [None, Some(Planning), Some(Sending), Some(Committing)] {
+        for variant in 0..5 {
+            let (mut state, _) = create(phase);
+            match variant {
+                0 => (),
+                1 => state.local = None,
+                2 => state.local.as_mut().unwrap().hash = Some("cd".repeat(32)),
+                3 => state.base.hash = Some("ef".repeat(32)),
+                _ => {
+                    state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
+                        status: Status::Blocked,
+                        blocked_reason: Some("incompatible_path".into()),
+                    })
+                }
+            }
+            let original = state.clone();
+            let mut queued = state.clone();
+            queued.dirty.as_mut().unwrap().reopen();
+            let preview = state.editable_after_reopen(KeyVersion::MIN);
+            assert_eq!(preview, queued.editable_v3(KeyVersion::MIN));
+            assert_eq!(preview, variant == 0);
+            assert_eq!(state, original);
+        }
+    }
 }

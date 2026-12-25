@@ -66,9 +66,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       url: "http://127.0.0.1:8787/v1/sync/token",
       headers: expect.objectContaining({ authorization: "Bearer stored-token" }),
     }));
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
   });
 
   it.each([401, 403])("retains the stored vault when HTTP %s is followed by a rejected login", async status => {
@@ -233,9 +231,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("auth.signedIn", { name: "user@example.com" }),
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(startSync).not.toHaveBeenCalled();
@@ -275,9 +271,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("auth.signedIn", { name: "user@example.com" }),
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
-    expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "vault-1" }),
-    );
+    expect(controller.getRemoteVaultStatusLabel()).toBe("vault-1");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(startSync).toHaveBeenCalledTimes(1);
   });
@@ -346,6 +340,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       await controller.ensureVaultSettings();
       expect(controller.getOrganizationRole()).toBe("admin");
       request.mockClear();
+      expect(controller.getRemoteVaultStatusLabel()).toBe("Work");
       await controller.showRemoteVaultStatus();
       expect(request).not.toHaveBeenCalled();
       expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "Work" }));
@@ -422,6 +417,102 @@ describe("SynchPluginController readiness reconciliation", () => {
       message: t("vault.remoteAccessUnavailable"),
       timeout: undefined,
     });
+  });
+
+  it("retries connection from pending_network, restores the vault, and resumes auto sync", async () => {
+    let offline = true;
+    const plugin = await createConnectedPlugin();
+    const request = mockRequests(
+      { "/v1/auth/get-session": sessionResponse },
+      () => offline,
+    );
+    const { initializeStore, startSync } = mockStoredVaultStartup();
+    const refreshUi = vi.fn();
+    const controller = await startPluginController(plugin, { refreshUi });
+    try {
+      await controller.ensureAutoSyncState();
+      expect(controller.getAuthReadiness().state).toBe("pending_network");
+      expect(controller.getSyncState()).toBe("offline");
+
+      offline = false;
+      request.mockClear();
+      refreshUi.mockClear();
+      await Promise.all([controller.retryConnection(), controller.retryConnection()]);
+
+      expect(controller.getAuthReadiness().state).toBe("verified");
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
+      expect(startSync).toHaveBeenCalledTimes(1);
+      expect(refreshUi).toHaveBeenCalled();
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("reports failed credential deletion offline and keeps the server locked until retry", async () => {
+    const plugin = await createConnectedPlugin();
+    setRequestUrlMock(vi.fn(async () => { throw new Error("Failed to fetch"); }));
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "detachLocalVaultFromServer").mockResolvedValue();
+    vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      vi.spyOn(ObsidianAuthSessionTokenStore.prototype, "clear")
+        .mockRejectedValueOnce(new Error("Storage unavailable"));
+      await controller.signOutDevice();
+      expect(getNotices().map(({ message }) => message)).toContain(t("auth.signOutFailed"));
+      expect(getNotices().map(({ message }) => message)).not.toContain(t("auth.signedOutLocally"));
+      const store = new ObsidianAuthSessionTokenStore(plugin);
+      expect(await store.read()).toBe("stored-token");
+      await expect(controller.updateApiBaseUrl("https://new.sync.example")).rejects.toThrow(
+        "Sign out before changing the API server.",
+      );
+
+      await controller.signOutDevice();
+      expect(await store.read()).toBe("");
+      expect(controller.getAuthReadiness().state).toBe("anonymous");
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("signs out locally during pending_network even when the server is unreachable and unlocks server URL changes", async () => {
+    const plugin = await createConnectedPlugin({ apiBaseUrl: "https://old.sync.example" });
+    setRequestUrlMock(
+      vi.fn(async () => {
+        throw new Error("Failed to fetch");
+      }),
+    );
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "detachLocalVaultFromServer").mockRejectedValue(new Error("Failed to fetch"));
+    vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      expect(controller.getAuthReadiness().state).toBe("pending_network");
+      expect(controller.hasConnectedRemoteVault()).toBe(true);
+
+      await expect(
+        controller.updateApiBaseUrl("https://new.sync.example"),
+      ).rejects.toThrow("Sign out before changing the API server.");
+
+      await controller.signOutDevice();
+
+      expect(controller.getAuthReadiness().state).toBe("anonymous");
+      expect(controller.hasConnectedRemoteVault()).toBe(false);
+      expect(await new ObsidianAuthSessionTokenStore(plugin).read()).toBe("");
+      expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
+      expect(getNotices()).toContainEqual({
+        message: t("auth.signedOutLocally"),
+        timeout: undefined,
+      });
+
+      await controller.updateApiBaseUrl("https://new.sync.example");
+      expect(controller.getApiBaseUrl()).toBe("https://new.sync.example");
+    } finally {
+      await controller.stop();
+    }
   });
 });
 

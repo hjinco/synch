@@ -1,10 +1,10 @@
 //! Store only explicit watcher observations. A scan can infer a candidate
 //! from its digest, but cannot establish that a user moved that file.
-use super::{Coordinator, Events, Op, SyncProtocol, read};
+use super::{Coordinator, Events, LocalFormat, Op, read};
 use sync_vault_store::{MoveEdit, ObservedMove};
 
 pub(crate) async fn load<E: Events>(io: &E, coordinator: &Coordinator) -> Result<(), E::Error> {
-    if coordinator.move_vault().is_some() || io.local_protocol() != Some(SyncProtocol::V3) {
+    if coordinator.move_vault().is_some() || !LocalFormat::current(io).blocks() {
         return Ok(());
     }
     let Some(vault) = io.upload_vault().await? else {

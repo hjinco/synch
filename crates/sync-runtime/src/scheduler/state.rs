@@ -76,10 +76,12 @@ impl Scheduler {
         self.schedule.borrow().disposed()
     }
     pub(crate) fn rules_pending(&self) -> bool {
-        self.schedule.borrow().rules_pending
+        self.schedule.borrow().engine.rules_pending()
     }
     pub(crate) fn set_rules_pending(&self, pending: bool) {
-        self.schedule.borrow_mut().rules_pending = pending;
+        self.schedule
+            .borrow_mut()
+            .observe(super::Input::RulesPending(pending));
     }
 
     pub fn watch_store(&self) -> StoreWatch {

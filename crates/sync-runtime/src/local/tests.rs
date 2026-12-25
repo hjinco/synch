@@ -25,6 +25,7 @@ struct Store {
     locked: Cell<bool>,
     reads: Cell<usize>,
     delay_delete: bool,
+    defer_read: bool,
     offline: Cell<bool>,
 }
 impl Default for Store {
@@ -36,6 +37,7 @@ impl Default for Store {
             locked: Cell::default(),
             reads: Cell::default(),
             delay_delete: false,
+            defer_read: false,
             offline: Cell::default(),
         }
     }
@@ -175,7 +177,7 @@ fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event 
         },
     }
 }
-fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
+fn run(s: &Store, path: &str, event: Event) -> Result<Decision> {
     record(
         s,
         path,
@@ -207,7 +209,7 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
     )
     .now_or_never()
     .unwrap();
-    assert_eq!(result, Ok(true));
+    assert_eq!(result, Ok(Decision::Queued));
     let pending = s.tables.get("a").unwrap().pending().unwrap();
     assert!(pending.deleted_after_v2());
     assert_eq!(pending.mutation_id, before.mutation_id);
@@ -220,9 +222,15 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
 fn identical_edits_only_refresh_changed_stats_even_for_delayed_renames() {
     let s = synced();
     let before = s.state("a");
-    assert!(!run(&s, "a.md", write("same", 10.25, None, false)).unwrap());
+    assert_eq!(
+        run(&s, "a.md", write("same", 10.25, None, false)),
+        Ok(Decision::AlreadyRecorded)
+    );
     assert_eq!(s.state("a"), before);
-    assert!(!run(&s, "a.md", write("same", 11., Some("old.md"), false)).unwrap());
+    assert_eq!(
+        run(&s, "a.md", write("same", 11., Some("old.md"), false)),
+        Ok(Decision::AlreadyRecorded)
+    );
     assert_eq!(s.state("a")["local"]["localMtime"], 11.);
     assert!(s.state("a")["dirty"].is_null());
 }
@@ -239,7 +247,10 @@ fn matching_bytes_replace_a_pending_delete_or_different_edit() {
         run(&s, "a.md", event).unwrap();
         // A scan may already have restored the visible row while the older mutation is queued.
         apply(&s.tables, json!({"applyLocal":original})).unwrap();
-        assert!(run(&s, "a.md", write("same", 11., old, false)).unwrap());
+        assert_eq!(
+            run(&s, "a.md", write("same", 11., old, false)),
+            Ok(Decision::Queued)
+        );
         s.check_edit("a", "a.md", Some("same"), 2);
         assert_eq!(s.state("a")["dirty"]["blobId"], "blob-a");
         assert_eq!(s.at("a.md")["localMtime"], 11.);
@@ -277,7 +288,10 @@ fn restoring_a_remote_tombstone_uses_the_pending_deletes_encrypted_path() {
         }}),
     )
     .unwrap();
-    assert!(run(&s, "a.md", write("restored", 12., None, false)).unwrap());
+    assert_eq!(
+        run(&s, "a.md", write("restored", 12., None, false)),
+        Ok(Decision::Queued)
+    );
     s.check_edit("a", "a.md", Some("restored"), 3);
     let entry = s.at("a.md");
     assert_eq!(entry["entryId"], "a");
@@ -289,7 +303,10 @@ fn restoring_a_remote_tombstone_uses_the_pending_deletes_encrypted_path() {
 fn rename_recovers_a_tombstoned_owner_and_authenticates_the_next_revision() {
     let s = synced();
     run(&s, "a.md", delete()).unwrap();
-    assert!(run(&s, "new.md", write("edit", 11., Some("a.md"), false)).unwrap());
+    assert_eq!(
+        run(&s, "new.md", write("edit", 11., Some("a.md"), false)),
+        Ok(Decision::Queued)
+    );
     s.check_edit("a", "new.md", Some("edit"), 2);
     let u = s.state("a");
     assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
@@ -321,7 +338,7 @@ fn failed_delete_keeps_the_edit_until_the_deletion_is_sealed() {
     assert_eq!(run(&s, "a.md", delete()), Err("locked"));
     assert_eq!(s.state("a"), before);
     s.locked.set(false);
-    assert!(run(&s, "a.md", delete()).unwrap());
+    assert_eq!(run(&s, "a.md", delete()), Ok(Decision::Queued));
     s.check_edit("a", "a.md", None, 2);
 }
 
@@ -344,7 +361,7 @@ fn only_local_text_edits_require_a_cached_base() {
             assert_eq!(result, Err("commit"));
             assert_eq!(s.state("a"), before);
         } else {
-            assert_eq!(result, Ok(true));
+            assert_eq!(result, Ok(Decision::Queued));
             s.check_edit("a", path, Some("changed"), 2);
         }
     }
@@ -371,7 +388,7 @@ fn unsynced_edits_and_rename_share_one_mutation_until_delete() {
             .len(),
         1
     );
-    assert!(!run(&s, "final.md", delete()).unwrap());
+    assert_eq!(run(&s, "final.md", delete()), Ok(Decision::DraftRemoved));
     assert!(s.state(id).is_null());
 }
 
@@ -419,6 +436,9 @@ impl Observer for Store {
         Ok(())
     }
     async fn read_file(&self, _: &()) -> Result<FileRead> {
+        if self.defer_read {
+            return Ok(FileRead::Deferred);
+        }
         if self.reads.replace(self.reads.get() + 1) == 0 {
             return Err("stale");
         }
@@ -525,7 +545,8 @@ fn file_read_retries_while_rename_keeps_its_original_identity() {
     .unwrap();
     assert_eq!(
         outcome,
-        Outcome::Queued {
+        Outcome {
+            decision: Decision::Queued,
             operation: "rename",
             path: "b.md".into(),
             old_path: Some("a.md".into())
@@ -534,14 +555,17 @@ fn file_read_retries_while_rename_keeps_its_original_identity() {
 }
 
 #[test]
-fn suppressed_rename_and_untracked_delete_have_distinct_results() {
+fn suppressed_deferred_and_untracked_events_have_distinct_results() {
     let gate = EventGate::default();
     let _held = gate.hold(["suppressed"]);
     let run = |change| {
         observe(
             Default::default(),
             EmptyOwners,
-            Store::default(),
+            Store {
+                defer_read: true,
+                ..Default::default()
+            },
             "new".into(),
             change,
             Observation {
@@ -553,6 +577,7 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
         .now_or_never()
         .unwrap()
         .unwrap()
+        .decision
     };
     assert_eq!(
         run(Change::Rename {
@@ -560,9 +585,10 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
             from_included: true,
             has_file: true
         }),
-        Outcome::Skipped("ignored")
+        Decision::Suppressed
     );
-    assert_eq!(run(Change::Delete), Outcome::Skipped("untracked-delete"));
+    assert_eq!(run(Change::Delete), Decision::UntrackedDelete);
+    assert_eq!(run(Change::Modify), Decision::Deferred);
 }
 
 #[test]

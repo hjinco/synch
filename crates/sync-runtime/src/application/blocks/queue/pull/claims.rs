@@ -1,13 +1,13 @@
 //! A path is private to the vault. The server can order revisions, but
 //! only a client can tell that two different entries claim the same name.
-mod decision;
 use super::receipt::Receipt;
 use super::*;
 use crate::{
     pull::{Marker, PathFilter},
     realtime::V3Proof,
 };
-use decision::{Occupant, Plan};
+use sync_core::namespace::claims::{self as decision, Occupant, Plan};
+use sync_core::planner::{Planner, recovery::dispatch::Claim};
 
 #[derive(Default)]
 pub(super) struct Claims {
@@ -280,39 +280,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn recover_claim_dispatch(&self, state: &StateRow, path: &str) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         let pending = state.dirty.as_ref().unwrap();
-        if !state.matches_upload(blocks.vault) || pending.displacing() {
+        let Ok(work) = crate::engine::outgoing(state, blocks.vault) else {
+            return Ok(false);
+        };
+        let claim = Planner::claim(work, upload::journal(state), || {
+            blocks.receipt_valid(pending.created_at)
+        });
+        #[cfg(feature = "test-support")]
+        blocks.planned_row(&state.entry_id, claim);
+        if claim == Claim::Defer || !state.editable_after_reopen(blocks.version) {
             return Ok(false);
         }
-        let metadata = pending
-            .v3
-            .as_deref()
-            .is_some_and(|info| dispatch::metadata_only(state, info));
-        let receipt = !pending.queued_block() && !state.sending();
-        if receipt
-            && (!(state.committing() || metadata) || !blocks.receipt_valid(pending.created_at))
-        {
-            return Ok(false);
-        }
-        let mut queued = state.clone();
-        queued.dirty.as_mut().unwrap().reopen();
-        if !queued.editable_v3(blocks.version) {
-            return Ok(false);
-        }
-        self.pending_digest(
-            state.entry_id.parse().map_err(H::invalid)?,
-            path,
-            queued.dirty.as_ref().unwrap(),
-        )
-        .await?;
+        self.verify_draft(state.entry_id.parse().map_err(H::invalid)?, path, pending)
+            .await?;
         blocks.admit(path, true).await?;
-        if (state.sending() || state.committing())
+        if blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(false);
+        }
+        if matches!(claim, Claim::Cancel | Claim::Lookup { cancel: true })
             && !self
                 .cancel_transfer(state.upload_id().map_err(H::invalid)?, Some(state))
                 .await?
         {
             return Ok(false);
         }
-        if receipt {
+        if matches!(claim, Claim::Lookup { .. }) {
             let mut resources = Resources {
                 entries: vec![state.entry_id.clone()],
                 paths: vec![path.into()],
@@ -325,6 +317,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Receipt::Deferred => return Ok(false),
                 Receipt::Rejected => {}
             }
+        }
+        if blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(false);
         }
         blocks.reopen_dispatch(state).await?;
         Ok(true)

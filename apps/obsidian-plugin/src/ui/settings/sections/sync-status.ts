@@ -1,7 +1,9 @@
-import { Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { Notice, setIcon, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
-import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
+import type { SynchBlockedSyncFile, SynchStorageDisplayState, SynchSyncState } from "../../contracts";
+import { createBlockedFileWarningButton } from "../../blocked-files/blocked-file-warning";
+import { LiveRegionAnnouncer } from "../../live-region";
 import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
 import {
   BlockedFileWarningControls,
@@ -47,14 +49,22 @@ export function populateSyncStatusSetting(
       controller.getSyncPercent(),
       controller.getSyncProgress(),
     );
+  const initialSyncState = controller.getSyncState();
   const initialSyncDescription = getSyncDescription();
   syncSetting.setName(t("sync.label")).setDesc(initialSyncDescription);
   syncSetting.descEl.empty();
   const syncDescriptionEl = syncSetting.descEl.createSpan({
     text: initialSyncDescription,
   });
+  const announcer = new LiveRegionAnnouncer(syncSetting.settingEl);
+  let lastAnnouncedState = initialSyncState;
   const refreshSyncDescription = (): void => {
     syncDescriptionEl.setText(getSyncDescription());
+    const nextState = controller.getSyncState();
+    if (nextState !== lastAnnouncedState) {
+      lastAnnouncedState = nextState;
+      announcer.polite(formatSyncStateAnnouncement(nextState));
+    }
   };
   const blockedFileWarning = createBlockedFileWarningControls(syncSetting, controller);
   blockedFileWarning.refreshBlockedFileWarning();
@@ -94,16 +104,14 @@ export function populateSyncStatusSetting(
       .setButtonText(enabled ? t("sync.stop") : t("sync.start"))
       .onClick(() => setSyncEnabled(!enabled)),
   );
-  if (controller.getSyncIntervalMs() > 0) {
-    syncSetting.addButton((button) =>
-      button
-        .setButtonText(t("sync.now"))
-        .setDisabled(!enabled)
-        .onClick(async () => {
-          await controller.syncNow();
-        }),
-    );
-  }
+  syncSetting.addButton((button) =>
+    button
+      .setButtonText(t("sync.now"))
+      .setDisabled(!enabled || !controller.hasConnectedRemoteVault())
+      .onClick(async () => {
+        await controller.syncNow();
+      }),
+  );
 
   return {
     refreshSyncStatus(): void {
@@ -112,6 +120,9 @@ export function populateSyncStatusSetting(
     },
     refreshBlockedFileWarning: () => {
       blockedFileWarning.refreshBlockedFileWarning();
+    },
+    dispose(): void {
+      announcer.destroy();
     },
   };
 }
@@ -131,20 +142,38 @@ export function populateStorageStatusSetting(
       progressBar.setValue(storageStatus ? getStoragePercent(storageStatus) : 0);
     });
   applyStorageDisplayState(storageSetting, storageDisplayState);
+  const announcer = new LiveRegionAnnouncer(storageSetting.settingEl);
+  let lastAnnouncedDisplayState = storageDisplayState;
 
   return {
     refreshStorageStatus(): void {
       const nextStorageStatus = controller.getStorageStatus();
       const nextStorageDisplayState = controller.getStorageDisplayState();
-      storageSetting.setDesc(
-        formatStorageDescription(nextStorageStatus, nextStorageDisplayState),
+      const nextDescription = formatStorageDescription(
+        nextStorageStatus,
+        nextStorageDisplayState,
       );
+      storageSetting.setDesc(nextDescription);
       storageProgressBar?.setValue(
         nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
       );
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
+      if (nextStorageDisplayState !== lastAnnouncedDisplayState) {
+        lastAnnouncedDisplayState = nextStorageDisplayState;
+        announcer.polite(`${t("storage.label")}: ${nextDescription}`);
+      }
+    },
+    dispose(): void {
+      announcer.destroy();
     },
   };
+}
+
+function formatSyncStateAnnouncement(state: SynchSyncState): string {
+  const label = state === "update_required"
+    ? t("plugin.updateRequiredStatus")
+    : t(`sync.state.${state}`);
+  return `${t("sync.label")}: ${label}`;
 }
 
 function applyStorageDisplayState(
@@ -167,7 +196,8 @@ function createBlockedFileWarningControls(
   controller: SynchSettingsController,
 ): BlockedFileWarningControls {
   let run = 0;
-  let icon: HTMLElement | null = null;
+  let warningButton: HTMLButtonElement | null = null;
+  let warningStatusText: HTMLElement | null = null;
 
   async function refresh(currentRun: number): Promise<void> {
     let blockedFiles: SynchBlockedSyncFile[];
@@ -180,20 +210,26 @@ function createBlockedFileWarningControls(
       return;
     }
 
-    icon?.remove();
-    icon = null;
+    warningButton?.remove();
+    warningButton = null;
+    warningStatusText?.remove();
+    warningStatusText = null;
     if (blockedFiles.length === 0) {
       return;
     }
 
-    icon = syncSetting.descEl.createSpan({
+    const message = t("sync.incompatiblePathBlockedCount", { count: blockedFiles.length });
+    warningButton = createBlockedFileWarningButton(syncSetting.descEl, {
       cls: "synch-sync-blocked-file-warning-icon",
+      message,
+      tooltipOptions: {
+        delay: 1,
+        placement: "right",
+      },
     });
-    icon.setAttribute("aria-hidden", "true");
-    setIcon(icon, "triangle-alert");
-    setTooltip(icon, t("sync.incompatiblePathBlockedCount", { count: blockedFiles.length }), {
-      delay: 1,
-      placement: "right",
+    warningStatusText = syncSetting.descEl.createSpan({
+      cls: "synch-sr-only",
+      text: ` ${message}`,
     });
   }
 

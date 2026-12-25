@@ -1,6 +1,6 @@
 //! One native application data directory per OS user. Registration is explicit:
 //! merely inspecting an unconnected directory never creates a replica.
-use crate::{Error, Result, store::Store};
+use crate::{Error, Result, credentials::Credentials, store::Store};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     env, fs, io,
@@ -31,7 +31,62 @@ impl Replica {
         &self.dir
     }
     pub fn open(&self, server: &str, remote: &str) -> Result<Store> {
-        Store::open(self, server, remote, false)
+        let store = Store::open(self, server, remote, false)?;
+        // A disconnect can commit between lookup and acquiring the writer lock.
+        let db = Connection::open_with_flags(
+            self.data.registry_path()?,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        check_version(&db, 1)?;
+        self.require_registered(&db)?;
+        Ok(store)
+    }
+    fn require_registered(&self, db: &Connection) -> Result<()> {
+        if registered_id(db, &self.directory_id)? != Some(self.id.to_string()) {
+            return Err(Error::Local(
+                "Vault connection changed. Please retry.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Retain the last store for an immediate reconnect to the same remote.
+    /// Once a different vault has used this folder its old baseline is unsafe.
+    pub fn disconnect(&self, expected: &Credentials) -> Result<()> {
+        let _credentials_lock = self.data.lock_credentials()?;
+        let mut state = self.data.credentials()?;
+        state.require_same_session(expected)?;
+        let key = state
+            .vaults
+            .remove(&self.id)
+            .ok_or_else(|| Error::Local("Vault already disconnected".into()))?;
+        let mut db = Connection::open_with_flags(
+            self.data.registry_path()?,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        check_version(&tx, 1)?;
+        self.require_registered(&tx)?;
+        let _writer = Store::open(self, &state.api_base_url, &key.remote_vault_id, false)?;
+        ensure_detached_table(&tx)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO detached_replicas(directory_id,id,server,remote_id) VALUES(?,?,?,?)",
+            params![
+                self.directory_id,
+                self.id.to_string(),
+                state.api_base_url,
+                key.remote_vault_id
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM replicas WHERE directory_id=?",
+            [&self.directory_id],
+        )?;
+        // Fail closed on interruption: a registered replica without a key can
+        // be unlocked again, but a detached replica must never retain its key.
+        self.data.save_credentials(&state)?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn inspect(&self) -> Result<Store> {
         Store::inspect(self)
@@ -254,22 +309,21 @@ impl AppData {
         }
         check_version(&tx, 1)?;
         let path = path_key(&root);
-        let existing = registered_id(&tx, &dir_id)?;
+        let existing = match registered_id(&tx, &dir_id)? {
+            Some(id) => Some(id),
+            None => take_detached(&tx, &dir_id, server, remote)?,
+        };
         let created = existing.is_none();
         let id = existing.unwrap_or_else(|| Uuid::new_v4().to_string());
         let replica = self.replica(root, dir_id, id)?;
+        tx.execute(
+            "INSERT INTO replicas(path,directory_id,id) VALUES(?,?,?)
+             ON CONFLICT(directory_id) DO UPDATE SET path=excluded.path",
+            params![path, replica.directory_id, replica.id.to_string()],
+        )?;
         if created {
-            tx.execute(
-                "INSERT INTO replicas(path,directory_id,id) VALUES(?,?,?)",
-                params![path, replica.directory_id, replica.id.to_string()],
-            )?;
             private_dir(&self.0.join("vaults"))?;
             private_dir(replica.state_dir())?;
-        } else {
-            tx.execute(
-                "UPDATE replicas SET path=? WHERE directory_id=?",
-                params![path, replica.directory_id],
-            )?;
         }
         let store = Store::open(&replica, server, remote, created)?;
         if created {
@@ -295,6 +349,33 @@ fn path_key(path: &Path) -> Vec<u8> {
         .encode_wide()
         .flat_map(u16::to_le_bytes)
         .collect()
+}
+fn ensure_detached_table(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS detached_replicas(
+        directory_id TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL UNIQUE,
+        server TEXT NOT NULL, remote_id TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+// Consume the previous association only if the new registration commits.
+// A switch leaves the old store on disk but retires its deletion baseline.
+fn take_detached(
+    db: &Connection,
+    directory_id: &str,
+    server: &str,
+    remote: &str,
+) -> Result<Option<String>> {
+    ensure_detached_table(db)?;
+    let prior: Option<Option<String>> = db
+        .query_row(
+            "DELETE FROM detached_replicas WHERE directory_id=?
+             RETURNING CASE WHEN server=? AND remote_id=? THEN id END",
+            params![directory_id, server, remote],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(prior.flatten())
 }
 fn registered_id(db: &Connection, directory_id: &str) -> Result<Option<String>> {
     Ok(db
@@ -322,6 +403,112 @@ pub(crate) fn check_version(db: &Connection, expected: u32) -> Result<()> {
 mod tests {
     use super::*;
     use sync_runtime::SessionStore;
+
+    fn save_key(replica: &Replica, server: &str, remote: &str) -> Credentials {
+        replica
+            .data
+            .update_credentials(|state| {
+                state.api_base_url = server.into();
+                state.session_token = String::from("session").into();
+                state.vaults.insert(
+                    replica.id(),
+                    crate::credentials::VaultKey {
+                        remote_vault_id: remote.into(),
+                        user_id: "user".into(),
+                        key: String::from("test").into(),
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        replica.data.credentials().unwrap()
+    }
+
+    #[test]
+    fn disconnect_preserves_recovery_and_reuses_only_the_last_matching_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = AppData::at(&temp.path().join("data")).unwrap();
+        let root = temp.path().join("notes");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("note.md"), "local changes").unwrap();
+        let (original, writer) = data.connect(&root, "server", "a").unwrap();
+        futures_executor::block_on(writer.checkpoint(42)).unwrap();
+        drop(writer);
+        let path = original.state_dir().join("sync.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO journal(id,intent) VALUES('pending','test')",
+                [],
+            )
+            .unwrap();
+        original
+            .disconnect(&save_key(&original, "server", "a"))
+            .unwrap();
+        assert!(data.lookup(&root).unwrap().is_none());
+
+        // Failed registration must not consume the saved association.
+        let backup = path.with_extension("backup");
+        fs::rename(&path, &backup).unwrap();
+        assert!(data.connect(&root, "server", "a").is_err());
+        assert!(data.lookup(&root).unwrap().is_none());
+        fs::rename(&backup, &path).unwrap();
+        let (resumed, writer) = data.connect(&root, "server", "a").unwrap();
+        assert_eq!(resumed.id(), original.id());
+        assert_eq!(writer.identity().unwrap().2, 42);
+        drop(writer);
+        resumed
+            .disconnect(&save_key(&resumed, "server", "a"))
+            .unwrap();
+        let (other, writer) = data.connect(&root, "other-server", "a").unwrap();
+        assert_ne!(other.id(), original.id());
+        assert_eq!(writer.identity().unwrap().2, 0);
+        drop(writer);
+        other
+            .disconnect(&save_key(&other, "other-server", "a"))
+            .unwrap();
+        let (fresh, writer) = data.connect(&root, "server", "a").unwrap();
+        assert_ne!(fresh.id(), original.id());
+        assert_eq!(writer.identity().unwrap().2, 0);
+        assert_eq!(
+            fs::read_to_string(root.join("note.md")).unwrap(),
+            "local changes"
+        );
+        assert_eq!(original.inspect().unwrap().identity().unwrap().2, 42);
+        let intent: String = Connection::open(path)
+            .unwrap()
+            .query_row("SELECT intent FROM journal WHERE id='pending'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(intent, "test");
+    }
+
+    #[test]
+    fn disconnect_rejects_a_changed_session_and_only_forgets_the_selected_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = AppData::at(&temp.path().join("data")).unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let (a, _) = data.connect(first.path(), "server", "a").unwrap();
+        let (b, _) = data.connect(second.path(), "server", "b").unwrap();
+        save_key(&a, "server", "a");
+        let stale = save_key(&b, "server", "b");
+        data.update_credentials(|state| {
+            state.session_token = String::from("new-session").into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(a.disconnect(&stale).is_err());
+        let current = data.credentials().unwrap();
+        assert_eq!(current.vaults.len(), 2);
+        a.disconnect(&current).unwrap();
+        let remaining = data.credentials().unwrap();
+        assert_eq!(remaining.vaults.len(), 1);
+        assert!(remaining.vaults.contains_key(&b.id()));
+        assert_eq!(remaining.token("server"), Some("new-session"));
+        assert!(b.open("server", "b").is_ok());
+    }
 
     #[test]
     fn native_clients_share_the_cursor_and_lock_but_each_copy_has_its_own_replica() {

@@ -143,6 +143,8 @@ pub struct BlockedRow {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct StateRow {
+    #[serde(skip)]
+    pub(crate) chained_move: Option<Box<Value>>,
     pub entry_id: String,
     pub remote: Option<RemoteRow>,
     pub base: BaseRow,
@@ -516,6 +518,7 @@ impl Record {
 
     pub fn state(&self) -> StateRow {
         StateRow {
+            chained_move: self.extra.get(Record::CHAINED_MOVE).cloned().map(Box::new),
             entry_id: self.entry_id.clone(),
             remote: self.remote(),
             base: self.base(),

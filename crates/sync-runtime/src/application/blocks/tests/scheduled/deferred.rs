@@ -509,3 +509,86 @@ fn a_successful_foreground_save_resumes_a_yielding_pull_across_a_cursor_gap() {
     s.saved("next.md");
     assert!(s.pause_for_saves());
 }
+
+#[test]
+fn a_recovery_fence_during_get_holds_publication_and_the_cursor() {
+    for path in [PATH, SETTING] {
+        let server = Rc::default();
+        let reader = Client::new(&server);
+        reader.0.upload_limit.set(u32::MAX.into());
+        upload(&Client::new(&server), id(3), path, BYTES);
+        server.page(33, true);
+        server.defer_on_get.set(Some(id(3)));
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(server.gets.get(), 1);
+        assert_eq!(reader.0.cursor.get(), 32);
+        assert!(!reader.writer().files.borrow().contains_key(path));
+        assert!(reader.0.tables.get(&id(3).to_string()).is_none());
+
+        reader.0.coordinator.deferred_recovery(Default::default());
+        server.page(33, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.writer().files.borrow()[path], BYTES);
+        assert_eq!(reader.0.cursor.get(), 33);
+    }
+}
+
+#[test]
+fn completing_the_previous_install_can_postpone_the_next_delete() {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    let sender = Client::new(&server);
+    upload(&sender, id(3), ATTACHMENT, BYTES);
+    server.page(29, true);
+    block_on(reader.queue().pull(None)).unwrap();
+
+    sender.push(0, b"first").unwrap();
+    server.page(31, false);
+    let mut first = serde_json::to_value(server.remote()).unwrap();
+    first["updatedSeq"] = json!(30);
+    let last = deletion(&reader, id(3), ATTACHMENT, KeyVersion::MIN);
+    server.pages.borrow_mut()[0]["entries"] = json!([first, last]);
+    let report = |progress: crate::Progress| {
+        if progress.completed_entries == 1 {
+            reader
+                .0
+                .coordinator
+                .deferred_recovery([id(3).to_string()].into());
+        }
+        Ok(())
+    };
+    let mut queue = reader.queue();
+    queue.report = &report;
+    block_on(queue.pull(None)).unwrap();
+    assert!(reader.0.coordinator.recovery_pending(&id(3).to_string()));
+    assert_eq!(reader.received(), b"first");
+    assert_eq!(reader.0.cursor.get(), 30);
+    assert_eq!(reader.writer().files.borrow()[ATTACHMENT], BYTES);
+    reader.0.coordinator.deferred_recovery(Default::default());
+    server.page(31, false);
+    server.pages.borrow_mut()[0]["entries"] = json!([last]);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 31);
+    assert!(!reader.writer().files.borrow().contains_key(ATTACHMENT));
+}
+
+#[test]
+fn a_fence_during_a_staged_get_leaves_the_early_journal_for_replay() {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    let bytes = manifests::sample();
+    Client::new(&server).push(0, &bytes).unwrap();
+    server.page(33, true);
+    server.defer_on_get.set(Some(id(2)));
+    block_on(reader.queue().pull(None)).unwrap();
+    assert!(reader.0.coordinator.recovery_pending(&id(2).to_string()));
+    assert_eq!(reader.0.cursor.get(), 32);
+    assert!(!reader.writer().files.borrow().contains_key(PATH));
+    assert_eq!(reader.state().base.revision, 0);
+    assert_eq!(reader.state().remote.unwrap().revision, 1);
+    reader.0.coordinator.deferred_recovery(Default::default());
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), bytes);
+    assert_eq!(reader.0.cursor.get(), 33);
+}

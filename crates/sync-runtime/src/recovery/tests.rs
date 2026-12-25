@@ -2,24 +2,98 @@ mod decisions;
 use super::*;
 use crate::local_fixture::*;
 use crate::test_support::run_immediate;
+use serde::Deserialize;
 use serde_json::json;
 use std::cell::Cell;
+use sync_core::journal::{DownloadMetadata, MergeMetadata};
 use sync_vault_store::{Row, Update};
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fixture {
+    remote_revision: Option<u64>,
+    remote_blob_id: Option<String>,
+    local: Option<Local>,
+    pending: Option<Pending>,
+}
+
+#[derive(Deserialize)]
+struct Local {
+    path: Option<String>,
+    hash: Option<String>,
+    deleted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pending {
+    mutation_id: String,
+    op: crate::Operation,
+    base_revision: u64,
+    base_blob_id: Option<String>,
+    hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "DownloadMetadata", rename_all = "camelCase")]
+struct DownloadFields {
+    installed_path: String,
+    revision: u64,
+    pending_mutation_id: Option<String>,
+    source_hash: Option<String>,
+    target_hash: String,
+    restore_previous: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "MergeMetadata", rename_all = "camelCase")]
+struct MergeFields {
+    path: String,
+    revision: u64,
+    base_blob_id: String,
+    source_mutation_id: String,
+    source_hash: String,
+    merged_hash: String,
+    installed: bool,
+    keep_source: bool,
+    staged: bool,
+}
+
+impl From<Fixture> for EntryState {
+    fn from(value: Fixture) -> Self {
+        Self {
+            remote_revision: value.remote_revision,
+            remote_blob_id: value.remote_blob_id,
+            pending: value.pending.map(|p| sync_core::journal::Pending {
+                mutation_id: p.mutation_id,
+                upsert: p.op == crate::Operation::Upsert,
+                base_revision: p.base_revision,
+                base_blob_id: p.base_blob_id,
+                hash: p.hash,
+            }),
+            local: value.local.map(|l| sync_core::journal::Local {
+                path: l.path,
+                hash: l.hash,
+                deleted: l.deleted,
+            }),
+        }
+    }
+}
 
 /// Decode the metadata fixtures into the same decisions used by journal replay.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     #[serde(flatten)]
-    entries: EntryState,
+    entries: Fixture,
     intent: Intent,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Intent {
-    Download(DownloadMetadata),
-    Merge(MergeMetadata),
+    Download(#[serde(with = "DownloadFields")] DownloadMetadata),
+    Merge(#[serde(with = "MergeFields")] MergeMetadata),
 }
 
 enum Recovery {
@@ -31,12 +105,10 @@ enum Recovery {
 impl Snapshot {
     fn start(self) -> Recovery {
         match self.intent {
-            Intent::Download(intent) => self
-                .entries
+            Intent::Download(intent) => EntryState::from(self.entries)
                 .download(intent)
                 .map_or(Recovery::Done, Recovery::Download),
-            Intent::Merge(intent) => self
-                .entries
+            Intent::Merge(intent) => EntryState::from(self.entries)
                 .merge(intent)
                 .map_or(Recovery::Done, Recovery::Merge),
         }

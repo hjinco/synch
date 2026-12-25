@@ -361,11 +361,10 @@ impl Device {
     }
     pub(crate) async fn push(&self) -> Result<push::service::PushResult> {
         self.engine
-            .push(
+            .push_v2(
                 &self,
                 self.engine.attachment()?,
                 adapter::Batch {
-                    protocol: crate::realtime::SyncProtocol::V2,
                     report: &|progress| {
                         if let Some(log) = &self.upload_log {
                             log.progress.borrow_mut().push(progress);
@@ -400,16 +399,17 @@ impl Device {
     }
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
+            .core
             .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
                 store.selection.check.replace(Some(policy.selection()));
-                (
+                Ok((
                     store,
                     Options {
                         atomic_writes: false,
                         check_exclusions: !self.disk().hidden.is_empty(),
                         ..options
                     },
-                )
+                ))
             })
             .await
     }

@@ -1,8 +1,11 @@
-use super::{Clock, Runtime, Schedule, Timer, Work, drain, lifecycle};
+use super::{Clock, Command, Input, Runtime, Schedule, Timer, Work, drain, lifecycle};
 use crate::scheduler::Scheduler;
+use sync_core::planner::control::{Drain as DrainMode, Notice, time::Update};
 
 #[allow(async_fn_in_trait)]
 pub trait Control: Clock {
+    #[cfg(feature = "test-support")]
+    fn planned_turn(&self, _turn: super::trace::Turn<'_>) {}
     type Error;
     fn debounce(&self) -> Option<f64> {
         None
@@ -27,25 +30,58 @@ pub trait Control: Clock {
     fn scan_error(&self, error: Self::Error);
 }
 
-enum DrainMode {
-    Scheduled,
-    Immediate,
-}
-
 impl Scheduler {
+    fn gates(&self) -> sync_core::planner::control::time::Gates {
+        sync_core::planner::control::time::Gates {
+            local: self.local.busy(),
+            ..self.timers.gates()
+        }
+    }
+
+    pub(crate) fn scanned(&self, scan: lifecycle::Changes) {
+        self.schedule
+            .borrow_mut()
+            .observe(Input::ScanCompleted(scan));
+    }
+
+    pub(crate) fn after_scan(
+        &self,
+        scan: sync_core::planner::control::scan::Scan,
+        deferred: bool,
+    ) -> bool {
+        self.schedule
+            .borrow()
+            .engine
+            .after_scan(scan, deferred, self.gates())
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        periodic: bool,
+        busy: bool,
+    ) -> sync_core::planner::control::scan::Recheck {
+        self.schedule
+            .borrow()
+            .engine
+            .recheck(periodic, busy, self.gates())
+    }
+
     fn pending_work(&self) -> bool {
         let s = self.schedule.borrow();
-        s.pending.pull || s.pending.push
+        s.engine.pending().any()
     }
     pub fn sync_busy(&self) -> bool {
         self.drains.busy()
     }
     pub fn refresh_polling(&self, io: &impl Control) {
-        let active = self.schedule.borrow().active();
-        let enabled = active && io.polling() && self.schedule.borrow().active();
-        if enabled != self.timers.armed(Timer::Poll) {
-            self.timers.set(io, Timer::Poll, enabled.then_some(60_000.));
+        let run = self.schedule.borrow().engine.generation();
+        let active = self.active();
+        let enabled = active && io.polling();
+        if active && !self.schedule.borrow().is_current(run) {
+            return;
         }
+        self.timers
+            .apply(io, Update::polling(enabled, self.timers.armed(Timer::Poll)));
     }
     pub fn stop_sync(&self) {
         self.schedule.borrow_mut().stop();
@@ -56,7 +92,7 @@ impl Scheduler {
         io: &I,
         scan: impl AsyncFnOnce() -> Result<lifecycle::Changes, I::Error>,
     ) {
-        let run = self.schedule.borrow().generation;
+        let run = self.schedule.borrow().engine.generation();
         let current = self.transfer_current(run);
         if !current() || !io.polling() || !io.ready_to_poll() || !current() {
             return;
@@ -76,7 +112,7 @@ impl Scheduler {
             return Ok(());
         }
         // Report edits even while stopped. The callback can switch vaults.
-        let current = self.transfer_current(self.schedule.borrow().generation);
+        let current = self.transfer_current(self.schedule.borrow().engine.generation());
         io.local_queued()?;
         if !current() {
             return Ok(());
@@ -85,20 +121,28 @@ impl Scheduler {
         if !current() {
             return Ok(());
         }
-        if deferred {
-            self.schedule.borrow_mut().queue(Work::Push);
-        }
-        io.scheduled(deferred)?;
-        if !deferred && current() {
-            let delay = io.debounce().unwrap_or(100.);
-            if current() {
-                self.timers.set(io, Timer::Push, Some(delay));
+        let command = self
+            .schedule
+            .borrow_mut()
+            .observe(Input::LocalChanged { deferred });
+        match command {
+            Command::Scheduled => io.scheduled(true)?,
+            Command::Debounce => {
+                io.scheduled(false)?;
+                if current() {
+                    let update = Update::debounce(io.debounce());
+                    if current() {
+                        self.timers.apply(io, update);
+                    }
+                }
             }
+            Command::Wait => (),
+            _ => unreachable!("unexpected local command"),
         }
         Ok(())
     }
     pub fn flush_push<I: Control>(&self, io: &I) -> Result<(), I::Error> {
-        let current = self.transfer_current(self.schedule.borrow().generation);
+        let current = self.transfer_current(self.schedule.borrow().engine.generation());
         if current() && self.timers.armed(Timer::Push) {
             self.timers.set(io, Timer::Push, None);
             if !current() {
@@ -110,57 +154,81 @@ impl Scheduler {
         Ok(())
     }
     pub async fn request_pull<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
-        if !self.schedule.borrow().active() {
-            return Ok(());
-        }
-        self.schedule.borrow_mut().queue(Work::Pull);
-        self.scheduled(io)?;
-        self.run_scheduled(io).await
+        let command = self.schedule.borrow_mut().observe(Input::RemoteChanged);
+        self.respond(io, command).await
     }
     pub fn scheduled<I: Control>(&self, io: &I) -> Result<(), I::Error> {
         io.scheduled(Schedule::deferred(&self.schedule, io))
     }
     pub async fn connected<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
-        if self.pending_work() {
-            self.run_scheduled(io).await
-        } else if self.schedule.borrow().status().live_and_idle && !self.timers.armed(Timer::Push) {
-            io.idle()
-        } else {
-            Ok(())
+        let command = self
+            .schedule
+            .borrow_mut()
+            .observe(Input::Ready(self.gates()));
+        self.respond(io, command).await
+    }
+    pub(crate) fn timer_fired(&self, timer: Timer) -> Command {
+        self.schedule.borrow_mut().observe(Input::TimerFired(timer))
+    }
+    pub(crate) async fn respond<I: Runtime>(
+        &self,
+        io: &I,
+        command: Command,
+    ) -> Result<(), I::Error> {
+        let current = self.transfer_current(self.schedule.borrow().engine.generation());
+        match command {
+            Command::Wait => Ok(()),
+            Command::AwaitLocal => self.after_local(io, &current).await,
+            Command::Idle => io.idle(),
+            Command::Scheduled => io.scheduled(true),
+            Command::Run(notice) => {
+                match notice {
+                    Notice::Scheduled => self.scheduled(io)?,
+                    Notice::Retrying => io.scheduled(false)?,
+                    Notice::Silent => (),
+                }
+                if current() {
+                    self.run_scheduled(io).await?;
+                }
+                Ok(())
+            }
+            _ => unreachable!("unexpected transfer command"),
         }
     }
+
+    #[cfg(test)]
     pub async fn push_due<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
-        if !self.schedule.borrow().active() {
-            return Ok(());
-        }
-        self.schedule.borrow_mut().queue(Work::Push);
-        self.run_scheduled(io).await
+        self.respond(io, self.timer_fired(Timer::Push)).await
     }
+    #[cfg(test)]
     pub async fn retry_due<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
-        if self.schedule.borrow().active() && self.pending_work() {
-            io.scheduled(false)?;
-            self.run_scheduled(io).await?;
-        }
-        Ok(())
+        self.respond(io, self.timer_fired(Timer::SyncRetry)).await
     }
     pub async fn sync_now<I: Runtime>(&self, io: &I) -> Result<bool, I::Error> {
-        let run = self.schedule.borrow().generation;
+        self.sync_after_scan(io, DrainMode::Immediate).await
+    }
+
+    pub(crate) async fn sync_after_scan<I: Runtime>(
+        &self,
+        io: &I,
+        mode: DrainMode,
+    ) -> Result<bool, I::Error> {
+        let run = self.schedule.borrow().engine.generation();
         let current = self.transfer_current(run);
         if !current() {
             return Ok(false);
         }
         self.timers.set(io, Timer::Push, None);
+        if !current() {
+            return Ok(false);
+        }
         io.scheduled(false)?;
         if !current() {
             return Ok(false);
         }
         self.schedule.borrow_mut().queue(Work::Both);
-        self.run_sync(io, DrainMode::Immediate).await?;
-        Ok(current()
-            && !self.schedule.borrow().claims_pending
-            && !self.pending_work()
-            && !self.timers.armed(Timer::SyncRetry)
-            && !self.timers.armed(Timer::Reconnect))
+        self.run_sync(io, mode).await?;
+        Ok(current() && self.schedule.borrow().engine.transferred(self.gates()))
     }
 
     pub(crate) async fn run_scheduled<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
@@ -170,15 +238,30 @@ impl Scheduler {
     // Reserve before calling the host. A restarted generation waits for the
     // previous socket's last write, then checks its own work and retry gates.
     async fn run_sync<I: Runtime>(&self, io: &I, mode: DrainMode) -> Result<(), I::Error> {
-        let run = self.schedule.borrow().generation;
+        let run = self.schedule.borrow().engine.generation();
         let current = self.transfer_current(run);
+        let mut await_local = false;
         self.drains
             .submit(|| async {
                 if !current()
-                    || !self.pending_work()
-                    || (matches!(mode, DrainMode::Scheduled)
-                        && (self.timers.armed(Timer::SyncRetry)
-                            || Schedule::deferred(&self.schedule, io)))
+                    || !self
+                        .schedule
+                        .borrow()
+                        .engine
+                        .may_drain(run, mode, self.gates(), false)
+                {
+                    return Ok(());
+                }
+                // Reading policy can synchronously replace the store or arm a
+                // retry. Revalidate every input before reserving the first turn.
+                let deferred =
+                    mode == DrainMode::Scheduled && Schedule::deferred(&self.schedule, io);
+                if !current()
+                    || !self
+                        .schedule
+                        .borrow()
+                        .engine
+                        .may_drain(run, mode, self.gates(), deferred)
                 {
                     return Ok(());
                 }
@@ -187,28 +270,59 @@ impl Scheduler {
                     if !current() {
                         return Ok(());
                     }
-                    let retry = self.timers.armed(Timer::SyncRetry);
-                    let blocked = self.timers.armed(Timer::Reconnect)
-                        || (!retry
-                            && self.pending_work()
-                            && Schedule::deferred(&self.schedule, io));
-                    let debounce = self.timers.armed(Timer::Push);
+                    let gates = self.gates();
+                    let deferred = !gates.retry
+                        && !gates.reconnect
+                        && self.pending_work()
+                        && Schedule::deferred(&self.schedule, io);
                     if !current() {
                         return Ok(());
                     }
-                    let next = self
-                        .schedule
-                        .borrow_mut()
-                        .settle(run, retry, blocked, debounce);
+                    let next =
+                        self.schedule
+                            .borrow_mut()
+                            .engine
+                            .settle(run, self.gates(), deferred);
                     match next {
                         super::Settled::Continue => (),
+                        super::Settled::AwaitLocal => {
+                            await_local = true;
+                            return Ok(());
+                        }
+                        super::Settled::Pending => return io.scheduled(true),
                         super::Settled::Idle => return io.idle(),
                         super::Settled::Done => return Ok(()),
                     }
                 }
                 Ok(())
             })
-            .await
+            .await?;
+        if await_local {
+            self.after_local(io, &current).await?;
+        }
+        Ok(())
+    }
+
+    // Never hold the drain while waiting for watchers. Ignored echoes do
+    // not request a transfer, so re-evaluate after each admitted operation.
+    async fn after_local<I: Runtime>(
+        &self,
+        io: &I,
+        current: impl Fn() -> bool,
+    ) -> Result<(), I::Error> {
+        while current() && !self.drains.busy() {
+            let command = self
+                .schedule
+                .borrow_mut()
+                .observe(Input::Ready(self.gates()));
+            match command {
+                Command::AwaitLocal => self.local.progress().await,
+                Command::Idle => return io.idle(),
+                Command::Scheduled => return io.scheduled(true),
+                _ => break,
+            }
+        }
+        Ok(())
     }
     pub async fn flush_and_wait<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         // A pending vault event can arm the push timer while recording its mutation.

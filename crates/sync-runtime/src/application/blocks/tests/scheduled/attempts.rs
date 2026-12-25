@@ -35,6 +35,55 @@ fn offline_edit(
 }
 
 #[test]
+fn reopening_projects_the_exact_dispatch_without_changing_the_store() {
+    use store::UploadPhase;
+    use sync_core::planner::state::Publication;
+    use sync_core::{Mutation, publication::Phase};
+    for (barrier, phase, expected) in [
+        (1, None, Phase::Queued),
+        (2, Some(UploadPhase::Planning), Phase::Queued),
+        (3, Some(UploadPhase::Sending), Phase::Sending),
+        (4, Some(UploadPhase::Committing), Phase::Submitted),
+    ] {
+        let server = Rc::default();
+        let client = Client::new(&server);
+        draft(&client, b"on disk");
+        client
+            .0
+            .tables
+            .faults
+            .pause(Point::BeforeEntryCommit, barrier);
+        let queue = client.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        client
+            .0
+            .tables
+            .faults
+            .assert_paused(Point::BeforeEntryCommit);
+        let original = client.state();
+        drop(push);
+        let recovered = stale::restart(&client);
+        let state = recovered.state();
+        assert_eq!(state, original);
+        let pending = state.dirty.as_ref().unwrap();
+        assert_eq!(pending.upload_phase(), phase);
+        let operation = Mutation(u128::from_be_bytes(state.upload_id().unwrap().bytes()));
+        assert_eq!(
+            crate::engine::pending(&state, id(1)).map(|pending| pending.map(|p| p.publication)),
+            Ok(Some(Publication::Block {
+                operation,
+                phase: expected
+            })),
+        );
+        if phase.is_some() {
+            assert!(crate::engine::pending(&state, id(8)).is_err());
+        }
+        assert_eq!(recovered.state(), original);
+    }
+}
+
+#[test]
 fn offline_drafts_reject_noncanonical_hashes_before_allocating_a_root() {
     let a = Client::new(&Rc::default());
     a.push(0, b"base").unwrap();
@@ -183,7 +232,7 @@ fn a_direct_create_rechecks_the_queued_draft_before_opening_the_file() {
         PATH,
         0,
         FileDigest::of(b"note"),
-        Some(&old),
+        Some((&old, sync_core::planner::push::Body::Seal)),
         false,
     ));
     assert!(result.is_err());
@@ -504,35 +553,32 @@ fn a_save_skipped_during_dispatch_is_rescanned_when_the_upload_is_reopened() {
         if committing {
             server.reject_once.set(Some("upload_expired"));
         }
+        let scans = Cell::new(0);
+        let scan = async || {
+            assert_eq!(next.budget().usage().reserved, 0.);
+            scans.set(scans.get() + 1);
+            scan::rescan(&next).await
+        };
         if cancelled {
-            // Drop the task after the queue write but before it can report
-            // the changed source to the caller.
+            // Drop the task after reopening the upload, before the rescan.
             next.0.tables.faults.pause(Point::EntryStored, 1);
             let queue = next.queue();
             let mut push = Box::pin(queue.push(vec![], || false));
             assert!(push.as_mut().now_or_never().is_none());
             next.0.tables.faults.assert_paused(Point::EntryStored);
         } else {
+            let report = block_on(next.queue().push_with_scan(vec![], || false, scan)).unwrap();
+            assert_eq!(report.mutations_pushed, 0);
+            assert!(report.has_more);
+            assert_eq!(scans.get(), 1);
             assert_eq!(
-                block_on(next.queue().push(vec![], || false))
-                    .err()
-                    .as_deref(),
-                Some("Upload source changed")
+                next.state().dirty.unwrap().hash,
+                Some(digest(&FileDigest::of(saved).sha256))
             );
         }
         assert!(server.cancelled.get());
         assert!(next.state().dirty.unwrap().queued_block());
-        let scans = Cell::new(0);
-        let report = block_on(next.queue().push_with_scan(
-            vec![],
-            || false,
-            async || {
-                assert_eq!(next.budget().usage().reserved, 0.);
-                scans.set(scans.get() + 1);
-                scan::rescan(&next).await
-            },
-        ))
-        .unwrap();
+        let report = block_on(next.queue().push_with_scan(vec![], || false, scan)).unwrap();
         assert_eq!(scans.get(), 1);
         assert_eq!(report.mutations_pushed, 1);
         assert_eq!(
@@ -725,4 +771,62 @@ fn late_save_does_not_clear_an_ambiguous_cancellation_or_expired_receipt() {
     assert_eq!(next.state(), original);
     assert_eq!(server.commits.borrow().len(), 1);
     assert_eq!(next.received(), b"save");
+}
+
+#[test]
+fn successive_saves_during_planning_staging_and_receipt_keep_the_latest_draft() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    let queue = client.queue();
+    let faults = &client.0.tables.faults;
+
+    draft(&client, &manifests::sample());
+    faults.pause(Point::UploadScan, 1);
+    let mut a = Box::pin(queue.push(vec![], || false));
+    assert!(a.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::UploadScan);
+    client.edit(b"B");
+    faults.resume();
+    assert!(block_on(a).is_err());
+    assert!(server.commits.borrow().is_empty());
+
+    // Notification delivery can lag behind a disk change. The source
+    // verification after sending must still prevent publishing B.
+    faults.pause(Point::EntryStored, 2);
+    let mut b = Box::pin(queue.push(vec![], || false));
+    assert!(b.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::EntryStored);
+    assert!(client.state().sending());
+    client.write(b"C");
+    faults.resume();
+    assert_eq!(block_on(b).err().as_deref(), Some("Upload source changed"));
+    assert!(server.cancelled.get());
+    assert!(server.commits.borrow().is_empty());
+    scan::scan(&client);
+
+    faults.pause(Point::ServerCommitted, 1);
+    let mut c = Box::pin(queue.push(vec![], || false));
+    assert!(c.as_mut().now_or_never().is_none());
+    faults.assert_paused(Point::ServerCommitted);
+    let operation = client.state().upload_id().unwrap();
+    client.write(b"D");
+    faults.resume();
+    assert_eq!(block_on(c).unwrap().mutations_pushed, 1);
+    let acknowledged = client.state();
+    assert_eq!(
+        acknowledged.base.hash,
+        Some(digest(&FileDigest::of(b"C").sha256))
+    );
+    let latest = acknowledged.dirty.unwrap();
+    assert_ne!(latest.mutation_id, operation.to_string());
+    assert_eq!(latest.hash, Some(digest(&FileDigest::of(b"D").sha256)));
+    assert_eq!(
+        block_on(queue.push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(client.received(), b"D");
+    assert_eq!(client.state().base.hash, latest.hash);
+    assert!(client.state().dirty.is_none());
 }

@@ -157,13 +157,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 blocks.coordinator.request_rescan();
                 return Ok(false);
             }
-            let Some((write, journal)) =
+            let Some(proposal) =
                 PushWrite::prepare_displacement(moved.clone(), blocks.vault, entry, slot)
             else {
                 return Ok(false);
             };
-            attempt.write_block(write).await?;
-            journal
+            attempt.advance(proposal).await?
         };
         if !verified(&journal).await? {
             return Ok(false);

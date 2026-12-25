@@ -531,3 +531,69 @@ fn an_accepted_rename_releases_its_old_name_for_a_new_file() {
     assert_eq!(a.writer().files.borrow()["new.md"], b"original");
     assert!(a.0.server.commits.borrow().is_empty());
 }
+
+#[test]
+fn recovery_deferred_by_progress_fences_the_stored_legacy_request() {
+    let a = v2_replica();
+    a.edit(b"accepted");
+    let head = echo(&a, 8);
+    let saved = a.state();
+    page(&a, &head);
+    let deferred = Cell::new(false);
+    let report = |progress: crate::Progress| {
+        if progress.total_entries > 0 && !deferred.replace(true) {
+            a.0.coordinator
+                .deferred_recovery([saved.entry_id.clone()].into());
+        }
+        Ok(())
+    };
+    let mut queue = a.queue();
+    queue.report = &report;
+    let result = block_on(queue.push(vec![], || false)).unwrap();
+    assert!(deferred.get());
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(a.0.server.commits.borrow().is_empty());
+    assert_eq!(a.state(), saved);
+}
+
+#[test]
+fn recovery_while_waiting_for_the_path_lock_preserves_each_kind_of_request() {
+    use futures_util::FutureExt;
+    for kind in ["v2", "delete", "rename", "body"] {
+        let a = if kind == "v2" {
+            let a = v2_replica();
+            a.edit(b"accepted");
+            page(&a, &echo(&a, 8));
+            a
+        } else {
+            let a = Client::new(&Rc::default());
+            a.push(0, b"one").unwrap();
+            match kind {
+                "delete" => a.change(None),
+                "rename" => a.change(Some(("moved.md", b"one"))),
+                "body" => a.change(Some((PATH, b"changed"))),
+                _ => unreachable!(),
+            }
+            a
+        };
+        let saved = a.state();
+        let commits = a.0.server.commits.borrow().len();
+        let puts = a.0.server.puts.get();
+        let resources = Resources {
+            entries: vec![saved.entry_id.clone()],
+            paths: vec![PATH.into()],
+        };
+        let guard = block_on(a.0.coordinator.acquire(&resources, &[])).unwrap();
+        let queue = a.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none(), "{kind}");
+        a.0.coordinator
+            .deferred_recovery([saved.entry_id.clone()].into());
+        drop(guard);
+        let result = block_on(push).unwrap();
+        assert_eq!(result.mutations_pushed, 0, "{kind}");
+        assert_eq!(a.state(), saved, "{kind}");
+        assert_eq!(a.0.server.commits.borrow().len(), commits, "{kind}");
+        assert_eq!(a.0.server.puts.get(), puts, "{kind}");
+    }
+}

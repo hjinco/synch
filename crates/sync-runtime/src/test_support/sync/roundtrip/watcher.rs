@@ -334,7 +334,10 @@ fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
         // The observer sees suppression immediately. Dispatch also waits for journal recovery.
         assert!(matches!(
             b.observe_change(path, Change::Modify).await.unwrap(),
-            events::Outcome::Skipped("ignored")
+            events::Outcome {
+                decision: events::Decision::Suppressed,
+                ..
+            }
         ));
         let mut echo = Box::pin(b.queue_event(path, Change::Modify));
         assert!(echo.as_mut().now_or_never().is_none());

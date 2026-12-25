@@ -2,6 +2,7 @@
 //! request was in flight. Receipts and exact authenticated echoes use the
 //! same conditional write, including any follow-up edit.
 use super::*;
+use crate::engine::{self, FollowUp};
 use sync_content::v3::MAX_FILE;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
@@ -115,19 +116,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         (hash, length): (String, u64),
         upload: bool,
     ) -> Result<(), H::Error> {
-        if row.hash.as_ref() == Some(&hash) || length > MAX_FILE {
+        if length > MAX_FILE {
             return self.persist(Some(journal), installed(row)).await;
         }
         let file = FileDigest {
             length,
             sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
         };
+        let next = engine::after_install(entry, &row, file.sha256).map_err(H::invalid)?;
+        if next == FollowUp::Settled {
+            return self.persist(Some(journal), installed(row)).await;
+        }
         let name = row
             .path
             .clone()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
         let path = name.as_str();
-        let writes = if row.deleted {
+        let writes = if next == FollowUp::Create {
             let create = self.new_draft(self.host.uuid()?, path, file).await?;
             vec![
                 PushWrite::observed(Some(journal), installed(row), false),
@@ -139,10 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             vec![PushWrite::observed(Some(journal), next, false).queue_block()]
         };
         self.admit(path, upload).await?;
-        if !store::run(self.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
+        if !self.write_set(writes).await? {
             return Err(H::invalid("Revision journal changed"));
         }
         Ok(())

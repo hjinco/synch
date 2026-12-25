@@ -3,45 +3,10 @@
 use super::*;
 use crate::pull::PathFilter;
 
-enum SavedMerge {
-    Original,
-    ExtendedEdit(FileDigest),
-    Merged(FileDigest),
-}
-
-// A full local prefix and a full merged prefix may both be present
-// after a remote truncation. Never infer which side was extended then.
-fn saved_merge(
-    body: &[u8],
-    previous: FileDigest,
-    output: FileDigest,
-    different_prefix: bool,
-) -> Option<SavedMerge> {
-    let size = body.len() as u64;
-    if size == previous.length || size == output.length {
-        let current = FileDigest::of(body);
-        if current == output {
-            return Some(SavedMerge::Merged(current));
-        }
-        if current == previous {
-            return Some(SavedMerge::Original);
-        }
-    }
-    if size < output.length && !different_prefix || output.length == 0 {
-        return None;
-    }
-    let merged = download::verified_append(body, output);
-    let edit = if previous.length == 0 || previous == output {
-        None
-    } else {
-        download::verified_append(body, previous)
-    };
-    match (merged, edit) {
-        (Some(file), None) => Some(SavedMerge::Merged(file)),
-        (None, Some(file)) => Some(SavedMerge::ExtendedEdit(file)),
-        _ => None,
-    }
-}
+use sync_core::planner::{
+    Planner,
+    recovery::merge::{Resume, Saved},
+};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Under the original, current and incoming path locks, journal a
@@ -79,7 +44,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (Some(from), Some(hash), Some(strategy)) = (
             local.live_path(),
             local.hash.as_ref(),
-            merge_for_text_writer(path),
+            crate::conflict::merge_for_text_writer(path),
         ) else {
             return Ok(None);
         };
@@ -108,9 +73,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if !self.still_owns_files(state, paths, &[path]).await? {
                 return Ok(None);
             }
-            let (write, queued) = PushWrite::queued_edit(state.clone(), state.clone().into());
-            self.write_block(write).await?;
-            return Ok(Some(queued));
+            return self
+                .advance(PushWrite::queued_edit(state.clone(), state.clone().into()))
+                .await
+                .map(Some);
         }
         let file = FileDigest {
             length,
@@ -130,9 +96,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(None);
         }
-        let (write, moved) = PushWrite::queued_edit(state.clone(), aligned);
-        self.write_block(write).await?;
-        Ok(Some(moved))
+        self.advance(PushWrite::queued_edit(state.clone(), aligned))
+            .await
+            .map(Some)
     }
 }
 
@@ -208,6 +174,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         head: &RemoteRow,
         (hash, length, different_prefix): (&str, u64, bool),
+        before_exchange: bool,
     ) -> Result<Option<StateRow>, H::Error> {
         let blocks = &self.blocks;
         let (Some(old), Some(local), Some(base)) =
@@ -275,44 +242,58 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             };
             attempt
                 .inspect_note(path, size, bytes, |body| {
-                    saved_merge(body, edit, output, different_prefix)
+                    Planner::saved_merge(
+                        body.len() as u64,
+                        (previous, edit),
+                        (length, output),
+                        different_prefix,
+                        || FileDigest::of(body),
+                        |prefix| download::verified_append(body, prefix),
+                    )
                 })
                 .await?
         } else {
             let (actual, size) = attempt
                 .stage(ResourceStage::ReadAndHash, host.local_digest(path))
                 .await?;
-            if size == length && actual == hash {
-                Some(SavedMerge::Merged(output))
-            } else if size == previous && Some(&actual) == local.hash.as_ref() {
-                Some(SavedMerge::Original)
-            } else {
-                None
-            }
+            Saved::exact(
+                output,
+                size == length && actual == hash,
+                size == previous && Some(&actual) == local.hash.as_ref(),
+            )
         };
-        let file = match saved {
-            None => return Ok(None),
-            Some(SavedMerge::Original) if owner.published_source() || source != path => {
-                return Ok(Some(state.clone()));
-            }
-            Some(SavedMerge::Original | SavedMerge::ExtendedEdit(_)) => {
+        if blocks.coordinator.recovery_pending(&state.entry_id) {
+            return Ok(None);
+        }
+        let Some(saved) = saved else { return Ok(None) };
+        let resume = if before_exchange {
+            saved.before_exchange()
+        } else {
+            saved.resume(
+                owner.published_source(),
+                source != path,
+                self.store.deferred(),
+            )
+        };
+        let file = match resume {
+            Resume::Defer => return Ok(None),
+            Resume::KeepJournal => return Ok(Some(state.clone())),
+            Resume::Redraft { edit, restore_base } => {
                 let mut next: StateInput = state.clone().into();
-                if !owner.published_source() {
-                    if !self.store.deferred() {
-                        return Ok(None);
-                    }
+                if restore_base {
                     next.remote = Some(revision::from_base(&state.base));
                 }
-                if let Some(SavedMerge::ExtendedEdit(file)) = saved {
+                if let Some(file) = edit {
                     attempt.draft_edit(&mut next, entry, path, file).await?;
                 }
                 attempt.admit(path, true).await?;
                 self.check()?;
-                let (write, queued) = PushWrite::queued_edit(state.clone(), next);
-                attempt.write_block(write).await?;
-                return Ok(Some(queued));
+                return attempt
+                    .advance(PushWrite::queued_edit(state.clone(), next))
+                    .await
+                    .map(Some);
             }
-            Some(SavedMerge::Merged(file)) => file,
+            Resume::Complete(file) => file,
         };
         let mut next = installed(old.clone());
         let dirty = old.hash.as_ref() != Some(&digest(&file.sha256));

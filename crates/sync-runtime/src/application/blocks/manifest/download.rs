@@ -194,15 +194,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             // After a successful publication an unexpected digest is
             // ambiguous. Preserve its intent for post-install recovery.
-            return Ok(if published {
-                Installation::Deferred
-            } else if journaled {
-                Installation::retry(previous.and_then(|r| Rescan::declined(intent, r)))
-            } else {
-                Installation::changed(observed)
-            });
+            return Ok(
+                if published || self.coordinator.recovery_pending(&row.entry_id) {
+                    Installation::Deferred
+                } else if journaled {
+                    Installation::retry(previous.and_then(|r| Rescan::declined(intent, r)))
+                } else {
+                    Installation::changed(observed)
+                },
+            );
         }
         self.admit(path, false).await?;
+        if self.coordinator.recovery_pending(&row.entry_id) {
+            return Ok(Installation::Deferred);
+        }
         self.persist(Some(intent), installed(row)).await?;
         if expected.is_some() {
             self.host.finish_download(operation).await?;

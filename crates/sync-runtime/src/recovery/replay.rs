@@ -3,6 +3,11 @@ use crate::{
     mutation::{self, Edit, Writer},
     rules,
 };
+pub use sync_core::planner::recovery::install::Repair;
+use sync_core::planner::{
+    Planner,
+    recovery::{install::RepairAction, merge::Preserve},
+};
 use sync_vault_store::{Row, Update};
 
 #[allow(async_fn_in_trait)]
@@ -71,13 +76,6 @@ async fn rebase<I: JournalWrite>(
     io.save_update(update.into()).await
 }
 
-pub enum Repair {
-    IndependentEdit,
-    CompareText,
-    Create,
-    Remove,
-}
-
 async fn repair_download<I: DownloadIo>(
     io: &I,
     path: &str,
@@ -91,21 +89,21 @@ async fn repair_download<I: DownloadIo>(
     let repair = io
         .inspect(path, restore, write == Write::VerifyPartial)
         .await?;
-    match repair {
-        Repair::IndependentEdit => return Ok(false),
-        Repair::CompareText => {
-            if write != Write::ReplaceRenamedSource {
+    match write.repair(exists, repair) {
+        RepairAction::Preserve => return Ok(false),
+        RepairAction::Replace { backup } => {
+            if backup {
                 io.backup(path).await?;
             }
             io.replace_disk(path).await?;
         }
-        Repair::Create | Repair::Remove => {
+        RepairAction::Publish { displace, create } => {
             // Move the live file before replacing it. A concurrent editor may
             // have saved a newer version since we inspected the bytes.
-            if exists {
+            if displace {
                 io.displace(path, restore).await?;
             }
-            if matches!(repair, Repair::Create) {
+            if create {
                 io.create_disk(path).await?;
             }
             io.discard_stage().await?;
@@ -173,17 +171,30 @@ pub async fn preserve<I: MergeIo>(
     merged: &str,
     mut latest: Option<String>,
 ) -> Result<bool, I::Error> {
-    let mut copied = false;
-    if latest.as_deref() != Some(merged) {
-        copied = io.copy().await?;
-        latest = io.source(path).await?;
+    let mut copied = None;
+    loop {
+        match Planner::preserve(
+            latest.as_deref(),
+            merged,
+            base.hash.as_deref(),
+            Some(path) == base.path.as_deref(),
+            copied.is_some(),
+        ) {
+            Preserve::Copy => {
+                copied = Some(io.copy().await?);
+                latest = io.source(path).await?;
+            }
+            Preserve::Installed => {
+                io.installed(path).await?;
+                break;
+            }
+            Preserve::Rebase => {
+                rebase(io, base, path, latest.as_deref()).await?;
+                break;
+            }
+        }
     }
-    if Some(path) == base.path.as_deref() && latest.is_some() && latest == base.hash {
-        io.installed(path).await?;
-    } else {
-        rebase(io, base, path, latest.as_deref()).await?;
-    }
-    Ok(copied)
+    Ok(copied.unwrap_or(false))
 }
 
 pub(super) async fn replay_merge<I: MergeIo>(
