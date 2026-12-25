@@ -1,5 +1,5 @@
 import { testId } from "../../../../../test/helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { VerifySyncTokenService } from "./service";
 import { JoseSyncTokenCodec } from "./codec";

@@ -3,16 +3,15 @@ import { testId } from "../helpers/uuid";
 import { mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { onTestFinished, describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
-import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
+import { deferServerCleanup, testCleanup, signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("rejects a coordinator file restored under a different vault ID", async () => {
 		const { dataDir, runtime, server } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const namespace = runtime.coordinatorNamespace;
 		await namespace.getOrCreateRuntime(testId("restored")).ready;
@@ -30,7 +29,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("applies configured history retention to existing vaults after process restarts", async () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-retention-"));
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 		let owner: Awaited<ReturnType<typeof signUpAndCreateVault>> | undefined;
 		const previousExpiries = new Map<string, number>();
 		// Exercise the real env parser and entrypoint, including returning to the default.
@@ -39,11 +39,11 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			const running = await bootSubprocessServer(dataDir, days === 1 ? {} : {
 				VERSION_HISTORY_RETENTION_DAYS: String(days),
 			});
-			onTestFinished(() => killAndWaitForExit(running.child));
+			cleanup.defer(() => killAndWaitForExit(running.child));
 			owner ??= await signUpAndCreateVault(running.api);
 			const { token } = await running.api.issueSyncToken(owner.sessionCookie, owner.vaultId, testId("retention-device"));
 			const ws = await connectSocket(running.baseUrl, owner.vaultId, token);
-			onTestFinished(() => ws.terminate());
+			cleanup.defer(() => ws.terminate());
 			await sendHello(ws, "hello");
 			for (let revision = 0; revision < 2; revision++) {
 				const blobId = testId(`blob-${phase}-${revision}`);
@@ -78,16 +78,17 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("cleans orphaned upload parts before serving after a process crash", async () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-orphan-upload-"));
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 		const first = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(first.child));
+		cleanup.defer(() => killAndWaitForExit(first.child));
 		const blobDir = path.join(dataDir, "blobs");
 		mkdirSync(path.join(blobDir, "vault"), { recursive: true });
 		writeFileSync(path.join(blobDir, "vault", "complete"), "good");
 		writeFileSync(path.join(blobDir, ".uploads", "interrupted.part"), "partial");
 		await killAndWaitForExit(first.child);
 		const second = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(second.child));
+		cleanup.defer(() => killAndWaitForExit(second.child));
 		expect(readdirSync(path.join(blobDir, ".uploads")).filter(name => name.endsWith(".part"))).toEqual([]);
 		expect(readFileSync(path.join(blobDir, "vault", "complete"), "utf8")).toBe("good");
 	});
@@ -116,13 +117,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		// as a fresh process would. The session cookie from before the crash
 		// still works, since it's stored in the (also persisted) app DB.
 		const second = await bootServer(first.dataDir);
-		onTestFinished(() => rmSync(first.dataDir, { recursive: true, force: true }));
-		onTestFinished(() => second.runtime.dispose());
-		onTestFinished(() => second.server.close());
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(first.dataDir, { recursive: true, force: true }));
+		cleanup.defer(() => second.runtime.dispose());
+		cleanup.defer(() => second.server.close());
 
 		const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
 		const device2 = await connectSocket(second.baseUrl, vaultId, token2);
-		onTestFinished(() => device2.close());
+		cleanup.defer(() => device2.close());
 		await sendHello(device2, "hello");
 		const listed = await listEntryStates(device2);
 		expect(listed).toMatchObject({
@@ -134,10 +136,11 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		"survives a SIGKILL mid-session without corrupting the SQLite backend",
 		async () => {
 			const dataDir = mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-sigkill-"));
-			onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+			const cleanup = testCleanup();
+			cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 
 			const first = await bootSubprocessServer(dataDir);
-			onTestFinished(() => killAndWaitForExit(first.child));
+			cleanup.defer(() => killAndWaitForExit(first.child));
 
 			const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
 			const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
@@ -155,11 +158,11 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			await killAndWaitForExit(first.child);
 
 			const second = await bootSubprocessServer(dataDir);
-			onTestFinished(() => killAndWaitForExit(second.child));
+			cleanup.defer(() => killAndWaitForExit(second.child));
 
 			const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
 			const device2 = await connectSocket(second.baseUrl, vaultId, token2);
-			onTestFinished(() => device2.close());
+			cleanup.defer(() => device2.close());
 			await sendHello(device2, "hello");
 			const listed = await listEntryStates(device2);
 			expect(listed).toMatchObject({

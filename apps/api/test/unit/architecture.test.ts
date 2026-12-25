@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript-legacy";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 
 const sourceRoot = fileURLToPath(new URL("../../src/", import.meta.url).href);
 

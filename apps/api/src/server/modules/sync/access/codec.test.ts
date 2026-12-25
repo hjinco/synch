@@ -1,6 +1,6 @@
 import { testId } from "../../../../../test/helpers/uuid";
 import { SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { JoseSyncTokenCodec } from "./codec";
 

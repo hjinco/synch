@@ -1,6 +1,6 @@
 import { createClient } from "@libsql/client";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "bun:test";
 
 import { accountMigrations, createTestAccountDb } from "../../../../test/helpers/account-db";
 import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";

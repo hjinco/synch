@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 import { mapSyncCoordinatorApplicationError } from "../../src/server/modules/sync/http/error-mapper";
 import { createTransferRoutes } from "../../src/server/modules/sync/v3/routes";
 import { author, createTestEngine } from "./vault-engine";

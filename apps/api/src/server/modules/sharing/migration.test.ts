@@ -1,7 +1,7 @@
 import { createClient } from "@libsql/client";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { accountMigrations } from "../../../../test/helpers/account-db";
 import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import * as schema from "../../db/d1";

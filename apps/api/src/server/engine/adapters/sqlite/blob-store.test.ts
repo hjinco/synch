@@ -1,6 +1,6 @@
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 
 import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";

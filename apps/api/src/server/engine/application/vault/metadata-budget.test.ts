@@ -1,5 +1,5 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";

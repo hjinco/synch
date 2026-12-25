@@ -1,6 +1,6 @@
 import metadata from "../../../../../metadata.json";
 import { testId } from "../../../../../test/helpers/uuid";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import {
 	createMockCoordinatorSocketService, socketServiceMock, testSocketSession,
 } from "../../../../../test/helpers/coordinator";

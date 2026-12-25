@@ -1,7 +1,7 @@
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import { accountMigrations } from "../../../../../test/helpers/account-db";
 import { createLibsqlDb } from "../../../../deploy/runtimes/bun/app-db";

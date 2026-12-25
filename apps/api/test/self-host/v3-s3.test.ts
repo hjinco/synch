@@ -1,7 +1,8 @@
+import { testCleanup } from "./harness";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "bun:test";
 import { S3BlobObjectStorage } from "../../src/deploy/runtimes/bun/s3-object-storage";
 import { expectCiphertext, json, mutation, object, plan } from "../helpers/v3-client";
 import { verifyStorageRecovery } from "../helpers/v3-recovery";
@@ -47,14 +48,15 @@ async function bucket(reply: "checksum" | "no-checksum" | "disconnect" | "corrup
 	});
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
-	onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+	const cleanup = testCleanup();
+	cleanup.defer(() => new Promise<void>(resolve => server.close(() => resolve())));
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing S3 test port");
 	const storage = new S3BlobObjectStorage({
 		endpoint: "http://127.0.0.1:" + address.port, bucket: "sync",
 		accessKeyId: "test", secretAccessKey: "test", retries: 0,
 	});
-	return { ...await setupWithMaintenance(storage), calls, objects };
+	return { ...await setupWithMaintenance(storage, cleanup), calls, objects };
 }
 
 it.each(["checksum", "no-checksum"] as const)("streams a v3 HTTP upload through S3 (%s) and verifies only when necessary", async reply => {

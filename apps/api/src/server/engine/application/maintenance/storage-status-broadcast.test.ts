@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { createStorageStatusBroadcast } from "./storage-status-broadcast";
 

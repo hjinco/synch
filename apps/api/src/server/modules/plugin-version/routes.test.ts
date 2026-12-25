@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import metadata from "../../../../metadata.json";
 import { registerPluginVersionRoutes } from "./routes";

@@ -1,5 +1,5 @@
 import { testId } from "../../../../../test/helpers/uuid";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import type { BlobObjectStorage } from "./contracts";
 
 import { BlobTransferApplicationError } from "./errors";

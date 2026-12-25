@@ -2,7 +2,7 @@ import { requestUrl } from "./fetch-test-helpers";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { OrganizationsPage } from "./organizations";
 import { VaultsPage } from "./vaults";
 import { translator } from "../lib/i18n";

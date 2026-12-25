@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { confirmUpload, objectRequest, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";

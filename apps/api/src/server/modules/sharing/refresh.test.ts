@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { createTestAccountDb } from "../../../../test/helpers/account-db";
 import { runSharingMaintenance } from "../../composition/sharing";
 import * as s from "../../db/d1";

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { IssueSyncTokenService } from "./service";
 import type { SyncTokenClaims } from "./token";

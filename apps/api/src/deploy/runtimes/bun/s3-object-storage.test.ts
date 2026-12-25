@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { S3BlobObjectStorage, s3DeleteResultErrorKeys } from "./s3-object-storage";
 

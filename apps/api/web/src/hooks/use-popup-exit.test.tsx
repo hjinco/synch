@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { useExitFallback, usePopupExit, type PopupExitActions } from "./use-popup-exit";
 import { exitFallbackMs, spring } from "@/lib/springs";
 

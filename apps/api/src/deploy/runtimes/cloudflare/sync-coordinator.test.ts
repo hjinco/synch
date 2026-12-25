@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 const runtimeMocks = vi.hoisted(() => ({
 	createCoordinatorRuntime: vi.fn(),
 }));
 
-vi.mock(
+await vi.mock(
 	"cloudflare:workers",
 	() => ({
 		DurableObject: class {
@@ -17,7 +17,7 @@ vi.mock(
 	}),
 );
 
-vi.mock("./coordinator", () => runtimeMocks);
+await vi.mock("./coordinator", () => runtimeMocks);
 
 import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
 import type { CommitMutationsMessage } from "../../../server/modules/sync";

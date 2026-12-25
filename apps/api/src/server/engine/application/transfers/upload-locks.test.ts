@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { UploadLocks } from "./upload-locks";
 
 it("starts independent writes immediately, serializing retries even after failure", async () => {

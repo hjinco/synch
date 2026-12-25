@@ -5,7 +5,7 @@ import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "bun:test";
 import WebSocket from "ws";
 import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
 import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
@@ -13,6 +13,23 @@ import { serveBun } from "../../src/deploy/runtimes/bun/server";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient } from "../helpers/api-client";
+
+// Bun runs onTestFinished callbacks in registration order. Release sockets and
+// servers before their databases and directories, even if a cleanup fails.
+export function testCleanup() {
+	const stack = new AsyncDisposableStack();
+	onTestFinished(() => stack.disposeAsync());
+	return stack;
+}
+
+export function deferServerCleanup(
+	cleanup: AsyncDisposableStack,
+	{ dataDir, runtime, server }: Pick<Awaited<ReturnType<typeof bootServer>>, "dataDir" | "runtime" | "server">,
+) {
+	cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
+	cleanup.defer(() => runtime.dispose());
+	cleanup.defer(() => server.close());
+}
 
 export const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export function spawnServer(env: Record<string, string>) {

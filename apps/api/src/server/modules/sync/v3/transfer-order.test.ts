@@ -1,6 +1,6 @@
 import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3-route";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author } from "../../../../../test/helpers/vault-engine";
 import { uploadPlan } from "../../../../../test/helpers/upload-sessions";

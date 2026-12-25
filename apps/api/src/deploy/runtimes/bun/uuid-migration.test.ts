@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { verifyV3Migration } from "../../../../test/helpers/v3-migration";
 import { purgeEntryHistory } from "../../../server/engine/application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "../../../server/engine/adapters/sqlite/unit-of-work";

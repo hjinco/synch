@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "bun:test";
 import steps from "../../../../../test/fixtures/replication.json";
 import {
 	closeAllTestSqliteCoordinators,

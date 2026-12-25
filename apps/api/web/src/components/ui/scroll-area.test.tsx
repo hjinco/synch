@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { ScrollArea } from "./scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./select";
 import { AccountMenu } from "../account-menu";
@@ -169,12 +169,12 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
     await user.keyboard("{ArrowDown}");
     const firstFocused = document.activeElement;
     expect(firstFocused).not.toBeNull();
-    expect(items).toContain(firstFocused);
+    expect(items).toContain<Element | null>(firstFocused);
 
     await user.keyboard("{ArrowDown}");
     const secondFocused = document.activeElement;
     expect(secondFocused).not.toBe(firstFocused);
-    expect(items).toContain(secondFocused);
+    expect(items).toContain<Element | null>(secondFocused);
   });
 
   it("supports arrow-key navigation in VaultActions", async () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { parse } from "jsonc-parser";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 
 function readConfig(path: string) {
 	const url = new URL(path, import.meta.url);

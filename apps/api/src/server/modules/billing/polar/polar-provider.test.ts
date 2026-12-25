@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { errors } from "@polar-sh/sdk/2026-10";
 
@@ -16,7 +16,7 @@ const polarMocks = vi.hoisted(() => ({
 	})),
 }));
 
-vi.mock("@polar-sh/sdk/2026-10", async (importOriginal) => ({
+await vi.mock("@polar-sh/sdk/2026-10", async (importOriginal) => ({
 	...await importOriginal<typeof import("@polar-sh/sdk/2026-10")>(),
 	createPolar: polarMocks.createPolar,
 }));

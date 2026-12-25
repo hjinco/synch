@@ -2,7 +2,7 @@ import { testId } from "../../../../../test/helpers/uuid";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/bun/local-disk-object-storage";
 import { BlobTransferService } from "./service";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";

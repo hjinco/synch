@@ -1,5 +1,5 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import type { PurgeInput } from "../../domain/replication/types";

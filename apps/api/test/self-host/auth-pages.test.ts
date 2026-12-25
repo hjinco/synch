@@ -2,13 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { onTestFinished, describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { parseOidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
 import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/modules/auth/oidc/auth";
 import { uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
-import { API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer } from "./harness";
+import { deferServerCleanup, testCleanup, API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer } from "./harness";
 
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 
@@ -42,9 +42,8 @@ async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: str
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("serves the built assets, server-rendered auth pages and known SPA routes", async () => {
 		const { dataDir, runtime, server, baseUrl } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const publicFiles = listPublicFiles(path.join(API_ROOT, "public"));
 		expect(publicFiles).toEqual(expect.arrayContaining(["favicon.ico"]));
@@ -96,7 +95,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const idpPort = await reserveFreePort();
 		const idp = await createFakeIdp(`http://127.0.0.1:${idpPort}`);
 		const idpServer = await startFakeIdpServer(idp);
-		onTestFinished(() => idpServer.close());
+		const cleanup = testCleanup();
+		cleanup.defer(() => idpServer.close());
 
 		const oidc = parseOidcProviderConfig({
 			discoveryUrl: idp.discoveryUrl,
@@ -108,9 +108,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		}
 
 		const { dataDir, runtime, server, baseUrl } = await bootServer(undefined, oidc);
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const assertedEmail = `${uniqueId("oidc-bun-e2e")}@idp.example`;
 		const authorize = await startOidcSignIn(baseUrl);
@@ -159,9 +157,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		}
 
 		const { dataDir, runtime, server, baseUrl } = await bootServer(undefined, oidc);
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const signUpBody = JSON.stringify({
 			email: SELF_HOST_ALLOWED_EMAIL,
@@ -192,7 +189,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 		// Bring the provider up: same process, same runtime, no restart.
 		const idpServer = await startFakeIdpServer(idp);
-		onTestFinished(() => idpServer.close());
+		cleanup.defer(() => idpServer.close());
 
 		// The rebuild cooldown means a request landing immediately after the
 		// provider comes back can still be served the stale "unavailable"
@@ -240,7 +237,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("exits non-zero at boot when the OIDC config is partial", async () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-oidc-partial-"));
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 		const port = await reserveFreePort();
 		const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -260,7 +258,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		child.stderr?.on("data", (chunk: Buffer) => {
 			stderr += chunk.toString("utf8");
 		});
-		onTestFinished(() => killAndWaitForExit(child));
+		cleanup.defer(() => killAndWaitForExit(child));
 
 		const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
 			(resolve, reject) => {

@@ -1,6 +1,6 @@
 import { URL } from "node:url";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 const sections = [
   "account",

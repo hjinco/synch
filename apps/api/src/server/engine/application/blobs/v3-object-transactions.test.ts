@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { eq } from "drizzle-orm";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { testId } from "../../../../../test/helpers/uuid";
 import { block, objectFixture, page } from "../../../../../test/helpers/v3-objects";

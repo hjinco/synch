@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { canReadV2Blob, v2PublicationStatus, type V2BlobFacts } from "./access-policy";
 import { decideBlobCollection } from "./gc-policy";
 

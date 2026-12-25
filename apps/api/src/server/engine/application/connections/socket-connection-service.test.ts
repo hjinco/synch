@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { SyncTokenVerifier } from "../ports/token-verifier";
 import { SocketConnectionService } from "./socket-connection-service";

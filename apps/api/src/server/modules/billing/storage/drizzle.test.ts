@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { createTestAccountDb } from "../../../../../test/helpers/account-db";
 import * as schema from "../../../db/d1";
 import type { PolarSubscriptionUpsertInput } from "../types";

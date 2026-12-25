@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { invitationStatus } from "./policy";
 
 it("expires pending invitations exactly at the deadline and preserves final decisions", () => {

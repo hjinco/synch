@@ -36,6 +36,10 @@ pnpm -C apps/api typecheck
 
 For UI changes, also run `pnpm -C apps/api test:web`.
 
+Import from `bun:test` for unit, web and self-hosted E2E tests. Cloudflare
+integration tests run in workerd with `@cloudflare/vitest-plugin`. Keep
+`vitest` imports in those tests and the helpers they use, which Bun also supports.
+
 ### Docker upgrade checks
 
 From the repository root, build the candidate and run the same upgrade checks

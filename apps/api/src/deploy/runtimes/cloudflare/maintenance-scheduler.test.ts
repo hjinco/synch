@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { CoordinatorMaintenanceScheduler } from "./maintenance-scheduler";
 import { createTestDurableObjectState, type TestJob } from "../../../../test/helpers/maintenance-state";

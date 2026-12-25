@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { deleteVault } from "./delete-vault";
 
 function setup(role: string) {

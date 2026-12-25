@@ -1,6 +1,6 @@
 import { testId } from "../../../../../test/helpers/uuid";
 import { Hono } from "hono";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { registerBlobTransferRoutes } from "./routes";
 

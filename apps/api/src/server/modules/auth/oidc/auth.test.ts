@@ -1,7 +1,7 @@
 import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { createAuthFeature } from "../../../composition/auth";
 import { createLibsqlDb } from "../../../../deploy/runtimes/bun/app-db";
 import { createFakeIdp } from "../../../../../test/helpers/fake-idp";

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { SyncRepairResult } from "../../../engine";
 import { registerCoordinatorAdminRoutes } from "./admin-routes";

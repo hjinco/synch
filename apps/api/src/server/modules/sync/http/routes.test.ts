@@ -1,6 +1,6 @@
 import { testId } from "../../../../../test/helpers/uuid";
 import { testSocketSession } from "../../../../../test/helpers/coordinator";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { VaultAccessError } from "../../../engine";
 import { SyncAccessApplicationError } from "../access/errors";

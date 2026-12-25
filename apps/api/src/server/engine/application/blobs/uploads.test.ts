@@ -1,6 +1,6 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator";
 import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";

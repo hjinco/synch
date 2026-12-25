@@ -1,6 +1,6 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { testId } from "../../../../../test/helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import {
 	formatClientControlMessageError,

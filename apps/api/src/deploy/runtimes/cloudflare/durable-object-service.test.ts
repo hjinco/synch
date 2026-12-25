@@ -1,5 +1,5 @@
 import { V3_OBJECT_LIMITS } from "../../../server/engine";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { CoordinatorSocketService } from "./durable-object-service";
 import type { SocketSession } from "../../../server/engine";

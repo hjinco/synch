@@ -5,7 +5,7 @@ import { BlobOperationLocks } from "../blobs/operation-locks";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { MAX_REPAIRABLE_STALE_STAGED_BLOBS } from "../../domain/vault-health/repair-policy";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { repairSyncState } from "./repair";
 import { createPauseControls } from "./pause";

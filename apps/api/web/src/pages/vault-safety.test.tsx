@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useState } from "react";
 import type { Translator } from "../lib/i18n";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { VaultsPage } from "./vaults";
 import { CreateVaultDialog, DeleteVaultDialog } from "../components/vault-dialogs";
 import { translator } from "../lib/i18n";
@@ -15,7 +15,7 @@ const cryptoMock = vi.hoisted(() => ({
   validateVaultPassword: vi.fn(),
   createPasswordWrappedRemoteVaultKey: vi.fn(),
 }));
-vi.mock("../../vendor/vault-crypto.js", () => cryptoMock);
+await vi.mock("../../vendor/vault-crypto.js", () => cryptoMock);
 beforeEach(() => {
   cryptoMock.validateVaultPassword.mockReset().mockReturnValue({ ok: true });
   cryptoMock.createPasswordWrappedRemoteVaultKey.mockReset();

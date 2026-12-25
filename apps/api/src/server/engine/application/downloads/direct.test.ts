@@ -1,5 +1,5 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { uploadPlan } from "../../../../../test/helpers/upload-sessions";
@@ -91,7 +91,7 @@ it.each(["whole", "block"] as const)("streams one %s from its original key and k
 	const key = blobObjectKey(author.vaultId, rootId, generation ? { kind: "block", generation } : undefined);
 	const exists = vi.spyOn(f.blobStorage, "exists");
 	const result = await f.get();
-	expect(f.blobStorage.download).toHaveBeenCalledExactlyOnceWith(key, expect.any(AbortSignal));
+	expect(f.blobStorage.download).toHaveBeenCalledExactlyOnceWith(key, expect.toSatisfy(signal => signal instanceof AbortSignal));
 	expect(exists).not.toHaveBeenCalled();
 	expect(Object.keys(result).sort()).toEqual(["body", "sizeBytes"]);
 	expect(result.sizeBytes).toBe(64);

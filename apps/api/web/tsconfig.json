@@ -14,7 +14,7 @@
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
     "paths": { "@/*": ["./src/*"] },
-    "types": ["vite/client"]
+    "types": ["vite/client", "bun-types/test"]
   },
   "include": ["src", "vendor/**/*.d.ts"]
 }

@@ -1,5 +1,5 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { confirmUpload, uploadPlan } from "../../../../../test/helpers/upload-sessions";
@@ -194,7 +194,7 @@ it.each(["staged", "deleting", "unknown"] as const)("never converts a %s current
 	f.sqlite.handle.exec("UPDATE blobs SET state = ? WHERE kind = 'whole'", state);
 	const result = await f.commit(edit, metadata("delete", 1, null), metadata("rename", 1, whole));
 	expect(result.results).toMatchObject(Array(3).fill({ code: "invalid_reference" }));
-	expect(f.stores.blobs.readBlob(whole.rootId)?.state).toBe(state);
+	expect(f.stores.blobs.readBlob(whole.rootId)?.state).toBe<string>(state);
 	expect(f.stores.uploads.read(edit.transferId!)?.phase).toBe("sealed");
 	expect(f.head()?.revision).toBe(1);
 	expect(f.history()).toEqual([]);

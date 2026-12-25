@@ -1,7 +1,7 @@
 import { requestUrl } from "./fetch-test-helpers";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { translator } from "../lib/i18n";
 import { AuthPage } from "./auth";
 
@@ -253,7 +253,7 @@ describe("verification live region", () => {
     expect(wrapper).toBeTruthy();
     expect(wrapper?.getAttribute("aria-live")).toBe("polite");
     expect(wrapper?.getAttribute("aria-atomic")).toBe("true");
-    expect(politeRegionsBefore).toContain(wrapper);
+    expect(politeRegionsBefore).toContain(wrapper!);
     expect((screen.getByRole("button", { name: "Email Sent" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

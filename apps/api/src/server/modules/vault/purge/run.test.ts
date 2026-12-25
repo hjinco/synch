@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createTestAccountDb } from "../../../../../test/helpers/account-db";
 import { organization, vault, vaultPurgeJob, vaultSyncStatus } from "../../../db/d1";
 import { createLifecycleStore } from "../storage/lifecycle";

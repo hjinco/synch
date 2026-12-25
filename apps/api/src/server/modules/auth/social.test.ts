@@ -1,8 +1,8 @@
-import { createClient, type Client } from "@libsql/client";
+import { createClient, type Client, type Value } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { Hono } from "hono";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { createAccountService } from "../../composition/account";
 import { createAuthFeature, type AuthFeature } from "../../composition/auth";
@@ -12,6 +12,8 @@ import { registerAccountRoutes } from "../account";
 import type { AuthFeatureConfig } from "./better-auth";
 import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import { parseBunServerConfig } from "../../../deploy/targets/bun-community/config";
+
+type QueryRow = Record<string, Value>;
 
 const baseURL = "http://localhost:8787";
 let client: Client;
@@ -270,7 +272,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
         user: { id: originalUser.id, emailVerified: true },
         session: { userId: originalUser.id, activeOrganizationId: originalOrganizations[0]!.id },
       });
-      expect((await client.execute("SELECT provider_id, user_id FROM account ORDER BY provider_id")).rows).toEqual([
+      expect((await client.execute("SELECT provider_id, user_id FROM account ORDER BY provider_id")).rows).toEqual<QueryRow[]>([
         { provider_id: "credential", user_id: originalUser.id },
         { provider_id: provider, user_id: originalUser.id },
       ]);
@@ -280,10 +282,10 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
       expect(nextLogin.headers.get("set-cookie")).toContain("better-auth.session_token=");
     } else {
       expect(new URL(callback.headers.get("location")!).searchParams.get("error")).toBe("account_not_linked");
-      expect((await client.execute("SELECT provider_id FROM account")).rows).toEqual([{ provider_id: "credential" }]);
+      expect((await client.execute("SELECT provider_id FROM account")).rows).toEqual<QueryRow[]>([{ provider_id: "credential" }]);
       expect((await client.execute("SELECT id FROM session")).rows).toEqual(originalSessions);
     }
-    expect((await client.execute("SELECT id FROM user")).rows).toEqual([{ id: originalUser.id }]);
+    expect((await client.execute("SELECT id FROM user")).rows).toEqual<QueryRow[]>([{ id: originalUser.id }]);
     expect((await client.execute("SELECT * FROM organization")).rows).toEqual(originalOrganizations);
     expect((await client.execute("SELECT * FROM member")).rows).toEqual(originalMembers);
   });
@@ -304,7 +306,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
     const login = await completeOAuth(provider, restricted, "owner@example.com");
     expect(login.headers.get("location")).toBe(`${baseURL}/device?user_code=ABCD`);
     expect(login.headers.get("set-cookie")).toContain("better-auth.session_token=");
-    expect((await client.execute("SELECT id FROM user")).rows).toEqual([{ id: userId }]);
+    expect((await client.execute("SELECT id FROM user")).rows).toEqual<QueryRow[]>([{ id: userId }]);
 
     const unverified = await completeOAuth(provider, restricted, "owner@example.com", false);
     expect(new URL(unverified.headers.get("location")!).searchParams.get("error")).toBe("email_not_verified");

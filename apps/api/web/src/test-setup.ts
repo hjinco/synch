@@ -1,4 +1,4 @@
-import { afterEach, vi } from "vitest";
+import { afterEach, vi } from "bun:test";
 import { cleanup } from "@testing-library/react";
 
 // jsdom has no layout engine or media queries. Portalled Fluid menus use both.

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { AccountMenu } from "./account-menu";
 import { DeleteAccountDialog } from "./delete-account-dialog";
 import { translator } from "../lib/i18n";

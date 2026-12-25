@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { block, page } from "../../../../../test/helpers/v3-objects";

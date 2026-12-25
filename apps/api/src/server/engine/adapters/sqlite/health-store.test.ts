@@ -3,7 +3,7 @@ import * as doSchema from "../../../db/do";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { objectFixture } from "../../../../../test/helpers/v3-objects";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { evaluateHealth, PENDING_DELETE_STALE_MS } from "../../domain/vault-health/health-policy";

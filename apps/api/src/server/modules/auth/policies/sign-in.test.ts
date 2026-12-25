@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { signInError, SIGN_UP_EMAIL_NOT_ALLOWED } from "./allowed-emails";
 import { OIDC_PROVIDER_ID } from "../oidc/config";
 

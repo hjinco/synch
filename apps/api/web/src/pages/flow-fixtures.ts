@@ -1,4 +1,4 @@
-import { beforeEach, vi } from "vitest";
+import { beforeEach, vi } from "bun:test";
 import type { Organization } from "../lib/organizations";
 
 export const session = {

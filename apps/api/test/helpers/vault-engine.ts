@@ -1,6 +1,6 @@
 import { blobObjectKey, blobObjectKeyPrefix } from "../../src/server/platform/blob/object-key";
 import { testId } from "./uuid";
-import { onTestFinished, vi } from "vitest";
+import { onTestFinished, vi } from "bun:test";
 import {
 	createVaultEngine, PersistentMaintenanceScheduler, type MaintenanceAlarm, type VaultEngineDependencies, type VaultSyncStatusWriter,
 } from "../../src/server/engine";

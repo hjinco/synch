@@ -2,7 +2,7 @@ import { createClient } from "@libsql/client";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 import { accountMigrations, createTestAccountDb } from "../../../../test/helpers/account-db";
 import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import { createSharingFeature } from "../../composition/sharing";

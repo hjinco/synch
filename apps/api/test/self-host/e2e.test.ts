@@ -5,11 +5,11 @@ import type { HttpClient } from "../../../../packages/sync-client/src/http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { onTestFinished, describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { CoordinatorClient } from "../../src/server/modules/sync";
-import { signUpAndCreateVault, bootServer, uploadBlob, connectSocket, decodeMessage, nextMessage, sendHello, commitFirstEntry, requestEntryStates, listEntryStates } from "./harness";
+import { deferServerCleanup, testCleanup, signUpAndCreateVault, bootServer, uploadBlob, connectSocket, decodeMessage, nextMessage, sendHello, commitFirstEntry, requestEntryStates, listEntryStates } from "./harness";
 
 class SlowDeleteDisk extends LocalDiskBlobObjectStorage {
 	readonly started = Promise.withResolvers<void>();
@@ -29,9 +29,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const boots = await Promise.allSettled(Array.from({ length: 4 }, () => bootServer()));
 		const servers = boots.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
 		for (const { dataDir, runtime, server } of servers) {
-			onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-			onTestFinished(() => runtime.dispose());
-			onTestFinished(() => server.close());
+			const cleanup = testCleanup();
+			deferServerCleanup(cleanup, { dataDir, runtime, server });
 		}
 		for (const result of boots) if (result.status === "rejected") throw result.reason;
 		expect(new Set(servers.map(s => s.baseUrl)).size).toBe(servers.length);
@@ -44,9 +43,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
     it("shares retained history through personal passwords, recovers with approval, and closes revoked sockets", async () => {
       const { baseUrl, dataDir, runtime, server, api } = await bootServer();
-      onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-      onTestFinished(() => runtime.dispose());
-      onTestFinished(() => server.close());
+      const cleanup = testCleanup();
+      deferServerCleanup(cleanup, { dataDir, runtime, server });
       const owner = await signUpAndCreateVault(api);
       const { sessionCookie: memberCookie, userId } = await api.signUpAccount({
         email: "member@test.invalid", password: "another correct horse battery", name: "Member",
@@ -62,7 +60,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
       expect(created.response.status).toBe(201);
       const vaultId = created.json.vault.id as string;
       const { token: ownerToken } = await api.issueSyncToken(owner.sessionCookie, vaultId, testId("owner-device"));
-      const ownerSocket = await connectSocket(baseUrl, vaultId, ownerToken); onTestFinished(() => ownerSocket.terminate());
+      const ownerSocket = await connectSocket(baseUrl, vaultId, ownerToken); cleanup.defer(() => ownerSocket.terminate());
       await sendHello(ownerSocket, "hello-owner");
       for (let revision = 0; revision < 2; revision++) {
         await uploadBlob(baseUrl, ownerToken, vaultId, testId(`history-${revision}`), `encrypted historical content ${revision}`);
@@ -107,7 +105,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
       const ownerBootstrap = (await request(owner.sessionCookie, `/v1/vaults/${vaultId}/bootstrap`)).json;
       expect(ownerBootstrap.wrappers[0].envelope).toEqual(wrapped.envelope);
       const { token } = await api.issueSyncToken(memberCookie, vaultId, testId("member-device"));
-      const memberSocket = await connectSocket(baseUrl, vaultId, token); onTestFinished(() => memberSocket.terminate());
+      const memberSocket = await connectSocket(baseUrl, vaultId, token); cleanup.defer(() => memberSocket.terminate());
       await sendHello(memberSocket, "hello-member");
       memberSocket.send(JSON.stringify({ type: "list_entry_versions", requestId: "history", entryId: testId("shared-file"), before: null, limit: 10 }));
       const history = await nextMessage(memberSocket, message => message.type === "entry_versions_listed");
@@ -125,14 +123,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("renews the existing Bun socket and continues handling requests", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const device = testId("renewal-device");
 		const initial = await api.issueSyncToken(sessionCookie, vaultId, device);
 		const first = await connectSocket(baseUrl, vaultId, initial.token);
-		onTestFinished(() => first.terminate());
+		cleanup.defer(() => first.terminate());
 		const hello = await sendHello(first, "opening");
 		expect(hello.reauthenticateAfterMs).toBeGreaterThan(0);
 		const fresh = await api.issueSyncToken(sessionCookie, vaultId, device);
@@ -148,14 +145,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("rejects a WebSocket reconnect to a paused vault with 503", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("pause-device"));
 		const socket = await connectSocket(baseUrl, vaultId, token);
-		onTestFinished(() => socket.terminate());
+		cleanup.defer(() => socket.terminate());
 		const closed = new Promise<number>((resolve) => socket.once("close", resolve));
 		const coordinator = runtime.coordinatorNamespace.getByName(vaultId);
 		const paused = await coordinator.fetch(new Request(`http://internal/internal/v1/vaults/${vaultId}/sync-pause`, {
@@ -168,9 +164,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("syncs a mutation between two simulated devices with no Cloudflare dependency", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token: tokenA } = await api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
@@ -178,8 +173,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 		const deviceA = await connectSocket(baseUrl, vaultId, tokenA);
 		const deviceB = await connectSocket(baseUrl, vaultId, tokenB);
-		onTestFinished(() => deviceA.close());
-		onTestFinished(() => deviceB.close());
+		cleanup.defer(() => deviceA.close());
+		cleanup.defer(() => deviceB.close());
 
 		// "hello" is what provisions the vault's coordinator state
 		// (VaultLifecycleService.ensureVaultState) on first contact - staging a
@@ -233,17 +228,16 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		}
 		const disk = new SlowDownload(path.join(dataDir, "blobs"));
 		const { runtime, server, baseUrl, api } = await bootServer(dataDir, undefined, disk);
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token: a } = await api.issueSyncToken(sessionCookie, vaultId, testId("a"));
 		const { token: b } = await api.issueSyncToken(sessionCookie, vaultId, testId("b"));
 		const first = await connectSocket(baseUrl, vaultId, a);
 		const second = await connectSocket(baseUrl, vaultId, b);
-		onTestFinished(() => first.terminate());
-		onTestFinished(() => second.terminate());
-		onTestFinished(() => resume.resolve());
+		cleanup.defer(() => first.terminate());
+		cleanup.defer(() => second.terminate());
+		cleanup.defer(() => resume.resolve());
 		await sendHello(first, "a");
 		await sendHello(second, "b");
 		const ids = [testId("reading"), testId("unused")];
@@ -290,14 +284,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-pressure-"));
 		const disk = new SlowDeleteDisk(path.join(dataDir, "blobs"));
 		const { runtime, server, baseUrl, api } = await bootServer(dataDir, undefined, disk);
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("pressure"));
 		const ws = await connectSocket(baseUrl, vaultId, token);
-		onTestFinished(() => ws.terminate());
-		onTestFinished(() => disk.resume.resolve());
+		cleanup.defer(() => ws.terminate());
+		cleanup.defer(() => disk.resume.resolve());
 		await sendHello(ws, "hello");
 		const coordinator = new CoordinatorClient(runtime.coordinatorNamespace);
 		const policy = await coordinator.applyVaultPolicy(vaultId, {
@@ -359,7 +352,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it("restarts a pending GC job without blocking an unrelated WebSocket commit on disk deletion", async () => {
 		const first = await bootServer();
-		onTestFinished(() => rmSync(first.dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(first.dataDir, { recursive: true, force: true }));
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
 		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 		const original = await connectSocket(first.baseUrl, vaultId, token);
@@ -378,13 +372,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 		const disk = new SlowDeleteDisk(path.join(first.dataDir, "blobs"));
 		const second = await bootServer(first.dataDir, undefined, disk);
-		onTestFinished(() => second.runtime.dispose());
-		onTestFinished(() => second.server.close());
+		cleanup.defer(() => second.runtime.dispose());
+		cleanup.defer(() => second.server.close());
 		try {
 			await second.runtime.coordinatorNamespace.getOrCreateRuntime(vaultId).ready;
 			await disk.started.promise;
 			const socket = await connectSocket(second.baseUrl, vaultId, token);
-			onTestFinished(() => socket.terminate());
+			cleanup.defer(() => socket.terminate());
 			await sendHello(socket, "hello");
 			socket.send(JSON.stringify({
 				type: "commit_mutations", requestId: "late",

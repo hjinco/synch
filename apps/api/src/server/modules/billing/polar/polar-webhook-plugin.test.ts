@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { betterAuth } from "better-auth";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createPolarWebhookPlugin } from "./polar-webhook-plugin";
 import type { BillingSubscriptionStore } from "../storage/contracts";
 

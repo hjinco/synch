@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import { createSqliteCoordinator, closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";

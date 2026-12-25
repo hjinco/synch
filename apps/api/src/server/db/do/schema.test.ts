@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "bun:test";
 import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../test/helpers/sqlite-coordinator";
 import { testId } from "../../../../test/helpers/uuid";
 import { blobs, transfers } from "./index";

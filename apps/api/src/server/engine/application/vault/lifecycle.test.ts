@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createLifecycle } from "./lifecycle";
 
 const limits = { storageLimitBytes: 100, versionHistoryRetentionDays: 7 };

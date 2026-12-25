@@ -1,6 +1,6 @@
 import { testId } from "../../../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { SyncAccessSnapshot } from "../../domain/access/decisions";
 import { CoordinatorSyncAccessService } from "./sync-access-service";
 import { SocketConnectionService } from "../connections/socket-connection-service";

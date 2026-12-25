@@ -4,19 +4,20 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { onTestFinished, describe, expect, it } from "vitest";
-import { signUpAndCreateVault, listPublicFiles, waitForHealth, bootSubprocessServer, killAndWaitForExit, connectSocket, sendHello } from "./harness";
+import { describe, expect, it } from "bun:test";
+import { testCleanup, signUpAndCreateVault, listPublicFiles, waitForHealth, bootSubprocessServer, killAndWaitForExit, connectSocket, sendHello } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it.skipIf(process.platform === "win32")("finishes an active upload across repeated SIGTERM signals", async () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-sigterm-"));
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 		const first = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(first.child));
+		cleanup.defer(() => killAndWaitForExit(first.child));
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
 		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 		const device = await connectSocket(first.baseUrl, vaultId, token);
-		onTestFinished(() => device.terminate());
+		cleanup.defer(() => device.terminate());
 		await sendHello(device, "hello");
 
 		const payload = Buffer.alloc(64 * 1024, 7);
@@ -25,7 +26,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			method: "PUT",
 			headers: { authorization: `Bearer ${token}`, "content-length": payload.length, "x-blob-size": payload.length },
 		});
-		onTestFinished(() => { req.destroy(); });
+		cleanup.defer(() => { req.destroy(); });
 		const response = once(req, "response");
 		req.write(payload.subarray(0, -1));
 		await expect.poll(() => readdirSync(path.join(dataDir, "blobs", ".uploads"))).toHaveLength(1);
@@ -42,7 +43,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		expect(await exited).toEqual([0, null]);
 
 		const second = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(second.child));
+		cleanup.defer(() => killAndWaitForExit(second.child));
 		const { token: renewed } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
 		const downloaded = await fetch(second.baseUrl + endpoint, { headers: { authorization: `Bearer ${renewed}` } });
 		expect(downloaded.status).toBe(200);
@@ -51,13 +52,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 
 	it.each(["timeout", "disconnect"] as const)("survives five concurrent upload failures (%s), then retries after restart", async (mode) => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-interrupted-upload-"));
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const cleanup = testCleanup();
+		cleanup.defer(() => rmSync(dataDir, { recursive: true, force: true }));
 		const first = await bootSubprocessServer(dataDir, { REQUEST_TIMEOUT_MS: "2000", SYNC_TOKEN_TTL_SECONDS: "2" });
-		onTestFinished(() => killAndWaitForExit(first.child));
+		cleanup.defer(() => killAndWaitForExit(first.child));
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
 		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 		const device = await connectSocket(first.baseUrl, vaultId, token);
-		onTestFinished(() => device.close());
+		cleanup.defer(() => device.close());
 		await sendHello(device, "hello");
 		// Internal compensation and administrator repair stay private in self-hosting.
 		expect((await fetch(`${first.baseUrl}/internal/v1/vaults/${vaultId}/blobs/interrupted-0/stage`, { method: "DELETE" })).status).toBe(404);
@@ -87,12 +89,12 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		// Failed uploads retain their quota reservation until staged-blob GC.
 		const { token: observerToken } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("observer"));
 		const observer = await connectSocket(first.baseUrl, vaultId, observerToken);
-		onTestFinished(() => observer.close());
+		cleanup.defer(() => observer.close());
 		expect(await sendHello(observer, "observer-hello"))
 			.toMatchObject({ storageStatus: { storageUsedBytes: sizes.reduce((sum, size) => sum + size, 0) } });
 		await killAndWaitForExit(first.child);
 		const second = await bootSubprocessServer(dataDir);
-		onTestFinished(() => killAndWaitForExit(second.child));
+		cleanup.defer(() => killAndWaitForExit(second.child));
 		const { token: retryToken } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 		// Retry the same blob IDs with complete bodies, in parallel, at a bounded rate.
 		await Promise.all(sizes.map(async (size, i) => {

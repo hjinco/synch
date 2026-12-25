@@ -1,12 +1,10 @@
-import { rmSync } from "node:fs";
-import { expect, it, onTestFinished } from "vitest";
-import { bootServer, signUpAndCreateVault } from "./harness";
+import { expect, it } from "bun:test";
+import { deferServerCleanup, testCleanup, bootServer, signUpAndCreateVault } from "./harness";
 
 it("requires vault removal, clears all sessions and lets the same email start over", async () => {
 	const { api, server, dataDir, baseUrl, runtime } = await bootServer();
-	onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-	onTestFinished(() => runtime.dispose());
-	onTestFinished(() => server.close());
+	const cleanup = testCleanup();
+	deferServerCleanup(cleanup, { dataDir, runtime, server });
 	const account = await signUpAndCreateVault(api);
 	const { email, password, sessionCookie: cookie, organizationId } = account;
 	const headers = { origin: baseUrl, cookie, "content-type": "application/json" };

@@ -42,7 +42,8 @@
 			"bun-types/bun",
 			"bun-types/bun.ns",
 			"bun-types/serve",
-			"bun-types/sqlite"
+			"bun-types/sqlite",
+			"bun-types/test"
 		]
 	},
 	"include": [
@@ -54,7 +55,6 @@
 		"drizzle.config.ts",
 		"drizzle-do.config.ts",
 		"vitest.config.mts",
-		"vitest.unit.config.mts",
 		"worker-configuration.d.ts"
 	],
 	"exclude": [

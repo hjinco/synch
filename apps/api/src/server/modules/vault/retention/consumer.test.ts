@@ -1,5 +1,5 @@
 import type { QueueDelivery } from "../../../platform/queue";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { VaultRetentionEmailMessage } from "../queue-messages";
 import type { RetentionEmailSender } from "./email";

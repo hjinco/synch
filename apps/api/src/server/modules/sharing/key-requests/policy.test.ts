@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { canReadKeyRequest } from "./policy";
 
 it("allows pending members to see their own request and limits other requests to enrolled managers", () => {

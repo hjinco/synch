@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { objectRequest, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
@@ -421,7 +421,7 @@ it("requires a durable local rename on both the initial PUT and recovery", async
 		.mockRejectedValueOnce(new Error("still unavailable"));
 	await expect(uploads.put(author, f.input, body())).resolves.toMatchObject({ objectState: "writing", changed: false });
 	expect(await disk.exists(f.key)).toBe(true);
-	for (const phase of ["open", "sealed"]) {
+	for (const phase of ["open", "sealed"] as const) {
 		f.clock.advanceTo(stores.objects.nextWriteAt()!);
 		await uploads.recoverWrites(f.clock.now());
 		expect(f.transfer()?.phase).toBe(phase);

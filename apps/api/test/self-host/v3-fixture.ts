@@ -1,5 +1,4 @@
-import { rmSync } from "node:fs";
-import { expect, onTestFinished, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import * as coordinator from "../../src/server/composition/coordinator";
 import { CoordinatorClient, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest } from "../helpers/api-client";
@@ -7,13 +6,11 @@ import { runVaultClient } from "../helpers/vault-client.mjs";
 import { decodeDownload } from "../helpers/v3-binary";
 import { shareVault } from "../helpers/v3-sharing";
 import { syncDevice, testSocket, type Maintenance } from "../helpers/v3-socket";
-import { bootServer, connectSocket, decodeMessage, signUpAndCreateVault } from "./harness";
+import { deferServerCleanup, testCleanup, bootServer, connectSocket, decodeMessage, signUpAndCreateVault } from "./harness";
 
-export async function setup(storage?: BlobObjectStorage) {
+export async function setup(storage?: BlobObjectStorage, cleanup = testCleanup()) {
 	const { server, api, dataDir, runtime, baseUrl } = await bootServer(undefined, undefined, storage);
-	onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-	onTestFinished(() => runtime.dispose());
-	onTestFinished(() => server.close());
+	deferServerCleanup(cleanup, { dataDir, runtime, server });
 	const vault = await signUpAndCreateVault(api);
 	const client = () => bunDevice({ api, baseUrl }, vault.sessionCookie, vault.vaultId);
 	async function otherVault() {
@@ -38,13 +35,15 @@ export async function setup(storage?: BlobObjectStorage) {
 }
 
 // Reuse the server's exclusive SQLite connection and its actual maintenance jobs.
-export async function setupWithMaintenance(storage?: BlobObjectStorage) {
+export async function setupWithMaintenance(storage?: BlobObjectStorage, cleanup = testCleanup()) {
 	const create = vi.spyOn(coordinator, "createCoordinatorApplication");
 	try {
-		const fixture = await setup(storage);
+		const fixture = await setup(storage, cleanup);
 		expect(create).toHaveBeenCalledOnce();
 		const [{ storageHandle }] = create.mock.calls[0];
-		const { services } = create.mock.results[0].value;
+		const result = create.mock.results[0];
+		if (result.type !== "return") throw new Error("Coordinator creation did not return");
+		const { services } = result.value;
 		const maintenance: Maintenance = {
 			sql: async query => storageHandle.exec(query).toArray(),
 			collect: () => services.runGc(),

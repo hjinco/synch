@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { getSubscriptionPlanPolicy } from "../../subscription/policy";
 import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../policy";

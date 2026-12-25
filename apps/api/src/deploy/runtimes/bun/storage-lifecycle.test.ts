@@ -1,6 +1,6 @@
 import { testId } from "../../../../test/helpers/uuid";
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 
 import { CoordinatorHealthStore } from "../../../server/engine/adapters/sqlite/health-store";
 import { restoredSessions, uploadPlan } from "../../../../test/helpers/upload-sessions";

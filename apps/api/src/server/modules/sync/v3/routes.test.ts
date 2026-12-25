@@ -3,7 +3,7 @@ import { socketServiceMock, testSocketSession } from "../../../../../test/helper
 import { createCoordinatorApi } from "../coordinator-api";
 import { CoordinatorControlMessageHandler } from "../websocket/control-message-handler";
 import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3-route";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
 import { author } from "../../../../../test/helpers/vault-engine";
 import { beginHeaders, child, id, json, mutation, object, plan } from "../../../../../test/helpers/v3-client";

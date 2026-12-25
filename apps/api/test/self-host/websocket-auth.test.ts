@@ -1,18 +1,17 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { request } from "node:http";
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "../../src/server/modules/sync";
 import { testId } from "../helpers/uuid";
-import { bootServer, connectSocket, decodeMessage, nextMessage, sendHello, signUpAndCreateVault } from "./harness";
+import { deferServerCleanup, testCleanup, bootServer, connectSocket, decodeMessage, nextMessage, sendHello, signUpAndCreateVault } from "./harness";
 
 describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 	it("never echoes credentials even when the first offered protocol contains the token", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("protocol-order"));
 		const auth = SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX + token;
@@ -41,9 +40,8 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 
 	it("sends a restart close and drains disconnect work before releasing the database", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("shutdown"));
 		const socket = await connectSocket(baseUrl, vaultId, token);
@@ -73,9 +71,8 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 
 	it("does not create vault SQLite databases on disk for rejected WebSocket upgrades", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("legit-device"));
@@ -91,21 +88,20 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 		expect(existsSync(path.join(dataDir, "vaults", `${mismatchVaultId}.sqlite`))).toBe(false);
 
 		const socket = await connectSocket(baseUrl, vaultId, token);
-		onTestFinished(() => socket.terminate());
+		cleanup.defer(() => socket.terminate());
 		await sendHello(socket, "valid-hello");
 		expect(existsSync(path.join(dataDir, "vaults", `${vaultId}.sqlite`))).toBe(true);
 	});
 
 	it("requires a supported client release before acknowledging a Bun sync socket", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("release-device"));
 		const supported = await connectSocket(baseUrl, vaultId, token);
-		onTestFinished(() => supported.terminate());
+		cleanup.defer(() => supported.terminate());
 		const reply = nextMessage(supported);
 		const hello = { type: "hello", requestId: "hello", lastKnownCursor: 0 };
 		supported.send(JSON.stringify({ ...hello, clientType: "obsidian-plugin", clientVersion: "0.8.0" }));
@@ -114,7 +110,7 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 
 		for (const client of [{}, { clientType: "obsidian-plugin" }, { clientType: "obsidian-plugin", clientVersion: "0.7.0" }]) {
 			const socket = await connectSocket(baseUrl, vaultId, token);
-			onTestFinished(() => socket.terminate());
+			cleanup.defer(() => socket.terminate());
 			const messages: unknown[] = [];
 			socket.on("message", message => messages.push(decodeMessage(message)));
 			const closed = new Promise<{ code: number; reason: string }>(resolve =>
@@ -129,14 +125,13 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 
 	it("rejects WebSocket reconnects to a paused vault with 503", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => server.close());
+		const cleanup = testCleanup();
+		deferServerCleanup(cleanup, { dataDir, runtime, server });
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("pause-device"));
 		const socket = await connectSocket(baseUrl, vaultId, token);
-		onTestFinished(() => socket.terminate());
+		cleanup.defer(() => socket.terminate());
 
 		const closed = new Promise<number>((resolve) => socket.once("close", resolve));
 		const coordinator = runtime.coordinatorNamespace.getByName(vaultId);

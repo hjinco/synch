@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { assessRepair, finishRepair } from "./repair-policy";
 import { decideManualPause } from "./pause-policy";
 

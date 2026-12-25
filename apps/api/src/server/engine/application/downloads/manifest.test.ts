@@ -1,5 +1,5 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
@@ -61,7 +61,7 @@ it.each(["block", "page"] as const)("authorizes each exact %s path and streams o
 		const row = f.stores.objects.read(id)!;
 		expect(f.blobStorage.download).toHaveBeenLastCalledWith(blobObjectKey(author.vaultId, id, {
 			kind: row.kind, generation: row.storageGeneration,
-		}), expect.any(AbortSignal));
+		}), expect.toSatisfy(signal => signal instanceof AbortSignal));
 		expect((await new Response(body).arrayBuffer()).byteLength).toBe(64);
 	}
 	expect(f.lease()).not.toBeNull();

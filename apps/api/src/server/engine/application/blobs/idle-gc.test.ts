@@ -1,5 +1,5 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { GC_BATCH_SIZE, GC_QUIET_MS } from "../../domain/blobs/gc-policy";

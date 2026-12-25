@@ -1,5 +1,5 @@
 import { testId } from "./uuid";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import type { SocketSession } from "../../src/server/engine";
 import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";

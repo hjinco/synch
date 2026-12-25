@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { getSubscriptionPlanPolicy } from "../../server/modules/subscription/policy";
 import { communityPolicy } from "./community";
 

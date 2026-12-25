@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { VaultActivity } from "./activity";
 
 it("closes admission immediately but waits for running work to finish", async () => {

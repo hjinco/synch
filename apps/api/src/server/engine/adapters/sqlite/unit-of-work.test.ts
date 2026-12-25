@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import * as schema from "../../../db/do";
 import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";

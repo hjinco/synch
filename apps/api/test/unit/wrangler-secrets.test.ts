@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 
 import { parse } from "jsonc-parser";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 const packageJsonPath = new URL("../../package.json", import.meta.url);
 

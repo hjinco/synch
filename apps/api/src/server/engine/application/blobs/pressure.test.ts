@@ -3,7 +3,7 @@ import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { VaultActivity } from "../vault/activity";
 import { createQuotaReclaimer } from "./pressure";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";

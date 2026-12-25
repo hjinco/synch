@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import {
 	BlobTransferService, CoordinatorClient, VerifySyncTokenService, createRequestTokenVerifier,
 	mapSyncAccessApplicationError, registerBlobTransferRoutes, registerCoordinatorProxyRoutes,

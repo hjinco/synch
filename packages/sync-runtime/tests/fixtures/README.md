@@ -115,7 +115,7 @@ deletion, recreation and cursor bounds. They omit timestamps and error wording.
 
 ```sh
 cargo nextest run --locked -p sync-runtime replication_contract
-pnpm -C apps/api exec vitest run --config ./vitest.unit.config.mts replication-contract
+pnpm -C apps/api exec bun --no-env-file test ./src/server/engine/adapters/sqlite/replication-contract.test.ts
 ```
 
 ## Realtime sessions

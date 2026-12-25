@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { createTestAccountDb } from "../../../../test/helpers/account-db";
 import { DEFAULT_VAULT_WRAPPER } from "../../../../test/helpers/api-client";
 import { createAccountService } from "../../composition/account";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { decideReuse, validChild, validRoot, type ObjectSpec, type StoredObject } from "./v3-objects";
 
 const block = { kind: "block", blobId: "b", sizeBytes: 64 } as const;

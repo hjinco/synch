@@ -3,7 +3,7 @@ import metadata from "../../metadata.json";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 
 import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { reconcileSharing, sharingDenial } from "./decisions";
 
 it("retains the highest revoked version and the longest outstanding token lifetime", () => {
