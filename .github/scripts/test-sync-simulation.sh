@@ -11,7 +11,6 @@ set -eu
 [[ ${*:1:7} == 'run --locked --profile simulation -p sync-simulation-explorer --' ]]
 shift 7
 echo "$*" >> "$CALLS"
-if [[ ${FAIL_ORDINARY:-} == true && $1 != --race-edits ]]; then exit 1; fi
 if [[ $1 == --race-edits ]]; then shift; fi
 if [[ $1 == --keep-going ]]; then shift; fi
 [[ $# == 2 ]]
@@ -70,10 +69,7 @@ SHARD=4 SHARDS=4 simulate schedule 1 || code=$?
 
 for event in push pull_request; do
   simulate "$event" 5
-  [[ $(cat "$CALLS") == $'1 32\n--race-edits 1 32' ]]
-  code=0
-  FAIL_ORDINARY=true simulate "$event" 5 || code=$?
-  [[ $code == 1 && $(wc -l < "$CALLS") -eq 2 ]]
+  [[ ! -s $CALLS && ! -s $GITHUB_STEP_SUMMARY ]]
 done
 simulate workflow_dispatch 8 4294967295 1
 [[ $(cat "$CALLS") == "4294967295 1" ]]

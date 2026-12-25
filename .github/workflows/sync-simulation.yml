@@ -72,7 +72,9 @@ jobs:
       - name: Run V3 sync simulations
         id: simulation
         # A failure in a fixed case must not discard a shard of generated cases.
-        if: "!cancelled() && steps.dependencies.outcome == 'success'"
+        if: >-
+          !cancelled() && steps.dependencies.outcome == 'success' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         shell: bash
         timeout-minutes: 80
         env:
