@@ -5,7 +5,6 @@ import {
   findLatestButton,
   getCreatedElementTexts,
   getOpenModals,
-  getSettingNames,
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
@@ -214,7 +213,7 @@ describe("connection flow wiring", () => {
 
     expect(listCreatableOrganizations).toHaveBeenCalledOnce();
     expect(getTextComponents()[0]?.value).toBe("Notes Vault");
-    expect(getSettingNames()).toContain(t("vault.createHeader"));
+    expect(getOpenModals().at(-1)?.titleEl.text).toBe(t("vault.createHeader"));
 
     getOpenModals().at(-1)?.close();
     await flowPromise;

@@ -103,9 +103,9 @@ export class DeletedFilesModal extends Modal {
       cls: "synch-deleted-files-footer",
     });
 
-    const heading = new Setting(headerEl).setName(t("deleted.header")).setHeading();
-    heading.settingEl.setAttribute("tabindex", "-1");
-    heading.settingEl.setAttribute(FOCUS_KEY_ATTR, "deleted:heading");
+    this.setTitle(t("deleted.header"));
+    this.titleEl.setAttribute("tabindex", "-1");
+    this.titleEl.setAttribute(FOCUS_KEY_ATTR, "deleted:heading");
     this.errorEl = headerEl.createEl("p", {
       cls: "synch-modal-error",
     });
@@ -215,7 +215,7 @@ export class DeletedFilesModal extends Modal {
         const targetKey = this.pendingFocusKey;
         this.pendingFocusKey = null;
         withPreservedFocus(
-          this.contentEl,
+          this.modalEl,
           () => {
             this.renderList();
             this.syncHeader();

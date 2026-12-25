@@ -22,6 +22,7 @@ export class SharingModal extends Modal {
     super(app);
   }
   onOpen(): void {
+    this.setTitle(t("sharing.title"));
     this.modalEl.addClass("synch-sharing-modal");
     this.contentEl.addClass("synch-sharing");
     void this.run();
@@ -58,7 +59,6 @@ export class SharingModal extends Modal {
     if (this.closed) return;
     this.controls = [];
     this.contentEl.empty();
-    this.contentEl.createEl("h2", { text: t("sharing.title") });
     const body = this.contentEl.createDiv();
     body.setAttribute("aria-live", "polite");
     const loading = body.createEl("p", { text: t("sharing.loading"), cls: "synch-sharing-hint" });

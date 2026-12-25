@@ -49,7 +49,7 @@ export class FolderSelectionModal extends Modal {
     contentEl.empty();
     this.folderRows.clear();
 
-    new Setting(contentEl).setName(this.options.labels.header).setHeading();
+    this.setTitle(this.options.labels.header);
     contentEl.createEl("p", {
       text: this.options.labels.selectHint,
     });

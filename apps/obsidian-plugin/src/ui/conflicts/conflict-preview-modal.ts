@@ -1,5 +1,5 @@
 import { isImagePath } from "@synch/sync-runtime/rules";
-import { Modal, Setting, type App } from "obsidian";
+import { Modal, type App } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 import { renderLineDiff } from "../render-line-diff";
@@ -36,7 +36,7 @@ export class ConflictPreviewModal extends Modal {
     const { conflict, preview } = this.options;
     const { contentEl } = this;
     contentEl.empty();
-    new Setting(contentEl).setName(t("conflict.previewHeader")).setHeading();
+    this.setTitle(t("conflict.previewHeader"));
     contentEl.createDiv({
       cls: "synch-preview-path",
       text: t("conflict.originalPath", { path: conflict.originalPath }),

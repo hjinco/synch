@@ -1053,14 +1053,11 @@ button.synch-status-bar-button:focus-visible {
   padding: 4px 8px 8px;
 }
 
-.synch-connect h2 {
-  margin: 0 0 20px;
-  font-size: 1.4em;
-  font-weight: var(--font-medium);
+.synch-connect-modal .modal-title {
   overflow-wrap: anywhere;
 }
 
-.synch-connect h2[tabindex="-1"]:focus-visible {
+.synch-connect-modal .modal-title:focus-visible {
   outline: 2px solid var(--background-modifier-border-focus);
   outline-offset: 2px;
   border-radius: var(--radius-s);
@@ -1345,11 +1342,6 @@ button.synch-status-bar-button:focus-visible {
 .synch-sharing-modal {
   width: 590px;
   max-width: calc(100vw - 32px);
-}
-
-.synch-sharing h2 {
-  margin: 0 0 8px;
-  font-size: var(--font-ui-large);
 }
 
 .synch-sharing-hint {

@@ -52,12 +52,14 @@ export class ConnectVaultModal extends Modal {
 
   onOpen(): void {
     this.modalEl.addClass("synch-connect-modal");
+    this.titleEl.setAttribute("tabindex", "-1");
+    this.titleEl.setAttribute("data-synch-focus-entry", "");
     this.contentEl.addClass("synch-connect");
     this.announcer?.destroy();
     this.announcer = new LiveRegionAnnouncer(this.modalEl);
     this.bodyEl = this.contentEl.createDiv();
     this.errorRegion = createFormErrorRegion(this.contentEl, { cls: "synch-modal-error" });
-    this.title(t("vault.choose"));
+    this.setTitle(t("vault.choose"));
     const loading = this.bodyEl.createEl("p", { text: t("loading"), cls: "synch-connect-hint" });
     void this.run(() => this.refresh()).finally(() => loading.remove());
   }
@@ -109,7 +111,7 @@ export class ConnectVaultModal extends Modal {
     this.screenTransitionPending = false;
     this.hadFocusBeforeTransition = false;
     if (shouldFocus) {
-      focusScreenEntry(this.bodyEl);
+      focusScreenEntry(this.modalEl);
     }
   }
 
@@ -120,12 +122,6 @@ export class ConnectVaultModal extends Modal {
     this.screenTransitionPending = true;
     this.controls = [];
     this.bodyEl.empty();
-  }
-
-  private title(title: string, description?: string): void {
-    const heading = this.bodyEl.createEl("h2", { text: title });
-    heading.setAttribute("tabindex", "-1");
-    if (description) this.bodyEl.createEl("p", { text: description, cls: "synch-connect-hint" });
   }
 
   private async run(action: () => Promise<void> | void, button?: ButtonComponent): Promise<void> {
@@ -170,7 +166,7 @@ export class ConnectVaultModal extends Modal {
 
   private renderList(items: ConnectableVault[]): void {
     this.resetScreen();
-    this.title(t("vault.choose"));
+    this.setTitle(t("vault.choose"));
     for (const owned of [true, false]) {
       const group = items.filter((item) => (item.vault.personal) === owned);
       if (!group.length) continue;
@@ -216,7 +212,7 @@ export class ConnectVaultModal extends Modal {
         await this.refresh();
       });
       if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
-      this.title(item.vault.name);
+      this.setTitle(item.vault.name);
       const blocked = await this.flow.blockingReason(item);
       this.flow.assertCurrentAccount();
       if (blocked) {

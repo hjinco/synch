@@ -60,6 +60,7 @@ export class SyncLogsModal extends Modal {
   }
 
   onOpen(): void {
+    this.setTitle(t("diagnostics.title"));
     this.modalEl.addClass("synch-logs-modal");
     this.displayedSnapshot = this.options.getSyncLogs();
     this.bufferedCount = 0;
@@ -109,8 +110,6 @@ export class SyncLogsModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     this.resetElementRefs();
-
-    new Setting(contentEl).setName(t("diagnostics.title")).setHeading();
 
     if (this.displayedSnapshot.count === 0) {
       this.renderedEmptyState = true;
