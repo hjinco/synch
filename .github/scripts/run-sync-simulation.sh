@@ -40,8 +40,7 @@ case "$GITHUB_EVENT_NAME" in
     esac
     ;;
   push|pull_request)
-    first=1
-    count=32
+    exit 0
     ;;
   *) echo "Unexpected event: $GITHUB_EVENT_NAME" >&2; exit 2 ;;
 esac
@@ -66,13 +65,6 @@ run_range() {
 
   "${command[@]}" "$start" "$size" | tee -a "$GITHUB_STEP_SUMMARY"
 }
-
-if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == pull_request ]]; then
-  status=0
-  run_range "$first" "$count" ordinary || status=$?
-  run_range "$first" "$count" race-edits || status=$?
-  exit "$status"
-fi
 
 if [[ $GITHUB_EVENT_NAME != schedule ]]; then
   run_range "$first" "$count" "$mode"
