@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { createTestAccountDb } from "../../../../../test/helpers/account-db";
 import * as s from "../../../db/d1";
 import { VaultSyncStatusRepository } from "../../sync/status-repository";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { SyncCoordinatorApplicationError } from "../../../engine";
 import { sharingDenial } from "../../../engine/domain/access/decisions";
 import { mapSyncCoordinatorApplicationError } from "./error-mapper";

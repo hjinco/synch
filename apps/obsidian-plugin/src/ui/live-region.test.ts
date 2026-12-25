@@ -362,12 +362,16 @@ describe("live region announcements across plugin surfaces", () => {
       listBlockedSyncFiles: async () => [],
       getStorageStatus: () => storageStatus,
       getStorageDisplayState: () => storageDisplayState,
+      getApiBaseUrl: () => "https://api.synch.run",
+      getOrganizationRole: () => "owner",
+      getSubscriptionStatus: () => ({ state: "idle" }),
+      ensureSubscriptionStatusCheck: async () => {},
     } as unknown as SynchSettingsController;
 
     const syncSetting = new Setting({} as HTMLElement);
     const syncControls = populateSyncStatusSetting(syncSetting, controller);
     const storageSetting = new Setting({} as HTMLElement);
-    const storageControls = populateStorageStatusSetting(storageSetting, controller);
+    const storageControls = populateStorageStatusSetting(storageSetting, new App(), controller);
 
     const [syncPolite, storagePolite] = getLiveRegions("polite");
     expect(syncPolite?.text).toBe("");

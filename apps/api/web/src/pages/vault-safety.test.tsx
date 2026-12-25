@@ -504,7 +504,7 @@ describe("vault safety", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(cryptoMock.createPasswordWrappedRemoteVaultKey).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     expect(await screen.findByRole("menuitem", { name: "Upgrade" })).toBeTruthy();
   });
 
@@ -555,7 +555,7 @@ describe("vault safety", () => {
     const createButton = screen.getByRole("button", { name: "Create vault" }) as HTMLButtonElement;
     expect(createButton.disabled).toBe(false);
 
-    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
     expect(screen.queryByRole("menuitem", { name: "Upgrade" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Manage billing" })).toBeNull();
   });

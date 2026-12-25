@@ -16,7 +16,6 @@ import {
   getSettingClasses,
   getSettingDescriptions,
   getSettingNames,
-  getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";

@@ -590,7 +590,12 @@ describe("SynchSettingTab", () => {
 
     expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
     expect(getSettingNames()).toContain(t("subscription.label"));
-    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", {
+        plan: t("subscription.freePlan"),
+        limit: "30 MB",
+      }),
+    );
     await findButton(t("subscription.upgrade"))?.click();
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
