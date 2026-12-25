@@ -2,10 +2,8 @@ import { App } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type {
   RemoteVaultSession,
-  SharingInvitation,
   SharingManager,
   SharingOrganization,
-  SharingOrganizationMember,
   SharingVault,
   VaultKeyRequest,
 } from "@synch/sync-client/remote";
@@ -14,7 +12,6 @@ import {
   findLatestButton,
   getCreatedElementTexts,
   getCreatedElements,
-  getDropdownComponents,
   getNotices,
   getSettings,
   getSettingDescriptions,
@@ -209,40 +206,19 @@ it("does not approve a request after disconnecting", async () => {
   expect(manager.approve).not.toHaveBeenCalled();
 });
 
-describe("in-plugin sharing upsell, restore, invites, and members", () => {
+describe("connected vault access and subscription status", () => {
   function setupManaged(options: {
-    connected?: boolean;
     role?: "owner" | "admin" | "member";
     sharingEnabled?: boolean;
-    memberLimit?: number;
     shared?: boolean;
     billingUrl?: string | null;
-    members?: SharingOrganizationMember[];
-    invitations?: SharingInvitation[];
-    vaultStatus?: "active" | "pending_key";
   } = {}) {
-    const members: SharingOrganizationMember[] = options.members ?? [
-      { id: "me", name: "Alex", email: "alex@acme.io", role: options.role ?? "owner" },
-      { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
-    ];
-    const invitations: SharingInvitation[] = options.invitations ?? [
-      {
-        id: "inv-1",
-        organizationId: "org-1",
-        email: "jordan@acme.io",
-        role: "member",
-        status: "pending",
-        expiresAt: "2026-12-22T00:00:00.000Z",
-        createdAt: "2026-12-20T00:00:00.000Z",
-        inviterId: "me",
-      },
-    ];
     const vault: SharingVault = {
       id: "vault-1",
       name: "Product Notes",
       personal: false,
       canManage: (options.role ?? "owner") !== "member",
-      status: options.vaultStatus ?? "active",
+      status: "active",
       shared: options.shared ?? true,
       members: [
         { userId: "me", name: "Alex", email: "alex@acme.io", canManage: true, status: "active" },
@@ -256,10 +232,12 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
       billingUrl: options.billingUrl === undefined ? "https://synch.run/billing?organizationId=org-1" : options.billingUrl,
       sharing: {
         enabled: options.sharingEnabled ?? true,
-        memberLimit: options.memberLimit ?? 3,
+        memberLimit: 3,
       },
-      members,
-      invitations,
+      members: [
+        { id: "me", name: "Alex", email: "alex@acme.io", role: options.role ?? "owner" },
+        { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
+      ],
       vaults: [vault],
     };
     const manager = {
@@ -267,18 +245,6 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
       client: {
         organizations: vi.fn(async () => [organization]),
         requests: vi.fn(async (): Promise<VaultKeyRequest[]> => []),
-        inviteMember: vi.fn(async () => ({
-          id: "inv-2",
-          url: "https://synch.run/invitations?invitationId=inv-2",
-          emailSent: true,
-        })),
-        resendInvitation: vi.fn(async () => ({
-          id: "inv-1",
-          url: "https://synch.run/invitations?invitationId=inv-1",
-          emailSent: true,
-        })),
-        cancelInvitation: vi.fn(async () => {}),
-        removeMember: vi.fn(async () => ({ pending: false })),
       },
       localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
       recipientVerificationCode: vi.fn(async () => "verified-local-code"),
@@ -289,10 +255,7 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     const modal = new SharingModal(
       new App(),
       manager as unknown as SharingManager,
-      () =>
-        (options.connected ?? true)
-          ? ({ summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession)
-          : null,
+      () => ({ summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession),
       () => true,
       openOrganizations,
       openBilling,
@@ -336,163 +299,31 @@ describe("in-plugin sharing upsell, restore, invites, and members", () => {
     expect(openBilling).toHaveBeenCalledWith(null, true);
   });
 
-  it("invites a collaborator by email and refreshes organization state", async () => {
-    const { modal, manager } = setupManaged({ role: "owner" });
-    modal.open();
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.seatsUsed", { used: 2, limit: 3 }));
-    const roleDropdown = getDropdownComponents().at(-1)!;
-    expect([...roleDropdown.options.keys()]).toEqual(["member", "admin"]);
-
-    const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
-    await emailInput.change("new@acme.io");
-    await roleDropdown.change("admin");
-    await findLatestButton(t("sharing.sendInvite"))!.click();
-    await tick();
-
-    expect(manager.client.inviteMember).toHaveBeenCalledWith("org-1", "new@acme.io", "admin");
-    expect(manager.client.organizations).toHaveBeenCalledTimes(2);
-    expect(getNotices()).toEqual([
-      { message: t("sharing.inviteSent", { email: "new@acme.io" }), timeout: 6000 },
-    ]);
-  });
-
-  it("displays fallback invite link with Copy link button when emailSent is false", async () => {
-    const { modal, manager } = setupManaged({ role: "owner" });
-    const inviteUrl = "https://synch.run/invitations?invitationId=inv-fallback";
-    manager.client.inviteMember.mockResolvedValue({
-      id: "inv-fallback",
-      url: inviteUrl,
-      emailSent: false,
+  it.each(["owner", "admin"] as const)("shows only active vault members to the %s and links to web management", async (role) => {
+    const { modal, organization, openOrganizations } = setupManaged({ role });
+    organization.vaults[0]!.members.push({
+      userId: "former", name: "Former", email: "former@acme.io", canManage: false, status: "revoked",
     });
-    const writeText = vi.fn(async () => {});
-    const originalNavigator = globalThis.navigator;
-    Object.defineProperty(globalThis, "navigator", {
-      value: { clipboard: { writeText } },
-      configurable: true,
-    });
-
-    try {
-      modal.open();
-      await tick();
-
-      const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
-      await emailInput.change("teammate@acme.io");
-      await findLatestButton(t("sharing.sendInvite"))!.click();
-      await tick();
-
-      expect(getTextComponents().some((input) => input.value === inviteUrl)).toBe(true);
-      const copyButton = findLatestButton(t("sharing.copyLink"));
-      expect(copyButton).toBeDefined();
-      await copyButton!.click();
-      await tick();
-
-      expect(writeText).toHaveBeenCalledWith(inviteUrl);
-      expect(getNotices().some((notice) => notice.message === t("sharing.linkCopied"))).toBe(true);
-    } finally {
-      Object.defineProperty(globalThis, "navigator", {
-        value: originalNavigator,
-        configurable: true,
-      });
-    }
-  });
-
-  it("resends and cancels pending invitations", async () => {
-    const { modal, manager } = setupManaged({ role: "owner" });
     modal.open();
     await tick();
 
-    expect(getSettingNames()).toContain("jordan@acme.io · Member");
-
-    await findLatestButton(t("sharing.resend"))!.click();
-    await tick();
-    expect(manager.client.resendInvitation).toHaveBeenCalledWith("org-1", "inv-1");
-    expect(getNotices().some((notice) => notice.message === t("sharing.inviteResent", { email: "jordan@acme.io" }))).toBe(true);
-
-    await findLatestButton(t("sharing.cancelInvite"))!.click();
-    await tick();
-    expect(manager.client.cancelInvitation).toHaveBeenCalledWith("org-1", "inv-1");
-    expect(getNotices().some((notice) => notice.message === t("sharing.inviteCanceled", { email: "jordan@acme.io" }))).toBe(true);
-  });
-
-  it("lists members with role and enrollment status and confirms before removing", async () => {
-    const { modal, manager } = setupManaged({ role: "owner" });
-    modal.open();
-    await tick();
-
+    expect(getCreatedElementTexts()).toContain(t("sharing.membersHeading"));
     expect(getSettingNames()).toContain("alex@acme.io");
-    expect(getSettingNames()).toContain("sam@acme.io");
-    expect(getSettingDescriptions()).toContain("Owner · Active");
-    expect(getSettingDescriptions()).toContain("Member · Key approval needed");
-    // Only Sam is removable (Alex is owner/self).
-    expect(buttonTexts().filter((text) => text === t("sharing.remove"))).toHaveLength(1);
-
-    const removeClick = findLatestButton(t("sharing.remove"))!.click();
-    await tick();
-    // ConfirmModal is now open with Remove confirmation button.
-    const confirmRemove = findLatestButton(t("sharing.remove"))!;
-    await confirmRemove.click();
-    await removeClick;
-    await tick();
-
-    expect(manager.client.removeMember).toHaveBeenCalledWith("org-1", "u2");
-    expect(getNotices().some((notice) => notice.message === t("sharing.memberRemoved", { member: "sam@acme.io" }))).toBe(true);
+    expect(getSettingNames()).not.toContain("sam@acme.io");
+    expect(getSettingNames()).not.toContain("former@acme.io");
+    expect(getSettingDescriptions()).toContain(t(role === "owner" ? "sharing.roleOwner" : "sharing.roleAdmin"));
+    expect(getTextComponents()).toHaveLength(0);
+    expect(buttonTexts()).toEqual([t("sharing.organizations"), t("sharing.refresh")]);
+    await findLatestButton(t("sharing.organizations"))!.click();
+    expect(openOrganizations).toHaveBeenCalledTimes(1);
   });
 
-  it("restricts admins from inviting admins or removing other admins", async () => {
-    const { modal } = setupManaged({
-      role: "admin",
-      memberLimit: 0,
-      members: [
-        { id: "owner-1", name: "Owner", email: "owner@acme.io", role: "owner" },
-        { id: "me", name: "Admin", email: "admin@acme.io", role: "admin" },
-        { id: "admin-2", name: "Admin 2", email: "admin2@acme.io", role: "admin" },
-        { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
-      ],
-    });
-    modal.open();
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.seatsUnlimited", { used: 4 }));
-    const roleDropdown = getDropdownComponents().at(-1)!;
-    expect([...roleDropdown.options.keys()]).toEqual(["member"]);
-    // Only the regular member Sam is removable by an admin.
-    expect(buttonTexts().filter((text) => text === t("sharing.remove"))).toHaveLength(1);
-  });
-
-  it("surfaces member limit errors via Notice without locking the modal", async () => {
-    const { modal, manager } = setupManaged({ role: "owner" });
-    manager.client.inviteMember.mockRejectedValue(
-      new Error("Member limit reached, or this person is already a member or invited"),
-    );
-    modal.open();
-    await tick();
-
-    const emailInput = getTextComponents().find((input) => input.placeholder === t("sharing.invitePlaceholder"))!;
-    await emailInput.change("extra@acme.io");
-    await findLatestButton(t("sharing.sendInvite"))!.click();
-    await tick();
-
-    expect(getNotices()).toEqual([
-      {
-        message: "Member limit reached, or this person is already a member or invited",
-        timeout: 10000,
-      },
-    ]);
-    expect(findLatestButton(t("sharing.sendInvite"))!.disabled).toBe(false);
-    expect(findLatestButton(t("sharing.refresh"))!.disabled).toBe(false);
-  });
-
-  it("hides admin invite and removal controls for non-manager members", async () => {
+  it("does not expose the vault member list to regular members", async () => {
     const { modal } = setupManaged({ role: "member" });
     modal.open();
     await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.connected"));
-    expect(buttonTexts()).not.toContain(t("sharing.sendInvite"));
-    expect(buttonTexts()).not.toContain(t("sharing.remove"));
-    expect(buttonTexts()).not.toContain(t("sharing.resend"));
-    expect(buttonTexts()).not.toContain(t("sharing.cancelInvite"));
+    expect(getCreatedElementTexts()).not.toContain(t("sharing.membersHeading"));
+    expect(getSettingNames()).not.toContain("alex@acme.io");
+    expect(getSettingNames()).not.toContain("sam@acme.io");
   });
 });

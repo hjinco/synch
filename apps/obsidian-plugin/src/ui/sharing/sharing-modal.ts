@@ -5,13 +5,11 @@ import {
   Setting,
   setIcon,
   type ButtonComponent,
-  type TextComponent,
 } from "obsidian";
 import {
   SharingManager,
   type RemoteVaultSession,
   type SharingOrganization,
-  type SharingOrganizationMember,
   type SharingRole,
   type SharingVault,
   type VaultKeyRequest,
@@ -19,7 +17,6 @@ import {
 import { openExternalUrl } from "../../adapters/external-browser";
 import { t } from "../../i18n";
 import { labelSettingControl } from "../accessible-form";
-import { openConfirmModal } from "../modals/confirm-modal";
 
 type DisableableControl = {
   setDisabled(disabled: boolean): unknown;
@@ -29,7 +26,6 @@ export class SharingModal extends Modal {
   private closed = false;
   private busy = false;
   private controls: DisableableControl[] = [];
-  private inviteLinks = new Map<string, { invitationId: string; url: string }>();
 
   constructor(
     app: App,
@@ -165,14 +161,8 @@ export class SharingModal extends Modal {
       return;
     }
 
-    const canManageOrganization =
-      Boolean(organization.id) &&
-      (organization.role === "owner" || organization.role === "admin");
-
-    if (canManageOrganization) {
-      this.renderInviteSection(access, organization);
+    if (vault.canManage && (organization.role === "owner" || organization.role === "admin")) {
       this.renderMembersSection(access, organization, vault);
-      this.renderPendingInvitationsSection(access, organization);
     }
 
     const requests = await this.manager.client.requests(vault.id);
@@ -239,130 +229,12 @@ export class SharingModal extends Modal {
     }
   }
 
-  private renderInviteSection(
-    parent: HTMLElement,
-    organization: SharingOrganization,
-  ): void {
-    const section = parent.createDiv({ cls: "synch-sharing-section" });
-    const header = section.createDiv({ cls: "synch-sharing-section-header" });
-    header.createEl("h4", {
-      text: t("sharing.inviteHeading"),
-      cls: "synch-sharing-section-title",
-    });
-    const usedSeats = organization.members?.length ?? 0;
-    const limit = organization.sharing.memberLimit;
-    header.createSpan({
-      text:
-        limit > 0
-          ? t("sharing.seatsUsed", { used: usedSeats, limit })
-          : t("sharing.seatsUnlimited", { used: usedSeats }),
-      cls: "synch-sharing-seat-usage",
-    });
-
-    let email = "";
-    let role: "admin" | "member" = "member";
-    const formSetting = new Setting(section);
-    formSetting.settingEl.addClass("synch-sharing-invite-form");
-    formSetting.addText((text) => {
-      text
-        .setPlaceholder(t("sharing.invitePlaceholder"))
-        .setDisabled(this.busy)
-        .onChange((value) => {
-          email = value;
-        });
-      text.inputEl.type = "email";
-      this.controls.push(text);
-    });
-    formSetting.addDropdown((dropdown) => {
-      dropdown.addOption("member", t("sharing.roleMember"));
-      if (organization.role === "owner") {
-        dropdown.addOption("admin", t("sharing.roleAdmin"));
-      }
-      dropdown
-        .setValue(role)
-        .setDisabled(this.busy)
-        .onChange((value) => {
-          role = value === "admin" ? "admin" : "member";
-        });
-      this.controls.push(dropdown);
-    });
-    formSetting.addButton((button) => {
-      button
-        .setButtonText(t("sharing.sendInvite"))
-        .setCta()
-        .setDisabled(this.busy)
-        .onClick(() => {
-          const trimmed = email.trim();
-          if (!trimmed) {
-            new Notice(t("sharing.inviteEmailRequired"), 6000);
-            return;
-          }
-          void this.run(button, async () => {
-            const result = await this.manager.client.inviteMember(
-              organization.id,
-              trimmed,
-              role,
-            );
-            if (result.emailSent) {
-              this.inviteLinks.delete(organization.id);
-              new Notice(t("sharing.inviteSent", { email: trimmed }), 6000);
-            } else {
-              this.inviteLinks.set(organization.id, {
-                invitationId: result.id,
-                url: result.url,
-              });
-              new Notice(t("sharing.inviteLinkReady"), 6000);
-            }
-          });
-        });
-      this.controls.push(button);
-    });
-
-    const fallbackLink = this.inviteLinks.get(organization.id);
-    if (fallbackLink) {
-      const linkBox = section.createDiv({ cls: "synch-sharing-invite-link" });
-      const linkSetting = new Setting(linkBox);
-      linkSetting.settingEl.addClass("synch-sharing-invite-link-row");
-      let linkInput!: TextComponent;
-      linkSetting.addText((text) => {
-        text.setValue(fallbackLink.url).setDisabled(this.busy);
-        text.inputEl.readOnly = true;
-        linkInput = text;
-        this.controls.push(text);
-      });
-      linkSetting.addButton((button) => {
-        button
-          .setButtonText(t("sharing.copyLink"))
-          .setDisabled(this.busy)
-          .onClick(() => {
-            void this.copyInviteLink(fallbackLink.url, linkInput);
-          });
-        this.controls.push(button);
-      });
-    }
-  }
-
-  private async copyInviteLink(url: string, input: TextComponent): Promise<void> {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-        new Notice(t("sharing.linkCopied"), 4000);
-        return;
-      }
-    } catch {
-      // Fall back to selecting the input when clipboard access is unavailable.
-    }
-    input.inputEl.focus();
-    input.inputEl.select();
-    new Notice(t("sharing.linkCopyFailed"), 6000);
-  }
-
   private renderMembersSection(
     parent: HTMLElement,
     organization: SharingOrganization,
     vault: SharingVault,
   ): void {
-    const members = organization.members ?? [];
+    const members = vault.members.filter((member) => member.status === "active");
     if (!members.length) return;
 
     const section = parent.createDiv({ cls: "synch-sharing-section" });
@@ -371,123 +243,12 @@ export class SharingModal extends Modal {
       cls: "synch-sharing-section-title",
     });
     const list = section.createDiv({ cls: "synch-sharing-list" });
+    const roles = new Map(organization.members?.map((member) => [member.id, member.role]));
     for (const member of members) {
-      const vaultMember = vault.members.find((item) => item.userId === member.id);
-      const label = member.email || member.name || member.id;
-      const roleLabel = this.formatRole(member.role);
-      const statusLabel = vaultMember ? this.formatVaultStatus(vaultMember.status) : null;
-      const setting = new Setting(list)
-        .setName(label)
-        .setDesc(statusLabel ? `${roleLabel} · ${statusLabel}` : roleLabel);
-      setting.settingEl.addClass("synch-sharing-list-row");
-      if (this.canRemoveMember(organization.role, member)) {
-        setting.addButton((button) => {
-          button
-            .setButtonText(t("sharing.remove"))
-            .setDisabled(this.busy)
-            .onClick(() => {
-              void this.confirmRemoveMember(button, organization.id, member);
-            });
-          button.buttonEl.addClass("synch-sharing-danger-action");
-          this.controls.push(button);
-        });
-      }
-    }
-  }
-
-  private canRemoveMember(
-    actorRole: SharingRole,
-    member: SharingOrganizationMember,
-  ): boolean {
-    if (member.role === "owner" || member.id === this.manager.userId) {
-      return false;
-    }
-    if (actorRole === "owner") {
-      return true;
-    }
-    return actorRole === "admin" && member.role !== "admin";
-  }
-
-  private async confirmRemoveMember(
-    button: ButtonComponent,
-    organizationId: string,
-    member: SharingOrganizationMember,
-  ): Promise<void> {
-    if (this.busy || this.closed) return;
-    const memberLabel = member.email || member.name || member.id;
-    const confirmed = await openConfirmModal(
-      this.app,
-      t("sharing.removeConfirm", { member: memberLabel }),
-      t("sharing.remove"),
-    );
-    if (!confirmed || this.closed) return;
-    await this.run(button, async () => {
-      await this.manager.client.removeMember(organizationId, member.id);
-      new Notice(t("sharing.memberRemoved", { member: memberLabel }), 6000);
-    });
-  }
-
-  private renderPendingInvitationsSection(
-    parent: HTMLElement,
-    organization: SharingOrganization,
-  ): void {
-    const pending = (organization.invitations ?? []).filter(
-      (invitation) => invitation.status === "pending",
-    );
-    if (!pending.length) return;
-
-    const section = parent.createDiv({ cls: "synch-sharing-section" });
-    section.createEl("h4", {
-      text: t("sharing.pendingInvitationsHeading"),
-      cls: "synch-sharing-section-title",
-    });
-    const list = section.createDiv({ cls: "synch-sharing-list" });
-    for (const invitation of pending) {
-      const roleLabel = this.formatRole(invitation.role ?? "member");
-      const setting = new Setting(list).setName(`${invitation.email} · ${roleLabel}`);
-      setting.settingEl.addClass("synch-sharing-list-row");
-      setting.addButton((button) => {
-        button
-          .setButtonText(t("sharing.resend"))
-          .setDisabled(this.busy)
-          .onClick(() =>
-            this.run(button, async () => {
-              const result = await this.manager.client.resendInvitation(
-                organization.id,
-                invitation.id,
-              );
-              if (result.emailSent) {
-                if (this.inviteLinks.get(organization.id)?.invitationId === invitation.id) {
-                  this.inviteLinks.delete(organization.id);
-                }
-                new Notice(t("sharing.inviteResent", { email: invitation.email }), 6000);
-              } else {
-                this.inviteLinks.set(organization.id, {
-                  invitationId: result.id,
-                  url: result.url,
-                });
-                new Notice(t("sharing.inviteLinkReady"), 6000);
-              }
-            }),
-          );
-        this.controls.push(button);
-      });
-      setting.addButton((button) => {
-        button
-          .setButtonText(t("sharing.cancelInvite"))
-          .setDisabled(this.busy)
-          .onClick(() =>
-            this.run(button, async () => {
-              await this.manager.client.cancelInvitation(organization.id, invitation.id);
-              if (this.inviteLinks.get(organization.id)?.invitationId === invitation.id) {
-                this.inviteLinks.delete(organization.id);
-              }
-              new Notice(t("sharing.inviteCanceled", { email: invitation.email }), 6000);
-            }),
-          );
-        button.buttonEl.addClass("synch-sharing-danger-action");
-        this.controls.push(button);
-      });
+      const row = new Setting(list).setName(member.email || member.name || member.userId);
+      const role = roles.get(member.userId);
+      if (role) row.setDesc(this.formatRole(role));
+      row.settingEl.addClass("synch-sharing-list-row");
     }
   }
 
@@ -499,19 +260,6 @@ export class SharingModal extends Modal {
         return t("sharing.roleAdmin");
       case "member":
         return t("sharing.roleMember");
-    }
-  }
-
-  private formatVaultStatus(status: string): string {
-    switch (status) {
-      case "active":
-        return t("sharing.statusActive");
-      case "pending_key":
-        return t("sharing.statusPendingKey");
-      case "revoked":
-        return t("sharing.statusRevoked");
-      default:
-        return status;
     }
   }
 
