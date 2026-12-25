@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, type SettingDefinitionItem } from "obsidian";
+import { App, Plugin, PluginSettingTab, type ButtonComponent, type SettingDefinitionItem } from "obsidian";
 
 import { ServerVersionRow } from "./server-version";
 import type { SynchUiEvent } from "../ui-events";
@@ -16,6 +16,7 @@ import type {
 } from "./sections";
 
 export class SynchSettingTab extends PluginSettingTab {
+  private signInButton: ButtonComponent | null = null;
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
@@ -35,6 +36,7 @@ export class SynchSettingTab extends PluginSettingTab {
     // after a vault disconnect). Drop the previous render's controls so
     // stale rows stop receiving UI events; rows still present re-register
     // their controls from their render callbacks.
+    this.signInButton = null;
     this.syncRowControls?.dispose();
     this.syncRowControls = null;
     this.storageRowControls?.dispose();
@@ -72,6 +74,9 @@ export class SynchSettingTab extends PluginSettingTab {
    */
   handleUiEvent(event: SynchUiEvent): void {
     switch (event.type) {
+      case "server-save-state-changed":
+        this.signInButton?.setDisabled(this.controller.isChangingApiServer());
+        return;
       case "sync-status-changed":
         this.syncRowControls?.refreshSyncStatus();
         return;
@@ -85,6 +90,7 @@ export class SynchSettingTab extends PluginSettingTab {
   }
 
   hide(): void {
+    this.signInButton = null;
     this.syncRowControls?.dispose();
     this.syncRowControls = null;
     this.storageRowControls?.dispose();
@@ -107,6 +113,7 @@ export class SynchSettingTab extends PluginSettingTab {
         this.isRetryingConnection = value;
       },
       requestRefresh: () => this.refresh(),
+      setSignInButton: (button) => { this.signInButton = button; },
       setSyncRowControls: (controls) => {
         this.syncRowControls = controls;
       },

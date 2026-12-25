@@ -6,6 +6,8 @@ import {
   isReservedSyncPath,
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
+import { checkServerHealth } from "../adapters/server-health";
+import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
@@ -81,6 +83,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly plugin = this.deps.plugin;
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
   private needsMoreStorage = false;
+  private changingApiServer = false;
   private pendingConnectionRetry: Promise<void> | null = null;
   private readonly vaultSettingsService = new SynchVaultSettingsService({
     getRemoteVaultId: () => this.connectedVaultId(),
@@ -335,6 +338,10 @@ export class SynchPluginController implements SynchSettingsController {
 
   hasAuthenticatedSession(): boolean {
     return this.application.hasAuthenticatedSession();
+  }
+
+  isChangingApiServer(): boolean {
+    return this.changingApiServer;
   }
 
   isDeviceLoginInProgress(): boolean {
@@ -663,13 +670,31 @@ export class SynchPluginController implements SynchSettingsController {
       throw new Error("Disconnect the current vault before changing the API server.");
     }
 
-    const changed = await this.settingsStore.updateApiBaseUrl(value);
-    if (changed) {
-      this.readinessCoordinator.connectionChanged("vault");
-      this.updateService.clearCommunityPluginUpdateStatus();
-      this.updateService.resetServerCompatibility();
-      await this.updateService.restoreServerNotice();
-      this.refreshUi();
+    if (this.changingApiServer) {
+      throw new Error(t("server.changeInProgress"));
+    }
+
+    // Keep login and competing changes out until the settings write has settled.
+    this.changingApiServer = true;
+    try {
+      this.emitUiEvent({ type: "server-save-state-changed" });
+      const normalized = parseApiBaseUrlInput(value, getDefaultApiBaseUrl());
+      const health = await checkServerHealth(normalized);
+      if (!health.ok) {
+        throw new Error(health.message);
+      }
+
+      const changed = await this.settingsStore.updateApiBaseUrl(normalized);
+      if (changed) {
+        this.readinessCoordinator.connectionChanged("vault");
+        this.updateService.clearCommunityPluginUpdateStatus();
+        this.updateService.resetServerCompatibility();
+        await this.updateService.restoreServerNotice();
+        this.refreshUi();
+      }
+    } finally {
+      this.changingApiServer = false;
+      this.emitUiEvent({ type: "server-save-state-changed" });
     }
   }
 
@@ -678,6 +703,8 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async beginDeviceLogin(): Promise<void> {
+    if (this.changingApiServer) return;
+
     const previousToken = this.authManager.getAuthSessionToken();
     let loginStarted = false;
 

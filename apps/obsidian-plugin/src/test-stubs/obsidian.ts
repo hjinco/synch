@@ -210,10 +210,16 @@ export class MockButtonComponent {
   text = "";
   disabled = false;
   destructive = false;
-  private clickCallback: (() => void | Promise<void>) | null = null;
+  private clickCallback: (() => unknown) | null = null;
+
+  constructor(private readonly dismiss?: () => void) {}
 
   setButtonText(value: string): this {
     this.text = value;
+    return this;
+  }
+
+  setSecondary(): this {
     return this;
   }
 
@@ -231,7 +237,7 @@ export class MockButtonComponent {
     return this;
   }
 
-  onClick(callback: () => void | Promise<void>): this {
+  onClick(callback: () => unknown): this {
     this.clickCallback = callback;
     return this;
   }
@@ -243,7 +249,8 @@ export class MockButtonComponent {
 
     this.buttonEl.addClass("mod-loading");
     try {
-      await this.clickCallback?.();
+      const keepOpen = await this.clickCallback?.();
+      if (!keepOpen) this.dismiss?.();
     } finally {
       this.buttonEl.removeClass("mod-loading");
     }
@@ -415,11 +422,17 @@ export class MockExtraButtonComponent {
   disabled = false;
   icon = "";
   tooltip = "";
+  private clickCallback: (() => void | Promise<void>) | null = null;
   extraSettingsEl = {
     classes: [] as string[],
+    attributes: {} as Record<string, string>,
     addClass: (value: string): void => {
       this.extraSettingsEl.classes.push(value);
     },
+    setAttribute: (name: string, value: string): void => {
+      this.extraSettingsEl.attributes[name] = value;
+    },
+    getAttribute: (name: string): string | null => this.extraSettingsEl.attributes[name] ?? null,
   };
 
   setDisabled(value: boolean): this {
@@ -435,6 +448,19 @@ export class MockExtraButtonComponent {
   setTooltip(value: string): this {
     this.tooltip = value;
     return this;
+  }
+
+  onClick(callback: () => void | Promise<void>): this {
+    this.clickCallback = callback;
+    return this;
+  }
+
+  async click(): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+
+    await this.clickCallback?.();
   }
 }
 
@@ -549,6 +575,21 @@ export class Modal {
   onOpen(): void {}
 
   onClose(): void {}
+}
+
+export class ConfirmationModal extends Modal {
+  buttonContainerEl = new MockElement();
+
+  addButton(configure: (button: MockButtonComponent) => void): this {
+    const button = new MockButtonComponent(() => this.close());
+    buttonComponents.push(button);
+    configure(button);
+    return this;
+  }
+
+  addCancelButton(text: string): this {
+    return this.addButton((button) => button.setButtonText(text));
+  }
 }
 
 export class Component {

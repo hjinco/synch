@@ -294,7 +294,7 @@ describe("SyncLogsModal", () => {
     await findLatestButton(t("diagnostics.copy"))?.click();
     expect(writeText).toHaveBeenCalledWith(fullText);
 
-    // Click Close -> closes modal.
+    expect(getOpenModals()).toHaveLength(1);
     await findLatestButton(t("close"))?.click();
     expect(getOpenModals()).toHaveLength(0);
   });

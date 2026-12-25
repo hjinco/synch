@@ -465,6 +465,38 @@ describe("AuthManager", () => {
     expect(manager.isDeviceLoginInProgress()).toBe(false);
   });
 
+  for (const phase of ["poll", "session lookup"]) {
+    it(`discards device approval if the server changes during ${phase}`, async () => {
+      const original = "https://original.example";
+      let server = original;
+      const getAuthenticatedUser = vi.fn(async () => {
+        if (phase === "session lookup") server = "https://other.example";
+        return testUser;
+      });
+      const manager = createManager({
+        sessionTokenStore,
+        getApiBaseUrl: () => server,
+        authClient: {
+          startDeviceAuthorization: async () => createAuthorization(),
+          pollDeviceAuthorization: async () => {
+            if (phase === "poll") server = "https://other.example";
+            return { status: "approved", accessToken: "approved-token", expiresIn: 60, scope: "sync" };
+          },
+          getAuthenticatedUser,
+        },
+        delay: async () => {},
+      });
+
+      await manager.beginDeviceLogin();
+
+      if (phase === "poll") expect(getAuthenticatedUser).not.toHaveBeenCalled();
+      else expect(getAuthenticatedUser).toHaveBeenCalledWith(original, "approved-token");
+      expect(manager.hasAuthenticatedSession()).toBe(false);
+      expect(await sessionTokenStore.read()).toBe("");
+      expect(manager.isDeviceLoginInProgress()).toBe(false);
+    });
+  }
+
   it("ignores a late poll response after cancellation", async () => {
     const authorization = createAuthorization();
     const poll = Promise.withResolvers<{
@@ -600,6 +632,7 @@ function createManager(
     authClient: Partial<AuthClient>;
     delay: (ms: number) => Promise<void>;
     notify: (event: AuthNoticeEvent) => void;
+    getApiBaseUrl: () => string;
     getLocale: () => string;
     deviceLoginReturnUri: string;
     openExternalUrl: (url: string) => void;
@@ -609,7 +642,7 @@ function createManager(
 ): AuthManager {
   return new AuthManager({
     sessionTokenStore: overrides.sessionTokenStore ?? new MemoryAuthSessionTokenStore(),
-    getApiBaseUrl: () => "http://127.0.0.1:8787",
+    getApiBaseUrl: overrides.getApiBaseUrl ?? (() => "http://127.0.0.1:8787"),
     refreshUi: overrides.refreshUi ?? vi.fn(),
     authClient: Object.assign(new AuthClient(createUnusedHttpClient(), "synch-test"), overrides.authClient),
     notify: overrides.notify ?? vi.fn(),

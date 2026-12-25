@@ -1,4 +1,4 @@
-import { Component, MarkdownRenderer, Modal, Notice, Setting, setIcon, type App } from "obsidian";
+import { Component, MarkdownRenderer, Modal, Notice, setIcon, type App } from "obsidian";
 
 import { renderLineDiff } from "../render-line-diff";
 import { t } from "../../i18n";
@@ -33,7 +33,7 @@ export class VersionPreviewModal extends Modal {
     this.renderComponent.load();
     const { contentEl } = this;
     contentEl.empty();
-    new Setting(contentEl).setName(t("version.previewHeader")).setHeading();
+    this.setTitle(t("version.previewHeader"));
     contentEl.createDiv({
       cls: "synch-preview-path",
       text: this.preview.path,

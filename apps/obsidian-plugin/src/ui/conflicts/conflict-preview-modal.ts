@@ -1,5 +1,5 @@
 import { isImagePath } from "@synch/sync-runtime/rules";
-import { Modal, Setting, type App } from "obsidian";
+import { ConfirmationModal, type App } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 import { renderLineDiff } from "../render-line-diff";
@@ -23,7 +23,7 @@ export interface ConflictPreviewModalOptions {
  * the list and placed under the comparison: the user picks a side while looking
  * at what that side contains, not from a file name alone.
  */
-export class ConflictPreviewModal extends Modal {
+export class ConflictPreviewModal extends ConfirmationModal {
   private readonly imageUrls: string[] = [];
   constructor(
     app: App,
@@ -35,8 +35,7 @@ export class ConflictPreviewModal extends Modal {
   onOpen(): void {
     const { conflict, preview } = this.options;
     const { contentEl } = this;
-    contentEl.empty();
-    new Setting(contentEl).setName(t("conflict.previewHeader")).setHeading();
+    this.setTitle(t("conflict.previewHeader"));
     contentEl.createDiv({
       cls: "synch-preview-path",
       text: t("conflict.originalPath", { path: conflict.originalPath }),
@@ -68,7 +67,7 @@ export class ConflictPreviewModal extends Modal {
       contentEl.createDiv({ cls: "synch-conflict-modal-hint", text: t("conflict.binaryNotice") });
     }
 
-    this.renderActions(contentEl);
+    this.renderActions();
   }
 
   onClose(): void {
@@ -77,33 +76,31 @@ export class ConflictPreviewModal extends Modal {
     this.contentEl.empty();
   }
 
-  private renderActions(contentEl: HTMLElement): void {
+  private renderActions(): void {
     const { preview } = this.options;
-    const buttons = contentEl.createDiv({ cls: "modal-button-container" });
 
     // "Keep original" is meaningless when there is no original to keep.
     if (preview.originalFile) {
-      this.addChoice(buttons, t("conflict.keepOriginal"), "keep-original");
+      this.addChoice(t("conflict.keepOriginal"), "keep-original");
     }
-    this.addChoice(buttons, t("conflict.keepCopy"), "keep-copy");
+    this.addChoice(t("conflict.keepCopy"), "keep-copy");
     if (preview.originalFile && preview.merged !== null) {
-      this.addChoice(buttons, t("conflict.merge"), "merge", true);
+      this.addChoice(t("conflict.merge"), "merge", true);
     }
   }
 
   private addChoice(
-    container: HTMLElement,
     label: string,
     action: ConflictAction,
     primary = false,
   ): void {
-    const button = container.createEl("button", {
-      text: label,
-      cls: primary ? "mod-cta" : undefined,
-    });
-    button.addEventListener("click", () => {
-      this.close();
-      this.options.onChoose(action);
+    this.addButton((button) => {
+      if (primary) button.setCta();
+      button.setButtonText(label).onClick(() => {
+        this.close();
+        this.options.onChoose(action);
+        return true;
+      });
     });
   }
 

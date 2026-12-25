@@ -1,4 +1,4 @@
-import { App, Modal, Setting, type ToggleComponent } from "obsidian";
+import { App, ConfirmationModal, Setting, type ToggleComponent } from "obsidian";
 
 import { t } from "../../../i18n";
 import { FOCUS_KEY_ATTR } from "../../focus";
@@ -27,7 +27,7 @@ interface FolderRowControls {
   toggle: ToggleComponent;
 }
 
-export class FolderSelectionModal extends Modal {
+export class FolderSelectionModal extends ConfirmationModal {
   private readonly selectedFolders: Set<string>;
   private readonly folderRows = new Map<string, FolderRowControls>();
 
@@ -49,7 +49,7 @@ export class FolderSelectionModal extends Modal {
     contentEl.empty();
     this.folderRows.clear();
 
-    new Setting(contentEl).setName(this.options.labels.header).setHeading();
+    this.setTitle(this.options.labels.header);
     contentEl.createEl("p", {
       text: this.options.labels.selectHint,
     });
@@ -72,22 +72,13 @@ export class FolderSelectionModal extends Modal {
       this.syncFolderRows();
     }
 
-    new Setting(contentEl)
-      .addButton((button) => {
-        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:cancel");
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        });
-      })
-      .addButton((button) => {
-        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
-        button.setButtonText(t("done")).setCta().onClick(() => {
-          void this.options.onSubmit(
-            [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
-          );
-          this.close();
-        });
+    this.addCancelButton(t("cancel"));
+    this.addButton((button) => {
+      button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
+      button.setButtonText(t("done")).setCta().onClick(() => {
+        void this.options.onSubmit([...this.selectedFolders].sort((a, b) => a.localeCompare(b)));
       });
+    });
   }
 
   onClose(): void {

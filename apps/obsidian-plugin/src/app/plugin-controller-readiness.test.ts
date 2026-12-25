@@ -480,7 +480,14 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("signs out locally during pending_network even when the server is unreachable and unlocks server URL changes", async () => {
     const plugin = await createConnectedPlugin({ apiBaseUrl: "https://old.sync.example" });
     setRequestUrlMock(
-      vi.fn(async () => {
+      vi.fn(async (input: unknown) => {
+        const url = typeof input === "string" ? input : (input as { url?: string })?.url ?? "";
+        if (url === "https://new.sync.example/health") {
+          return {
+            status: 200,
+            json: { ok: true, service: "synch-api", version: "0.8.2" },
+          };
+        }
         throw new Error("Failed to fetch");
       }),
     );

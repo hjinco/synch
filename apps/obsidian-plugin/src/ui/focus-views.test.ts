@@ -35,6 +35,11 @@ class DomButtonComponent {
     return this;
   }
 
+  setSecondary(): this {
+    this.buttonEl.classList.add("mod-secondary");
+    return this;
+  }
+
   setCta(): this {
     this.buttonEl.classList.add("mod-cta");
     return this;
@@ -163,6 +168,12 @@ class DomSetting {
     return this;
   }
 
+  addExtraButton(cb: (button: DomButtonComponent & { extraSettingsEl: HTMLElement; setIcon(): void; setTooltip(): void }) => void): this {
+    const button = new DomButtonComponent(this.controlEl);
+    cb(Object.assign(button, { extraSettingsEl: button.buttonEl, setIcon() {}, setTooltip() {} }));
+    return this;
+  }
+
   addText(cb: (text: DomTextComponent) => void): this {
     cb(new DomTextComponent(this.controlEl));
     return this;
@@ -170,6 +181,7 @@ class DomSetting {
 }
 
 class DomModal {
+  titleEl = document.createElement("div");
   modalEl: HTMLDivElement;
   contentEl: HTMLDivElement;
 
@@ -178,7 +190,13 @@ class DomModal {
     this.modalEl.className = "modal";
     this.contentEl = document.createElement("div");
     this.contentEl.className = "modal-content";
-    this.modalEl.append(this.contentEl);
+    this.titleEl.className = "modal-title";
+    this.modalEl.append(this.titleEl, this.contentEl);
+  }
+
+  setTitle(title: string): this {
+    this.titleEl.textContent = title;
+    return this;
   }
 
   open(): void {
@@ -212,6 +230,18 @@ class DomItemView {
 vi.mock("obsidian", () => ({
   App: class {},
   Modal: DomModal,
+  ConfirmationModal: class extends DomModal {
+    buttonContainerEl = this.modalEl.createDiv();
+
+    addButton(configure: (button: DomButtonComponent) => void): this {
+      configure(new DomButtonComponent(this.buttonContainerEl));
+      return this;
+    }
+
+    addCancelButton(label: string): this {
+      return this.addButton((button) => button.setButtonText(label).onClick(() => this.close()));
+    }
+  },
   ItemView: DomItemView,
   Setting: DomSetting,
   Notice: class {
@@ -516,7 +546,7 @@ describe("SynchVersionHistoryView focus restoration", () => {
 });
 
 describe("ConnectVaultModal screen transition focus", () => {
-  it("moves focus to the new screen h2 heading when transitioning between list and access screens", async () => {
+  it("updates and focuses the native modal title when switching vault screens", async () => {
     const vaultItem = {
       vault: {
         id: "vault-1",
@@ -535,6 +565,7 @@ describe("ConnectVaultModal screen transition focus", () => {
       assertCurrentAccount: vi.fn(),
       list: vi.fn(async () => [vaultItem]),
       blockingReason: vi.fn(async (): Promise<string | null> => null),
+      needsMergeWarning: vi.fn(async () => false),
       localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
       verificationCode: vi.fn(async () => "code"),
       request: vi.fn(async () => {}),
@@ -545,6 +576,8 @@ describe("ConnectVaultModal screen transition focus", () => {
     modal.open();
     await tick();
 
+    const listTitle = modal.titleEl.textContent;
+    expect(listTitle).toBeTruthy();
     // Focus the vault choice button and activate it to enter the access screen.
     const choiceButton = modal.contentEl.querySelector<HTMLButtonElement>(
       ".synch-connect-choice button",
@@ -553,20 +586,27 @@ describe("ConnectVaultModal screen transition focus", () => {
     choiceButton.click();
     await tick();
 
-    const accessHeading = modal.contentEl.querySelector("h2")!;
+    expect(modal.contentEl.querySelector("h2")).toBeNull();
+    expect(modal.contentEl.querySelector('input[type="password"]')).not.toBeNull();
+    expect(modal.buttonContainerEl.hidden).toBe(false);
+    expect(modal.buttonContainerEl.querySelectorAll("button")).toHaveLength(2);
+    const accessHeading = modal.titleEl;
     expect(accessHeading.textContent).toBe("Team notes");
     expect(accessHeading.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(accessHeading);
 
     // Activate Back button to return to the vault list screen.
-    const backButton = modal.contentEl.querySelector<HTMLButtonElement>(
-      ".synch-connect-back button",
+    const backButton = modal.buttonContainerEl.querySelector<HTMLButtonElement>(
+      "button.mod-secondary",
     )!;
     backButton.focus();
     backButton.click();
     await tick();
 
-    const listHeading = modal.contentEl.querySelector("h2")!;
+    expect(modal.buttonContainerEl.hidden).toBe(true);
+    expect(modal.buttonContainerEl.querySelector("button")).toBeNull();
+    const listHeading = modal.titleEl;
+    expect(listHeading.textContent).toBe(listTitle);
     expect(listHeading.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(listHeading);
   });

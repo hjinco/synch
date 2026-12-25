@@ -69,6 +69,9 @@ describe("vault safety", () => {
       (screen.getByRole("button", { name: "Creating..." }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+    const toggles = screen.getAllByRole("button", { name: "Show password" });
+    expect(toggles).toHaveLength(2);
+    for (const toggle of toggles) expect(toggle.hasAttribute("disabled")).toBe(true);
     fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
     await user.keyboard("{Escape}");
     expect(close).not.toHaveBeenCalled();
@@ -111,6 +114,37 @@ describe("vault safety", () => {
     ).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("reveals passwords independently without submitting the form", async () => {
+    render(
+      <CreateVaultDialog
+        organizationId="org-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const password = screen.getByLabelText("Vault password") as HTMLInputElement;
+    const confirm = screen.getByLabelText("Confirm vault password") as HTMLInputElement;
+    const [toggle, confirmToggle] = screen.getAllByRole("button", { name: "Show password" });
+    await user.type(screen.getByLabelText("Vault name"), "Personal");
+    await user.type(password, "correct-passphrase");
+    await user.type(confirm, "correct-passphrase");
+
+    await user.click(toggle);
+    expect(password.type).toBe("text");
+    expect(confirm.type).toBe("password");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide password");
+    await user.click(confirmToggle);
+    await user.click(toggle);
+    expect(password.type).toBe("password");
+    expect(confirm.type).toBe("text");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(cryptoMock.createPasswordWrappedRemoteVaultKey).not.toHaveBeenCalled();
+  });
+
   it.each(["deleted", "failed", "running", "queued"])("requires the exact vault name and reports the deletion result (%s)", async (result) => {
     fetchMock
       .mockResolvedValueOnce(json({ message: "Try again" }, 503))

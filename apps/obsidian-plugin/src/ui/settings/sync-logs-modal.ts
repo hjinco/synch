@@ -1,5 +1,5 @@
 import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
-import { App, Modal, Notice, Setting, setIcon } from "obsidian";
+import { App, ConfirmationModal, Notice, setIcon } from "obsidian";
 
 import { t } from "../../i18n";
 import { copyReport } from "./diagnostic-report";
@@ -24,7 +24,7 @@ const FILTER_OPTIONS: readonly { id: SyncLogFilter; label: () => string }[] = [
   { id: "files", label: () => t("diagnostics.filterFiles") },
 ];
 
-export class SyncLogsModal extends Modal {
+export class SyncLogsModal extends ConfirmationModal {
   private unsubscribe: (() => void) | null = null;
   private refreshTimer?: number;
 
@@ -60,6 +60,7 @@ export class SyncLogsModal extends Modal {
   }
 
   onOpen(): void {
+    this.setTitle(t("diagnostics.title"));
     this.modalEl.addClass("synch-logs-modal");
     this.displayedSnapshot = this.options.getSyncLogs();
     this.bufferedCount = 0;
@@ -109,8 +110,6 @@ export class SyncLogsModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     this.resetElementRefs();
-
-    new Setting(contentEl).setName(t("diagnostics.title")).setHeading();
 
     if (this.displayedSnapshot.count === 0) {
       this.renderedEmptyState = true;
@@ -326,12 +325,10 @@ export class SyncLogsModal extends Modal {
   }
 
   private renderActions(hasLogs: boolean): void {
-    const actions = new Setting(this.contentEl);
-    actions.settingEl.addClass("synch-diagnostics-actions");
-    actions.settingEl.addClass("synch-logs-actions");
-
+    this.buttonContainerEl.empty();
     if (hasLogs) {
-      actions.addButton((button) => {
+      this.addButton((button) => {
+        button.setSecondary();
         button.buttonEl.addClass("synch-logs-clear-btn");
         return button.setButtonText(t("diagnostics.clear")).onClick(async () => {
           try {
@@ -340,10 +337,11 @@ export class SyncLogsModal extends Modal {
           } catch {
             new Notice(t("diagnostics.clearFailed"));
           }
+          return true;
         });
       });
 
-      actions.addButton((button) =>
+      this.addButton((button) =>
         button.setButtonText(t("diagnostics.export")).onClick(() => {
           const isFiltered = this.isFilterActive();
           const exportText = buildExportText(
@@ -357,10 +355,11 @@ export class SyncLogsModal extends Modal {
             this.contentEl.ownerDocument,
           );
           new Notice(ok ? t("diagnostics.exported") : t("diagnostics.exportFailed"));
+          return true;
         }),
       );
 
-      actions.addButton((button) =>
+      this.addButton((button) =>
         button
           .setButtonText(t("diagnostics.copy"))
           .setCta()
@@ -370,15 +369,12 @@ export class SyncLogsModal extends Modal {
               null,
               { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
             );
+            return true;
           }),
       );
     }
 
-    actions.addButton((button) =>
-      button.setButtonText(t("close")).onClick(() => {
-        this.close();
-      }),
-    );
+    this.addCancelButton(t("close"));
   }
 
   private updateClearSearchButton(): void {

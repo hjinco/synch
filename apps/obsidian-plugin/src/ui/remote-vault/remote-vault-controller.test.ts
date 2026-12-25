@@ -6,6 +6,7 @@ import {
   getCreatedElementTexts,
   getOpenModals,
   getTextComponents,
+  getToggleComponents,
   resetObsidianMocks,
   setLanguage,
 } from "../../test-stubs/obsidian";
@@ -70,9 +71,15 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
     },
   });
   const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate(); });
+  const createRemoteVault = vi.fn(async () => {});
+  const listCreatableOrganizations = vi.fn(async () => []);
   const deps: SynchRemoteVaultControllerDeps = {
     plugin,
-    remoteVaultManager: { bootstrapRemoteVault: bootstrap } as unknown as RemoteVaultPort,
+    remoteVaultManager: {
+      bootstrapRemoteVault: bootstrap,
+      createRemoteVault,
+      listCreatableOrganizations,
+    } as unknown as RemoteVaultPort,
     syncController: {} as RemoteVaultSyncPort,
     clearSyncTokenState: vi.fn(), getApiBaseUrl: () => "https://api.synch.run",
     getStoredRemoteVaultId: () => null,
@@ -85,24 +92,48 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
     })),
     hasConnectedRemoteVault: () => false,
     initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-    ensureAutoSyncState: vi.fn(async () => {}), resetSyncConnection: vi.fn(async () => {}),
+    ensureAutoSyncState: vi.fn(async () => {}),
+    resetSyncConnection: vi.fn(async () => {}),
     notifyError: vi.fn(),
   };
-  return { controller: new SynchRemoteVaultController(deps), deps, bootstrap };
+  return { controller: new SynchRemoteVaultController(deps), deps, bootstrap, createRemoteVault };
 }
 
 describe("connection flow wiring", () => {
   beforeEach(resetObsidianMocks);
 
-  it("connects a personal vault with existing files and starts sync on submission", async () => {
+  it("warns before connecting a non-empty personal vault and starting sync", async () => {
     const { controller, deps, bootstrap } = connectionFixture("owner", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
     await nextTask();
     await latestButton("Notes").click();
+    expect(getCreatedElementTexts()).toContain(t("vault.nonEmptyPersonalWarning"));
+    expect(getToggleComponents()).toHaveLength(0);
+    expect(latestButton(t("vault.connect")).disabled).toBe(false);
     await getTextComponents().at(-1)?.change("my password");
     await latestButton(t("vault.connect")).click();
     await result;
     expect(bootstrap).toHaveBeenCalledOnce();
+    expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
+    expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
+    expect(deps.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("applies the current sync setting after creating a remote vault", async () => {
+    const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
+    Object.assign(deps.plugin.app.vault, { getName: () => "   " });
+    const result = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    const [nameInput, passwordInput, confirmInput] = getTextComponents().slice(-3);
+    expect(nameInput?.value).toBe("");
+    await nameInput?.change("Personal");
+    await passwordInput?.change("correct horse battery staple");
+    await confirmInput?.change("correct horse battery staple");
+    void latestButton(t("vault.create")).click();
+    await nextTask();
+    await latestButton(t("vault.backupConfirm")).click();
+    await result;
+    expect(createRemoteVault).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
     expect(deps.ensureAutoSyncState).toHaveBeenCalledOnce();
     expect(deps.notifyError).not.toHaveBeenCalled();
@@ -135,5 +166,27 @@ describe("connection flow wiring", () => {
     expect(deps.createVaultAccessContext).toHaveBeenCalledTimes(2);
     getOpenModals().at(-1)?.close();
     await second;
+  });
+
+  it("opens Create Vault with the local name from the empty picker", async () => {
+    const { controller, deps, createRemoteVault } = connectionFixture("owner", []);
+    Object.assign(deps.plugin.app.vault, { getName: () => "Notes Vault" });
+    deps.createVaultAccessContext = vi.fn(async () => ({
+      manager: { client: { organizations: async () => [] } } as unknown as SharingManager,
+      isCurrentAccount: () => true,
+    }));
+
+    const flowPromise = controller.connectRemoteVaultFromPrompt();
+    await nextTask();
+    expect(getCreatedElementTexts()).toContain(t("vault.noVaults"));
+    await latestButton(t("vault.create")).click();
+    await nextTask();
+    expect(getTextComponents()[0]?.value).toBe("Notes Vault");
+    expect(getOpenModals().at(-1)?.titleEl.text).toBe(t("vault.createHeader"));
+
+    getOpenModals().at(-1)?.close();
+    await flowPromise;
+    expect(createRemoteVault).not.toHaveBeenCalled();
+    expect(deps.ensureAutoSyncState).not.toHaveBeenCalled();
   });
 });

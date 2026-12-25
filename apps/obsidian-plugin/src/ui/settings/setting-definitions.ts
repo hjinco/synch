@@ -1,6 +1,7 @@
 import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type {
   App,
+  ButtonComponent,
   SettingDefinition,
   SettingDefinitionItem,
 } from "obsidian";
@@ -53,6 +54,7 @@ export interface SynchSettingDefinitionsHost {
   serverVersion: ServerVersionRow;
   controller: SynchSettingsController;
   showSelfHostedServerUrl: boolean | null;
+  setSignInButton(button: ButtonComponent): void;
   setShowSelfHostedServerUrl(value: boolean): void;
   isRetryingConnection: boolean;
   setRetryingConnection(value: boolean): void;
@@ -135,6 +137,7 @@ export function buildSynchSettingDefinitions(
               controller,
               isDeviceLoginInProgress,
               requestRefresh,
+              (button) => host.setSignInButton(button),
             );
           },
         },

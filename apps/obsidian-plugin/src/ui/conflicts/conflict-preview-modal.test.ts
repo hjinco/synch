@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { App } from "obsidian";
 
-import { getCreatedElements, getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
+import { buttonTexts, getCreatedElements, getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
 import type { SynchConflictFile } from "../contracts";
 import type { ConflictPreview } from "./conflict-preview";
@@ -35,8 +35,7 @@ describe("conflict comparison snapshots", () => {
   it("uses captured missing-original contents and availability, even if list metadata is stale", () => {
     const { modal, vault } = openModal(preview(null, "captured copy\n"));
     expect(getCreatedElementTexts()).toContain("captured copy\n");
-    const buttons = getCreatedElements().filter((element) => element.tag === "button").map((element) => element.text);
-    expect(buttons).toEqual(["Keep copy"]);
+    expect(buttonTexts()).toEqual(["Keep copy"]);
     expect(vault.readBinary).not.toHaveBeenCalled();
     modal.onClose();
   });
@@ -65,7 +64,7 @@ describe("conflict comparison snapshots", () => {
     const displayed = preview("one\n", "one\ncopy\n");
     displayed.merged = displayed.copy;
     const { modal } = openModal(displayed);
-    expect(getCreatedElements().filter((element) => element.tag === "button").map((element) => element.text))
+    expect(buttonTexts())
       .toEqual(["Keep original", "Keep copy", "Merge automatically"]);
     modal.onClose();
   });

@@ -72,6 +72,11 @@ export class ConnectVaultFlow {
     return null;
   }
 
+  async needsMergeWarning(item: ConnectableVault): Promise<boolean> {
+    if (!item.vault.personal) return false;
+    return await this.deps.hasExistingFiles();
+  }
+
   async localRequest(vaultId: string) {
     this.assertCurrentAccount();
     const request = await this.deps.manager.localRequest(vaultId);

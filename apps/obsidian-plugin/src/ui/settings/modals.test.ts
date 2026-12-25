@@ -275,6 +275,9 @@ describe("FolderSelectionModal", () => {
   it.each([
     {
       name: "excluded folders",
+      header: t("excluded.header"),
+      parentName: "Projects",
+      siblingName: "Notes",
       create: (onSubmit: (paths: string[]) => Promise<void>) =>
         new FolderSelectionModal(new App(), {
           availableFolders: ["Projects", "Projects/Alpha", "Notes"],
@@ -291,6 +294,9 @@ describe("FolderSelectionModal", () => {
     },
     {
       name: "included hidden folders",
+      header: t("hiddenFolders.header"),
+      parentName: ".config",
+      siblingName: ".git",
       create: (onSubmit: (paths: string[]) => Promise<void>) =>
         new FolderSelectionModal(new App(), {
           availableFolders: [".config", ".config/sub", ".git"],
@@ -305,7 +311,7 @@ describe("FolderSelectionModal", () => {
         }),
       inheritedLabel: (parent: string) => t("hiddenFolders.inherited", { parent }),
     },
-  ])("$name updates inherited child rows in place without emptying contentEl", async ({ create, inheritedLabel }) => {
+  ])("$name updates inherited child rows in place without emptying contentEl", async ({ create, inheritedLabel, header, parentName, siblingName }) => {
     const onSubmit = vi.fn(async () => {});
     const modal = create(onSubmit);
     const contentEmptySpy = vi.spyOn(modal.contentEl, "empty");
@@ -313,6 +319,8 @@ describe("FolderSelectionModal", () => {
     modal.open();
     expect(contentEmptySpy).toHaveBeenCalledTimes(1);
 
+    expect(modal.titleEl.textContent).toBe(header);
+    expect(getSettingNames()).not.toContain(header);
     const [parentToggle, childToggle, siblingToggle] = getToggleComponents();
     expect(parentToggle?.value).toBe(false);
     expect(childToggle?.value).toBe(false);
@@ -324,7 +332,6 @@ describe("FolderSelectionModal", () => {
     expect(contentEmptySpy).toHaveBeenCalledTimes(1);
     expect(childToggle!.value).toBe(true);
 
-    const parentName = getSettingNames()[1]!;
     await parentToggle!.change(true);
     expect(contentEmptySpy).toHaveBeenCalledTimes(1);
     expect(parentToggle!.value).toBe(true);
@@ -343,6 +350,6 @@ describe("FolderSelectionModal", () => {
     // Selecting sibling and submitting reports only the selected folder.
     await siblingToggle!.change(true);
     await findLatestButton(t("done"))!.click();
-    expect(onSubmit).toHaveBeenCalledWith([getSettingNames()[3]!]);
+    expect(onSubmit).toHaveBeenCalledWith([siblingName]);
   });
 });
