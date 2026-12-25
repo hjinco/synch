@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
+import { App, ConfirmationModal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
 import {
   SharingManager,
   type SharingVault,
@@ -8,7 +8,7 @@ import {
 import { t } from "../../i18n";
 import { labelSettingControl } from "../accessible-form";
 
-export class SharingModal extends Modal {
+export class SharingModal extends ConfirmationModal {
   private closed = false;
   private busy = false;
   private controls: ButtonComponent[] = [];
@@ -62,17 +62,23 @@ export class SharingModal extends Modal {
     const body = this.contentEl.createDiv();
     body.setAttribute("aria-live", "polite");
     const loading = body.createEl("p", { text: t("sharing.loading"), cls: "synch-sharing-hint" });
-    const footer = this.contentEl.createDiv({ cls: "synch-sharing-footer" });
-    new Setting(footer).addButton((button) => {
-      button.setButtonText(t("sharing.organizations")).onClick(this.openOrganizations);
+    this.buttonContainerEl.empty();
+    this.addButton((button) => {
+      button.setSecondary().setButtonText(t("sharing.organizations")).onClick(() => {
+        this.openOrganizations();
+        return true;
+      });
       button.setDisabled(this.busy);
       this.controls.push(button);
       button.buttonEl.addClass("synch-sharing-web-link");
       setIcon(button.buttonEl.createSpan(), "arrow-up-right");
     });
     let refreshButton!: ButtonComponent;
-    new Setting(footer).addButton((button) => {
-      button.setButtonText(t("sharing.refresh")).setDisabled(this.busy).onClick(() => this.run(button));
+    this.addButton((button) => {
+      button.setButtonText(t("sharing.refresh")).setDisabled(this.busy).onClick(async () => {
+        await this.run(button);
+        return true;
+      });
       this.controls.push(button);
       refreshButton = button;
       refreshButton.buttonEl.ariaBusy = "true";

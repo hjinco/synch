@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
+import { App, ConfirmationModal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import {
   createFormErrorRegion,
@@ -20,7 +20,7 @@ export function openConnectVaultModal(
   return new ConnectVaultModal(app, flow, preferredVaultId, onCreateVault).openAndWait();
 }
 
-export class ConnectVaultModal extends Modal {
+export class ConnectVaultModal extends ConfirmationModal {
   private resolve: ((connected: boolean) => void) | null = null;
   private connected = false;
   private createRequested = false;
@@ -52,6 +52,8 @@ export class ConnectVaultModal extends Modal {
 
   onOpen(): void {
     this.modalEl.addClass("synch-connect-modal");
+    this.buttonContainerEl.addClass("synch-connect-actions");
+    this.buttonContainerEl.hidden = true;
     this.titleEl.setAttribute("tabindex", "-1");
     this.titleEl.setAttribute("data-synch-focus-entry", "");
     this.contentEl.addClass("synch-connect");
@@ -86,11 +88,10 @@ export class ConnectVaultModal extends Modal {
     return row;
   }
 
-  private addButton(setting: Setting, label: string, action: () => Promise<void> | void, cta = false): ButtonComponent {
+  private addRowButton(setting: Setting, label: string, action: () => Promise<void> | void): ButtonComponent {
     let control!: ButtonComponent;
     setting.addButton((button) => {
       button.setButtonText(label).setDisabled(this.busy).onClick(() => this.run(action, button));
-      if (cta) button.setCta();
       this.controls.push(button);
       control = button;
     });
@@ -98,7 +99,17 @@ export class ConnectVaultModal extends Modal {
   }
 
   private primary(label: string, action: () => Promise<void> | void): ButtonComponent {
-    return this.addButton(this.row("synch-connect-primary"), label, action, true);
+    let control!: ButtonComponent;
+    this.buttonContainerEl.hidden = false;
+    this.addButton((button) => {
+      button.setButtonText(label).setCta().setDisabled(this.busy).onClick(async () => {
+        await this.run(action, button);
+        return true;
+      });
+      this.controls.push(button);
+      control = button;
+    });
+    return control;
   }
 
   private hasModalFocus(): boolean {
@@ -122,6 +133,8 @@ export class ConnectVaultModal extends Modal {
     this.screenTransitionPending = true;
     this.controls = [];
     this.bodyEl.empty();
+    this.buttonContainerEl.empty();
+    this.buttonContainerEl.hidden = true;
   }
 
   private async run(action: () => Promise<void> | void, button?: ButtonComponent): Promise<void> {
@@ -174,7 +187,7 @@ export class ConnectVaultModal extends Modal {
       // A previous connection affects ordering only; the user always chooses.
       group.sort((a, b) => Number(b.vault.id === this.preferredId) - Number(a.vault.id === this.preferredId));
       for (const item of group) {
-        const button = this.addButton(this.row("synch-connect-choice"), item.vault.name, async () => {
+        const button = this.addRowButton(this.row("synch-connect-choice"), item.vault.name, async () => {
           this.selectedId = item.vault.id;
           await this.refresh();
         });
@@ -207,7 +220,7 @@ export class ConnectVaultModal extends Modal {
   private async renderAccess(item: ConnectableVault): Promise<void> {
     this.resetScreen();
     try {
-      this.addButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
+      this.addRowButton(this.row("synch-connect-back"), t("vault.allVaults"), async () => {
         this.selectedId = null;
         await this.refresh();
       });
@@ -247,7 +260,7 @@ export class ConnectVaultModal extends Modal {
         this.bodyEl.createEl("p", { text: t("sharing.yourCode"), cls: "synch-connect-hint" });
         const code = await this.flow.verificationCode(vault.id);
         this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
-        this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
+        this.addRowButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
           await this.copyVerificationCode(code);
         });
         this.primary(t("vault.checkApproval"), () => this.refresh());
@@ -289,7 +302,7 @@ export class ConnectVaultModal extends Modal {
 
   private renderRestart(vaultId: string, parent = this.bodyEl): void {
     parent.createEl("p", { text: t("sharing.restartHelp"), cls: "synch-connect-hint" });
-    this.addButton(this.row("synch-connect-secondary", parent), t("sharing.restart"), async () => {
+    this.addRowButton(this.row("synch-connect-secondary", parent), t("sharing.restart"), async () => {
       await this.flow.request(vaultId, true);
       await this.refresh();
     });

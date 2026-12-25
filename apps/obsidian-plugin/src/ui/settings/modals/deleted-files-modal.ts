@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, type ButtonComponent, type ToggleComponent } from "obsidian";
+import { App, ConfirmationModal, Notice, Setting, type ButtonComponent, type ToggleComponent } from "obsidian";
 
 import { t } from "../../../i18n";
 import type {
@@ -23,7 +23,7 @@ interface DeletedFileRowControls {
   toggle: ToggleComponent;
 }
 
-export class DeletedFilesModal extends Modal {
+export class DeletedFilesModal extends ConfirmationModal {
   private readonly selectedEntryIds = new Set<string>();
   private readonly rowControls = new Map<string, DeletedFileRowControls>();
   private deletedFiles: SynchDeletedFile[] = [];
@@ -99,9 +99,6 @@ export class DeletedFilesModal extends Modal {
     this.listEl = contentEl.createDiv({
       cls: "synch-deleted-files-list",
     });
-    const footerEl = contentEl.createDiv({
-      cls: "synch-deleted-files-footer",
-    });
 
     this.setTitle(t("deleted.header"));
     this.titleEl.setAttribute("tabindex", "-1");
@@ -130,15 +127,15 @@ export class DeletedFilesModal extends Modal {
     this.selectAllSettingEl = selectAll.settingEl;
     this.selectAllSettingEl.hidden = true;
 
-    const actions = new Setting(footerEl);
-    actions.settingEl.addClass("synch-deleted-files-actions");
-    actions
+    this.buttonContainerEl.addClass("synch-deleted-files-actions");
+    this
       .addButton((button) => {
         this.refreshButton = button;
         button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:refresh");
         button.setButtonText(t("refresh")).onClick(() => {
           this.pendingFocusKey = "deleted:refresh";
           void this.loadDeletedFiles();
+          return true;
         });
       })
       .addButton((button) => {
@@ -149,6 +146,7 @@ export class DeletedFilesModal extends Modal {
           .setCta()
           .onClick(() => {
             void this.restoreSelected();
+            return true;
           });
       })
       .addButton((button) => {
@@ -159,14 +157,10 @@ export class DeletedFilesModal extends Modal {
           .setDestructive()
           .onClick(() => {
             void this.purgeSelected();
+            return true;
           });
       })
-      .addButton((button) => {
-        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "deleted:close");
-        button.setButtonText(t("close")).onClick(() => {
-          this.close();
-        });
-      });
+      .addCancelButton(t("close"));
 
     this.syncHeader();
     this.syncFooter();

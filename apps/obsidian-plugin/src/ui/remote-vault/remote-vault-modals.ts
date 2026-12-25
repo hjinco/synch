@@ -1,4 +1,4 @@
-import { App, ConfirmationModal, Modal, Setting } from "obsidian";
+import { App, ConfirmationModal, Setting } from "obsidian";
 
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import {
@@ -214,7 +214,7 @@ class CreateRemoteVaultModal extends ConfirmationModal {
   }
 }
 
-class ConfirmCreateRemoteVaultBackupModal extends Modal {
+class ConfirmCreateRemoteVaultBackupModal extends ConfirmationModal {
   private resolver: ((value: boolean) => void) | null = null;
   private confirmed = false;
 
@@ -227,8 +227,6 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
 
   onOpen(): void {
     const { contentEl } = this;
-    contentEl.empty();
-
     this.setTitle(t("vault.backupHeader"));
     contentEl.createEl("p", {
       cls: "synch-modal-hint",
@@ -239,18 +237,12 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
       text: t("vault.backupHint"),
     });
 
-    new Setting(contentEl)
-      .addButton((button) => {
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        });
-      })
-      .addButton((button) => {
-        button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
-          this.confirmed = true;
-          this.close();
-        });
+    this.addCancelButton(t("cancel"));
+    this.addButton((button) => {
+      button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
+        this.confirmed = true;
       });
+    });
   }
 
   onClose(): void {

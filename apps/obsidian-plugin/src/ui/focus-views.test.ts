@@ -225,6 +225,18 @@ class DomItemView {
 vi.mock("obsidian", () => ({
   App: class {},
   Modal: DomModal,
+  ConfirmationModal: class extends DomModal {
+    buttonContainerEl = this.modalEl.createDiv();
+
+    addButton(configure: (button: DomButtonComponent) => void): this {
+      configure(new DomButtonComponent(this.buttonContainerEl));
+      return this;
+    }
+
+    addCancelButton(label: string): this {
+      return this.addButton((button) => button.setButtonText(label).onClick(() => this.close()));
+    }
+  },
   ItemView: DomItemView,
   Setting: DomSetting,
   Notice: class {
@@ -571,6 +583,8 @@ describe("ConnectVaultModal screen transition focus", () => {
 
     expect(modal.contentEl.querySelector("h2")).toBeNull();
     expect(modal.contentEl.querySelector('input[type="password"]')).not.toBeNull();
+    expect(modal.buttonContainerEl.hidden).toBe(false);
+    expect(modal.buttonContainerEl.querySelectorAll("button")).toHaveLength(1);
     const accessHeading = modal.titleEl;
     expect(accessHeading.textContent).toBe("Team notes");
     expect(accessHeading.getAttribute("tabindex")).toBe("-1");
@@ -584,6 +598,8 @@ describe("ConnectVaultModal screen transition focus", () => {
     backButton.click();
     await tick();
 
+    expect(modal.buttonContainerEl.hidden).toBe(true);
+    expect(modal.buttonContainerEl.querySelector("button")).toBeNull();
     const listHeading = modal.titleEl;
     expect(listHeading.textContent).toBe(listTitle);
     expect(listHeading.getAttribute("tabindex")).toBe("-1");

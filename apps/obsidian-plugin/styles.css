@@ -29,11 +29,6 @@
   white-space: pre;
 }
 
-.synch-diagnostics-actions {
-  border: none;
-  padding-inline: 0;
-}
-
 .modal.synch-logs-modal {
   max-width: min(820px, 94vw);
   width: min(820px, 94vw);
@@ -340,27 +335,8 @@
   color: var(--text-muted);
 }
 
-.synch-logs-actions {
-  flex: 0 0 auto;
-  padding-bottom: 0;
-  padding-top: 0.75rem;
-}
-
-.synch-logs-actions .setting-item-info {
-  display: none;
-}
-
-.synch-logs-actions .setting-item-control {
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  justify-content: flex-end;
-  width: 100%;
-}
-
-.synch-logs-actions .synch-logs-clear-btn {
+.synch-logs-modal .synch-logs-clear-btn {
   color: var(--text-error);
-  margin-inline-end: auto;
 }
 
 @media (max-width: 600px) {
@@ -666,8 +642,7 @@ button.synch-status-bar-button:focus-visible {
   display: none;
 }
 
-.synch-deleted-files-header,
-.synch-deleted-files-footer {
+.synch-deleted-files-header {
   flex: 0 0 auto;
 }
 
@@ -701,19 +676,7 @@ button.synch-status-bar-button:focus-visible {
   padding-top: 0.75rem;
 }
 
-.synch-deleted-files-footer {
-  background: var(--background-primary);
-  border-top: 1px solid var(--background-modifier-border);
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-}
-
-.synch-deleted-files-footer .setting-item {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.synch-deleted-files-actions .setting-item-control {
+.synch-deleted-files-actions {
   display: grid;
   gap: 0.5rem;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -721,7 +684,7 @@ button.synch-status-bar-button:focus-visible {
   width: 100%;
 }
 
-.synch-deleted-files-actions .setting-item-control button {
+.synch-deleted-files-actions button {
   height: auto;
   min-height: var(--input-height);
   min-width: 0;
@@ -730,7 +693,7 @@ button.synch-status-bar-button:focus-visible {
 }
 
 @media (max-width: 480px) {
-  .synch-deleted-files-actions .setting-item-control {
+  .synch-deleted-files-actions {
     grid-template-columns: 1fr;
   }
 }
@@ -1062,6 +1025,10 @@ button.synch-status-bar-button:focus-visible {
   padding: 4px 8px 8px;
 }
 
+.synch-connect-modal .synch-connect-actions[hidden] {
+  display: none;
+}
+
 .synch-connect-modal .modal-title {
   overflow-wrap: anywhere;
 }
@@ -1087,14 +1054,12 @@ button.synch-status-bar-button:focus-visible {
 }
 
 .synch-connect-choice .setting-item-info,
-.synch-connect-primary .setting-item-info,
 .synch-connect-secondary .setting-item-info,
 .synch-connect-back .setting-item-info {
   display: none;
 }
 
-.synch-connect-choice .setting-item-control,
-.synch-connect-primary .setting-item-control {
+.synch-connect-choice .setting-item-control {
   width: 100%;
 }
 
@@ -1245,18 +1210,6 @@ button.synch-status-bar-button:focus-visible {
 .synch-password-field .synch-password-toggle:is(:hover, :focus-visible) {
   background-color: var(--background-modifier-hover);
   color: var(--text-normal);
-}
-
-.synch-connect .synch-connect-primary {
-  margin-top: 24px;
-}
-
-.synch-connect-primary button {
-  width: 100%;
-  min-height: 40px;
-  height: auto;
-  white-space: normal;
-  padding: 10px 14px;
 }
 
 .synch-connect .synch-connect-secondary {
@@ -1436,29 +1389,7 @@ button.synch-status-bar-button:focus-visible {
   min-width: 0;
 }
 
-.synch-sharing-footer {
-  border-top: 1px solid var(--background-modifier-border);
-  padding-top: 16px;
-  margin-top: 16px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-}
-
-.modal.synch-sharing-modal .synch-sharing-footer .setting-item {
-  padding: 0;
-}
-
-.synch-sharing-footer .setting-item-info {
-  display: none;
-}
-
-.synch-sharing-footer .setting-item:last-child {
-  margin-left: auto;
-}
-
-.synch-sharing-footer .synch-sharing-web-link {
+.synch-sharing-modal .synch-sharing-web-link {
   color: var(--text-accent);
   background: transparent;
   box-shadow: none;

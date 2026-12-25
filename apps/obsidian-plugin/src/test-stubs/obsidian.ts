@@ -219,6 +219,10 @@ export class MockButtonComponent {
     return this;
   }
 
+  setSecondary(): this {
+    return this;
+  }
+
   setCta(): this {
     return this;
   }
@@ -574,6 +578,8 @@ export class Modal {
 }
 
 export class ConfirmationModal extends Modal {
+  buttonContainerEl = new MockElement();
+
   addButton(configure: (button: MockButtonComponent) => void): this {
     const button = new MockButtonComponent(() => this.close());
     buttonComponents.push(button);
