@@ -1088,8 +1088,7 @@ button.synch-status-bar-button:focus-visible {
 }
 
 .synch-connect-choice .setting-item-control,
-.synch-connect-primary .setting-item-control,
-.synch-connect-field .setting-item-control {
+.synch-connect-primary .setting-item-control {
   width: 100%;
 }
 
@@ -1191,33 +1190,34 @@ button.synch-status-bar-button:focus-visible {
 }
 
 .synch-connect .synch-connect-field {
+  margin-top: 20px;
+}
+
+.modal .setting-item.synch-password-field {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  margin-top: 20px;
 }
 
-.synch-connect-field .setting-item-info {
+.synch-password-field .setting-item-info {
   margin: 0;
-}
-
-.synch-connect-field input {
-  width: 100%;
-  min-width: 0;
-  min-height: 40px;
 }
 
 .synch-password-field .setting-item-control {
   --synch-reveal-size: 28px;
   position: relative;
-  justify-content: flex-end;
+  flex: none;
+  width: 100%;
   min-width: 0;
 }
 
 .synch-password-field .setting-item-control input {
   box-sizing: border-box;
+  width: 100%;
   min-width: 0;
+  max-width: none;
+  min-height: 40px;
   padding-inline-end: calc(var(--synch-reveal-size) + 10px);
 }
 
