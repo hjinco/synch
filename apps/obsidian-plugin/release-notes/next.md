@@ -8,7 +8,7 @@
 ## Changed
 
 - Place both password fields below their labels in Create vault so they use the full width of the dialog.
-- Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
+- Prefill the local Obsidian vault name and show the password recovery warning only beside the password field.
 - Check `/health` before saving a custom server URL and show an error if the server is unreachable or invalid.
 - Show a merge warning before connecting a personal remote vault to a non-empty local vault.
 

@@ -268,7 +268,6 @@ export const ja = {
     "vault.connect": "Vaultを接続",
     "vault.create": "Vaultを作成",
     "vault.createHeader": "Vaultを作成",
-    "vault.createHint": "このデバイスで vault パスワードを使ってノートを暗号化します。パスワードを忘れると復元できないため、安全に保管してください。",
     "vault.disconnect": "Vaultの接続を解除",
     "vault.disconnectConfirmTitle": "Vaultの接続を解除しますか？",
     "vault.disconnectConfirm": "同期が停止し、ローカルの同期状態がリセットされます。端末のノートは残ります。",

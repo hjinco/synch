@@ -268,7 +268,6 @@ export const zhCn = {
     "vault.connect": "连接 vault",
     "vault.create": "创建 vault",
     "vault.createHeader": "创建 Vault",
-    "vault.createHint": "使用 vault 密码在此设备上加密你的笔记。请妥善保管此密码，忘记后无法恢复。",
     "vault.disconnect": "断开 vault",
     "vault.disconnectConfirmTitle": "确定断开 vault？",
     "vault.disconnectConfirm": "将停止同步并重置本地同步状态。本地笔记会保留。",

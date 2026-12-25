@@ -268,7 +268,6 @@ export const zhTw = {
     "vault.connect": "連接 vault",
     "vault.create": "建立 vault",
     "vault.createHeader": "建立 Vault",
-    "vault.createHint": "使用 vault 密碼在此裝置上加密你的筆記。請妥善保管此密碼，忘記後無法復原。",
     "vault.disconnect": "中斷 vault",
     "vault.disconnectConfirmTitle": "確定中斷 vault？",
     "vault.disconnectConfirm": "將停止同步並重設本機同步狀態。本機筆記會保留。",

@@ -262,7 +262,6 @@ export const ko = {
     "vault.connect": "Vault 연결",
     "vault.create": "Vault 생성",
     "vault.createHeader": "Vault 생성",
-    "vault.createHint": "이 기기에서 vault 비밀번호로 노트를 암호화합니다. 비밀번호를 잊으면 복구할 수 없으므로 안전하게 보관하세요.",
     "vault.disconnect": "Vault 연결 해제",
     "vault.disconnectConfirmTitle": "Vault 연결을 해제하시겠습니까?",
     "vault.disconnectConfirm": "동기화가 중지되고 로컬 동기화 상태가 초기화됩니다. 이 기기의 노트는 그대로 남습니다.",

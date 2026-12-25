@@ -279,7 +279,6 @@ export const en = {
     "vault.connect": "Connect vault",
     "vault.create": "Create vault",
     "vault.createHeader": "Create Vault",
-    "vault.createHint": "Encrypt your notes on this device with a vault password. Keep this password safe because a forgotten password cannot be recovered.",
     "vault.disconnect": "Disconnect vault",
     "vault.disconnectConfirmTitle": "Disconnect vault?",
     "vault.disconnectConfirm": "Sync will stop and local sync data will reset. Your notes will stay on this device.",

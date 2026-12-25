@@ -86,10 +86,6 @@ class CreateRemoteVaultModal extends Modal {
     };
 
     new Setting(contentEl).setName(t("vault.createHeader")).setHeading();
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.createHint"),
-    });
 
     if (this.organizations.length > 0) {
       const organizationSetting = new Setting(contentEl).setName(t("sharing.organization"));

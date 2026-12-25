@@ -131,9 +131,8 @@ describe("create vault modal", () => {
 
     const [nameInput] = getTextComponents();
     expect(nameInput?.value).toBe("Personal");
-    expect(getCreatedElementTexts()).toContain(t("vault.createHint"));
+    expect(getCreatedElements().some((el) => el.classes.includes("synch-modal-hint"))).toBe(false);
     expect(getSettingDescriptions()).toContain(t("vault.passwordDescCreate"));
-    expect(t("vault.createHint").toLowerCase()).not.toContain("wrap");
     expect(t("vault.passwordDescCreate").toLowerCase()).not.toContain("wrap");
   });
 

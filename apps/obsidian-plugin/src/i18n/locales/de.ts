@@ -285,7 +285,6 @@ export const de = {
     "vault.connect": "Vault verbinden",
     "vault.create": "Vault erstellen",
     "vault.createHeader": "Vault erstellen",
-    "vault.createHint": "Verschlüsseln Sie Ihre Notizen auf diesem Gerät mit einem Vault-Passwort. Bewahren Sie dieses Passwort sicher auf, da ein vergessenes Passwort nicht wiederhergestellt werden kann.",
     "vault.disconnect": "Vault trennen",
     "vault.disconnectConfirmTitle": "Vault trennen?",
     "vault.disconnectConfirm": "Die Synchronisierung stoppt und der lokale Sync-Status wird zurückgesetzt. Lokale Notizen bleiben erhalten.",
