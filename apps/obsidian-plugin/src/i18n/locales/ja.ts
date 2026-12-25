@@ -235,6 +235,7 @@ export const ja = {
     "server.heading": "サーバー",
     "server.mode": "セルフホストサーバーを使用",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "サーバーの変更が完了してから、もう一度お試しください。",
     "server.saved": "サーバーURLを保存しました。",
     "server.savedCloud": "既定のサーバーを使用します。",
     "server.version": "サーバーのバージョン",

@@ -30,6 +30,7 @@
 
 ## Fixed
 
+- Prevent server changes and device sign-in from overlapping so sign-in stays on the server where it started.
 - Fixed a case where moving a file back to its original name could detach its version history if a scan finished before the rename notification.
 - Fixed an `Unresolved v3 revision` error when you kept typing during an upload. Synch now syncs the latest save automatically.
 - Fixed a sync stall when two files swapped names on one device and the same file was edited on both devices.

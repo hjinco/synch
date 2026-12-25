@@ -83,6 +83,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly plugin = this.deps.plugin;
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
   private needsMoreStorage = false;
+  private changingApiServer = false;
   private pendingConnectionRetry: Promise<void> | null = null;
   private readonly vaultSettingsService = new SynchVaultSettingsService({
     getRemoteVaultId: () => this.connectedVaultId(),
@@ -702,19 +703,29 @@ export class SynchPluginController implements SynchSettingsController {
       throw new Error("Disconnect the current vault before changing the API server.");
     }
 
-    const normalized = parseApiBaseUrlInput(value, getDefaultApiBaseUrl());
-    const health = await checkServerHealth(normalized);
-    if (!health.ok) {
-      throw new Error(health.message);
+    if (this.changingApiServer) {
+      throw new Error(t("server.changeInProgress"));
     }
 
-    const changed = await this.settingsStore.updateApiBaseUrl(normalized);
-    if (changed) {
-      this.readinessCoordinator.connectionChanged("vault");
-      this.updateService.clearCommunityPluginUpdateStatus();
-      this.updateService.resetServerCompatibility();
-      await this.updateService.restoreServerNotice();
-      this.refreshUi();
+    // Keep login and competing changes out until the settings write has settled.
+    this.changingApiServer = true;
+    try {
+      const normalized = parseApiBaseUrlInput(value, getDefaultApiBaseUrl());
+      const health = await checkServerHealth(normalized);
+      if (!health.ok) {
+        throw new Error(health.message);
+      }
+
+      const changed = await this.settingsStore.updateApiBaseUrl(normalized);
+      if (changed) {
+        this.readinessCoordinator.connectionChanged("vault");
+        this.updateService.clearCommunityPluginUpdateStatus();
+        this.updateService.resetServerCompatibility();
+        await this.updateService.restoreServerNotice();
+        this.refreshUi();
+      }
+    } finally {
+      this.changingApiServer = false;
     }
   }
 
@@ -723,6 +734,11 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async beginDeviceLogin(): Promise<void> {
+    if (this.changingApiServer) {
+      new Notice(t("server.changeInProgress"));
+      return;
+    }
+
     const previousToken = this.authManager.getAuthSessionToken();
     let loginStarted = false;
 

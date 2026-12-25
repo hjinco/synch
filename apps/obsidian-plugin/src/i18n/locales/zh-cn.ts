@@ -235,6 +235,7 @@ export const zhCn = {
     "server.heading": "服务器",
     "server.mode": "使用自托管服务器",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "请等待服务器更改完成后再试。",
     "server.saved": "服务器 URL 已保存。",
     "server.savedCloud": "已选择默认服务器。",
     "server.version": "服务器版本",

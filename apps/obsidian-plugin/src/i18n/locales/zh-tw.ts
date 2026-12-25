@@ -235,6 +235,7 @@ export const zhTw = {
     "server.heading": "伺服器",
     "server.mode": "使用自架伺服器",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "請等候伺服器變更完成後再試。",
     "server.saved": "伺服器 URL 已儲存。",
     "server.savedCloud": "已選擇預設伺服器。",
     "server.version": "伺服器版本",

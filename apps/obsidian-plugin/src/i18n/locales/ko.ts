@@ -229,6 +229,7 @@ export const ko = {
     "server.heading": "서버",
     "server.mode": "자체 호스팅 서버 사용",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "서버 변경이 끝난 후 다시 시도해 주세요.",
     "server.saved": "서버 URL이 저장되었습니다.",
     "server.savedCloud": "기본 서버를 사용합니다.",
     "server.version": "서버 버전",

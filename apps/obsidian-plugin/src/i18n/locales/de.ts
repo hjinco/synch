@@ -242,6 +242,7 @@ export const de = {
     "server.heading": "Server",
     "server.mode": "Selbst gehosteten Server verwenden",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "Bitte warte, bis der Serverwechsel abgeschlossen ist, und versuche es erneut.",
     "server.saved": "Server-URL gespeichert.",
     "server.savedCloud": "Standardserver ausgewählt.",
     "server.saveFailed": ({ message }: { message: string }) => `Servereinstellungen konnten nicht gespeichert werden: ${message}`,

@@ -233,6 +233,7 @@ export const en = {
     "server.heading": "Server",
     "server.mode": "Use a self-hosted server",
     "server.placeholder": "https://sync.example.com",
+    "server.changeInProgress": "Please wait until the server change finishes, then try again.",
     "server.saved": "Server URL saved.",
     "server.savedCloud": "Default server selected.",
     "server.saveFailed": ({ message }: { message: string }) => `Server settings could not be saved: ${message}`,
