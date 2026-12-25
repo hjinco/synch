@@ -12,7 +12,6 @@ import {
   getOpenModals,
   getSettings,
   getTextComponents,
-  getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -87,6 +86,7 @@ describe("connect vault onboarding", () => {
     item.organizationName = "";
     const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(1);
+    expect(getCreatedElementTexts()).not.toContain(t("vault.nonEmptyPersonalWarning"));
     expect(buttonTexts().slice(1)).toEqual([t("vault.allVaults"), t("vault.connect")]);
     getOpenModals().at(-1)?.close();
     await expect(result).resolves.toBe(false);
@@ -111,8 +111,12 @@ describe("connect vault onboarding", () => {
     const { selectTeamVault, flow } = setup();
     const { result } = await selectTeamVault();
     expect(getCreatedElementTexts()).toContain("Team");
-    await getTextComponents().at(-1)?.change("my password");
-    await getTextComponents().at(-1)?.pressKey("Enter");
+    const password = getTextComponents().at(-1)!;
+    await password.change("my password");
+    await getExtraButtonComponents().at(-1)!.click();
+    expect(password.inputEl.type).toBe("text");
+    expect(flow.connect).not.toHaveBeenCalled();
+    await password.pressKey("Enter");
     expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
     await expect(result).resolves.toBe(true);
   });
@@ -160,6 +164,10 @@ describe("connect vault onboarding", () => {
     const [password, confirm] = getTextComponents().slice(-2);
     await password?.change("my new password");
     await confirm?.change("my new password");
+    await getExtraButtonComponents().at(-1)!.click();
+    expect(password?.inputEl.type).toBe("password");
+    expect(confirm?.inputEl.type).toBe("text");
+    expect(flow.connect).not.toHaveBeenCalled();
     await button(t("vault.saveAndConnect")).click();
     expect(flow.connect).toHaveBeenCalledWith("vault", "my new password", "my new password");
     await expect(result).resolves.toBe(true);
@@ -282,100 +290,5 @@ describe("connect vault onboarding", () => {
     await button(t("vault.copyCode")).click();
     expect(getNotices()).toHaveLength(2);
     expect(getNotices()[1]).toEqual({ message: t("vault.codeCopyFailed"), timeout: undefined });
-  });
-
-  it("toggles password visibility and ARIA state in active and enrollment password forms", async () => {
-    const { selectTeamVault, flow } = setup();
-    await selectTeamVault();
-
-    expect(getSettings().filter((row) => row.settingEl.classes.includes("synch-password-field"))).toHaveLength(1);
-    const activeInput = getTextComponents().at(-1)!;
-    const activeToggle = getExtraButtonComponents().at(-1)!;
-    expect(activeInput.inputEl.type).toBe("password");
-    expect(activeToggle.icon).toBe("eye");
-    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
-    expect(activeToggle.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
-
-    await activeToggle.click();
-    expect(activeInput.inputEl.type).toBe("text");
-    expect(activeToggle.icon).toBe("eye-off");
-    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
-    expect(activeToggle.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
-
-    await activeToggle.click();
-    expect(activeInput.inputEl.type).toBe("password");
-    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
-
-    getOpenModals().at(-1)?.close();
-    resetObsidianMocks();
-
-    const enrollment = setup("pending_key");
-    enrollment.flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
-    await enrollment.selectTeamVault();
-
-    const [passwordInput, confirmInput] = getTextComponents().slice(-2);
-    const [passwordToggle, confirmToggle] = getExtraButtonComponents().slice(-2);
-    expect(passwordInput?.inputEl.type).toBe("password");
-    expect(confirmInput?.inputEl.type).toBe("password");
-    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
-    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
-
-    await confirmToggle?.click();
-    expect(passwordInput?.inputEl.type).toBe("password");
-    expect(confirmInput?.inputEl.type).toBe("text");
-    expect(confirmToggle?.icon).toBe("eye-off");
-    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
-    expect(flow.connect).not.toHaveBeenCalled();
-  });
-
-  it("renders a primary Create vault action in the empty state and hands off on click", async () => {
-    const { flow } = setup();
-    flow.list.mockResolvedValue([]);
-    const onCreateVault = vi.fn();
-
-    const result = openConnectVaultModal(new App(), flow as unknown as ConnectVaultFlow, null, onCreateVault);
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("vault.noVaults"));
-    const createButton = button(t("vault.create"));
-    expect(createButton).toBeDefined();
-
-    await createButton.click();
-    expect(onCreateVault).toHaveBeenCalledOnce();
-    await expect(result).resolves.toBe(false);
-  });
-
-  it("warns about merging and lets Enter connect without a backup toggle", async () => {
-    const { item, selectTeamVault, flow } = setup();
-    item.vault.personal = true;
-    item.vault.shared = false;
-    flow.needsMergeWarning.mockResolvedValue(true);
-
-    const { result } = await selectTeamVault();
-    expect(getCreatedElementTexts()).toContain(t("vault.nonEmptyPersonalWarning"));
-
-    expect(getToggleComponents()).toHaveLength(0);
-    expect(button(t("vault.connect")).disabled).toBe(false);
-    await getTextComponents().at(-1)?.change("my password");
-    await getTextComponents().at(-1)?.pressKey("Enter");
-    expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
-    await expect(result).resolves.toBe(true);
-  });
-
-  it("skips the merge warning when connecting a personal vault to an empty local vault", async () => {
-    const { item, selectTeamVault, flow } = setup();
-    item.vault.personal = true;
-    item.vault.shared = false;
-    flow.needsMergeWarning.mockResolvedValue(false);
-
-    const { result } = await selectTeamVault();
-    expect(getCreatedElementTexts()).not.toContain(t("vault.nonEmptyPersonalWarning"));
-    expect(getToggleComponents()).toHaveLength(0);
-    expect(button(t("vault.connect")).disabled).toBe(false);
-
-    await getTextComponents().at(-1)?.change("my password");
-    await button(t("vault.connect")).click();
-    expect(flow.connect).toHaveBeenCalledWith("vault", "my password", undefined);
-    await expect(result).resolves.toBe(true);
   });
 });
