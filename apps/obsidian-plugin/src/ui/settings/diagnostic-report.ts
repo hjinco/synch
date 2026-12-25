@@ -22,7 +22,7 @@ export function addReportArea(
 }
 
 export async function copyReport(
-  text: string, area: HTMLTextAreaElement, messages: { copied: string; copyFailed: string },
+  text: string, area: HTMLTextAreaElement | null, messages: { copied: string; copyFailed: string },
 ): Promise<void> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -33,7 +33,9 @@ export async function copyReport(
   } catch {
     // The system clipboard can be unavailable in an embedded webview.
   }
-  area.focus();
-  area.select();
+  if (area) {
+    area.focus();
+    area.select();
+  }
   new Notice(messages.copyFailed);
 }

@@ -1,5 +1,5 @@
 import { App } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { VaultKeyRequest } from "@synch/sync-client/remote";
 import {
   buttonTexts,
@@ -7,6 +7,7 @@ import {
   getButtonComponents,
   getCreatedElementTexts,
   getCreatedElements,
+  getNotices,
   getOpenModals,
   getSettings,
   getTextComponents,
@@ -47,6 +48,10 @@ function setup(status: "active" | "pending_key" = "active") {
 }
 
 beforeEach(resetObsidianMocks);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetObsidianMocks();
+});
 
 describe("connect vault onboarding", () => {
   it.each(["click", "Enter"])("shows a spinner during %s submission and clears it after failure", async (method) => {
@@ -245,5 +250,34 @@ describe("connect vault onboarding", () => {
     const errorEl = getCreatedElements().find((el) => el.classes.includes("synch-modal-error"))!;
     expect(errorEl.attributes.role).toBe("alert");
     expect(errorEl.attributes["aria-atomic"]).toBe("true");
+  });
+
+  it("shows a confirmation notice when copying the verification code succeeds", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { selectTeamVault, flow } = setup("pending_key");
+    flow.localRequest.mockResolvedValue({ status: "pending", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    await selectTeamVault();
+
+    await button(t("vault.copyCode")).click();
+
+    expect(writeText).toHaveBeenCalledWith("verified-local-code");
+    expect(getNotices()).toContainEqual({ message: t("vault.codeCopied"), timeout: undefined });
+  });
+
+  it("shows a fallback notice when copying the verification code fails or clipboard is unavailable", async () => {
+    const writeText = vi.fn(async () => { throw new Error("Permission denied"); });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { selectTeamVault, flow } = setup("pending_key");
+    flow.localRequest.mockResolvedValue({ status: "pending", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    await selectTeamVault();
+
+    await button(t("vault.copyCode")).click();
+    expect(getNotices()).toContainEqual({ message: t("vault.codeCopyFailed"), timeout: undefined });
+
+    vi.stubGlobal("navigator", {});
+    await button(t("vault.copyCode")).click();
+    expect(getNotices()).toHaveLength(2);
+    expect(getNotices()[1]).toEqual({ message: t("vault.codeCopyFailed"), timeout: undefined });
   });
 });

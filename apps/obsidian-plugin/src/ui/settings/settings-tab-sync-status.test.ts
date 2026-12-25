@@ -1,3 +1,4 @@
+import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import {
@@ -13,7 +14,6 @@ import {
   getSettingClasses,
   getSettingDescriptions,
   getSettingNames,
-  getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -90,6 +90,8 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingNames()).toEqual([
       t("sync.label"),
       t("authentication"),
+      t("diagnostics.groupHeading"),
+      t("diagnostics.header"),
     ]);
   });
 
@@ -183,9 +185,8 @@ describe("SynchSettingTab sync status", () => {
     const setSyncEnabled = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncState: () => "syncing", setSyncEnabled });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.stop"));
-    await getButtonComponents()[1]?.click();
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.stop"));
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(false);
     expect(getExtraButtonComponents()).toEqual([]);
   });
@@ -211,8 +212,8 @@ describe("SynchSettingTab sync status", () => {
     const setSyncIntervalMs = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
-    expect(getSettingNames().slice(-3)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"),
+    expect(getSettingNames().slice(-4)).toEqual([
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.groupHeading"), t("diagnostics.header"),
     ]);
     expect(buttonTexts().at(-1)).toBe(t("diagnostics.open"));
     const dropdown = getDropdownComponents()[0];
@@ -231,15 +232,26 @@ describe("SynchSettingTab sync status", () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
     let logText = "Synch sync diagnostics\nentry";
-    let logCount = 1;
+    let logRecords: SyncDiagnosticRecord[] = [
+      {
+        timestamp: "2026-12-20T14:21:35.000Z",
+        level: "info",
+        event: "session_started",
+        details: { pluginVersion: "0.8.2" },
+      },
+    ];
     const logListeners = new Set<() => void>();
     const notifyLogChanged = () => { for (const listener of logListeners) listener(); };
     const clearSyncLogs = vi.fn(() => {
-      logCount = 0;
+      logRecords = [];
       logText = "Synch sync diagnostics";
       notifyLogChanged();
     });
-    const getSyncLogs = vi.fn(() => ({ count: logCount, text: logText }));
+    const getSyncLogs = vi.fn(() => ({
+      count: logRecords.length,
+      text: logText,
+      records: logRecords.slice(),
+    }));
     openConnectedSettingsTab({
       getSyncLogs,
       clearSyncLogs,
@@ -257,10 +269,20 @@ describe("SynchSettingTab sync status", () => {
       "Warning: Logs include file names and vault-relative folder paths. Review them before sharing. File contents, keys, and tokens are not included.",
     );
     logText = "Synch sync diagnostics\nentry\nfile_sync_completed";
+    logRecords = [
+      ...logRecords,
+      {
+        timestamp: "2026-12-20T14:22:08.000Z",
+        level: "info" as const,
+        event: "file_sync_completed",
+        details: { direction: "upload", operation: "upsert", path: "Notes/Today.md" },
+      },
+    ];
     for (let i = 0; i < 10; i++) notifyLogChanged();
     expect(getSyncLogs).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(50);
-    expect(getTextComponents().at(-1)?.inputEl.value).toBe(logText);
+    expect(getCreatedElements().map((element) => element.text)).toContain("file_sync_completed");
+    expect(getCreatedElements().map((element) => element.text)).toContain("Notes/Today.md");
     expect(getSyncLogs).toHaveBeenCalledTimes(2);
     const copyButton = findButton(t("diagnostics.copy"));
     await copyButton?.click();
@@ -291,12 +313,30 @@ describe("SynchSettingTab sync status", () => {
     expect(syncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("hides manual sync while realtime sync is selected", () => {
-    openConnectedSettingsTab({ getSyncIntervalMs: () => 0 });
+  it("keeps manual sync available while realtime sync is selected", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 0, syncNow });
 
-    expect(
-      getButtonComponents().some((button) => button.text === t("sync.now")),
-    ).toBe(false);
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton).toBeDefined();
+    expect(syncNowButton?.disabled).toBe(false);
+    await syncNowButton?.click();
+    expect(syncNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables manual sync in Settings while sync is paused", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getSyncIntervalMs: () => 0,
+      isSyncEnabled: () => false,
+      getSyncState: () => "paused",
+      syncNow,
+    });
+
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton?.disabled).toBe(true);
+    await syncNowButton?.click();
+    expect(syncNow).not.toHaveBeenCalled();
   });
 
   it("shows an accessible warning button and visually hidden status text for incompatible paths", async () => {
@@ -416,12 +456,11 @@ describe("SynchSettingTab sync status", () => {
       setSyncEnabled,
     });
 
-    expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
-    expect(getButtonComponents()[1]?.text).toBe(t("sync.start"));
+    expect(getButtonComponents()[0]?.text).toBe(t("sync.start"));
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.paused")} - 12 / 12`,
     );
-    await getButtonComponents()[1]?.click();
+    await getButtonComponents()[0]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
     expect(getExtraButtonComponents()).toEqual([]);
   });

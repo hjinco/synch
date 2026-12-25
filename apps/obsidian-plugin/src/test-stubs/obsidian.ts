@@ -18,6 +18,7 @@ const settingClasses: string[][] = [];
 const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
+const openedMenus: Menu[] = [];
 const notices: Array<{ message: string; timeout?: number }> = [];
 
 interface CreatedElementRecord {
@@ -208,6 +209,7 @@ export class MockButtonComponent {
   buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
   text = "";
   disabled = false;
+  destructive = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
 
   setButtonText(value: string): this {
@@ -220,6 +222,7 @@ export class MockButtonComponent {
   }
 
   setDestructive(): this {
+    this.destructive = true;
     return this;
   }
 
@@ -342,6 +345,7 @@ interface MockKeyboardEvent {
 class MockTextAreaComponent extends MockTextComponent {}
 
 export class MockToggleComponent {
+  toggleEl = new MockSettingElement();
   value = false;
   disabled = false;
   private changeCallback: ((value: boolean) => void | Promise<void>) | null = null;
@@ -522,8 +526,14 @@ export class Modal {
   modalEl = new MockElement();
   containerEl = new MockElement();
   contentEl = new MockElement();
+  titleEl = new MockElement();
 
   constructor(public app: unknown) {}
+
+  setTitle(title: string): this {
+    this.titleEl.setText(title);
+    return this;
+  }
 
   open(): void {
     openModals.push(this);
@@ -711,6 +721,92 @@ export class Setting {
   }
 }
 
+export class MockMenuItem {
+  title = "";
+  icon: string | null = null;
+  disabled = false;
+  isLabel = false;
+  private clickCallback: ((evt: MouseEvent | KeyboardEvent) => unknown) | null = null;
+
+  setTitle(title: string): this {
+    this.title = title;
+    return this;
+  }
+
+  setIcon(icon: string | null): this {
+    this.icon = icon;
+    return this;
+  }
+
+  setDisabled(disabled: boolean): this {
+    this.disabled = disabled;
+    return this;
+  }
+
+  setIsLabel(isLabel: boolean): this {
+    this.isLabel = isLabel;
+    return this;
+  }
+
+  onClick(callback: (evt: MouseEvent | KeyboardEvent) => unknown): this {
+    this.clickCallback = callback;
+    return this;
+  }
+
+  async click(evt: MouseEvent | KeyboardEvent = {} as MouseEvent): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+    await this.clickCallback?.(evt);
+  }
+}
+
+export type MockMenuEntry =
+  | { type: "item"; item: MockMenuItem }
+  | { type: "separator" };
+
+export class Menu {
+  entries: MockMenuEntry[] = [];
+  shownAtPosition: {
+    position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean };
+    doc?: Document;
+  } | null = null;
+  shownAtMouseEvent: MouseEvent | null = null;
+
+  addItem(callback: (item: MockMenuItem) => unknown): this {
+    const item = new MockMenuItem();
+    callback(item);
+    this.entries.push({ type: "item", item });
+    return this;
+  }
+
+  addSeparator(): this {
+    this.entries.push({ type: "separator" });
+    return this;
+  }
+
+  showAtPosition(
+    position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean },
+    doc?: Document,
+  ): this {
+    this.shownAtPosition = { position, doc };
+    openedMenus.push(this);
+    return this;
+  }
+
+  showAtMouseEvent(evt: MouseEvent): this {
+    this.shownAtMouseEvent = evt;
+    openedMenus.push(this);
+    return this;
+  }
+
+  get items(): MockMenuItem[] {
+    return this.entries
+      .filter((entry): entry is { type: "item"; item: MockMenuItem } => entry.type === "item")
+      .map((entry) => entry.item);
+  }
+}
+
 export class Notice {
   readonly messageEl = new MockElement();
   private readonly notice: { message: string; timeout?: number };
@@ -858,8 +954,13 @@ export function getOpenModals(): Modal[] {
   return [...openModals];
 }
 
+export function getOpenedMenus(): Menu[] {
+  return [...openedMenus];
+}
+
 export function resetObsidianMocks(): void {
   openModals.length = 0;
+  openedMenus.length = 0;
   requestUrlMock = null;
   language = "en";
   buttonComponents.length = 0;
