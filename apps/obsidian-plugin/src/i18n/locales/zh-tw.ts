@@ -61,6 +61,7 @@ export const zhTw = {
     "auth.signOut": "登出",
     "auth.signOutConfirmTitle": "確定登出？",
     "auth.signOutConfirm": "本機筆記仍會保留在此裝置上，但此 vault 將中斷連線，本機同步狀態會重設，已儲存的 vault 金鑰也會被清除。",
+    "auth.signOutFailed": "無法清除已儲存的工作階段。請再次嘗試登出。",
     "auth.signedOutLocally": "已在此裝置上登出。無法連線到伺服器。",
     "auth.showStatus": "顯示認證狀態",
     "auth.notSignedIn": "尚未登入。",

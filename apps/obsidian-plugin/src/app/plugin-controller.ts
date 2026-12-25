@@ -696,14 +696,10 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async signOutDevice(): Promise<void> {
-    let signedOutLocallyOnly = false;
+    let result;
     try {
       await this.remoteVaultController.disconnectRemoteVault();
-      try {
-        await this.authManager.signOutDevice();
-      } catch {
-        signedOutLocallyOnly = true;
-      }
+      result = await this.authManager.signOutDevice();
     } finally {
       this.subscriptionService.clearSubscriptionStatus();
       this.clearSyncTokenState();
@@ -713,7 +709,9 @@ export class SynchPluginController implements SynchSettingsController {
       this.clearStorageIssue();
       this.refreshUi();
     }
-    if (signedOutLocallyOnly) {
+    if (result === "clear_failed") {
+      new Notice(t("auth.signOutFailed"));
+    } else if (result === "local_only") {
       new Notice(t("auth.signedOutLocally"));
     }
   }

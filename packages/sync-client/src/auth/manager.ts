@@ -238,26 +238,31 @@ export class AuthManager {
     this.deps.refreshUi();
   }
 
-  async signOutDevice(): Promise<void> {
-    if (!this.authSessionToken.trim()) {
-      return;
-    }
+  async signOutDevice(): Promise<"signed_out" | "local_only" | "anonymous" | "clear_failed"> {
+    if (!this.authSessionToken.trim()) return "anonymous";
 
     const apiBaseUrl = this.deps.getApiBaseUrl();
-
+    let revoked = false;
     try {
-      if (this.authSessionToken) {
-        await this.authClient.signOut(
-          apiBaseUrl,
-          this.authSessionToken,
-        );
-      }
-    } finally {
-      await this.clearLocalAuthSession();
-      this.deps.refreshUi();
+      await this.authClient.signOut(apiBaseUrl, this.authSessionToken);
+      revoked = true;
+    } catch {
+      // A failed revocation must still allow local sign-out.
     }
 
+    // Keep the session available for retry until the persisted token is gone.
+    try {
+      await this.deps.sessionTokenStore.clear();
+    } catch {
+      return "clear_failed";
+    }
+    this.authSessionToken = "";
+    this.status = { state: "not_signed_in" };
+    this.deps.refreshUi();
+    if (!revoked) return "local_only";
+
     this.deps.notify({ type: "signed_out" });
+    return "signed_out";
   }
 
   private async completeDeviceLogin(
@@ -352,12 +357,6 @@ export class AuthManager {
     this.status = next;
     this.deps.refreshUi();
     return next;
-  }
-
-  private async clearLocalAuthSession(): Promise<void> {
-    this.authSessionToken = "";
-    this.status = { state: "not_signed_in" };
-    await this.deps.sessionTokenStore.clear();
   }
 }
 

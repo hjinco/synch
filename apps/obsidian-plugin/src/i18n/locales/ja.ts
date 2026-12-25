@@ -61,6 +61,7 @@ export const ja = {
     "auth.signOut": "サインアウト",
     "auth.signOutConfirmTitle": "サインアウトしますか？",
     "auth.signOutConfirm": "ローカルノートはこのデバイスに残りますが、このvaultの接続は解除され、ローカル同期状態がリセットされ、保存されたvaultキーが削除されます。",
+    "auth.signOutFailed": "保存されたセッションを削除できませんでした。もう一度サインアウトしてください。",
     "auth.signedOutLocally": "このデバイスからサインアウトしました。サーバーに接続できませんでした。",
     "auth.showStatus": "認証状態を表示",
     "auth.notSignedIn": "サインインしていません。",

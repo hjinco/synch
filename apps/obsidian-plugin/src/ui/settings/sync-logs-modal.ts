@@ -45,6 +45,7 @@ export class SyncLogsModal extends Modal {
   private pausedBannerEl: HTMLElement | null = null;
   private pausedBannerTextEl: HTMLElement | null = null;
   private listEl: HTMLElement | null = null;
+  private renderedRecords: SyncDiagnosticRecord[] = [];
   private renderedEmptyState = false;
 
   constructor(
@@ -93,6 +94,7 @@ export class SyncLogsModal extends Modal {
     this.pausedBannerEl = null;
     this.pausedBannerTextEl = null;
     this.listEl = null;
+    this.renderedRecords = [];
   }
 
   private isFilterActive(): boolean {
@@ -264,8 +266,22 @@ export class SyncLogsModal extends Modal {
     const total = this.displayedSnapshot.count;
     this.updateMatchCount(filtered.length, total);
 
-    listEl.empty();
+    // Snapshots share record objects. Live updates expire a prefix and append a suffix.
+    const previous = this.renderedRecords;
+    this.renderedRecords = filtered;
+    const first = filtered[0];
+    const start = first ? previous.indexOf(first) : -1;
+    const retained = previous.length - start;
+    if (
+      start >= 0 && retained <= filtered.length &&
+      previous.every((record, index) => index < start || record === filtered[index - start])
+    ) {
+      for (let i = 0; i < start; i++) listEl.firstElementChild?.remove();
+      for (const record of filtered.slice(retained)) this.renderLogRow(listEl, record);
+      return;
+    }
 
+    listEl.empty();
     if (filtered.length === 0) {
       listEl.createEl("p", {
         cls: "synch-logs-no-matches",

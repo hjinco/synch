@@ -7,6 +7,7 @@ import type {
 
 import { getServerDeployment } from "../../config";
 import { t } from "../../i18n";
+import { confirmSignOut } from "../modals/confirm-modal";
 import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
@@ -586,7 +587,8 @@ function buildPendingNetworkDefinitions(
         : t("server.currentOfflineSelfHostedDesc", { url: apiBaseUrl }),
       render: (setting) => {
         setting.addButton((button) =>
-          button.setButtonText(t("auth.signOut")).onClick(async () => {
+          button.setButtonText(t("auth.signOut")).setDestructive().onClick(async () => {
+            if (!(await confirmSignOut(host.app))) return;
             button.setDisabled(true);
             try {
               await controller.signOutDevice();

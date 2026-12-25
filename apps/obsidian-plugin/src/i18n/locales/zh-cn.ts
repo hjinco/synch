@@ -61,6 +61,7 @@ export const zhCn = {
     "auth.signOut": "退出登录",
     "auth.signOutConfirmTitle": "确定退出登录？",
     "auth.signOutConfirm": "本地笔记仍会保留在此设备上，但此 vault 将断开连接，本地同步状态会重置，已保存的 vault 密钥也会被清除。",
+    "auth.signOutFailed": "无法清除已保存的会话。请重新尝试退出登录。",
     "auth.signedOutLocally": "已在此设备上退出登录。无法连接到服务器。",
     "auth.showStatus": "显示认证状态",
     "auth.notSignedIn": "未登录。",

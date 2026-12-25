@@ -56,6 +56,7 @@ export const ko = {
     "auth.signOut": "로그아웃",
     "auth.signOutConfirmTitle": "로그아웃하시겠습니까?",
     "auth.signOutConfirm": "로컬 노트는 이 기기에 그대로 유지되지만, 이 vault의 연결이 해제되고 로컬 동기화 상태가 초기화되며 저장된 vault 키가 삭제됩니다.",
+    "auth.signOutFailed": "저장된 세션을 삭제하지 못했습니다. 로그아웃을 다시 시도하세요.",
     "auth.signedOutLocally": "이 기기에서 로그아웃되었습니다. 서버에 연결할 수 없습니다.",
     "auth.showStatus": "인증 상태 보기",
     "auth.notSignedIn": "로그인되지 않음.",

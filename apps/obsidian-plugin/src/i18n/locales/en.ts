@@ -65,6 +65,7 @@ export const en = {
     "auth.deviceSignInStarting": "Device sign-in is starting...",
     "auth.openingBrowser": ({ code }: { code: string }) => `Opening browser for device sign-in...\nCode: ${code}`,
     "auth.signedOutDevice": "Signed out on this device.",
+    "auth.signOutFailed": "Could not clear the saved session. Try signing out again.",
     "auth.signedOutLocally": "Signed out on this device. The server could not be reached.",
     cancel: "Cancel",
     close: "Close",

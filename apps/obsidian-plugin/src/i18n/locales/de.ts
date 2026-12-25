@@ -61,6 +61,7 @@ export const de = {
     "auth.signOut": "Abmelden",
     "auth.signOutConfirmTitle": "Abmelden?",
     "auth.signOutConfirm": "Ihre lokalen Notizen bleiben auf diesem Gerät, aber dieser Vault wird getrennt, der lokale Sync-Status wird zurückgesetzt und der gespeicherte Vault-Schlüssel wird gelöscht.",
+    "auth.signOutFailed": "Die gespeicherte Sitzung konnte nicht gelöscht werden. Versuche erneut, dich abzumelden.",
     "auth.signedOutLocally": "Auf diesem Gerät abgemeldet. Der Server konnte nicht erreicht werden.",
     "auth.showStatus": "Authentifizierungsstatus anzeigen",
     "auth.notSignedIn": "Nicht angemeldet.",

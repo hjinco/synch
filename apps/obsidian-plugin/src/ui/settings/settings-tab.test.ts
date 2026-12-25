@@ -7,6 +7,7 @@ import {
   Setting,
   buttonTexts,
   findButton,
+  findLatestButton,
   getButtonComponents,
   getNotices,
   getProgressBarComponents,
@@ -162,7 +163,18 @@ describe("SynchSettingTab", () => {
     expect(findButton(t("save"))?.disabled).toBe(true);
 
     const beforeSignOutCount = getSettingNames().length;
-    await findButton(t("auth.signOut"))?.click();
+    const signOut = findButton(t("auth.signOut"));
+    expect(signOut?.destructive).toBe(true);
+    const cancelled = signOut?.click();
+    await findLatestButton(t("cancel"))?.click();
+    await cancelled;
+    expect(signOutDevice).not.toHaveBeenCalled();
+    expect(signOut?.disabled).toBe(false);
+
+    const confirmed = signOut?.click();
+    expect(signOutDevice).not.toHaveBeenCalled();
+    await findLatestButton(t("auth.signOut"))?.click();
+    await confirmed;
 
     expect(signOutDevice).toHaveBeenCalledTimes(1);
     const afterSignOutNames = getSettingNames().slice(beforeSignOutCount);

@@ -454,6 +454,34 @@ describe("SynchPluginController readiness reconciliation", () => {
     }
   });
 
+  it("reports failed credential deletion offline and keeps the server locked until retry", async () => {
+    const plugin = await createConnectedPlugin();
+    setRequestUrlMock(vi.fn(async () => { throw new Error("Failed to fetch"); }));
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "detachLocalVaultFromServer").mockResolvedValue();
+    vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      vi.spyOn(ObsidianAuthSessionTokenStore.prototype, "clear")
+        .mockRejectedValueOnce(new Error("Storage unavailable"));
+      await controller.signOutDevice();
+      expect(getNotices().map(({ message }) => message)).toContain(t("auth.signOutFailed"));
+      expect(getNotices().map(({ message }) => message)).not.toContain(t("auth.signedOutLocally"));
+      const store = new ObsidianAuthSessionTokenStore(plugin);
+      expect(await store.read()).toBe("stored-token");
+      await expect(controller.updateApiBaseUrl("https://new.sync.example")).rejects.toThrow(
+        "Sign out before changing the API server.",
+      );
+
+      await controller.signOutDevice();
+      expect(await store.read()).toBe("");
+      expect(controller.getAuthReadiness().state).toBe("anonymous");
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it("signs out locally during pending_network even when the server is unreachable and unlocks server URL changes", async () => {
     const plugin = await createConnectedPlugin({ apiBaseUrl: "https://old.sync.example" });
     setRequestUrlMock(

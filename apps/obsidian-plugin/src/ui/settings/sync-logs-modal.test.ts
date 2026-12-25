@@ -238,6 +238,15 @@ describe("SyncLogsModal", () => {
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(4);
     expect(listEl.scrollTop).toBe(400);
 
+    const retained = listEl.children[1];
+    records.shift();
+    records.push(makeRecord({ event: "file_sync_completed", details: { path: "D.md" } }));
+    for (const listener of listeners) listener();
+    vi.advanceTimersByTime(50);
+    expect(listEl.children).toHaveLength(4);
+    expect(listEl.firstElementChild).toBe(retained);
+    expect(listEl.lastElementChild?.textContent).toContain("D.md");
+
     modal.close();
   });
 
