@@ -1022,7 +1022,7 @@ button.synch-status-bar-button:focus-visible {
 }
 
 .synch-connect {
-  padding: 4px 8px 8px;
+  padding-block: 4px 8px;
 }
 
 .synch-connect-modal .synch-connect-actions[hidden] {
