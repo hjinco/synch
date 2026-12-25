@@ -108,11 +108,6 @@ export default class SynchPlugin extends Plugin {
       this.refreshUi();
     });
 
-    this.registerObsidianProtocolHandler("synch-setup", (params) => {
-      openSynchSettings(this);
-      void controller.openImportSetupUri(params);
-    });
-
     if (Platform.isMobile) {
       this.mobileStatusIndicator = new SynchMobileStatusIndicator(this, controller);
       this.mobileStatusIndicator.initialize();

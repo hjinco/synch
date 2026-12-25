@@ -101,19 +101,3 @@ export function populateServerUrlSetting(
         .onClick(saveApiBaseUrl);
     });
 }
-
-export function populateImportSetupUriSetting(
-  setting: Setting,
-  controller: SynchSettingsController,
-  canImport: boolean,
-): void {
-  setting
-    .setName(t("setupUri.import"))
-    .setDesc(t("setupUri.importDesc"))
-    .addButton((button) =>
-      button
-        .setButtonText(t("setupUri.import"))
-        .setDisabled(!canImport)
-        .onClick(() => controller.openImportSetupUri()),
-    );
-}

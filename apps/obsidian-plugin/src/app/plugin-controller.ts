@@ -8,9 +8,6 @@ import {
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { checkServerHealth } from "../adapters/server-health";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
-import type { SetupUriProtocolParams } from "../setup-uri/codec";
-import { ExportSetupModal } from "../ui/setup-uri/export-setup-modal";
-import { ImportSetupModal, type ImportedSetupResult } from "../ui/setup-uri/import-setup-modal";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
@@ -87,7 +84,6 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
   private needsMoreStorage = false;
   private pendingConnectionRetry: Promise<void> | null = null;
-  private pendingSetupImport: ImportedSetupResult | null = null;
   private readonly vaultSettingsService = new SynchVaultSettingsService({
     getRemoteVaultId: () => this.connectedVaultId(),
     getApiBaseUrl: () => this.getApiBaseUrl(),
@@ -230,7 +226,6 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async stop(): Promise<void> {
-    this.clearPendingSetupImport();
     await this.diagnostics.close(this.application.stop());
   }
 
@@ -352,7 +347,6 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   cancelDeviceLogin(): void {
-    this.clearPendingSetupImport();
     this.authManager.cancelDeviceLogin();
   }
 
@@ -742,18 +736,12 @@ export class SynchPluginController implements SynchSettingsController {
         }
         this.subscriptionService.clearSubscriptionStatus();
         this.clearSyncTokenState();
-        if (this.hasAuthenticatedSession()) {
-          await this.completePendingSetupImport();
-        } else {
-          this.clearPendingSetupImport();
-        }
         await this.ensureAutoSyncState();
       }
     }
   }
 
   async signOutDevice(): Promise<void> {
-    this.clearPendingSetupImport();
     let result;
     try {
       await this.remoteVaultController.disconnectRemoteVault();
@@ -827,104 +815,6 @@ export class SynchPluginController implements SynchSettingsController {
         },
       ).open();
     } catch (error) { this.notifyError(error, "error.vaultConnection"); }
-  }
-
-  async openExportDeviceSetup(): Promise<void> {
-    if (!this.hasAuthenticatedSession() || !this.hasConnectedRemoteVault()) {
-      new Notice(t("setupUri.exportUnavailable"));
-      return;
-    }
-
-    const session = this.remoteVaultManager.getActiveSession();
-    const vaultId = this.connectedVaultId();
-    const storedKey = this.sessionStore.getStoredRemoteVaultKeySecret();
-    const remoteVaultKey = session?.remoteVaultKey ?? storedKey?.remoteVaultKey;
-    if (!vaultId || !remoteVaultKey) {
-      new Notice(t("setupUri.exportUnavailable"));
-      return;
-    }
-
-    const vaultName =
-      this.vaultSettingsService.getVaultName() ??
-      session?.summary.vaultName ??
-      this.plugin.app.vault.getName() ??
-      vaultId;
-
-    new ExportSetupModal(this.plugin.app, {
-      serverUrl: this.getApiBaseUrl(),
-      vaultId,
-      vaultName,
-      remoteVaultKey,
-    }).open();
-  }
-
-  async openImportSetupUri(initialInput?: string | SetupUriProtocolParams): Promise<void> {
-    if (this.startup.isPending) {
-      const ready = await this.waitForStartup();
-      if (!ready) return;
-    }
-
-    if (this.hasAuthenticatedSession()) {
-      new Notice(t("setupUri.importSignOutFirst"));
-      return;
-    }
-    if (this.isDeviceLoginInProgress()) {
-      new Notice(t("setupUri.importCancelLoginFirst"));
-      return;
-    }
-    if (this.hasConnectedRemoteVault()) {
-      new Notice(t("setupUri.importDisconnectFirst"));
-      return;
-    }
-
-    new ImportSetupModal(this.plugin.app, {
-      currentApiBaseUrl: this.getApiBaseUrl(),
-      initialInput,
-      onComplete: async (result) => {
-        await this.updateApiBaseUrl(result.serverUrl);
-        this.setPendingSetupImport(result);
-        void this.beginDeviceLogin();
-      },
-    }).open();
-  }
-
-  private setPendingSetupImport(next: ImportedSetupResult): void {
-    this.clearPendingSetupImport();
-    this.pendingSetupImport = next;
-  }
-
-  private clearPendingSetupImport(): void {
-    if (!this.pendingSetupImport) return;
-    this.pendingSetupImport.remoteVaultKey.fill(0);
-    this.pendingSetupImport = null;
-  }
-
-  private async completePendingSetupImport(): Promise<void> {
-    const pending = this.pendingSetupImport;
-    if (!pending) return;
-    this.pendingSetupImport = null;
-
-    try {
-      if (this.hasConnectedRemoteVault() || pending.serverUrl !== this.getApiBaseUrl()) {
-        return;
-      }
-
-      new Notice(t("setupUri.connectingVault", { name: pending.vaultName }));
-      await this.remoteVaultManager.connectRemoteVaultWithKey(
-        { vaultId: pending.vaultId, remoteVaultKey: pending.remoteVaultKey },
-        async () => {
-          if (this.hasConnectedRemoteVault()) {
-            throw new Error("Disconnect the current vault before connecting another one.");
-          }
-        },
-      );
-      await this.readinessCoordinator.initializeSyncStoreForActiveRemoteVault();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      new Notice(t("setupUri.connectFailed", { message }));
-    } finally {
-      pending.remoteVaultKey.fill(0);
-    }
   }
 
   openRemoteVaultManagementPage(): void {

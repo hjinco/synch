@@ -11,8 +11,6 @@ export interface SynchCommandController {
   createRemoteVaultFromPrompt(): Promise<void>;
   connectRemoteVaultFromPrompt(): Promise<void>;
   disconnectRemoteVault(): Promise<void>;
-  hasConnectedRemoteVault(): boolean;
-  openExportDeviceSetup(): Promise<void>;
   openVersionHistoryPane(): Promise<void>;
   openConflictPane(): Promise<void>;
   openSyncLogs(): void;
@@ -136,15 +134,6 @@ export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCo
         return;
       }
       await controller.disconnectRemoteVault();
-    },
-  });
-  plugin.addCommand({
-    id: "export-device-setup",
-    name: t("setupUri.export"),
-    checkCallback: (checking) => {
-      if (!controller.hasConnectedRemoteVault()) return false;
-      if (!checking) void controller.openExportDeviceSetup();
-      return true;
     },
   });
 }
