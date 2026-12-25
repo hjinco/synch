@@ -38,16 +38,8 @@ export interface SharingVault {
     status: string;
   }[];
 }
-export interface SharingOrganizationMember {
-  id: string;
-  name: string;
-  email: string;
-  role: SharingRole;
-}
 export interface SharingOrganization extends SharingOrganizationSummary {
-  billingUrl?: string | null;
   sharing: { enabled: boolean; memberLimit: number };
-  members?: SharingOrganizationMember[];
   vaults: SharingVault[];
 }
 export interface VaultKeyRequest {

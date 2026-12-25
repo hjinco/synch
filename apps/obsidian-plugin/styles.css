@@ -1406,9 +1406,7 @@ button.synch-status-bar-button:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 20px 0 0;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--background-modifier-border);
+  margin: 24px 0 20px;
 }
 
 .synch-sharing-vault-heading {
@@ -1427,100 +1425,19 @@ button.synch-status-bar-button:focus-visible {
   padding: 10px;
   border-radius: var(--radius-m);
   background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
 }
 
 .synch-sharing-badge {
-  padding: 4px 8px;
+  padding: 3px 7px;
   border-radius: var(--radius-s);
   background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
 
 .synch-sharing-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
   padding: 16px 0 8px;
-}
-
-.synch-sharing-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.synch-sharing-section-title {
-  margin: 0;
-  font-size: var(--font-ui-small);
-  font-weight: var(--font-semibold);
-  color: var(--text-normal);
-}
-
-.synch-sharing-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: var(--radius-m);
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-}
-
-.synch-sharing-banner-warning {
-  border-color: var(--text-warning);
-}
-
-.synch-sharing-banner-title {
-  margin: 0;
-  font-size: var(--font-ui-medium);
-  font-weight: var(--font-semibold);
-  color: var(--text-normal);
-}
-
-.synch-sharing-banner-action .setting-item-info {
-  display: none;
-}
-
-.modal.synch-sharing-modal .synch-sharing .synch-sharing-banner-action {
-  padding: 0;
-}
-
-.synch-sharing-list,
-.synch-sharing-card {
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  background: var(--background-secondary);
-  overflow: hidden;
-}
-
-.synch-sharing-card {
-  padding: 12px 14px;
-}
-
-.modal.synch-sharing-modal .synch-sharing .synch-sharing-list-row {
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-}
-
-.modal.synch-sharing-modal .synch-sharing .synch-sharing-list-row + .synch-sharing-list-row {
-  border-top: 1px solid var(--background-modifier-border);
-}
-
-.synch-sharing-list-row .setting-item-info {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin-right: 0;
-}
-
-.synch-sharing-list-row .setting-item-name {
-  overflow-wrap: anywhere;
 }
 
 .synch-sharing-empty {
@@ -1542,25 +1459,16 @@ button.synch-status-bar-button:focus-visible {
   border: 0;
 }
 
-.synch-sharing-card .setting-item {
-  padding: 0;
-}
-
-.synch-sharing-card .setting-item-control {
-  flex-wrap: nowrap;
+.synch-sharing-panel .setting-item-control {
+  flex-wrap: wrap;
   justify-content: flex-start;
   width: 100%;
   gap: 8px;
 }
 
-.synch-sharing-card input {
-  flex: 1 1 auto;
+.synch-sharing-panel input {
+  width: 100%;
   min-width: 0;
-}
-
-.synch-sharing-card button {
-  flex: 0 0 auto;
-  white-space: nowrap;
 }
 
 .synch-sharing-footer {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
 import { ApiRequestError, type HttpResponseLike } from "@synch/sync-transport/http";
-import { OrganizationApiUnavailableError, SharingClient, type SharingOrganization } from "./client";
+import { OrganizationApiUnavailableError, SharingClient } from "./client";
 
 function setup(responses: HttpResponseLike[]) {
   const request = vi.fn(async () => responses.shift()!);
@@ -43,28 +43,4 @@ it("encodes vault and request IDs as separate path segments", async () => {
   const url = "https://server.example/v1/vaults/a%2Fb/key-requests";
   expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({ url }));
   expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: url + "/c%3F%23" }));
-});
-
-describe("organization sharing details", () => {
-  it("reads billingUrl and members from organization details", async () => {
-    const detail: SharingOrganization = {
-      id: "org-1",
-      name: "Acme Workspace",
-      role: "owner",
-      billingUrl: "https://synch.run/billing?organizationId=org-1",
-      sharing: { enabled: true, memberLimit: 3 },
-      members: [
-        { id: "u1", name: "Alex", email: "alex@acme.io", role: "owner" },
-        { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
-      ],
-      vaults: [],
-    };
-    const { client } = setup([
-      { status: 200, json: { organizations: [{ id: "org-1", name: "Acme Workspace", role: "owner" }] } },
-      { status: 200, json: detail },
-    ]);
-
-    const organizations = await client.organizations();
-    expect(organizations).toEqual([detail]);
-  });
 });

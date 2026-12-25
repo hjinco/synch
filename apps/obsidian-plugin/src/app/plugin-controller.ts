@@ -809,30 +809,13 @@ export class SynchPluginController implements SynchSettingsController {
     try {
       const { manager, isCurrentAccount } = await this.createVaultAccessContext();
       const apiBaseUrl = manager.client.apiBaseUrl;
-      new SharingModal(
-        this.plugin.app,
-        manager,
-        () => this.remoteVaultManager.getActiveSession(),
-        isCurrentAccount,
-        () => {
-          const url = new URL("/organizations", apiBaseUrl);
-          const organizationId = this.vaultSettingsService.getOrganizationId();
-          if (organizationId) url.searchParams.set("organizationId", organizationId);
-          url.searchParams.set("lang", getSynchLocale());
-          openExternalUrl(url.toString());
-        },
-        (billingUrl, paused) => {
-          if (billingUrl) {
-            openExternalUrl(billingUrl);
-            return;
-          }
-          if (paused) {
-            this.openBillingManagementPage();
-          } else {
-            this.openUpgradePage();
-          }
-        },
-      ).open();
+      new SharingModal(this.plugin.app, manager, () => this.remoteVaultManager.getActiveSession(), isCurrentAccount, () => {
+        const url = new URL("/organizations", apiBaseUrl);
+        const organizationId = this.vaultSettingsService.getOrganizationId();
+        if (organizationId) url.searchParams.set("organizationId", organizationId);
+        url.searchParams.set("lang", getSynchLocale());
+        openExternalUrl(url.toString());
+      }).open();
     } catch (error) { this.notifyError(error, "error.vaultConnection"); }
   }
 

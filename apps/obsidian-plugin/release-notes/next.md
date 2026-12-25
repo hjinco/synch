@@ -7,14 +7,12 @@
 - Added Command Palette commands to stop/start sync, open sync diagnostics (available before sign-in or vault connection), and open deleted files.
 - Added offline recovery controls (`Retry connection`, server details for self-hosted users only, and local `Sign out`) and always-visible diagnostics in Synch settings so offline and self-hosted users can recover without restarting Obsidian.
 - Added search, severity and file filters (`All`, `Errors`, `Warnings`, `Files`), pause/resume with buffered-event notice, and plain-text log export to the Sync diagnostics modal.
-- Owners and admins can see who has access to the connected vault and open the web dashboard to manage organization members.
 - Add show/hide password toggles to vault creation and connection dialogs.
 - Add a Create vault button to the empty remote vault picker.
 
 ## Changed
 
 - Limit Vault sharing and access requests to the connected vault.
-- Always show the Vault sharing button in Vault management settings across Free, Starter, Plus, and self-hosted plans, with inline Sync Plus upgrade and paused-sharing restore actions.
 - Prefill the local Obsidian vault name when creating a remote vault and clarify that forgotten vault passwords cannot be recovered.
 - Check `/health` before saving a custom server URL and show an error if the server is unreachable or invalid.
 - Pause sync right after creating or connecting a remote vault so you can review file sync rules, excluded folders, sync frequency, and conflict handling before clicking Start sync.

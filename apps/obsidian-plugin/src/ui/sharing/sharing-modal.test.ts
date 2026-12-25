@@ -1,12 +1,6 @@
 import { App } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
-import type {
-  RemoteVaultSession,
-  SharingManager,
-  SharingOrganization,
-  SharingVault,
-  VaultKeyRequest,
-} from "@synch/sync-client/remote";
+import { beforeEach, expect, it, vi } from "bun:test";
+import type { RemoteVaultSession, SharingManager, SharingVault, VaultKeyRequest } from "@synch/sync-client/remote";
 import {
   buttonTexts,
   findLatestButton,
@@ -14,8 +8,6 @@ import {
   getCreatedElements,
   getNotices,
   getSettings,
-  getSettingDescriptions,
-  getSettingNames,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -204,126 +196,4 @@ it("does not approve a request after disconnecting", async () => {
   disconnect();
   await findLatestButton(t("sharing.approve"))!.click();
   expect(manager.approve).not.toHaveBeenCalled();
-});
-
-describe("connected vault access and subscription status", () => {
-  function setupManaged(options: {
-    role?: "owner" | "admin" | "member";
-    sharingEnabled?: boolean;
-    shared?: boolean;
-    billingUrl?: string | null;
-  } = {}) {
-    const vault: SharingVault = {
-      id: "vault-1",
-      name: "Product Notes",
-      personal: false,
-      canManage: (options.role ?? "owner") !== "member",
-      status: "active",
-      shared: options.shared ?? true,
-      members: [
-        { userId: "me", name: "Alex", email: "alex@acme.io", canManage: true, status: "active" },
-        { userId: "u2", name: "Sam", email: "sam@acme.io", canManage: false, status: "pending_key" },
-      ],
-    };
-    const organization: SharingOrganization = {
-      id: "org-1",
-      name: "Acme Workspace",
-      role: options.role ?? "owner",
-      billingUrl: options.billingUrl === undefined ? "https://synch.run/billing?organizationId=org-1" : options.billingUrl,
-      sharing: {
-        enabled: options.sharingEnabled ?? true,
-        memberLimit: 3,
-      },
-      members: [
-        { id: "me", name: "Alex", email: "alex@acme.io", role: options.role ?? "owner" },
-        { id: "u2", name: "Sam", email: "sam@acme.io", role: "member" },
-      ],
-      vaults: [vault],
-    };
-    const manager = {
-      userId: "me",
-      client: {
-        organizations: vi.fn(async () => [organization]),
-        requests: vi.fn(async (): Promise<VaultKeyRequest[]> => []),
-      },
-      localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
-      recipientVerificationCode: vi.fn(async () => "verified-local-code"),
-      approve: vi.fn(async () => {}),
-    };
-    const openOrganizations = vi.fn();
-    const openBilling = vi.fn();
-    const modal = new SharingModal(
-      new App(),
-      manager as unknown as SharingManager,
-      () => ({ summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession),
-      () => true,
-      openOrganizations,
-      openBilling,
-    );
-    return { organization, manager, modal, openOrganizations, openBilling };
-  }
-
-  it("shows Upgrade to Sync Plus CTA for unshared vaults when sharing is disabled", async () => {
-    const { modal, manager, openBilling } = setupManaged({
-      sharingEnabled: false,
-      shared: false,
-    });
-    modal.open();
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.upgradeTitle"));
-    expect(getCreatedElementTexts()).toContain(t("sharing.upgradeBody"));
-    expect(manager.client.requests).not.toHaveBeenCalled();
-
-    const upgradeButton = findLatestButton(t("sharing.upgradeCta"));
-    expect(upgradeButton).toBeDefined();
-    await upgradeButton!.click();
-    expect(openBilling).toHaveBeenCalledWith("https://synch.run/billing?organizationId=org-1", false);
-  });
-
-  it("shows paused-sharing banner and Restore sharing CTA for lapsed Plus owners", async () => {
-    const { modal, openBilling } = setupManaged({
-      sharingEnabled: false,
-      shared: true,
-      billingUrl: null,
-    });
-    modal.open();
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.pausedTitle"));
-    expect(getCreatedElementTexts()).toContain(t("sharing.suspended"));
-
-    const restoreButton = findLatestButton(t("sharing.restoreCta"));
-    expect(restoreButton).toBeDefined();
-    await restoreButton!.click();
-    expect(openBilling).toHaveBeenCalledWith(null, true);
-  });
-
-  it.each(["owner", "admin"] as const)("shows only active vault members to the %s and links to web management", async (role) => {
-    const { modal, organization, openOrganizations } = setupManaged({ role });
-    organization.vaults[0]!.members.push({
-      userId: "former", name: "Former", email: "former@acme.io", canManage: false, status: "revoked",
-    });
-    modal.open();
-    await tick();
-
-    expect(getCreatedElementTexts()).toContain(t("sharing.membersHeading"));
-    expect(getSettingNames()).toContain("alex@acme.io");
-    expect(getSettingNames()).not.toContain("sam@acme.io");
-    expect(getSettingNames()).not.toContain("former@acme.io");
-    expect(getSettingDescriptions()).toContain(t(role === "owner" ? "sharing.roleOwner" : "sharing.roleAdmin"));
-    expect(getTextComponents()).toHaveLength(0);
-    expect(buttonTexts()).toEqual([t("sharing.organizations"), t("sharing.refresh")]);
-    await findLatestButton(t("sharing.organizations"))!.click();
-    expect(openOrganizations).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not expose the vault member list to regular members", async () => {
-    const { modal } = setupManaged({ role: "member" });
-    modal.open();
-    await tick();
-    expect(getCreatedElementTexts()).not.toContain(t("sharing.membersHeading"));
-    expect(getSettingNames()).not.toContain("alex@acme.io");
-    expect(getSettingNames()).not.toContain("sam@acme.io");
-  });
 });
