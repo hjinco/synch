@@ -60,11 +60,13 @@ async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Err
 }
 
 enum Recording {
-    Ignore,
+    UntrackedDelete,
+    AlreadyRecorded,
     Rescan,
     Pending,
     UploadSave { upload: Id, changed: bool },
-    Local(Op),
+    Refresh(Op),
+    RemoveDraft(Op),
     Queue(Op),
     QueueAndRescan(Op),
 }
@@ -173,7 +175,7 @@ pub(super) async fn record<E: Events>(
     event: Event,
     coordinator: &Coordinator,
     check: &dyn Fn() -> Result<(), E::Error>,
-) -> Result<bool, E::Error> {
+) -> Result<Decision, E::Error> {
     journal::load(io, coordinator).await?;
     let from = match &event {
         Event::Write {
@@ -220,31 +222,33 @@ pub(super) async fn record<E: Events>(
         recording = plan(io, path, &event, true, coordinator).await?;
         check()?;
     }
-    let (op, queued) = match recording {
-        Recording::Ignore => return Ok(false),
+    let (op, decision) = match recording {
+        Recording::UntrackedDelete => return Ok(Decision::UntrackedDelete),
+        Recording::AlreadyRecorded => return Ok(Decision::AlreadyRecorded),
         Recording::Rescan => {
             if let Event::Write { hash, .. } = event {
                 coordinator.rescan_path(path, &hash);
             } else {
                 coordinator.request_rescan();
             }
-            return Ok(true);
+            return Ok(Decision::Rescan);
         }
         Recording::UploadSave { upload, changed } => {
             coordinator.observe_upload_save(upload, changed);
-            return Ok(true);
+            return Ok(Decision::UploadSave);
         }
-        Recording::Pending => return Ok(true),
-        Recording::Local(op) => (op, false),
-        Recording::Queue(op) => (op, true),
+        Recording::Pending => return Ok(Decision::Pending),
+        Recording::Refresh(op) => (op, Decision::AlreadyRecorded),
+        Recording::RemoveDraft(op) => (op, Decision::DraftRemoved),
+        Recording::Queue(op) => (op, Decision::Queued),
         Recording::QueueAndRescan(op) => {
             let _rescan = coordinator.rescan_after_write();
             io.commit(op).await?;
-            return Ok(true);
+            return Ok(Decision::QueuedAndRescan);
         }
     };
     io.commit(op).await?;
-    Ok(queued)
+    Ok(decision)
 }
 
 enum Base {
@@ -377,7 +381,7 @@ async fn plan<E: Events>(
                 if coordinator.forget_destination(path) {
                     return Ok(Recording::Rescan);
                 }
-                return Ok(Recording::Ignore);
+                return Ok(Recording::UntrackedDelete);
             };
             if coordinator.is_replaced(&id, path) {
                 coordinator.forget_destination(path);
@@ -391,7 +395,7 @@ async fn plan<E: Events>(
                 Base::Editable(base) => base,
             };
             if !server_backed(base.as_ref()) {
-                return Ok(Recording::Local(Op::Delete(id)));
+                return Ok(Recording::RemoveDraft(Op::Delete(id)));
             }
             let update = mutation::EditIntent {
                 entry_id: &id,
@@ -552,9 +556,12 @@ async fn plan<E: Events>(
         if let Some(stat) = stat
             && !row.matches_stat(stat)
         {
-            return Ok(Recording::Local(Op::ApplyLocal(refresh(row.clone(), stat))));
+            return Ok(Recording::Refresh(Op::ApplyLocal(refresh(
+                row.clone(),
+                stat,
+            ))));
         }
-        return Ok(Recording::Ignore);
+        return Ok(Recording::AlreadyRecorded);
     }
     let mut target = path.to_owned();
     if !rename && let Some(remote) = alias(io, path, existing.as_ref(), base.as_ref()).await? {

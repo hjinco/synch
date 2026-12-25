@@ -1,5 +1,5 @@
 use super::*;
-use crate::local::events::{Change, Outcome, dispatch::*};
+use crate::local::events::{Change, Decision, Outcome, dispatch::*};
 use crate::operations::events::*;
 
 struct Incoming {
@@ -67,7 +67,12 @@ impl EventHost for Rc<Host> {
             Change::Delete => {
                 assert_eq!(file, None);
                 self.events.borrow_mut().push("delete");
-                return Ok(Outcome::Skipped("untracked-delete"));
+                return Ok(Outcome {
+                    decision: Decision::UntrackedDelete,
+                    operation: "delete",
+                    path,
+                    old_path: None,
+                });
             }
             Change::Rename {
                 old_path,
@@ -82,7 +87,8 @@ impl EventHost for Rc<Host> {
         };
         assert_eq!(file, Some(7));
         self.events.borrow_mut().push(operation);
-        Ok(Outcome::Queued {
+        Ok(Outcome {
+            decision: Decision::Queued,
             operation,
             path,
             old_path,
@@ -90,6 +96,7 @@ impl EventHost for Rc<Host> {
     }
     fn record(&self, event: &QueuedEvent<'_>) -> Result<()> {
         let value = serde_json::to_value(event).unwrap();
+        assert!(value.get("decision").is_none());
         assert_eq!(value["type"], "local_file_queued");
         assert_eq!(value["source"], "event");
         assert_eq!(value["path"], "new.md");

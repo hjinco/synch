@@ -104,10 +104,7 @@ impl World {
     /// Returns false for excluded paths or stale notifications.
     pub fn notify_rename(&self, peer: usize, from: &str, to: &str) -> Result<bool> {
         let device = self.devices.get(peer).ok_or("unknown peer")?;
-        match self.clock.run(device.observe_rename(from, to)) {
-            Err(Error::IgnoredEdit) => Ok(false),
-            result => result,
-        }
+        self.clock.run(device.observe_rename(from, to))
     }
 
     pub fn manual_sync(&self, peer: usize) -> Result<()> {

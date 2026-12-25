@@ -286,6 +286,26 @@ impl Store {
     }
 
     #[cfg(feature = "correctness")]
+    pub(crate) fn local_owner(&self, path: &str) -> Option<String> {
+        self.0.db.borrow().local.get(path).cloned()
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn has_pending_edit(&self, id: &str, operation: sync_runtime::Operation) -> bool {
+        let db = self.0.db.borrow();
+        db.entries.get(id).is_some_and(|row| {
+            row.local_deleted == (operation == sync_runtime::Operation::Delete)
+                && row.pending_op == Some(operation)
+                && pending(row).is_some_and(|key| db.pending.contains(&key))
+        })
+    }
+
+    #[cfg(feature = "correctness")]
+    pub(crate) fn contains_entry(&self, id: &str) -> bool {
+        self.0.db.borrow().entries.contains_key(id)
+    }
+
+    #[cfg(feature = "correctness")]
     pub fn local_state(&self, path: &str) -> Option<sync_vault_store::StateRow> {
         let db = self.0.db.borrow();
         db.entries.get(db.local.get(path)?).map(|r| r.state())

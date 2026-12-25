@@ -157,48 +157,20 @@ impl World {
 
     pub async fn observe_write(&self, peer: usize, path: &str, bytes: Vec<u8>) -> Result<bool> {
         let d = self.devices.get(peer).ok_or("unknown writer")?;
-        let (change, unchanged) = match d.vault.files.borrow().get(path) {
-            Some(file) => (Change::Modify, file.bytes.as_ref() == &bytes),
-            None => (Change::Create, false),
+        let change = if d.vault.files.borrow().contains_key(path) {
+            Change::Modify
+        } else {
+            Change::Create
         };
         d.vault.put(path, bytes);
-        let result = d.observe_change(path, change).await;
-        // A repeated save can refresh the file stat without queuing a revision.
-        // A suppressed watcher also reports IgnoredEdit, but misses that refresh.
-        if unchanged && result == Err(Error::IgnoredEdit) {
-            let file = d.vault.file(path)?;
-            if let Some(row) = d.store.local_state(path).and_then(|s| s.local)
-                && row.cached_hash(path, file.stat())
-                    == Some(&sync_simulation_host::digest(&file.bytes))
-            {
-                return Ok(false);
-            }
-        }
-        result
+        d.observe_change(path, change).await
     }
 
     pub fn rename(&self, peer: usize, from: &str, to: &str) -> Result<()> {
         let d = &self.devices[peer];
         self.clock.run(async {
             d.vault.rename(from, to).await?;
-            let result = d.observe_rename(from, to).await;
-            // A draft moved onto a pending deletion can remain indexed at
-            // its original name until the scan. Moving it back is a no-op.
-            if result == Err(Error::IgnoredEdit)
-                && !d.store.tracked(from)
-                && let Some(state) = d.store.local_state(to)
-                && state.base.revision == 0
-                && let (Some(row), Some(edit)) = (state.local, state.dirty)
-            {
-                let file = d.vault.file(to)?;
-                let hash = sync_simulation_host::digest(&file.bytes);
-                if row.cached_hash(to, file.stat()) == Some(&hash)
-                    && edit.hash.as_ref() == Some(&hash)
-                {
-                    return Ok(());
-                }
-            }
-            result.map(drop)
+            d.observe_rename(from, to).await.map(drop)
         })
     }
 

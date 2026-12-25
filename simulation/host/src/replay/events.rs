@@ -252,7 +252,7 @@ impl From<&Error> for Problem {
         match error {
             Error::Invalidated(_) => Self::Invalidated,
             Error::Unresolved(_) => Self::Unresolved,
-            Error::IgnoredEdit => Self::IgnoredEdit,
+            Error::IgnoredEdit(_) => Self::IgnoredEdit,
             Error::MissingFile(_) => Self::MissingFile,
             Error::StaleFile => Self::StaleFile,
             Error::StaleListing => Self::StaleListing,

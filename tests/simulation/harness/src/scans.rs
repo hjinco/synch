@@ -56,10 +56,8 @@ fn a_concurrent_save_does_not_hide_another_new_file_from_the_scan() -> Result<()
         let watcher = device.observe("a.md", Change::Create);
         device.vault.put("b.md", b"new".to_vec());
         let (observed, scanned) = futures_util::future::join(watcher, scan).await;
-        match observed {
-            Ok(()) | Err(Error::IgnoredEdit) => scanned,
-            Err(error) => Err(error),
-        }
+        observed?;
+        scanned
     })?;
     assert_eq!(world.files(0)["b.md"], b"new");
     world.push(0)?;

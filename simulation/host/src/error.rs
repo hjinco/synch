@@ -7,7 +7,7 @@ use sync_runtime::{application::blocks::TransferChange, local::events::Unresolve
 pub enum Error {
     Invalidated(TransferChange),
     Unresolved(Unresolved),
-    IgnoredEdit,
+    IgnoredEdit(sync_runtime::local::events::Decision),
     MissingFile(String),
     StaleFile,
     StaleListing,
@@ -42,7 +42,7 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::Invalidated(change) => change.message(),
             Self::Unresolved(edit) => edit.message(),
-            Self::IgnoredEdit => "Local edit was ignored",
+            Self::IgnoredEdit(reason) => return write!(f, "Local edit was ignored ({reason:?})"),
             Self::MissingFile(_) => "Missing file",
             Self::StaleFile => "Stale file",
             Self::StaleListing => "Stale listing",

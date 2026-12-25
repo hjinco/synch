@@ -540,7 +540,7 @@ impl Schedule<'_> {
         match observed {
             Err(e)
                 if d.store.changed(&e)
-                    || matches!(e, Error::Unresolved(_) | Error::IgnoredEdit) =>
+                    || matches!(e, Error::Unresolved(_) | Error::IgnoredEdit(_)) =>
             {
                 self.actors[i].unresolved_edit = true;
                 self.actors[i].rescan = true;

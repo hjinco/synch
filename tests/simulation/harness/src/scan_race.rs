@@ -116,21 +116,17 @@ impl<'a> ScanEdit<'a> {
         };
         let untracked =
             !device.store.tracked(path) && !source.is_some_and(|from| device.store.tracked(from));
-        let result = match self {
-            Self::Create(..) | Self::Recreate(..) => device.observe(path, Change::Create).await,
-            Self::Save(..) | Self::SameStat(..) | Self::Replace(..) => {
-                device.observe(path, Change::Modify).await
-            }
-            Self::Rename(from, _) => device.observe_rename(from, path).await.map(drop),
-            Self::Delete(_) => device.observe(path, Change::Delete).await,
+        let change = match self {
+            Self::Create(..) | Self::Recreate(..) => Change::Create,
+            Self::Save(..) | Self::SameStat(..) | Self::Replace(..) => Change::Modify,
+            Self::Rename(from, _) => Change::Rename {
+                old_path: from.into(),
+                from_included: true,
+                has_file: true,
+            },
+            Self::Delete(_) => Change::Delete,
         };
-        // An ignored event is valid only when the scan or an earlier
-        // notification already accounts for this edit.
-        let queued = match result {
-            Ok(()) => true,
-            Err(Error::IgnoredEdit) => false,
-            Err(error) => return Err(error),
-        };
+        let decision = device.observe_decision(path, change).await?;
         let state = LocalSnapshot::read(device)?;
         let disk = Disk::read(device);
         if let Some(from) = source {
@@ -138,7 +134,11 @@ impl<'a> ScanEdit<'a> {
         }
         // A possible offline move may wait for a scan to assign an ID.
         // Require evidence for this exact path and digest.
-        if !(queued && untracked && !device.store.tracked(path) && disk.deferred(path)) {
+        if !(decision == sync_runtime::local::events::Decision::Rescan
+            && untracked
+            && !device.store.tracked(path)
+            && disk.deferred(path))
+        {
             disk.check_path(&state, path)?;
         }
         Ok(state)

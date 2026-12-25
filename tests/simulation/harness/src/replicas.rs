@@ -284,11 +284,15 @@ mod tests {
         assert_eq!(world.files(1)["note.md"], b"downloaded");
         assert_eq!(
             world.write(1, "note.md", b"downloaded"),
-            Err(Error::IgnoredEdit)
+            Err(Error::IgnoredEdit(
+                sync_runtime::local::events::Decision::Suppressed
+            ))
         );
         assert_eq!(
             world.write(1, "note.md", b"local edit"),
-            Err(Error::IgnoredEdit)
+            Err(Error::IgnoredEdit(
+                sync_runtime::local::events::Decision::Suppressed
+            ))
         );
         Ok(())
     }

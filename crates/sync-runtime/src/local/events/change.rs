@@ -57,16 +57,41 @@ pub trait Observer: Events {
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead, Self::Error>;
 }
 
+/// What happened to a watcher event. Only decisions that require scheduler
+/// work produce a local_file_queued notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Queued,
+    QueuedAndRescan,
+    Pending,
+    UploadSave,
+    Rescan,
+    AlreadyRecorded,
+    DraftRemoved,
+    UntrackedDelete,
+    Suppressed,
+    Deferred,
+    Excluded,
+    NotApplicable,
+}
+
+impl Decision {
+    pub fn schedules_work(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::QueuedAndRescan | Self::Pending | Self::UploadSave | Self::Rescan
+        )
+    }
+}
+
 #[derive(Serialize, Debug, PartialEq)]
-#[serde(untagged)]
-pub enum Outcome {
-    Skipped(&'static str),
-    Queued {
-        operation: &'static str,
-        path: String,
-        #[serde(rename = "oldPath", skip_serializing_if = "Option::is_none")]
-        old_path: Option<String>,
-    },
+pub struct Outcome {
+    #[serde(skip)]
+    pub decision: Decision,
+    pub operation: &'static str,
+    pub path: String,
+    #[serde(rename = "oldPath", skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,7 +109,7 @@ struct Plan {
 }
 
 impl Change {
-    fn plan(self, mut path: String) -> Option<Plan> {
+    fn plan(self, mut path: String) -> Result<Plan, Outcome> {
         let mut original = None;
         let mut rename_from = None;
         let (operation, input) = match self {
@@ -98,7 +123,14 @@ impl Change {
             } => {
                 original = Some(old_path.clone());
                 match (from_included, has_file) {
-                    (false, false) => return None,
+                    (false, false) => {
+                        return Err(Outcome {
+                            decision: Decision::Excluded,
+                            operation: "rename",
+                            path,
+                            old_path: original,
+                        });
+                    }
                     (true, false) => path = old_path,
                     (true, true) => rename_from = Some(old_path),
                     (false, true) => (),
@@ -106,7 +138,7 @@ impl Change {
                 ("rename", if has_file { Input::File } else { Input::Delete })
             }
         };
-        Some(Plan {
+        Ok(Plan {
             operation,
             path,
             original,
@@ -117,12 +149,13 @@ impl Change {
 }
 
 impl Plan {
-    fn skipped(&self) -> Outcome {
-        Outcome::Skipped(if self.operation == "delete" {
-            "untracked-delete"
-        } else {
-            "ignored"
-        })
+    fn finish(self, decision: Decision) -> Outcome {
+        Outcome {
+            decision,
+            operation: self.operation,
+            path: self.path,
+            old_path: self.original,
+        }
     }
     fn suppressed(&self, gate: &EventGate) -> bool {
         gate.contains(&self.path)
@@ -173,9 +206,9 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         Reserve(Plan, Resources),
     }
     let admission = match plan {
-        None => Admission::Skip(Outcome::Skipped("ignored")),
-        Some(p) if p.suppressed(gate) => Admission::Skip(p.skipped()),
-        Some(p) => {
+        Err(outcome) => Admission::Skip(outcome),
+        Ok(p) if p.suppressed(gate) => Admission::Skip(p.finish(Decision::Suppressed)),
+        Ok(p) => {
             let keys = Resources {
                 entries: vec![],
                 paths: p
@@ -211,12 +244,12 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                 loop {
                     check()?;
                     if !io.can_read(minimum) {
-                        return Ok(p.skipped());
+                        return Ok(p.finish(Decision::Deferred));
                     }
                     let reservation = io.reserve(minimum).await?;
                     let guard = state.request(keys.clone(), None).resolve(&store).await?;
                     if p.suppressed(gate) {
-                        return Ok(p.skipped());
+                        return Ok(p.finish(Decision::Suppressed));
                     }
                     let read = retry(
                         async || {
@@ -227,7 +260,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     )
                     .await?;
                     match read {
-                        FileRead::Deferred => return Ok(p.skipped()),
+                        FileRead::Deferred => return Ok(p.finish(Decision::Deferred)),
                         // Drop both guards before waiting for more memory. A pull
                         // may hold the bytes while waiting for these same paths.
                         FileRead::Grow { required } => {
@@ -251,17 +284,11 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
         };
         if p.suppressed(gate) {
-            return Ok(p.skipped());
+            return Ok(p.finish(Decision::Suppressed));
         }
         check()?;
-        if !record(&io, &p.path, event, &state, check).await? {
-            return Ok(p.skipped());
-        }
-        Ok(Outcome::Queued {
-            operation: p.operation,
-            path: p.path,
-            old_path: p.original,
-        })
+        let decision = record(&io, &p.path, event, &state, check).await?;
+        Ok(p.finish(decision))
     }
 }
 
@@ -296,7 +323,9 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
             None => Event::Delete { local_only: true },
         };
         check()?;
-        record(&io, &path, event, &state, &check).await
+        record(&io, &path, event, &state, &check)
+            .await
+            .map(Decision::schedules_work)
     }
 }
 
@@ -313,7 +342,10 @@ mod tests {
             }
             .plan("new".into())
         };
-        assert!(plan(false, false).is_none());
+        assert_eq!(
+            plan(false, false).err().unwrap().decision,
+            Decision::Excluded
+        );
         let removed = plan(true, false).unwrap();
         assert_eq!(removed.path, "old");
         assert!(removed.input == Input::Delete);

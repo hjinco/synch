@@ -1,0 +1,194 @@
+//! Inspect the simulated disk and store before releasing the local queue.
+//! Verification must not schedule a scan or transfer.
+use super::{Change, Decision, Device, Result};
+use sync_runtime::Operation;
+
+pub(super) struct Edit {
+    path: String,
+    removal: bool,
+    owner: Option<String>,
+}
+
+impl Edit {
+    pub(super) fn capture(device: &Device, path: &str, change: &Change) -> Self {
+        let (path, removal) = match change {
+            Change::Rename {
+                old_path,
+                has_file: false,
+                ..
+            } => (old_path.as_str(), true),
+            Change::Delete => (path, true),
+            _ => (path, false),
+        };
+        Self {
+            path: path.to_owned(),
+            removal,
+            owner: device.store.local_owner(path),
+        }
+    }
+
+    pub(super) fn verify(self, device: &Device, decision: Decision) -> Result<()> {
+        let path = self.path.as_str();
+        match decision {
+            Decision::DraftRemoved | Decision::UntrackedDelete if !self.removal => {
+                return Err(format!("{decision:?} for a file write at {path}").into());
+            }
+            Decision::AlreadyRecorded if self.removal => {
+                return Err(format!("unexpected write result for removal at {path}").into());
+            }
+            Decision::DraftRemoved
+            | Decision::UntrackedDelete
+            | Decision::AlreadyRecorded
+            | Decision::Queued
+            | Decision::QueuedAndRescan => (),
+            Decision::Rescan if !self.removal => {
+                let file = device.vault.file(path)?;
+                if device.awaiting_scan(path, &crate::digest(&file.bytes)) {
+                    return Ok(());
+                }
+                return Err(format!("missing rescan for {path}").into());
+            }
+            // The journal must still describe the dispatched bytes. The
+            // file model checks the newer save after receipt processing.
+            Decision::Pending | Decision::UploadSave => {
+                let uploading = device.store.unconfirmed_upload(path).is_some();
+                let legacy = decision == Decision::Pending
+                    && device
+                        .store
+                        .local_state(path)
+                        .and_then(|s| s.dirty)
+                        .is_some_and(|edit| edit.v3.is_none() && !edit.queued_v2());
+                if uploading || legacy {
+                    return Ok(());
+                }
+                return Err(format!("{decision:?} without an outstanding upload at {path}").into());
+            }
+            Decision::Rescan
+            | Decision::Suppressed
+            | Decision::Deferred
+            | Decision::Excluded
+            | Decision::NotApplicable => return Ok(()),
+        }
+        if self.removal {
+            self.verify_removal(device, decision)
+        } else {
+            self.verify_write(device, decision)
+        }
+    }
+
+    fn verify_removal(&self, device: &Device, decision: Decision) -> Result<()> {
+        let path = self.path.as_str();
+        if device.store.tracked(path) || device.vault.files.borrow().contains_key(path) {
+            return Err(format!("{decision:?} left a live file at {path}").into());
+        }
+        if let Some(id) = &self.owner {
+            let expected = match decision {
+                Decision::DraftRemoved => !device.store.contains_entry(id),
+                Decision::Queued => device.store.has_pending_edit(id, Operation::Delete),
+                _ => false,
+            };
+            if !expected {
+                return Err(
+                    format!("{decision:?} disagrees with deletion journal at {path}").into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_write(&self, device: &Device, decision: Decision) -> Result<()> {
+        let path = self.path.as_str();
+        let queued = decision != Decision::AlreadyRecorded;
+        let file = device.vault.file(path)?;
+        if !queued && self.owner.is_none() {
+            return Err(format!("no previous owner for {path}").into());
+        }
+        let state = device
+            .store
+            .local_state(path)
+            .ok_or_else(|| format!("{decision:?} without an owner at {path}"))?;
+        let hash = crate::digest(&file.bytes);
+        let stat = file.stat();
+        let recorded = (queued || self.owner.as_ref() == Some(&state.entry_id))
+            && state.local.as_ref().is_some_and(|row| {
+                !row.deleted
+                    && row.path.as_deref() == Some(path)
+                    && row.hash.as_ref() == Some(&hash)
+                    && row.local_mtime == Some(stat.mtime)
+                    && row.local_size == Some(stat.size)
+            });
+        let durable = match state.dirty {
+            Some(edit) => {
+                device
+                    .store
+                    .has_pending_edit(&state.entry_id, Operation::Upsert)
+                    && edit.op == Operation::Upsert
+                    && edit.hash.as_ref() == Some(&hash)
+                    && edit.base_revision == state.base.revision
+            }
+            None => {
+                !queued
+                    && !state.base.deleted
+                    && state.base.path.as_deref() == Some(path)
+                    && state.base.hash.as_ref() == Some(&hash)
+            }
+        };
+        if !recorded || !durable {
+            return Err(format!("{decision:?} disagrees with disk or journal at {path}").into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Environment, Link, RemoteKind, Simulation};
+
+    #[test]
+    fn watcher_decisions_need_independent_disk_and_journal_evidence() -> Result<()> {
+        let simulation = Simulation::new(
+            Config {
+                environment: Environment {
+                    links: vec![Link {
+                        upload: 1000,
+                        download: 1000,
+                        ..Default::default()
+                    }],
+                    disk_bytes_per_second: 1000,
+                    ..Default::default()
+                },
+                concurrency: 2,
+                readers: 2,
+                batch_size: 4,
+                memory_mib: 64,
+                file_rules: Default::default(),
+            },
+            RemoteKind::Memory,
+        )?;
+        let clock = simulation.controlled_clock(|ready| ready[0]);
+        let d = simulation.join()?;
+        let path = "note.md";
+        let observe = |change| clock.run(d.observe_decision(path, change));
+        let verify = |decision| Edit::capture(&d, path, &Change::Modify).verify(&d, decision);
+        d.vault.put(path, b"first".to_vec());
+        assert!(verify(Decision::AlreadyRecorded).is_err());
+        assert!(verify(Decision::Rescan).is_err());
+        assert_eq!(observe(Change::Create)?, Decision::Queued);
+        assert!(verify(Decision::UploadSave).is_err());
+        assert!(verify(Decision::Pending).is_err());
+        d.vault.put(path, b"first".to_vec());
+        assert!(verify(Decision::AlreadyRecorded).is_err());
+        assert_eq!(observe(Change::Modify)?, Decision::AlreadyRecorded);
+        d.vault.save_same_stat(path, b"other")?;
+        assert!(verify(Decision::AlreadyRecorded).is_err());
+        assert!(verify(Decision::Queued).is_err());
+        assert_eq!(observe(Change::Modify)?, Decision::Queued);
+        d.vault.files.borrow_mut().remove(path);
+        let delete = Edit::capture(&d, path, &Change::Delete);
+        assert!(delete.verify(&d, Decision::UntrackedDelete).is_err());
+        assert_eq!(observe(Change::Delete)?, Decision::DraftRemoved);
+        assert_eq!(observe(Change::Delete)?, Decision::UntrackedDelete);
+        Ok(())
+    }
+}

@@ -1,4 +1,6 @@
 #[cfg(feature = "correctness")]
+mod verification;
+#[cfg(feature = "correctness")]
 use crate::replay::events::{Status, Work};
 use crate::{Device, Error, Result, device::vault_id, store::Store};
 use std::rc::Rc;
@@ -8,7 +10,7 @@ use sync_runtime::{
     coordinator::Store as _,
     local::{
         Paths,
-        events::{self, Change, Content, Events, FileRead, Observer, Outcome},
+        events::{self, Change, Content, Decision, Events, FileRead, Observer, Outcome},
     },
     memory::ContentReservation,
     mutation::{self, Writer},
@@ -224,21 +226,34 @@ impl Device {
     }
 
     pub async fn observe_change(&self, path: &str, change: Change) -> Result<bool> {
+        let decision = self.observe_decision(path, change).await?;
+        match decision {
+            Decision::Suppressed | Decision::Deferred | Decision::NotApplicable => {
+                Err(Error::IgnoredEdit(decision))
+            }
+            decision => Ok(decision.schedules_work()),
+        }
+    }
+
+    pub async fn observe_decision(&self, path: &str, change: Change) -> Result<Decision> {
         #[cfg(feature = "correctness")]
         let op = self.clock.started(Work::Watch((&change).into()));
         let result = self.submit_change(path, change).await;
         #[cfg(feature = "correctness")]
         if let Some(op) = op {
-            op.result(&result, |queued| match queued {
-                None => Status::Excluded,
-                Some(false) => Status::UntrackedDelete,
-                Some(true) => Status::Complete,
+            op.result(&result, |decision| match decision {
+                Decision::Excluded => Status::Excluded,
+                Decision::UntrackedDelete | Decision::DraftRemoved => Status::UntrackedDelete,
+                Decision::Suppressed | Decision::Deferred | Decision::NotApplicable => {
+                    Status::Failed(crate::replay::events::Problem::IgnoredEdit)
+                }
+                _ => Status::Complete,
             });
         }
-        result.map(Option::unwrap_or_default)
+        result
     }
 
-    async fn submit_change(&self, path: &str, mut change: Change) -> Result<Option<bool>> {
+    async fn submit_change(&self, path: &str, mut change: Change) -> Result<Decision> {
         // Check both ends of a move. Moving outside the selection can still
         // remove a tracked source without granting access to the destination.
         let rules = &self.session.selection.rules;
@@ -251,17 +266,15 @@ impl Device {
             *from_included &= rules.included(old_path);
             *has_file &= rules.included(path);
             if !*from_included && !*has_file {
-                return Ok(None);
+                return Ok(Decision::Excluded);
             }
         } else if !rules.included(path) {
-            return Ok(None);
+            return Ok(Decision::Excluded);
         }
         let event = WatchEvent { path, change };
-        match operations::events::submit(self.clone(), event)?.await? {
-            "queued" => Ok(Some(true)),
-            "untracked-delete" => Ok(Some(false)),
-            _ => Err(Error::IgnoredEdit),
-        }
+        Ok(operations::events::submit_detailed(self.clone(), event)?
+            .await?
+            .map_or(Decision::NotApplicable, |outcome| outcome.decision))
     }
 }
 
@@ -387,7 +400,9 @@ impl EventHost for Device {
             device: self.clone(),
             path: path.clone(),
         };
-        attachment
+        #[cfg(feature = "correctness")]
+        let expected = verification::Edit::capture(self, &path, &change);
+        let outcome = attachment
             .observe(
                 self.session.engine.event_gate(),
                 path,
@@ -395,7 +410,10 @@ impl EventHost for Device {
                 check,
                 |store| Ok((store, local, false)),
             )
-            .await
+            .await?;
+        #[cfg(feature = "correctness")]
+        expected.verify(self, outcome.decision)?;
+        Ok(outcome)
     }
     fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {
         Ok(())

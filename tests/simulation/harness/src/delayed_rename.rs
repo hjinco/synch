@@ -2,18 +2,14 @@
 use super::*;
 
 fn notify(world: &World, destination: &str, included: bool) -> Result<()> {
-    let outcome = world.clock.run(world.devices[0].observe(
+    world.clock.run(world.devices[0].observe(
         destination,
         Change::Rename {
             old_path: "a.md".into(),
             from_included: included,
             has_file: true,
         },
-    ));
-    match outcome {
-        Err(Error::IgnoredEdit) => Ok(()),
-        other => other,
-    }
+    ))
 }
 
 #[test]
