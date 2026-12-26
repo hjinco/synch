@@ -53,8 +53,9 @@ function clientBuild({ all, packages, bundle }) {
     return "build:wasm";
   }
   // The architecture test reads the generated JS even though it never runs Wasm.
-  const runtime = packages.includes("@synch/sync-testkit");
-  const vault = packages.includes("@synch/vault-crypto") || packages.includes("@synch/sync-client");
+  const runtime = packages.includes("@synch/sync-architecture");
+  const vault = packages.some(name =>
+    ["@synch/sync-testkit", "@synch/vault-crypto", "@synch/sync-client"].includes(name));
   if (bundle || (runtime && vault)) return "build:wasm:production";
   if (runtime) return "build:wasm:runtime";
   if (vault) return "build:wasm:vault";

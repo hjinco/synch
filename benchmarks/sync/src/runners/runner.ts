@@ -84,7 +84,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     finishPhase("fixture");
     const restore = async (vaultId: string) => {
       signal?.throwIfAborted();
-      server = await startServer(runtime, root, template, snapshot!.state);
+      server = await startServer(runtime, { checkoutRoot: root, template, snapshot: snapshot!.state });
       signal?.throwIfAborted();
       const session = await signInSession(server.baseUrl);
       const remote = await openVault(server.baseUrl, session.cookie, vaultId);
@@ -92,7 +92,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       return { ...session, remote };
     };
     const fresh = async () => {
-      server = await startServer(runtime, root, template);
+      server = await startServer(runtime, { checkoutRoot: root, template });
       finishPhase("server");
       signal?.throwIfAborted();
       const session = await signUpSession(server.baseUrl);

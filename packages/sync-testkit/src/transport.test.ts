@@ -34,7 +34,7 @@ it("keeps v3 object and batch downloads binary while parsing upload results and 
   vi.stubGlobal("fetch", fetch);
   const client = createTransport();
   const object = "http://localhost/v1/sync/roots/id/objects/id?revision=1";
-  const batch = "http://localhost/v1/sync/roots/batch";
+  const batch = "http://localhost/v1/sync/roots/batch?revision=1";
   try {
     for (const input of [{ method: "GET", url: object }, { method: "POST", url: batch }] as const) {
       const response = await client.httpClient.request(input);

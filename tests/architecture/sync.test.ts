@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "bun:test";
 
-const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../sync-runtime/src");
+const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../packages/sync-runtime/src");
 const apps = resolve(src, "../../../apps");
 const client = resolve(src, "../../sync-client/src");
 const transport = resolve(src, "../../sync-transport/src");

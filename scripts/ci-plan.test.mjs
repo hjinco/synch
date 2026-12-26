@@ -132,6 +132,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["tests/integration/upgrade/images.json", ["docker"]],
     ["tests/integration/upgrade/new.test.ts", ["docker", "lint"]],
     ["tests/package.json", [...shared, "lint"]],
+    ["packages/sync-testkit/src/server/cloudflare.ts", [...shared, "lint", "plugin"]],
     ["packages/sync-testkit/src/account.ts", [...shared, "lint", "plugin"]],
     ["packages/sync-runtime/src/host/new.ts", [...shared, "lint", "plugin"], deviceTests],
     ["apps/api/metadata.json", [...api, ...hosts, "bindings"], allTests, serverTests],
@@ -145,7 +146,8 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/web/stories/mocks.ts", ["lint"]],
     ["packages/sync-client/src/auth/manager.ts", ["adaptive", "lint", "plugin"], pluginTests],
     ["packages/sync-client/src/remote-vault/manager.create.test.ts", ["lint", "plugin"]],
-    ["packages/sync-testkit/src/architecture.test.ts", ["lint", "plugin"]],
+    ["packages/sync-testkit/src/account.test.ts", ["lint", "plugin"]],
+    ["tests/architecture/sync.test.ts", ["lint", "plugin"]],
     ["packages/sync-runtime/tests/wasm/admission.test.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/ui/sharing/sharing-modal.ts", ["lint", "plugin"]],
     ["apps/api/pnpm-lock.yaml", ["api", "build"], [], []],
@@ -245,11 +247,11 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
         assert.deepEqual(result.clientChecks.packages, ["@synch/sync-benchmarks"]);
         assert(!result.clientChecks.lint && !result.clientChecks.bundle);
       }
-      if (file === "packages/sync-testkit/src/architecture.test.ts") {
+      if (file === "tests/architecture/sync.test.ts") {
         assert.equal(result.clientChecks.wasm, "build:wasm:runtime");
         assert(!result.clientChecks.bundle);
       }
-      if (file === "packages/sync-client/src/remote-vault/manager.create.test.ts") {
+      if (file === "packages/sync-client/src/remote-vault/manager.create.test.ts" || file === "packages/sync-testkit/src/account.test.ts") {
         assert.equal(result.clientChecks.wasm, "build:wasm:vault");
       }
       if (file === "tests/integration/upgrade/new.test.ts") assert(result.clientChecks.dockerTypes);

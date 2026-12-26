@@ -177,7 +177,7 @@
         "$TURBO_ROOT$/simulation/{config,scenarios,environments}/**", "$TURBO_ROOT$/tests/simulation/explore.ts"
       ]
     },
-    "@synch/sync-testkit#test": {
+    "@synch/sync-architecture#test": {
       "dependsOn": ["^source"],
       "env": ["SYNCH_BINDINGS_HASH", "SYNCH_BUILD_HOST", "npm_config_user_agent"],
       "inputs": [
@@ -380,7 +380,7 @@
       "dependsOn": ["@synch/vault-crypto#source"],
       "inputs": [
         "tests/package.json", "tests/setup.mjs", "scripts/test-setup.mjs", "apps/obsidian-plugin/src/test-stubs/**",
-        "packages/sync-testkit/package.json", "packages/sync-testkit/src/{account,server}.ts"
+        "packages/sync-testkit/package.json", "packages/sync-testkit/src/{account,server}.ts", "packages/sync-testkit/src/server/*.ts"
       ]
     },
     "//#sync-device": {

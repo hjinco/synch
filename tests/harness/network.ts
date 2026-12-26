@@ -20,7 +20,7 @@ export class DeviceNetwork {
   }
 
   private readonly transport = createTransport({
-    sent: text => { this.sent.push(text); },
+    sendAttempt: text => { this.sent.push(text); },
     received: text => { this.received.push(text); },
     beforeSend: text => this.controls.beforeSend(text),
     beforeRequest: input => {

@@ -19,7 +19,7 @@ it("reaps a failed client worker and supports repeated disposal", async () => {
   expect(() => process.kill(pid, 0)).toThrow();
 });
 for (const runtime of ["self-host", "cloudflare"] as const) it(`closes ${runtime} server, releases its port and reaps its launcher`, async () => {
-  const server = await startServer(runtime, root);
+  const server = await startServer(runtime, { checkoutRoot: root });
   expect((await fetch(`${server.baseUrl}/health`)).ok).toBe(true);
   await server.close();
   await server.close();
@@ -31,7 +31,7 @@ it("serves the prepared Cloudflare assets and starts each sample with an empty a
   const template = join(directory, "template");
   try {
     for (let i = 0; i < 3; i++) {
-      const server = await startServer("cloudflare", root, template);
+      const server = await startServer("cloudflare", { checkoutRoot: root, template });
       try {
         await signUp(server.baseUrl); // The same email must be available in every sample.
         const response = await fetch(new URL("/robots.txt", server.baseUrl));
@@ -58,7 +58,7 @@ it("kills a timed-out sync worker while leaving the owned server available for c
   const { createVault } = await import("@synch/sync-testkit/account");
 
   const directory = await mkdtemp(join(tmpdir(), "synch-timeout-test-"));
-  const server = await startServer("self-host", root);
+  const server = await startServer("self-host", { checkoutRoot: root });
   const worker = new Worker();
   try {
     const cookie = await signUp(server.baseUrl), vault = await createVault(server.baseUrl, cookie);

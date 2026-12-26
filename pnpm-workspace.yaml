@@ -2,6 +2,7 @@ packages:
   - "apps/*"
   - "packages/*"
   - "tests"
+  - "tests/architecture"
   - "benchmarks/*"
 allowBuilds:
   esbuild: true

@@ -456,12 +456,6 @@ importers:
 
   packages/sync-testkit:
     devDependencies:
-      '@synch/sync-client':
-        specifier: workspace:*
-        version: link:../sync-client
-      '@synch/sync-runtime':
-        specifier: workspace:*
-        version: link:../sync-runtime
       '@synch/sync-transport':
         specifier: workspace:*
         version: link:../sync-transport
@@ -534,6 +528,27 @@ importers:
       zod:
         specifier: 4.3.6
         version: 4.3.6
+
+  tests/architecture:
+    devDependencies:
+      '@synch/sync-client':
+        specifier: workspace:*
+        version: link:../../packages/sync-client
+      '@synch/sync-runtime':
+        specifier: workspace:*
+        version: link:../../packages/sync-runtime
+      '@synch/sync-transport':
+        specifier: workspace:*
+        version: link:../../packages/sync-transport
+      '@types/node':
+        specifier: ^25.6.0
+        version: 25.6.0
+      bun-types:
+        specifier: 1.5.0
+        version: 1.5.0
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
 
 packages:
 
