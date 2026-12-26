@@ -790,6 +790,20 @@ fn a_displaced_create_can_skip_occupied_names_but_never_restore_a_missing_base()
     let state = reopened.get(ENTRY).unwrap().state();
     assert_eq!(state, journal);
     assert_eq!(state.displacement(vault, owner), Some(3));
+    let owners = block_on(query(
+        &reopened,
+        read::PendingOwners {
+            path: "other.md",
+            old_path: None,
+            hash: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        owners[0].displacement_path,
+        state.pending_displacement_path()
+    );
     assert_eq!(
         state.pending_displacement_path(),
         Some(format!("new (conflict {MUTATION} 3).md"))

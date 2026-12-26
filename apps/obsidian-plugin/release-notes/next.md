@@ -19,6 +19,7 @@
 - Count time spent reading and checking a note toward the wait for more edits, so slow saves can sync sooner.
 - Upload single notes without waiting for other files to join a batch.
 - Reduce local database reads when saving a note, including repeated saves with the same content.
+- Avoid checking deleted files one at a time when creating or moving notes while many deletions are waiting to sync.
 - Speed up updates to large attachments by reusing verified local blocks that match the new version at the same position.
 - Overlap work on large attachments and adjust how many blocks sync at once as network conditions and available memory change.
 - Improve the UI for creating and connecting vaults.

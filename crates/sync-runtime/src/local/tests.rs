@@ -52,7 +52,19 @@ impl Writer for Store {
     }
     fn uuid(&self) -> Result<String> {
         self.next.set(self.next.get() + 1);
-        Ok(format!("id-{}", self.next.get()))
+        Ok(format!("00000000-0000-4000-8000-{:012}", self.next.get()))
+    }
+    async fn seal_draft(
+        &self,
+        revision: sync_content::v3::Revision,
+        metadata: &sync_content::v3::Metadata,
+    ) -> Result<String> {
+        let vault = "00000000-0000-4000-8000-000000000abc".parse().unwrap();
+        self.cipher
+            .v3(vault, crate::VAULT_KEY_VERSION)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(|_| "encrypt")
     }
     async fn encrypt(
         &self,
@@ -429,6 +441,49 @@ fn new_file_at_the_original_path_does_not_steal_the_renamed_identity() {
     s.check_edit(id, "a.md", Some("new"), 0);
     s.check_edit("a", "b.md", Some("same"), 2);
     assert_eq!(s.state("a")["remote"]["path"], "a.md");
+}
+
+#[test]
+fn unrelated_v3_deletes_do_not_require_individual_owner_reads() {
+    let s = Store::default();
+    let entry = |n| format!("00000000-0000-4000-8001-{n:012}");
+    for n in 0..=100 {
+        let path = format!("deleted-{n}.md");
+        apply(
+            &s.tables,
+            json!({"upsert":{"entry":{
+                "entryId": entry(n), "path": path, "revision": 1, "deleted": false,
+                "hash": "ab".repeat(32), "blobId": null, "updatedAt": 1,
+                "v3": {"metadataKeyVersion":1,"contentKeyVersion":1,"length":5,
+                    "contentRef":{"rootKind":"block","rootId":entry(n + 200)}}
+            }}}),
+        )
+        .unwrap();
+        assert_eq!(run(&s, &path, delete()), Ok(Decision::Queued));
+    }
+    let before = s.state(&entry(0));
+    for path in ["new.md", "deleted-100.md"] {
+        s.owner_reads.set(0);
+        let hash = "cd".repeat(32);
+        assert_eq!(
+            run(&s, path, write(&hash, 2., None, false)),
+            Ok(Decision::Queued)
+        );
+        // Local path, pending owners and at most one lookup to confirm the selected owner.
+        assert!(
+            s.owner_reads.get() <= 3,
+            "{} reads for {path}",
+            s.owner_reads.get()
+        );
+        assert_eq!(s.at(path)["hash"], hash);
+    }
+    assert_eq!(s.at("deleted-100.md")["entryId"], entry(100));
+    assert_eq!(s.state(&entry(100))["dirty"]["baseRevision"], 1);
+    assert_eq!(s.at("new.md")["revision"], 0);
+    let moved = write(&"cd".repeat(32), 3., Some("deleted-99.md"), false);
+    assert_eq!(run(&s, "moved.md", moved), Ok(Decision::Queued));
+    assert_eq!(s.at("moved.md")["entryId"], entry(99));
+    assert_eq!(s.state(&entry(0)), before);
 }
 
 #[test]

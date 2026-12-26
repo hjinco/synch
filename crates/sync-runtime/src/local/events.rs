@@ -87,19 +87,26 @@ pub(super) enum Event {
 async fn deleted<E: Events>(
     io: &E,
     path: &str,
-    pending: &[PendingRow],
+    pending: &[read::PendingOwner],
 ) -> Result<Option<StateRow>, E::Error> {
-    for edit in pending.iter().filter(|p| p.op == Operation::Delete) {
+    for owner in pending.iter().filter(|p| p.edit.op == Operation::Delete) {
+        let edit = &owner.edit;
         if edit.v3.is_some() {
-            if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
-                && state.base.path.as_deref() == Some(path)
-            {
-                if !state.editable_v3(crate::VAULT_KEY_VERSION) {
-                    return Err(E::unresolved(Unresolved::Deletion));
-                }
-                return Ok(Some(state));
+            if owner.base_path.as_deref() != Some(path) {
+                continue;
             }
-            continue;
+            // A legacy delete earlier in the queue may have awaited decryption.
+            // Recheck only the owner whose base actually matches this name.
+            let state = io
+                .query(read::state(edit.entry_id.clone()))
+                .await?
+                .filter(|s| {
+                    s.base.path.as_deref() == Some(path)
+                        && s.dirty.as_ref() == Some(edit)
+                        && s.editable_v3(crate::VAULT_KEY_VERSION)
+                })
+                .ok_or_else(|| E::unresolved(Unresolved::Deletion))?;
+            return Ok(Some(state));
         }
         let pending = Pending::from(edit.clone());
         if io.decrypt(&pending).await? == path {
@@ -145,16 +152,19 @@ async fn owner<E: Events>(
     let check_moves =
         matches!(source, Source::Edit) && old.is_none() && LocalFormat::current(io).blocks();
     let pending = io
-        .query(read::pending_owners(check_moves.then_some(hash)))
+        .query(read::PendingOwners {
+            path,
+            old_path: old,
+            hash: check_moves.then_some(hash),
+        })
         .await?;
     // Do not assign a new identity to a conflict copy that appeared
     // just before the adapter was interrupted.
-    for edit in pending.iter().filter(|p| p.displacing()) {
-        if let Some(state) = io.query(read::state(edit.entry_id.clone())).await?
-            && state.pending_displacement_path().as_deref() == Some(path)
-        {
-            return Ok((None, Source::PossibleMove));
-        }
+    if pending
+        .iter()
+        .any(|p| p.displacement_path.as_deref() == Some(path))
+    {
+        return Ok((None, Source::PossibleMove));
     }
     // A scan can queue a deletion before the rename event arrives.
     if let Some(old) = old
@@ -166,7 +176,7 @@ async fn owner<E: Events>(
     // After startup, a missed move can still be identified by an unsent
     // edit or a dispatch awaiting its receipt. A separate create with the
     // same bytes must not compete for that identity during the scan.
-    if check_moves && local.is_none() && pending.iter().any(|p| possible_move(p, hash)) {
+    if check_moves && local.is_none() && pending.iter().any(|p| possible_move(&p.edit, hash)) {
         return Ok((None, Source::PossibleMove));
     }
     Ok((local, source))
