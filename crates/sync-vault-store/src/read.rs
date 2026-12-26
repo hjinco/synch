@@ -9,6 +9,7 @@ mod private {
     impl<T> Sealed for super::ById<T> {}
     impl Sealed for super::States<'_> {}
     impl Sealed for super::EntryAt {}
+    impl Sealed for super::LocalStateAt<'_> {}
     impl Sealed for super::OwnersAt<'_> {}
     impl Sealed for super::Pending {}
     impl Sealed for super::Remotes {}
@@ -107,6 +108,17 @@ impl Read for EntryAt {
     async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
         let rows = read_checked(store, &super::query::entry_lookups(&self.0)).await?;
         Ok(super::query::entry_at(&self.0, &mut rows.into_iter()))
+    }
+}
+
+/// Keep the local file, its base and the pending mutation from the same lookup.
+/// A remote path alone must not claim a local save.
+pub struct LocalStateAt<'a>(pub &'a str);
+impl Read for LocalStateAt<'_> {
+    type Output = Option<StateRow>;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let rows = read_checked(store, &[Lookup::LocalPath(self.0.into())]).await?;
+        Ok(rows[0].first().filter(|r| r.local_known).map(Record::state))
     }
 }
 

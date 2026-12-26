@@ -22,6 +22,7 @@ struct Store {
     next: Cell<usize>,
     locked: Cell<bool>,
     reads: Cell<usize>,
+    owner_reads: Cell<usize>,
     delay_delete: bool,
     defer_read: bool,
     offline: Cell<bool>,
@@ -34,6 +35,7 @@ impl Default for Store {
             next: Cell::default(),
             locked: Cell::default(),
             reads: Cell::default(),
+            owner_reads: Cell::default(),
             delay_delete: false,
             defer_read: false,
             offline: Cell::default(),
@@ -91,9 +93,11 @@ impl Events for Store {
         self.offline.get()
     }
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
+        self.owner_reads.update(|n| n + 1);
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
     async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
+        self.owner_reads.update(|n| n + 1);
         Ok(store::query(&self.tables, q).await.unwrap())
     }
     async fn commit(&self, op: Op) -> Result<()> {
@@ -214,6 +218,28 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
     assert_eq!(pending.encrypted_metadata, before.encrypted_metadata);
     run(&s, "a.md", write("recreated", 21., None, false)).unwrap();
     assert_eq!(s.tables.get("a").unwrap().pending().unwrap(), before);
+}
+
+#[test]
+fn a_save_plans_from_one_locked_owner_snapshot() {
+    let s = synced();
+    for (hash, mtime, decision) in [
+        ("same", 10.25, Decision::AlreadyRecorded),
+        ("edit", 11., Decision::Queued),
+        ("edit", 12., Decision::AlreadyRecorded),
+        ("next", 13., Decision::Queued),
+    ] {
+        s.owner_reads.set(0);
+        assert_eq!(
+            run(&s, "a.md", write(hash, mtime, None, false)),
+            Ok(decision)
+        );
+        assert_eq!(s.owner_reads.get(), 1);
+        if hash != "same" {
+            s.check_edit("a", "a.md", Some(hash), 2);
+        }
+        assert_eq!(s.at("a.md")["localMtime"], mtime);
+    }
 }
 
 #[test]
