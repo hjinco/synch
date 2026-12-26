@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { SyncStateChangedError } from "@synch/sync-runtime/vault";
 import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "bun:test";
@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
+import { ObsidianVaultConfigSource } from "./vault-config-source";
 
 function createAdapter() {
   const plugin = createTestPlugin();
@@ -280,6 +281,101 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await adapter.listHiddenFiles()).toMatchObject([{ path: ".assets/nested/file.md", size: 6 }]);
     expect(indexed).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it("visits overlapping hidden roots once and leaves the config folder to the settings source", async () => {
+    const plugin = createTestPlugin();
+    const { adapter: storage, configDir } = plugin.app.vault;
+    for (const dir of [configDir, ".assets", ".assets/sub", ".assets/skip", ".git"]) await storage.mkdir(dir);
+    await storage.write(".assets/sub/file.md", "file");
+    await storage.write(".assets/skip/other.md", "excluded");
+    await storage.write(`${configDir}/app.json`, "{}");
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, excludedFolders: [".assets/skip"],
+      includedHiddenFolders: [configDir, ".git", ".assets/sub", ".assets", ".assets", ".assets/skip"],
+    }));
+    const stat = vi.spyOn(storage, "stat");
+    const list = vi.spyOn(storage, "list");
+    expect(await adapter.listHiddenFiles()).toMatchObject([{ path: ".assets/sub/file.md" }]);
+    expect(list.mock.calls.map(([path]) => path)).toEqual([".assets/sub", ".assets"]);
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([".assets/sub", ".assets/sub/file.md", ".assets"]);
+  });
+
+  it("shares the scan stat limit across overlapping polls, full scans and settings on one adapter", async () => {
+    const plugin = createTestPlugin();
+    const { adapter: storage, configDir } = plugin.app.vault;
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"],
+    }));
+    const settings = new ObsidianVaultConfigSource(plugin, () => ({
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true,
+    }));
+    await storage.mkdir(".assets");
+    await storage.mkdir(configDir);
+    await storage.write(`${configDir}/app.json`, "{}");
+    for (let i = 0; i < 8; i++) await storage.write(`.assets/${i}.md`, "file");
+    const original = storage.stat.bind(storage);
+    const full = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const stat = vi.spyOn(storage, "stat").mockImplementation(async path => {
+      active++;
+      peak = Math.max(peak, active);
+      if (active === 4) full.resolve();
+      if (path.endsWith(".md")) await gate.promise;
+      const result = await original(path);
+      active--;
+      return result;
+    });
+    const poll = adapter.listHiddenFiles();
+    await full.promise;
+    const scan = adapter.listFiles();
+    const config = settings.listFiles();
+    const requestsBeforeRelease = stat.mock.calls.length;
+    gate.resolve();
+    const results = await Promise.all([poll, scan, config]);
+    expect(results.map(files => files.length)).toEqual([8, 8, 1]);
+    expect(requestsBeforeRelease).toBe(5);
+    expect(peak).toBe(4);
+    expect(active).toBe(0);
+  });
+
+  it.each(["missing", "folder", "io"])("drains outstanding hidden file stats before retrying a failed scan (%s)", async failure => {
+    const plugin = createTestPlugin();
+    const storage = plugin.app.vault.adapter;
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"],
+    }));
+    await storage.mkdir(".assets");
+    const paths = Array.from({ length: 6 }, (_, i) => `.assets/${i}.md`);
+    for (const path of paths) await storage.write(path, path);
+    const original = storage.stat.bind(storage);
+    const error = new Error("adapter I/O failed");
+    const gate = Promise.withResolvers<void>();
+    const stat = vi.spyOn(storage, "stat").mockImplementation(async path => {
+      if (path === paths[0]) {
+        if (failure === "io") throw error;
+        return failure === "folder" ? original(".assets") : null;
+      }
+      if (path === paths[1]) await gate.promise;
+      return original(path);
+    });
+    let settled = false;
+    const listing = adapter.listHiddenFiles().catch((cause: unknown) => {
+      settled = true;
+      return cause;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const rejectedEarly = settled;
+    gate.resolve();
+    const result = await listing;
+    expect(rejectedEarly).toBe(false);
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([".assets", ...paths.slice(0, 4)]);
+    if (failure === "io") expect(result).toBe(error);
+    else expect(result).toBeInstanceOf(SyncStateChangedError);
+    stat.mockRestore();
+    expect((await adapter.listHiddenFiles()).map(file => file.path)).toEqual(paths);
   });
 
   it("rejects a moved indexed file even when its hidden path has a replacement", async () => {

@@ -108,6 +108,8 @@ export function createEmptyEntryRecord(entry_id: string): import('../../src/stor
  */
 export function filterSyncPaths(paths: readonly string[], rules: import('../../src/rules/types').SyncFileRules, dir: string): Uint8Array;
 
+export function filterVaultConfigFolders(paths: readonly string[], rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
+
 export function filterVaultConfigPaths(paths: readonly string[], rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
 
 /**
@@ -186,6 +188,7 @@ export interface InitOutput {
     readonly createAdaptiveBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
+    readonly filterVaultConfigFolders: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly filterVaultConfigPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];

@@ -35,16 +35,38 @@ pub fn denied(path: &str, dir: &str) -> bool {
 }
 
 impl ConfigRules {
-    pub fn includes(&self, path: &str, dir: &str) -> bool {
-        let Some(rel) = relative(path, dir) else {
+    fn allowed_relative<'a>(&self, path: &'a str, dir: &str) -> Option<&'a str> {
+        let rel = relative(path, dir)?;
+        (self.enabled
+            && !denied_relative(rel)
+            && classify(path, "") != PathClass::ReservedNeverSync)
+            .then_some(rel)
+    }
+
+    /// Descendants of the config root that can hold at least one selected file.
+    /// Keep the separator while normalizing so whitespace at the end of a
+    /// folder name is treated just as it would be in a child file's path.
+    pub fn may_contain_files(&self, folder: &str, dir: &str) -> bool {
+        let prefix = format!("{folder}/");
+        let Some(rel) = self.allowed_relative(&prefix, dir) else {
             return false;
         };
-        if !self.enabled
-            || denied_relative(rel)
-            || classify(path, "") == PathClass::ReservedNeverSync
-        {
-            return false;
+        let (category, rest) = rel.split_once('/').unwrap_or((rel, ""));
+        match category {
+            "themes" | "snippets" => self.themes_and_snippets,
+            "plugins" => {
+                (self.community_plugin_files || self.community_plugin_data)
+                    && rest != "synch"
+                    && !rest.contains('/')
+            }
+            _ => false,
         }
+    }
+
+    pub fn includes(&self, path: &str, dir: &str) -> bool {
+        let Some(rel) = self.allowed_relative(path, dir) else {
+            return false;
+        };
         match rel {
             "app.json" => self.main_settings,
             "appearance.json" => self.appearance,

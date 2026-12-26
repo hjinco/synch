@@ -1,6 +1,7 @@
 export { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "./defaults";
 export {
   filterSyncPaths,
+  filterVaultConfigFolders,
   filterVaultConfigPaths,
   findConflictPaths,
   normalizeSyncFileRules,

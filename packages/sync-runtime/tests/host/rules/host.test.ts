@@ -3,6 +3,7 @@ import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   filterSyncPaths,
+  filterVaultConfigFolders,
   filterVaultConfigPaths,
   findConflictPaths,
   getConflictOriginalPath,
@@ -91,6 +92,17 @@ it("applies current config rules to individual writes and ordered listing batche
   }
   expect(() => filterVaultConfigPaths([...paths, "\uD800"], config, dir)).toThrow("Invalid Unicode");
   expect(() => filterVaultConfigPaths(paths, config, "\uDFFF")).toThrow("Invalid Unicode");
+});
+
+it("filters config folders in order with the same path validation as files", () => {
+  const dir = ".settings";
+  const folders = ["plugins", "plugins/🌿", "plugins/synch", "plugins/🌿/lib", "themes", "cache"]
+    .map(name => `${dir}/${name}`);
+  const config = { ...rules.vaultConfigRules, enabled: true };
+  expect([...filterVaultConfigFolders(folders, config, dir)]).toEqual([0, 0, 0, 0, 1, 0]);
+  config.communityPluginData = true;
+  expect([...filterVaultConfigFolders(folders, config, dir)]).toEqual([1, 1, 0, 0, 1, 0]);
+  expect(() => filterVaultConfigFolders([...folders, "\uD800"], config, dir)).toThrow("Invalid Unicode");
 });
 
 it("reads updated device rules from the host on the same runtime", async () => {

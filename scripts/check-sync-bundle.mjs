@@ -6,7 +6,8 @@ import { wasmBase64 as vault } from "../packages/vault-crypto/src/wasm/vault-bin
 // Review API additions here even if the bundler removes the JS wrapper.
 const production = [
   "availableConflictCopyPath", "blobError", "blobPath", "countEntryProgress",
-  "filterSyncPaths", "filterVaultConfigPaths", "findConflictPaths", "formatDiagnosticError", "formatDiagnosticEvent",
+  "filterSyncPaths", "filterVaultConfigFolders", "filterVaultConfigPaths", "findConflictPaths",
+  "formatDiagnosticError", "formatDiagnosticEvent",
   "formatDiagnosticText", "getConflictOriginalPath", "isForbiddenVaultPath", "isImagePath",
   "isManagedSyncHost", "isPortableVaultPath", "isReservedSyncPath", "isServerPause",
   "isSyncableVaultPath", "memoryBudget", "normalizeSyncConflictPolicy",

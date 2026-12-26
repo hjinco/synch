@@ -139,6 +139,18 @@ pub fn filter_vault_config_paths(
     filter_paths(paths, |name| rules.includes(name, &dir))
 }
 
+#[wasm_bindgen(js_name = filterVaultConfigFolders)]
+pub fn filter_vault_config_folders(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let rules: core::ConfigRules = decode(rules)?;
+    let dir = path(dir)?;
+    filter_paths(paths, |name| rules.may_contain_files(name, &dir))
+}
+
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
 pub fn should_sync_config(
     path: &JsString,

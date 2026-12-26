@@ -6,6 +6,82 @@ import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 
 describe("ObsidianVaultConfigSource", () => {
+  it("only lists folders that can contain selected settings in a custom config directory", async () => {
+    const plugin = createTestPlugin({ configDir: ".mobile" });
+    const { adapter, configDir } = plugin.app.vault;
+    const path = (relative: string) => `${configDir}/${relative}`;
+    await adapter.mkdir(configDir);
+    for (const name of [
+      "app.json", "cache/unused.json", "plugins/calendar/data.json", "plugins/calendar/main.js",
+      "plugins/calendar/cache/data.json", "plugins/synch/data.json", "themes/demo/style/theme.css",
+      "themes/demo/node_modules/index.js", "snippets/nested/colors.css", "snippets/.git/config",
+    ]) await adapter.write(path(name), "{}");
+    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true, themesAndSnippets: false };
+    const source = new ObsidianVaultConfigSource(plugin, () => rules);
+    const list = vi.spyOn(adapter, "list");
+    const stat = vi.spyOn(adapter, "stat");
+    const check = async (folders: string[], paths: string[]) => {
+      list.mockClear();
+      stat.mockClear();
+      const files = await source.listFiles();
+      expect(files.map(file => file.path)).toEqual(paths.map(path));
+      expect(list.mock.calls.map(([name]) => name)).toEqual([configDir, ...folders.map(path)]);
+      expect(stat.mock.calls.map(([name]) => name)).toEqual([configDir, ...paths.map(path)]);
+    };
+    await check([], ["app.json"]);
+    rules.communityPluginData = true;
+    await check(["plugins", "plugins/calendar"], ["plugins/calendar/data.json", "app.json"]);
+    rules.communityPluginData = false;
+    rules.communityPluginFiles = true;
+    await check(["plugins", "plugins/calendar"], ["plugins/calendar/main.js", "app.json"]);
+    rules.communityPluginFiles = false;
+    rules.themesAndSnippets = true;
+    await check(["snippets", "snippets/nested", "themes", "themes/demo", "themes/demo/style"],
+      ["snippets/nested/colors.css", "themes/demo/style/theme.css", "app.json"]);
+    rules.enabled = false;
+    list.mockClear();
+    stat.mockClear();
+    expect(await source.listFiles()).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it("bounds concurrent stats across plugin folders and returns files in listing order", async () => {
+    const plugin = createTestPlugin();
+    const { adapter, configDir } = plugin.app.vault;
+    await adapter.mkdir(configDir);
+    const paths = Array.from({ length: 9 }, (_, i) => `${configDir}/plugins/p${i}/data.json`);
+    for (const path of paths) await adapter.write(path, "{}");
+    const source = new ObsidianVaultConfigSource(plugin, () => ({
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true, communityPluginData: true,
+    }));
+    const original = adapter.stat.bind(adapter);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const finished: string[] = [];
+    vi.spyOn(adapter, "stat").mockImplementation(async path => {
+      if (path === configDir) return original(path);
+      active++;
+      peak = Math.max(peak, active);
+      started.resolve();
+      if (path === paths[0]) await release.promise;
+      const stat = await original(path);
+      finished.push(path);
+      active--;
+      return stat;
+    });
+    const listing = source.listFiles();
+    await started.promise;
+    release.resolve();
+    const files = await listing;
+    expect(peak).toBe(4);
+    expect(active).toBe(0);
+    expect(finished[0]).not.toBe(paths[0]);
+    expect(files.map(file => file.path)).toEqual(paths);
+  });
+
   it("rejects incomplete scans of an existing folder or a listed file", async () => {
     const plugin = createTestPlugin();
     const { adapter, configDir } = plugin.app.vault;
@@ -21,6 +97,24 @@ describe("ObsidianVaultConfigSource", () => {
     await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
     await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
     await expect(source.listFiles()).resolves.toHaveLength(1);
+  });
+
+  it("checks the latest settings in bounded folder batches", async () => {
+    const plugin = createTestPlugin();
+    const { adapter, configDir } = plugin.app.vault;
+    await adapter.mkdir(configDir);
+    const plugins = `${configDir}/plugins`;
+    const folders = Array.from({ length: 499 }, (_, i) => `${configDir}/cache${i}`);
+    folders.push(plugins, `${configDir}/themes`);
+    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true, communityPluginData: true };
+    const list = vi.spyOn(adapter, "list").mockImplementation(async path => {
+      if (path === configDir) return { files: [], folders };
+      if (path === plugins) rules.themesAndSnippets = false;
+      return { folders: [], files: [] };
+    });
+    const source = new ObsidianVaultConfigSource(plugin, () => rules);
+    expect(await source.listFiles()).toEqual([]);
+    expect(list.mock.calls.map(([path]) => path)).toEqual([configDir, plugins]);
   });
 
   it("checks the latest rules once per batch before requesting file stats", async () => {

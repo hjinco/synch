@@ -351,6 +351,52 @@ describe("SyncController", () => {
     },
   );
 
+  it("keeps idle polls off the Obsidian index and reconciles new plugin data on the next poll", async () => {
+    const deps = createDeps({
+      getSyncIntervalMs: () => 180_000,
+      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"] }),
+      getVaultConfigSyncRules: () => ({
+        ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true, communityPluginData: true,
+      }),
+    });
+    const controller = new SyncController(deps);
+    const { vault } = deps.plugin.app;
+    const folder = `${vault.configDir}/plugins/calendar`;
+    await vault.adapter.mkdir(vault.configDir);
+    await vault.adapter.mkdir(folder);
+    await vault.adapter.mkdir(".assets");
+    const scans = vi.spyOn(vault, "getFiles");
+    const list = vi.spyOn(vault.adapter, "list");
+    mockPeer();
+    await controller.initializeStore("vault-1", new AbortController().signal);
+    const store = await createDexieSyncStore(deps.plugin);
+    try {
+      vi.useFakeTimers();
+      await controller.ensureAutoSyncState();
+      expect(scans).toHaveBeenCalledOnce();
+      list.mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await controller.waitForInFlightSync(2_000);
+      expect(scans).toHaveBeenCalledOnce();
+      expect(list.mock.calls.map(([path]) => path)).toEqual([
+        ".assets", vault.configDir, `${vault.configDir}/plugins`, folder,
+      ]);
+      const path = `${folder}/data.json`;
+      await vault.adapter.write(path, "{}");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await controller.waitForInFlightSync(2_000);
+      expect(scans).toHaveBeenCalledTimes(2);
+      const entry = await store.getEntryByPath(path);
+      expect(entry).toMatchObject({ path, hash: await hashBytes(new TextEncoder().encode("{}")) });
+      expect(await store.listDirtyEntries()).toMatchObject([{ entryId: entry?.entryId, op: "upsert" }]);
+      expect(deps.notifyError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await controller.stop();
+      await store.close();
+    }
+  });
+
   it("stops auto sync and reports paused", () => {
     const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const controller = createController();

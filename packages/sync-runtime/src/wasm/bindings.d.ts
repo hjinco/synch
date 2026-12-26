@@ -65,6 +65,8 @@ export function countEntryProgress(rows: import('../store/entry-record').EntryRe
  */
 export function filterSyncPaths(paths: readonly string[], rules: import('../rules/types').SyncFileRules, dir: string): Uint8Array;
 
+export function filterVaultConfigFolders(paths: readonly string[], rules: import('../rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
+
 export function filterVaultConfigPaths(paths: readonly string[], rules: import('../rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
 
 /**
@@ -131,6 +133,7 @@ export interface InitOutput {
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
+    readonly filterVaultConfigFolders: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly filterVaultConfigPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];

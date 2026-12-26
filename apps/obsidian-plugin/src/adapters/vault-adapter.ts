@@ -101,9 +101,21 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async listHiddenFiles(): Promise<SyncVaultFile[]> {
     const byPath = new Map<string, SyncVaultFile>();
+    const visited = new Set<string>();
+    const filterFolders = (paths: readonly string[]) => {
+      // Markdown is always eligible inside a selected folder. Use the same
+      // rules for roots and children, including the managed config directory.
+      const included = this.filterSyncPaths(paths.map(path => `${path}/__synch_probe__.md`));
+      for (const [index, path] of paths.entries()) {
+        if (visited.has(path)) included[index] = 0;
+        else if (included[index]) visited.add(path);
+      }
+      return included;
+    };
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {
+      if (!filterFolders([folder])[0]) continue;
       await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
-        includeFolder: path => this.isScannableFolder(path),
+        filterFolders,
         filterFiles: paths => this.filterSyncPaths(paths),
         onFile: file => {
           if (!byPath.has(file.path)) byPath.set(file.path, file);
@@ -370,10 +382,6 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async remove(path: string): Promise<void> {
     await this.plugin.app.vault.adapter.remove(path);
-  }
-
-  private isScannableFolder(path: string): boolean {
-    return this.isSyncablePath(`${path}/__synch_probe__.md`);
   }
 
   private configDir(): string {
