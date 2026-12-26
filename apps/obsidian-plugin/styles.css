@@ -513,7 +513,7 @@ button.synch-status-bar-conflicts:focus-visible {
   top: -0.2rem;
 }
 
-.synch-mobile-status-indicator.synch-status-has-conflicts:not(.synch-status-storage-warning):not(.synch-status-storage-needs-more):not(.synch-status-attention-needed):not(.synch-status-update-required) {
+.synch-mobile-status-indicator.synch-status-has-conflicts:not(.synch-status-storage-approaching):not(.synch-status-storage-warning):not(.synch-status-storage-needs-more):not(.synch-status-attention-needed):not(.synch-status-update-required) {
   color: var(--text-warning);
 }
 
@@ -534,13 +534,6 @@ button.synch-status-bar-conflicts:focus-visible {
 
 .synch-status-bar.synch-status-storage-needs-more {
   color: var(--text-error);
-}
-
-.synch-status-bar-count {
-  font-size: var(--font-ui-smaller);
-  font-weight: var(--font-medium);
-  line-height: 1;
-  white-space: nowrap;
 }
 
 .synch-status-bar-icon {
@@ -598,23 +591,6 @@ button.synch-status-bar-conflicts:focus-visible {
 
 .synch-mobile-status-indicator.synch-status-storage-needs-more {
   color: var(--text-error);
-}
-
-.synch-mobile-status-indicator-count {
-  align-items: center;
-  background: var(--text-warning);
-  border-radius: 999px;
-  color: var(--background-primary);
-  display: inline-flex;
-  font-size: 0.65rem;
-  font-weight: var(--font-semibold);
-  height: 1.15rem;
-  justify-content: center;
-  min-width: 1.15rem;
-  padding: 0 0.25rem;
-  position: absolute;
-  right: -0.2rem;
-  top: -0.2rem;
 }
 
 .synch-mobile-status-indicator-icon {
@@ -2040,18 +2016,4 @@ button.synch-conflict-hunk-choice.is-selected {
   border: 0;
   margin: 0;
   padding: 0.25rem;
-}
-
-.synch-conflict-modal-footer {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  justify-content: space-between;
-}
-
-.synch-conflict-modal-footer-secondary {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
 }

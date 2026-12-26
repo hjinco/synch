@@ -386,7 +386,6 @@ export const de = {
     "error.vaultRestore": "Vault-Wiederherstellung fehlgeschlagen",
     "conflict.viewName": "Konflikte",
     "conflict.header": "Sync-Konflikte",
-    "status.conflicts": ({ count }: { count: number }) => `${count} Konflikt${count === 1 ? "" : "e"}`,
     "vault.openVersionHistory": "Versionsverlauf öffnen",
     "vault.versionHistoryDesc": "Frühere Versionen der aktiven Notiz prüfen und wiederherstellen.",
     "conflict.openPane": "Konfliktansicht öffnen",
@@ -401,9 +400,33 @@ export const de = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `Kopie ${copySize} · Original ${originalSize}`,
     "conflict.keepOriginal": "Original behalten",
     "conflict.keepCopy": "Kopie behalten",
+    "conflict.keepBoth": "Beides behalten",
     "conflict.merge": "Automatisch zusammenführen",
+    "conflict.applyMerged": "Zusammengeführtes Ergebnis anwenden",
+    "conflict.previewMerged": "Vorschau anzeigen",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `Abschnitt ${index} · Zeile ${startLine}`
+        : `Abschnitt ${index} · Zeilen ${startLine}–${endLine}`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `${chosen} von ${total} ${total === 1 ? "Abschnitt" : "Abschnitten"} ausgewählt`,
     "conflict.mergeUnavailable": "Beide Versionen schreiben dieselben Zeilen um und können daher nicht automatisch zusammengeführt werden. Bitte eine Version wählen.",
     "conflict.mergeAvailable": "Diese Kopie ergänzt das Original nur, daher kann sie sicher zusammengeführt werden.",
+    "conflict.selectAll": "Alle auswählen",
+    "conflict.selectFile": ({ name }: { name: string }) => `${name} auswählen`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count} ausgewählt`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `Original behalten (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `Kopie behalten (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `Original für ${count} ausgewählte${count === 1 ? "n Konflikt" : " Konflikte"} behalten und ${count === 1 ? "die Konfliktkopie" : "die Konfliktkopien"} verwerfen?`,
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `${count} ausgewählte ${count === 1 ? "Originaldatei" : "Originaldateien"} durch ${count === 1 ? "ihre Konfliktkopie" : "ihre Konfliktkopien"} ersetzen?`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "Konflikt" : "Konflikte"} aufgelöst.`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `${resolved} ${resolved === 1 ? "Konflikt" : "Konflikte"} aufgelöst. ${skipped} übersprungen: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "Konflikt" : "Konflikte"}`,
     "conflict.resolve": "Auflösen",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `Original „${path}“ behalten und diese Konfliktkopie verwerfen?`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `„${path}“ durch diese Konfliktkopie ersetzen?`,

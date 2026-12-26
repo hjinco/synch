@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { App } from "obsidian";
 
-import { resetObsidianMocks } from "../../test-stubs/obsidian";
+import { buttonTexts, findButton, resetObsidianMocks } from "../../test-stubs/obsidian";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
 import type { SynchConflictFile } from "../contracts";
 import type { ConflictAction } from "./conflict-files";
@@ -47,29 +47,30 @@ describe("ConflictPreviewModal interactive hunk merge", () => {
   beforeEach(() => { resetObsidianMocks(); });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it("renders numbered hunks, tracks chosen count, previews merged text, and applies in one click", () => {
+  it("renders numbered hunks, tracks chosen count, previews merged text, and applies in one click", async () => {
     const { modal, root, onChoose } = openDomModal(createDivergentPreview());
 
     const hunks = root.querySelectorAll(".synch-conflict-hunk");
     expect(hunks).toHaveLength(2);
     expect(root.querySelector(".synch-conflict-hunk-progress")?.textContent).toBe("0 of 2 hunks chosen");
 
-    const applyBtn = root.querySelector(".synch-conflict-apply-merged") as HTMLButtonElement;
-    expect(applyBtn).not.toBeNull();
-    expect(applyBtn.disabled).toBe(true);
+    expect(buttonTexts()).toEqual(["Keep original", "Keep copy", "Apply merged result"]);
+    const applyBtn = findButton("Apply merged result");
+    expect(applyBtn).toBeDefined();
+    expect(applyBtn?.disabled).toBe(true);
 
     // Choose "Keep copy" for Hunk 1 and "Keep both" for Hunk 2
     const hunk1Copy = hunks[0]!.querySelector('[data-choice="copy"]') as HTMLButtonElement;
     hunk1Copy.click();
     expect(hunk1Copy.getAttribute("aria-pressed")).toBe("true");
     expect(root.querySelector(".synch-conflict-hunk-progress")?.textContent).toBe("1 of 2 hunks chosen");
-    expect(applyBtn.disabled).toBe(true);
+    expect(applyBtn?.disabled).toBe(true);
 
     const hunk2Both = hunks[1]!.querySelector('[data-choice="both"]') as HTMLButtonElement;
     hunk2Both.click();
     expect(hunk2Both.getAttribute("aria-pressed")).toBe("true");
     expect(root.querySelector(".synch-conflict-hunk-progress")?.textContent).toBe("2 of 2 hunks chosen");
-    expect(applyBtn.disabled).toBe(false);
+    expect(applyBtn?.disabled).toBe(false);
 
     // Toggle "Preview merged" on and verify assembled text
     const previewToggle = root.querySelector(".synch-conflict-preview-toggle") as HTMLButtonElement;
@@ -87,7 +88,7 @@ describe("ConflictPreviewModal interactive hunk merge", () => {
     ).toBe("true");
 
     // Apply merged result in one click
-    applyBtn.click();
+    await applyBtn?.click();
     expect(onChoose).toHaveBeenCalledOnce();
     expect(onChoose).toHaveBeenCalledWith({
       type: "merge-custom",

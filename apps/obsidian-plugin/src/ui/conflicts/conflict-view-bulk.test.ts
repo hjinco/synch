@@ -116,31 +116,28 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     expect(notices[notices.length - 1]?.message).toContain("Work/Notes.md");
   });
 
-  it("activates refresh, file link, and dismiss with Enter and Space keys", async () => {
+  it("renders native button controls for refresh, file link, and dismiss", async () => {
     const { view, root, controller, openFile } = createDomView([conflictA]);
     await view.refresh();
     vi.mocked(controller.listConflicts).mockClear();
 
-    // Refresh via Enter
-    const refresh = root.querySelector(".synch-conflict-refresh") as HTMLElement;
-    const enterEvent = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
-    refresh.dispatchEvent(enterEvent);
-    expect(enterEvent.defaultPrevented).toBe(true);
+    const refresh = root.querySelector(".synch-conflict-refresh");
+    expect(refresh).toBeInstanceOf(HTMLButtonElement);
+    expect((refresh as HTMLButtonElement).type).toBe("button");
+    (refresh as HTMLButtonElement).click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(controller.listConflicts).toHaveBeenCalledOnce();
 
-    // File link via Space
-    const fileLink = root.querySelector(".synch-conflict-row-name") as HTMLElement;
-    const spaceEvent = new KeyboardEvent("keydown", { key: " ", cancelable: true });
-    fileLink.dispatchEvent(spaceEvent);
-    expect(spaceEvent.defaultPrevented).toBe(true);
+    const fileLink = root.querySelector(".synch-conflict-row-name");
+    expect(fileLink).toBeInstanceOf(HTMLButtonElement);
+    expect((fileLink as HTMLButtonElement).type).toBe("button");
+    (fileLink as HTMLButtonElement).click();
     expect(openFile).toHaveBeenCalledOnce();
 
-    // Dismiss via Enter
-    const dismiss = root.querySelector(".synch-conflict-dismiss") as HTMLElement;
-    const dismissEvent = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
-    dismiss.dispatchEvent(dismissEvent);
-    expect(dismissEvent.defaultPrevented).toBe(true);
+    const dismiss = root.querySelector(".synch-conflict-dismiss");
+    expect(dismiss).toBeInstanceOf(HTMLButtonElement);
+    expect((dismiss as HTMLButtonElement).type).toBe("button");
+    (dismiss as HTMLButtonElement).click();
     expect(controller.hideConflict).toHaveBeenCalledWith(conflictA.copyPath);
   });
 });

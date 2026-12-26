@@ -189,7 +189,7 @@ describe("SynchMobileStatusIndicator", () => {
     const { item, plugin, indicator } = renderIndicator({
       ...createState("up_to_date", 100),
       getConflictCount: () => conflictCount,
-      openConflictPane: () => {
+      openConflictPane: async () => {
         openedConflicts += 1;
       },
     });

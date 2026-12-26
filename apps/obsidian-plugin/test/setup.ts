@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { installObsidianDom } from "../src/test-support/obsidian-dom";
 
 if (typeof document !== "undefined") {
-  Object.assign(window, { activeDocument: document });
+  Object.assign(window, { activeDocument: document, activeWindow: window });
   installObsidianDom();
 }
 

@@ -926,29 +926,24 @@ export class SynchPluginController implements SynchSettingsController {
     text: string,
     hideNotice?: () => void,
   ): string | DocumentFragment {
-    const doc = typeof activeDocument !== "undefined"
-      ? activeDocument
-      : typeof document !== "undefined"
-        ? document
-        : null;
-    if (!doc) {
+    if (typeof createFragment !== "function") {
       return text;
     }
 
-    const fragment = doc.createDocumentFragment();
-    const container = fragment.createDiv({ cls: "synch-conflict-notice" });
-    container.createDiv({ cls: "synch-conflict-notice-message", text });
-    const actions = container.createDiv({ cls: "synch-conflict-notice-actions" });
-    const button = actions.createEl("button", {
-      cls: "mod-cta synch-conflict-notice-button",
-      text: t("conflict.openPane"),
-      attr: { type: "button" },
+    return createFragment((fragment) => {
+      const container = fragment.createDiv({ cls: "synch-conflict-notice" });
+      container.createDiv({ cls: "synch-conflict-notice-message", text });
+      const actions = container.createDiv({ cls: "synch-conflict-notice-actions" });
+      const button = actions.createEl("button", {
+        cls: "mod-cta synch-conflict-notice-button",
+        text: t("conflict.openPane"),
+        attr: { type: "button" },
+      });
+      button.addEventListener("click", () => {
+        hideNotice?.();
+        void this.openConflictPane();
+      });
     });
-    button.addEventListener("click", () => {
-      hideNotice?.();
-      void this.openConflictPane();
-    });
-    return fragment;
   }
 
   private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {

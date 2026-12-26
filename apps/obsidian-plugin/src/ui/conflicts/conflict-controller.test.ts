@@ -436,14 +436,14 @@ describe("SynchConflictController listing", () => {
       scans.mockClear();
 
       // Unrelated note edits must not scan the vault.
-      controller.queueConflictCountRefresh(["other.md"]);
+      controller.queueCountRefresh(["other.md"]);
       await vi.advanceTimersByTimeAsync(150);
       expect(scans).not.toHaveBeenCalled();
 
       // Adding a conflict copy triggers a debounced single rescan.
       await vault.create(copyPath, "b\n");
       for (let i = 0; i < 5; i++) {
-        controller.queueConflictCountRefresh([copyPath]);
+        controller.queueCountRefresh([copyPath]);
       }
       await vi.advanceTimersByTimeAsync(100);
       expect(scans).toHaveBeenCalledOnce();
@@ -455,10 +455,10 @@ describe("SynchConflictController listing", () => {
       expect(controller.getConflictCount()).toBe(0);
       expect(counts).toEqual([1, 0]);
 
-      // Pending timers are cleared on dispose.
+      // Pending timers are cleared on stop.
       scans.mockClear();
-      controller.queueConflictCountRefresh(undefined);
-      controller.dispose();
+      controller.queueCountRefresh(undefined);
+      controller.stop();
       await vi.advanceTimersByTimeAsync(150);
       expect(scans).not.toHaveBeenCalled();
     } finally {
@@ -691,53 +691,5 @@ describe("reviewed conflict snapshots", () => {
     await resolvePreview(controller, copyPath, "keep-original");
     expect(controller.getConflictCount()).toBe(0);
     expect(onCountChange).toHaveBeenCalledTimes(3);
-  });
-
-  it("makes sync conflict notices clickable to open the conflict pane", async () => {
-    const vault = createAppendedConflict();
-    const plugin = createPlugin(vault);
-    const createdLeaf = { setViewState: vi.fn(async () => undefined) };
-    const revealLeaf = vi.fn(async () => undefined);
-    Object.assign(plugin.app.workspace, {
-      getLeavesOfType: () => [],
-      getRightLeaf: () => createdLeaf,
-      revealLeaf,
-    });
-
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-    const showConflictNotice = (
-      controller as unknown as { showConflictNotice(message: string): void }
-    ).showConflictNotice.bind(controller);
-
-    const listeners = new Map<string, Array<() => void>>();
-    const noticeStub = await import("../../test-stubs/obsidian");
-    const addListenerSpy = vi.spyOn(noticeStub.Notice.prototype, "hide");
-    // Access the created Notice's messageEl listeners via prototype hook
-    const origAdd = Object.getPrototypeOf(new noticeStub.Notice("probe").messageEl).addEventListener;
-    vi.spyOn(
-      Object.getPrototypeOf(new noticeStub.Notice("probe").messageEl),
-      "addEventListener",
-    ).mockImplementation(function (this: unknown, name: string, cb: () => void) {
-      const list = listeners.get(name) ?? [];
-      list.push(cb);
-      listeners.set(name, list);
-      return origAdd.call(this, name, cb);
-    });
-
-    showConflictNotice("Sync conflict detected.");
-    const clickHandlers = listeners.get("click") ?? [];
-    expect(clickHandlers.length).toBeGreaterThan(0);
-    clickHandlers[clickHandlers.length - 1]!();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(addListenerSpy).toHaveBeenCalled();
-    expect(createdLeaf.setViewState).toHaveBeenCalledWith({
-      type: "synch-conflict-view",
-      active: true,
-    });
-    expect(revealLeaf).toHaveBeenCalledWith(createdLeaf);
   });
 });

@@ -365,7 +365,6 @@ export const ja = {
     "version.previewFailed": ({ message }: { message: string }) => `バージョンのプレビューに失敗しました: ${message}`,
     "conflict.viewName": "競合",
     "conflict.header": "同期の競合",
-    "status.conflicts": ({ count }: { count: number }) => `${count}件の競合`,
     "vault.openVersionHistory": "バージョン履歴を開く",
     "vault.versionHistoryDesc": "開いているノートの以前のバージョンを確認・復元します。",
     "conflict.openPane": "競合ビューを開く",
@@ -380,9 +379,33 @@ export const ja = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `コピー ${copySize} · 元ファイル ${originalSize}`,
     "conflict.keepOriginal": "元ファイルを残す",
     "conflict.keepCopy": "コピーを残す",
+    "conflict.keepBoth": "両方を残す",
     "conflict.merge": "自動マージ",
+    "conflict.applyMerged": "マージ結果を適用",
+    "conflict.previewMerged": "マージ結果をプレビュー",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `箇所 ${index} · ${startLine} 行目`
+        : `箇所 ${index} · ${startLine}–${endLine} 行目`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `${total} 箇所中 ${chosen} 箇所を選択済み`,
     "conflict.mergeUnavailable": "両方が同じ行を書き換えているため自動では結合できません。どちらかを選んでください。",
     "conflict.mergeAvailable": "このコピーは元ファイルに追記するだけなので、安全に結合できます。",
+    "conflict.selectAll": "すべて選択",
+    "conflict.selectFile": ({ name }: { name: string }) => `${name} を選択`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count} 件選択中`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `元ファイルを残す (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `コピーを残す (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `選択した ${count} 件の競合について元ファイルを残し、競合コピーを削除しますか？`,
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `選択した ${count} 件の元ファイルを競合コピーで置き換えますか？`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `${count} 件の競合を解決しました。`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `${resolved} 件の競合を解決しました。${skipped} 件スキップ: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count}件の競合`,
     "conflict.resolve": "解決",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `元ファイル「${path}」を残し、この競合コピーを削除しますか？`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `「${path}」をこの競合コピーで置き換えますか？`,

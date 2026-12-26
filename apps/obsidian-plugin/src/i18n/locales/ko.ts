@@ -359,7 +359,6 @@ export const ko = {
     "version.previewFailed": ({ message }: { message: string }) => `버전 미리보기 실패: ${message}`,
     "conflict.viewName": "충돌",
     "conflict.header": "동기 충돌",
-    "status.conflicts": ({ count }: { count: number }) => `충돌 ${count}개`,
     "vault.openVersionHistory": "버전 기록 열기",
     "vault.versionHistoryDesc": "현재 노트의 이전 버전을 확인하고 복원합니다.",
     "conflict.openPane": "충돌 보기 열기",
@@ -374,9 +373,33 @@ export const ko = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `복사본 ${copySize} · 원본 ${originalSize}`,
     "conflict.keepOriginal": "원본 유지",
     "conflict.keepCopy": "복사본 유지",
+    "conflict.keepBoth": "둘 다 유지",
     "conflict.merge": "자동 병합",
+    "conflict.applyMerged": "병합 결과 적용",
+    "conflict.previewMerged": "병합 미리보기",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `변경 ${index} · ${startLine}번째 줄`
+        : `변경 ${index} · ${startLine}–${endLine}번째 줄`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `총 ${total}개 중 ${chosen}개 선택됨`,
     "conflict.mergeUnavailable": "두 버전이 같은 줄을 다시 쓰므로 자동으로 합칠 수 없습니다. 하나를 선택하세요.",
     "conflict.mergeAvailable": "이 복사본은 원본에 추가만 하므로 안전하게 합칠 수 있습니다.",
+    "conflict.selectAll": "모두 선택",
+    "conflict.selectFile": ({ name }: { name: string }) => `${name} 선택`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count}개 선택됨`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `원본 유지 (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `복사본 유지 (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `선택한 충돌 ${count}개의 원본을 유지하고 충돌 복사본을 삭제할까요?`,
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `선택한 원본 ${count}개를 충돌 복사본으로 바꿀까요?`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `충돌 ${count}개를 해결했습니다.`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `충돌 ${resolved}개를 해결했습니다. ${skipped}개 건너뜀: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `충돌 ${count}개`,
     "conflict.resolve": "해결",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `원본 “${path}”을 유지하고 이 충돌 복사본을 삭제할까요?`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `“${path}”를 이 충돌 복사본으로 바꾸겠습니까?`,

@@ -18,7 +18,6 @@ export interface SynchStatusBarState {
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
   getConflictCount?(): number;
-  openConflictPane?(): void | Promise<void>;
 }
 
 export interface SynchStatusBarActions {

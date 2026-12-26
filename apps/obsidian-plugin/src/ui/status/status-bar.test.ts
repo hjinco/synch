@@ -279,7 +279,7 @@ describe("SynchStatusBar", () => {
     const bar = new SynchStatusBar(plugin, {
       ...createState("up_to_date", 100),
       getConflictCount: () => conflictCount,
-      openConflictPane: () => {
+      openConflictPane: async () => {
         openedConflicts += 1;
       },
     });

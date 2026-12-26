@@ -441,10 +441,10 @@ describe("SynchConflictView focus restoration", () => {
     firstDismiss.click();
     await tick();
 
-    const secondOpen = view.contentEl.querySelector<HTMLElement>(
-      `[${FOCUS_KEY_ATTR}="conflict:open:second.sync-conflict-20260424-001419.md"]`,
+    const secondSelect = view.contentEl.querySelector<HTMLElement>(
+      `[${FOCUS_KEY_ATTR}="conflict:select:second.sync-conflict-20260424-001419.md"]`,
     )!;
-    expect(document.activeElement).toBe(secondOpen);
+    expect(document.activeElement).toBe(secondSelect);
 
     // Dismiss final conflict -> focus moves to refresh control.
     const secondDismiss = view.contentEl.querySelector<HTMLElement>(
