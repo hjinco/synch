@@ -505,8 +505,8 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingClasses()[1]).toContain("synch-storage-warning");
   });
 
-  it("shows that more storage is needed when remote storage reaches the limit", () => {
-    openStorageSettings({ storageUsedBytes: 101, storageLimitBytes: 100 });
+  it.each([100, 101])("shows that more storage is needed at %d percent usage", (storageUsedBytes) => {
+    openStorageSettings({ storageUsedBytes, storageLimitBytes: 100 });
 
     const storageDescription = getSettingDescriptions()[1];
     expect(storageDescription).toBe(t("storage.needsMore"));

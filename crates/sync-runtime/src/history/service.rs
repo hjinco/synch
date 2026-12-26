@@ -127,15 +127,13 @@ impl<E> History<E> {
             .ok_or_else(|| L::invalid("The active file is not synced."))?;
         self.require_clean(local, &entry).await?;
         self.session(sessions, async |session| {
-            if session.protocol()? == crate::realtime::SyncProtocol::V3 {
+            if session.protocol()? == SyncProtocol::V3 {
                 return self
                     .during(session.restore_v3(path, &entry, &version))
                     .await;
             }
             if version.content_ref.is_some() {
-                return Err(L::invalid(
-                    "Cannot restore v3 history with a legacy request",
-                ));
+                return Err(L::invalid(restore::LEGACY_MISMATCH));
             }
             let prepared = self.prepare_active(local, entry, version).await?;
             self.restore_active(&session, prepared).await

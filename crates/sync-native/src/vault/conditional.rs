@@ -454,15 +454,7 @@ impl Vault {
         let t = chrono::DateTime::from_timestamp(intent.timestamp, 0)
             .ok_or_else(|| Error::Local("Invalid merge timestamp".into()))?
             .with_timezone(&Local);
-        let time = LocalTime {
-            year: t.year() as u32,
-            month: t.month(),
-            day: t.day(),
-            hour: t.hour(),
-            minute: t.minute(),
-            second: t.second(),
-        };
-        for candidate in rules::conflict_copy_names(beside, time) {
+        for candidate in rules::conflict_copy_names(beside, local_time_from(t)) {
             let (dir, leaf) = candidate.rsplit_once('/').unwrap_or(("", &candidate));
             let dest = self.path(dir)?.join(leaf);
             if dest.symlink_metadata().is_ok_and(|m| m.is_symlink()) {

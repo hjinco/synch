@@ -21,6 +21,9 @@ pub use plan_index::PlanIndex;
 
 const SCHEMA: &str = include_str!("store/schema.sql");
 const SCHEMA_VERSION: u32 = 1;
+const UPSERT_BLOB: &str = "INSERT INTO blobs VALUES(?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET hash=excluded.hash, bytes=excluded.bytes,
+    entry_id=excluded.entry_id, cached_at=excluded.cached_at";
 
 /// The OS releases the advisory lock even when the process is killed. Keep its
 /// inode in place so successive openers contend for the same lock.
@@ -183,7 +186,10 @@ impl Store {
         entries::put(&tx, &writes.put)?;
         for index in writes.blobs {
             let b = store::remote_blob(blobs, index)?;
-            tx.execute("INSERT INTO blobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,bytes=excluded.bytes,entry_id=excluded.entry_id,cached_at=excluded.cached_at",params![b.blob_id,b.hash,b.bytes,b.entry_id,b.cached_at])?;
+            tx.execute(
+                UPSERT_BLOB,
+                params![b.blob_id, b.hash, b.bytes, b.entry_id, b.cached_at],
+            )?;
         }
         tx.commit()?;
         Ok(true)
@@ -390,7 +396,8 @@ impl Store {
             .optional()?)
     }
     pub fn cache(&self, id: &str, hash: &str, bytes: &[u8], entry: &str, time: f64) -> Result<()> {
-        self.db().execute("INSERT INTO blobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hash=excluded.hash,bytes=excluded.bytes,entry_id=excluded.entry_id,cached_at=excluded.cached_at",params![id,hash,bytes,entry,time])?;
+        self.db()
+            .execute(UPSERT_BLOB, params![id, hash, bytes, entry, time])?;
         Ok(())
     }
     pub fn journal_ids(&self) -> Result<Vec<String>> {

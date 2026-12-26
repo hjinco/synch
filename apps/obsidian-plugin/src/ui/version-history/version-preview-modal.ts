@@ -1,9 +1,10 @@
-import { Component, MarkdownRenderer, Modal, Notice, setIcon, type App } from "obsidian";
+import { Component, MarkdownRenderer, Modal, setIcon, type App } from "obsidian";
 
+import { copyToClipboard } from "../clipboard";
 import { renderLineDiff } from "../render-line-diff";
 import { t } from "../../i18n";
 import type { SynchVersionPreview } from "../contracts";
-import { formatBytes } from "../settings/format";
+import { formatVersionMeta } from "./format";
 
 export interface VersionPreviewModalOptions {
   onRestore?: () => boolean | void | Promise<boolean | void>;
@@ -39,7 +40,11 @@ export class VersionPreviewModal extends Modal {
       text: this.preview.path,
     });
 
-    const meta = formatPreviewMeta(this.preview, this.options?.encryptedSizeBytes);
+    const meta = formatVersionMeta(
+      this.preview.reason,
+      this.options?.encryptedSizeBytes,
+      this.preview.capturedAt,
+    );
     if (meta) {
       contentEl.createDiv({
         cls: "synch-preview-meta",
@@ -54,7 +59,7 @@ export class VersionPreviewModal extends Modal {
     this.mode = showDiffToggle ? "diff" : "full";
 
     let bodyEl: HTMLElement | null = null;
-    if (showDiffToggle || showCopy || showRestore) {
+    if (showCopy || showRestore) {
       const toolbar = contentEl.createDiv({ cls: "synch-preview-toolbar" });
       if (showDiffToggle) {
         const toggle = toolbar.createDiv({ cls: "synch-preview-mode-toggle" });
@@ -101,33 +106,31 @@ export class VersionPreviewModal extends Modal {
         });
       }
 
-      if (showCopy || showRestore) {
-        const actions = toolbar.createDiv({ cls: "synch-preview-actions" });
-        if (showCopy) {
-          const copyButton = actions.createEl("button", {
-            cls: "synch-preview-copy",
-          });
-          copyButton.setAttribute("type", "button");
-          const iconEl = copyButton.createSpan({ cls: "synch-preview-copy-icon" });
-          iconEl.setAttribute("aria-hidden", "true");
-          setIcon(iconEl, "copy");
-          copyButton.createSpan({ text: t("version.previewCopy") });
-          copyButton.addEventListener("click", () => {
-            void this.copyPreviewText();
-          });
-        }
+      const actions = toolbar.createDiv({ cls: "synch-preview-actions" });
+      if (showCopy) {
+        const copyButton = actions.createEl("button", {
+          cls: "synch-preview-copy",
+        });
+        copyButton.setAttribute("type", "button");
+        const iconEl = copyButton.createSpan({ cls: "synch-preview-copy-icon" });
+        iconEl.setAttribute("aria-hidden", "true");
+        setIcon(iconEl, "copy");
+        copyButton.createSpan({ text: t("version.previewCopy") });
+        copyButton.addEventListener("click", () => {
+          void this.copyPreviewText();
+        });
+      }
 
-        if (showRestore) {
-          const restoreButton = actions.createEl("button", {
-            cls: "synch-preview-restore mod-cta",
-            text: this.options?.restoreLabel ?? t("version.restore"),
-          });
-          restoreButton.setAttribute("type", "button");
-          restoreButton.disabled = Boolean(this.options?.restoreDisabled);
-          restoreButton.addEventListener("click", () => {
-            void this.handleRestore(restoreButton);
-          });
-        }
+      if (showRestore) {
+        const restoreButton = actions.createEl("button", {
+          cls: "synch-preview-restore mod-cta",
+          text: this.options?.restoreLabel ?? t("version.restore"),
+        });
+        restoreButton.setAttribute("type", "button");
+        restoreButton.disabled = Boolean(this.options?.restoreDisabled);
+        restoreButton.addEventListener("click", () => {
+          void this.handleRestore(restoreButton);
+        });
       }
     }
 
@@ -143,7 +146,7 @@ export class VersionPreviewModal extends Modal {
 
     if (this.preview.status === "image") {
       this.imageObjectUrl = URL.createObjectURL(
-        new Blob([copyToArrayBuffer(this.preview.bytes)], {
+        new Blob([new Uint8Array(this.preview.bytes)], {
           type: this.preview.mimeType,
         }),
       );
@@ -222,17 +225,10 @@ export class VersionPreviewModal extends Modal {
       return;
     }
 
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(this.preview.text);
-        new Notice(t("version.previewCopied"));
-        return;
-      }
-    } catch {
-      // Clipboard API can fail or be denied in embedded webviews.
-    }
-
-    new Notice(t("version.previewCopyFailed"));
+    await copyToClipboard(this.preview.text, {
+      copied: t("version.previewCopied"),
+      copyFailed: t("version.previewCopyFailed"),
+    });
   }
 
   private async handleRestore(button: HTMLButtonElement): Promise<void> {
@@ -258,40 +254,4 @@ export class VersionPreviewModal extends Modal {
 function isMarkdownPath(path: string): boolean {
   const lowerPath = path.toLowerCase();
   return lowerPath.endsWith(".md") || lowerPath.endsWith(".markdown");
-}
-
-function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-  return buffer;
-}
-
-function formatPreviewMeta(
-  preview: SynchVersionPreview,
-  encryptedSizeBytes?: number,
-): string {
-  const parts: string[] = [];
-  if (preview.capturedAt !== null) {
-    parts.push(new Date(preview.capturedAt).toLocaleString());
-  }
-  if (preview.reason) {
-    parts.push(formatReason(preview.reason));
-  }
-  if (encryptedSizeBytes !== undefined) {
-    parts.push(t("version.encryptedSize", { size: formatBytes(encryptedSizeBytes) }));
-  }
-  return parts.join(" · ");
-}
-
-function formatReason(reason: NonNullable<SynchVersionPreview["reason"]>): string {
-  if (reason === "before_delete") {
-    return t("version.beforeDelete");
-  }
-  if (reason === "before_restore") {
-    return t("version.beforeRestore");
-  }
-  if (reason === "manual") {
-    return t("version.manual");
-  }
-  return "Auto";
 }

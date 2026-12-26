@@ -475,8 +475,6 @@ describe("SynchVersionHistoryView focus restoration", () => {
       capturedAt: 1_700_000_000_000,
       op: "upsert",
       reason: "manual",
-      sourceRevision: 1,
-      hasBlob: true,
     };
   }
 

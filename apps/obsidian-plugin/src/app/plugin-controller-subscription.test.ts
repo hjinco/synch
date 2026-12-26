@@ -71,6 +71,7 @@ describe("SynchPluginController subscription status", () => {
     const controller = await startPluginController(plugin);
 
     await controller.ensureSubscriptionStatusCheck();
+    await controller.retrySubscriptionStatusCheck();
 
     expect(controller.getSubscriptionStatus()).toEqual({ state: "idle" });
     expect(request).not.toHaveBeenCalledWith(

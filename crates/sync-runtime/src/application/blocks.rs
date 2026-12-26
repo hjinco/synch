@@ -1,5 +1,5 @@
-//! One content operation at a time. The caller selects an entry and a
-//! vault key. Neither an upload receipt nor an installation advances a cursor.
+//! Block transfers and retained history for v3 sessions. Neither an upload
+//! receipt nor an installation advances a cursor.
 mod acknowledge;
 mod attempt;
 mod batch;
@@ -22,7 +22,7 @@ pub use pricing::{snapshot_fits, upload_purpose};
 mod queue;
 pub use queue::Page;
 pub(super) mod session;
-pub use session::{Session, Task};
+pub use session::Session;
 pub mod manifest;
 mod upload;
 pub use crate::transport::v3::Remote;

@@ -139,7 +139,8 @@ pub(super) fn fresh_direct(draft: &StateRow, length: u64) -> bool {
 impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     /// Publish one stable edit. Never reinterpret an ambiguous v2 request as
     /// a fresh v3 upload. Both the file digest and the edit base are pinned.
-    pub async fn push(
+    #[cfg(test)]
+    pub(super) async fn push(
         &self,
         entry: Id,
         path: &str,

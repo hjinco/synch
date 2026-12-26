@@ -138,10 +138,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     /// The remote side records an interrupted install. Leave the original
     /// base and local ownership unchanged until conditional publication.
-    pub async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
+    #[cfg(test)]
+    pub(super) async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
         self.guarded(self.install_inner(remote)).await
     }
 
+    #[cfg(test)]
     async fn install_inner(&self, remote: &Remote) -> Result<(), H::Error> {
         if self
             .coordinator
