@@ -31,6 +31,11 @@ runs:
       with:
         team: ${{ env.SYNCH_TURBO_TEAM }}
 
+    # Even a Turbo dry run can launch Cargo metadata and start rustup.
+    - run: rustc -vV
+      if: inputs.build != ''
+      shell: bash
+
     - name: Select cache and check for missing Rust outputs
       id: plan
       shell: bash
@@ -48,10 +53,6 @@ runs:
             jq -er '"hit=\(.tasks | length > 0 and all(.cache.status == "HIT"))"' >> "$GITHUB_OUTPUT"
         fi
 
-    # Finish rustup installation before rust-cache probes the toolchain concurrently.
-    - run: rustc -vV
-      if: inputs.build != '' && inputs.fresh != 'true' && steps.plan.outputs.hit != 'true'
-      shell: bash
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.build != '' && inputs.fresh != 'true' && steps.plan.outputs.hit != 'true'
       with:
