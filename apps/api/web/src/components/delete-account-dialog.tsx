@@ -21,6 +21,7 @@ export type AccountTranslator = (
 ) => string;
 
 type Props = {
+  selfHosted?: boolean;
   user: User;
   locale: string;
   t: AccountTranslator;
@@ -45,7 +46,7 @@ function subscriptionRequirement(
   return t("accountBillingUnsettled");
 }
 
-function requirements(org: DeletionOrganization, t: AccountTranslator, locale: string) {
+function requirements(org: DeletionOrganization, t: AccountTranslator, locale: string, selfHosted: boolean) {
   const items: { messages: string[]; label: string; href: string | null }[] = [];
   const vaults: string[] = [];
   const inProgress = org.deletingVaultCount - org.failedVaultCount;
@@ -66,7 +67,7 @@ function requirements(org: DeletionOrganization, t: AccountTranslator, locale: s
       href: localUrl("/organizations", locale, { organizationId: org.id }),
     });
   }
-  if (org.subscription) {
+  if (!selfHosted && org.subscription) {
     items.push({
       messages: [subscriptionRequirement(org.subscription, t, locale)],
       label: t("accountManageBilling"),
@@ -76,7 +77,7 @@ function requirements(org: DeletionOrganization, t: AccountTranslator, locale: s
   return items;
 }
 
-export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
+export function DeleteAccountDialog({ user, t, locale, onClose, selfHosted = false }: Props) {
   const [status, setStatus] = useState<AccountDeletionStatus | null>(null);
   const [error, setError] = useState("");
   const [check, setCheck] = useState({ changed: false });
@@ -132,7 +133,7 @@ export function DeleteAccountDialog({ user, t, locale, onClose }: Props) {
 
   const blockers = status?.organizations.map((org) => ({
     ...org,
-    items: requirements(org, t, locale),
+    items: requirements(org, t, locale, selfHosted),
   })).filter((org) => org.items.length) ?? [];
   const ready = status?.canDelete && confirmation.trim() === user.email;
 

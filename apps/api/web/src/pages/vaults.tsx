@@ -22,15 +22,20 @@ import {
   DeleteVaultDialog,
   loadVaultCrypto,
 } from "../components/vault-dialogs";
-import { ApiError, getSession, request, type User } from "../lib/api";
+import { ApiError, errorMessage, getSession, request, type User } from "../lib/api";
 import { localUrl, signIn } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import { typeClass } from "@/lib/size-context";
 import {
   canManage,
+  formatBytes,
+  isUpgradeablePlan,
+  isSelfHosted,
+  organizationBillingUrl,
   preferredOrganization,
   rememberOrganization,
+  type OrganizationPlan,
   type OrganizationSummary,
 } from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
@@ -43,6 +48,8 @@ export interface Vault {
   organizationId: string;
   createdAt: string;
   deletionStatus?: string | null;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 function deletionMessage(status: string) {
@@ -59,10 +66,142 @@ function deletionMessage(status: string) {
 const isDeleting = (vault: Vault) =>
   Boolean(vault.deletionStatus);
 
+function planLabel(plan: OrganizationPlan, t: PageProps<"vaults">["t"]): string {
+  switch (plan.id) {
+    case "free":
+      return t("planFree");
+    case "starter":
+      return t("planStarter");
+    case "plus":
+      return t("planPlus");
+    default:
+      return plan.name;
+  }
+}
+
+function vaultStorageLimit(vault: Vault, plan?: OrganizationPlan): number {
+  return vault.storageLimitBytes && vault.storageLimitBytes > 0
+    ? vault.storageLimitBytes
+    : (plan?.limits.storageLimitBytes ?? 0);
+}
+
+function QuotaSummaryBar({
+  plan,
+  activeVaults,
+  billingUrl,
+  t,
+}: {
+  plan?: OrganizationPlan;
+  activeVaults: Vault[];
+  billingUrl: string | null;
+  t: PageProps<"vaults">["t"];
+}) {
+  const totalStorageUsedBytes = activeVaults.reduce(
+    (sum, vault) => sum + (vault.storageUsedBytes ?? 0),
+    0,
+  );
+  const usageClass = cn(typeClass("caption", "compact"), "text-muted-foreground tabular-nums");
+  const used = formatBytes(totalStorageUsedBytes);
+  if (!plan) {
+    if (!activeVaults.length || activeVaults.some(vault => vault.storageUsedBytes === undefined)) return null;
+    return <p className={cn(usageClass, "mb-4")}>{t("storageUsed", { used })}</p>;
+  }
+
+  const label = planLabel(plan, t);
+  const vaultLimit = plan.limits.syncedVaults;
+  const activeVaultCount = activeVaults.length;
+  // Storage is capped per vault. A combined total has no shared quota.
+  const storageLimitBytes = activeVaultCount === 1
+    ? vaultStorageLimit(activeVaults[0], plan)
+    : 0;
+  const vaultSummary = vaultLimit > 0
+    ? t(vaultLimit === 1 ? "vaultCount" : "vaultCountPlural", {
+        used: activeVaultCount,
+        limit: vaultLimit,
+      })
+    : t(activeVaultCount === 1 ? "vaultCountUnlimited" : "vaultCountUnlimitedPlural", {
+        used: activeVaultCount,
+      });
+  const storagePercent = storageLimitBytes > 0
+    ? Math.min(100, Math.max(0, Math.round((totalStorageUsedBytes / storageLimitBytes) * 100)))
+    : 0;
+  const storageSummary = storageLimitBytes > 0
+    ? t("storageOf", { used, limit: formatBytes(storageLimitBytes) })
+    : t("storageUsed", { used });
+  const upgradeable = isUpgradeablePlan(plan);
+
+  return (
+    <section
+      aria-label={t("quotaSummaryLabel")}
+      className="mb-6 flex flex-col gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span
+          className={cn(
+            typeClass("caption", "compact"),
+            "inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 text-foreground",
+          )}
+          style={{ fontVariationSettings: fontWeights.semibold }}
+        >
+          {label}
+        </span>
+        <span className={usageClass}>{vaultSummary}</span>
+        <span className="hidden select-none text-border sm:inline" aria-hidden="true">
+          ·
+        </span>
+        <div className="flex items-center gap-2.5">
+          {storageLimitBytes > 0 && (
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={storagePercent}
+              aria-label={storageSummary}
+              className="h-[3px] w-20 overflow-hidden rounded-full bg-border"
+            >
+              <div
+                className="h-full rounded-full bg-foreground transition-[width]"
+                style={{ width: `${storagePercent}%` }}
+              />
+            </div>
+          )}
+          <span className={usageClass}>{storageSummary}</span>
+        </div>
+      </div>
+      {billingUrl && (
+        <div className="flex shrink-0 items-center gap-3">
+          {upgradeable ? (
+            <>
+              <a
+                href={billingUrl}
+                className={cn(
+                  typeClass("caption", "compact"),
+                  "text-muted-foreground transition-colors hover:text-foreground",
+                )}
+                style={{ fontVariationSettings: fontWeights.semibold }}
+              >
+                {t("billing")}
+              </a>
+              <Button variant="primary" size="compact" asChild>
+                <a href={billingUrl}>{t("upgradeToPlus")}</a>
+              </Button>
+            </>
+          ) : (
+            <Button variant="tertiary" size="compact" asChild>
+              <a href={billingUrl}>{t("manageBilling")}</a>
+            </Button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function VaultRow({
   index,
   vault,
   createdLabel,
+  storageLabel,
   t,
   actionsDisabled,
   onDelete,
@@ -70,6 +209,7 @@ function VaultRow({
   index: number;
   vault: Vault;
   createdLabel: string;
+  storageLabel: string | null;
   t: PageProps<"vaults">["t"];
   actionsDisabled: boolean;
   onDelete: () => void;
@@ -117,7 +257,7 @@ function VaultRow({
               "text-muted-foreground tabular-nums",
             )}
           >
-            {createdLabel}
+            {storageLabel ? `${createdLabel} · ${storageLabel}` : createdLabel}
           </p>
           {vault.deletionStatus && (
             <Badge
@@ -274,7 +414,7 @@ export function VaultsPage({
             message: feedback
               ? `${feedback.message} ${t("refreshFailed")}`
               : error instanceof ApiError
-                ? error.message
+                ? errorMessage(error, t("apiUnavailable"), locale)
                 : t("apiUnavailable"),
             tone: "error",
           });
@@ -283,7 +423,7 @@ export function VaultsPage({
         if (!controller.signal.aborted) setLoading(false);
       }
     },
-    [t, organizationId, openOrganization],
+    [t, locale, organizationId, openOrganization],
   );
 
   useEffect(() => {
@@ -332,6 +472,12 @@ export function VaultsPage({
   const firstVault =
     loaded && organization && organizations.length === 1 && vaults.length === 0;
   const showSkeleton = loading && !loaded;
+  const activeVaults = vaults.filter((vault) => !isDeleting(vault));
+  const selfHosted = isSelfHosted(organization);
+  const plan = selfHosted ? undefined : organization?.plan;
+  const vaultLimit = plan?.limits.syncedVaults ?? 0;
+  const atVaultLimit = vaultLimit > 0 && activeVaults.length >= vaultLimit;
+  const billingUrl = organizationBillingUrl(organization, locale);
 
   function createdDate(vault: Vault) {
     const date = new Date(vault.createdAt);
@@ -343,6 +489,13 @@ export function VaultsPage({
           day: "numeric",
         }).format(date);
     return t("created", { date: formatted });
+  }
+
+  function vaultStorageLabel(vault: Vault): string | null {
+    if (vault.storageUsedBytes === undefined && !plan) return null;
+    const used = formatBytes(vault.storageUsedBytes ?? 0);
+    const limit = selfHosted ? 0 : vaultStorageLimit(vault, plan);
+    return limit > 0 ? `${used} / ${formatBytes(limit)}` : used;
   }
 
   return (
@@ -381,9 +534,15 @@ export function VaultsPage({
               <Button
                 leadingIcon={Plus}
                 type="button"
-                variant="primary"
-                disabled={loading || refreshRequired}
+                variant={atVaultLimit ? "secondary" : "primary"}
+                disabled={loading || refreshRequired || atVaultLimit}
+                title={
+                  atVaultLimit && organization.plan
+                    ? t("vaultLimitReached", { plan: planLabel(organization.plan, t) })
+                    : undefined
+                }
                 onClick={() => {
+                  if (atVaultLimit) return;
                   setCreating(organization);
                   void loadVaultCrypto().catch(() => {});
                 }}
@@ -422,6 +581,15 @@ export function VaultsPage({
 
         {firstVault && <VaultSetup t={t} email={user?.email ?? ""} />}
 
+        {!firstVault && organization && loaded && organization.plan && (
+          <QuotaSummaryBar
+            plan={plan}
+            activeVaults={activeVaults}
+            billingUrl={billingUrl}
+            t={t}
+          />
+        )}
+
         {!firstVault && (
           <section
             id="vault-list"
@@ -440,6 +608,7 @@ export function VaultsPage({
                         index={index}
                         vault={vault}
                         createdLabel={createdDate(vault)}
+                        storageLabel={vaultStorageLabel(vault)}
                         t={t}
                         actionsDisabled={
                           loading || refreshRequired || isDeleting(vault)
@@ -476,6 +645,7 @@ export function VaultsPage({
 
       {creating && user && (
         <CreateVaultDialog
+          locale={locale}
           t={t}
           organizationId={creating.id}
           onClose={() => setCreating(null)}
@@ -523,6 +693,7 @@ export function VaultsPage({
 
       {deleting && user && (
         <DeleteVaultDialog
+          locale={locale}
           t={t}
           vault={deleting}
           onClose={() => setDeleting(null)}

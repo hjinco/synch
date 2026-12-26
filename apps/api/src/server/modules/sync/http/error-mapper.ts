@@ -1,5 +1,5 @@
-import { syncAccessPublicError } from "../access/errors";
-import { SyncCoordinatorApplicationError } from "../../../engine";
+import { SYNC_ACCESS_PUBLIC_ERROR, SyncAccessApplicationError, syncAccessPublicError } from "../access/errors";
+import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../engine";
 
 const DOMAIN_STATUS: Record<string, 400 | 403 | 404 | 409 | 413 | 503 | 504 | 507> = {
 	invalid_request: 400,
@@ -29,36 +29,31 @@ const DOMAIN_STATUS: Record<string, 400 | 403 | 404 | 409 | 413 | 503 | 504 | 50
 export function mapSyncCoordinatorApplicationError(error: unknown): Response | undefined {
 	const syncAccess = syncAccessPublicError(error);
 	if (syncAccess) {
-		return response({ error: syncAccess.code, message: syncAccess.message }, syncAccess.status);
+		const code = error instanceof VaultAccessError || error instanceof SyncAccessApplicationError
+			? error.code
+			: syncAccess.code;
+		return response({ code, error: syncAccess.code, message: syncAccess.message }, syncAccess.status);
 	}
 	if (!(error instanceof SyncCoordinatorApplicationError)) return undefined;
-	if (error.code === "sync_paused") {
-		return response(
-			{ error: "sync_paused", message: "vault sync is temporarily paused for repair" },
-			503,
-		);
+	const { code } = error;
+	if (code === "sync_paused") {
+		const { status, message } = SYNC_ACCESS_PUBLIC_ERROR.sync_paused;
+		return response({ code, error: code, message }, status);
 	}
-	if (error.code === "not_found") {
-		return response({ error: "not_found", message: messageOf(error, "not found") }, 404);
+	if (code === "not_found") {
+		return response({ code, error: code, message: messageOf(error, "not found") }, 404);
 	}
-	const status = DOMAIN_STATUS[error.code];
+	const status = DOMAIN_STATUS[code];
 	if (status) {
 		return response(
-			{
-				error: domainPublicCode(error.code),
-				reason: error.code,
-				message: messageOf(error, "request failed"),
-			},
+			{ code, error: domainPublicCode(code), reason: code, message: messageOf(error, "request failed") },
 			status,
 		);
 	}
-	if (error.code === "stale_revision" || error.code === "version_mismatch") {
-		return response(
-			{ error: error.code, message: conflictErrorMessage(error) },
-			409,
-		);
-	}
-	return response({ error: error.code, message: messageOf(error, "request failed") }, 409);
+	const message = code === "stale_revision" || code === "version_mismatch"
+		? conflictErrorMessage(error)
+		: messageOf(error, "request failed");
+	return response({ code, error: code, message }, 409);
 }
 
 function domainPublicCode(code: string): string {

@@ -30,17 +30,33 @@ export function t<K extends SynchMessageKey>(
   return value;
 }
 
+const ERROR_CODE_KEYS: Readonly<Record<string, SynchMessageKey>> = {
+  cursor_ahead_of_server: "sync.cursorMismatch",
+  sync_paused: "error.code.sync_paused",
+  sharing_suspended: "error.code.sharing_suspended",
+  quota_exceeded: "error.code.quota_exceeded",
+  vault_limit_exceeded: "error.code.vault_limit_exceeded",
+  vault_access_denied: "error.code.vault_access_denied",
+};
+
+function extractErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error)) {
+    return null;
+  }
+  return typeof error.code === "string" ? error.code.trim() || null : null;
+}
+
 export function formatErrorNotice(
   error: unknown,
   contextKey: SynchErrorContextKey,
 ): string {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    error.code === "cursor_ahead_of_server"
-  ) {
-    return t("sync.cursorMismatch");
+  const code = extractErrorCode(error);
+  if (code) {
+    const key = ERROR_CODE_KEYS[code];
+    if (typeof key === "string") {
+      return t(key);
+    }
+    return t("error.unknownCode", { context: t(contextKey), code });
   }
 
   const message = error instanceof Error ? error.message : String(error);

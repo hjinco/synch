@@ -877,4 +877,17 @@ describe("organization vault sharing", () => {
 		expect(freeOrg.sharing).toMatchObject({ enabled: false });
 		expect(freeOrg.billingUrl).toBe("https://synch.run/billing?organizationId=org");
 	});
+
+	it("returns billingUrl alongside plan limits in listOrganizations only when billingBaseURL is configured", async () => {
+		const managed = await setup({ billingBaseURL: "https://synch.run" });
+		const managedOrgs = await managed.service.listOrganizations("owner");
+		expect(managedOrgs).toHaveLength(1);
+		expect(managedOrgs[0].billingUrl).toBe("https://synch.run/billing?organizationId=org");
+		expect(managedOrgs[0].plan.limits.syncedVaults).toBe(3);
+
+		const selfHosted = await setup({ billingBaseURL: undefined });
+		const selfHostedOrgs = await selfHosted.service.listOrganizations("owner");
+		expect(selfHostedOrgs).toHaveLength(1);
+		expect(selfHostedOrgs[0].billingUrl).toBeNull();
+	});
 });

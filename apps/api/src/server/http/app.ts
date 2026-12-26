@@ -97,6 +97,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	});
 	registerVaultRoutes(app, {
 		vaultService: deps.vaultService,
+		readStorageStatus: (id) => deps.coordinatorClient.readStorageStatus(id),
 		sessionReader: deps.sessionReader,
 		requireTrustedWriteOrigin,
 	});

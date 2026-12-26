@@ -58,10 +58,11 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("shows only sync, authentication, and diagnostics after sign-in before connecting a vault", () => {
+  it("shows only sync, subscription, authentication, and diagnostics after sign-in before connecting a vault", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
     expect(getSettingNames()).toEqual([
       t("sync.label"),
+      t("subscription.label"),
       t("authentication"),
       t("diagnostics.groupHeading"),
       t("diagnostics.header"),

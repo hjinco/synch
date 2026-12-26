@@ -2,12 +2,22 @@ export type Role = "owner" | "admin" | "member";
 export type AccessStatus = "active" | "pending_key" | "revoked";
 export type InvitationStatus =
   "pending" | "expired" | "canceled" | "rejected" | "accepted";
+export interface OrganizationPlan {
+  id: string;
+  name: string;
+  limits: {
+    syncedVaults: number;
+    storageLimitBytes: number;
+    versionHistoryRetentionDays?: number;
+  };
+}
 export interface OrganizationSummary {
   id: string;
   name: string;
   role: Role;
   sharing?: { enabled: boolean };
   billingUrl?: string | null;
+  plan?: OrganizationPlan;
 }
 export interface Member {
   id: string;
@@ -54,16 +64,41 @@ export function localizedBillingUrl(billingUrl: string, locale: string) {
   return url.toString();
 }
 
-export function safeLocalizedBillingUrl(
-  billingUrl: string | null | undefined,
+export function isSelfHosted(organization?: OrganizationSummary | null): boolean {
+  return organization?.plan?.id === "self_hosted";
+}
+
+export function organizationBillingUrl(
+  organization: OrganizationSummary | null | undefined,
   locale: string,
 ): string | null {
-  if (!billingUrl) return null;
+  // Older community servers returned a billing URL even without billing support.
+  if (!organization?.billingUrl || isSelfHosted(organization)) return null;
   try {
-    return localizedBillingUrl(billingUrl, locale);
+    return localizedBillingUrl(organization.billingUrl, locale);
   } catch {
     return null;
   }
+}
+
+export function isUpgradeablePlan(plan?: { id: string } | null): boolean {
+  return plan?.id === "free" || plan?.id === "starter";
+}
+
+export function formatBytes(bytes: number): string {
+  const safeBytes = Math.max(0, bytes);
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = safeBytes;
+  let unitIndex = 0;
+  while (value >= 1000 && unitIndex < units.length - 1) {
+    value /= 1000;
+    unitIndex += 1;
+  }
+  if (unitIndex === 0) {
+    return `${Math.round(safeBytes)} B`;
+  }
+  const rounded = Math.round(value * 10) / 10;
+  return `${rounded.toLocaleString("en-US")} ${units[unitIndex]}`;
 }
 
 // Memberships arrive oldest first, matching the API's default for vault creation.

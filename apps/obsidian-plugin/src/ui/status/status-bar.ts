@@ -34,6 +34,7 @@ export interface SynchStatusBarController extends SynchStatusBarState, SynchStat
 export const STATUS_BAR_STATE_CLASSES = [
   "synch-status-not-ready",
   "synch-status-paused",
+  "synch-status-server-paused",
   "synch-status-pending",
   "synch-status-reconciling",
   "synch-status-syncing",
@@ -50,6 +51,8 @@ export function getStatusBarStateClass(state: SynchSyncState): string {
       return "synch-status-not-ready";
     case "paused":
       return "synch-status-paused";
+    case "server_paused":
+      return "synch-status-server-paused";
     case "pending":
       return "synch-status-pending";
     case "reconciling":
@@ -75,6 +78,8 @@ export function getStatusBarIcon(state: SynchSyncState): string {
       return "circle";
     case "paused":
       return "pause";
+    case "server_paused":
+      return "triangle-alert";
     case "pending":
       return "clock";
     case "reconciling":
@@ -105,9 +110,11 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const hasStorageWarning = storage !== "normal";
   const label = storage === "needs_more_storage"
     ? t("storage.needsMore")
-    : hasStorageWarning
+    : storage === "near_limit"
       ? t("status.storageAlmostFull")
-      : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+      : storage === "approaching_limit"
+        ? t("status.storageApproachingLimit")
+        : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
   const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
   return { state, percent, storage, hasStorageWarning, label, icon };
 }
@@ -119,6 +126,7 @@ export function updateStatusAttributes(
 ) {
   const summary = getStatusSummary(source);
 
+  element.toggleClass("synch-status-storage-approaching", summary.storage === "approaching_limit");
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
   labelTarget.setAttribute("aria-label", summary.label);

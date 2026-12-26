@@ -18,6 +18,7 @@ async function openVault(options: {
   note?: string;
   notePath?: string;
   failPauseSave?: boolean;
+  storage?: () => Promise<{ storageUsedBytes: number; storageLimitBytes: number }>;
   tokenFailure?: { status: number; json: { error: string } };
   upload?: () => { status: number; json?: { error: string } };
 } = {}) {
@@ -50,6 +51,9 @@ async function openVault(options: {
     switch (path) {
       case "/v1/auth/get-session": return sessionResponse();
       case "/v1/sync/token": return tokenRequests();
+      case "/v1/vaults/vault-1/storage":
+        if (options.storage) return { status: 200, json: await options.storage() };
+        return { status: 404, json: {} };
     }
     if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
     throw new Error(`Unexpected request ${method} ${path}`);
@@ -101,23 +105,25 @@ it.each([403, 404])("keeps the key and local store on a proxy HTTP %s at startup
   }
 });
 
-it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
+it("persists disabled sync, reports server_paused state, and notifies once after the server pauses sync", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
     tokenFailure: { status: 503, json: { error: "sync_paused" } },
   });
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
     expect(key).toBeTruthy();
-    expect(getNotices()).toEqual([]);
+    expect(controller.getSyncState()).toBe("server_paused");
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
     await controller.ensureAutoSyncState();
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
+    expect(controller.getSyncState()).toBe("server_paused");
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
     tokenRequests.mockClear();
     await controller.ensureAutoSyncState();
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
-    expect(getNotices()).toEqual([]);
+    expect(getNotices().map((notice) => notice.message)).toEqual([t("error.code.sync_paused")]);
   } finally { await controller.stop(); }
 });
 
@@ -198,7 +204,8 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
   peer.page.resolve();
   try {
     await controller.ensureAutoSyncState();
-    expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded"));
+    expect(getNotices()).toContainEqual({ message: t("storage.quotaExceeded"), timeout: undefined });
+    expect(controller.getStorageStatus()).toBeNull();
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
     expect(visibleSyncSettings).toContain(false);
     expect(upload).toHaveBeenCalledOnce();
@@ -212,6 +219,44 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
   } finally { await controller.stop(); }
+});
+
+it("checks live storage after a paused purge and ignores an older response", async () => {
+  const stale = Promise.withResolvers<{ storageUsedBytes: number; storageLimitBytes: number }>();
+  const storage = vi.fn(async () => ({ storageUsedBytes: 60, storageLimitBytes: 100 }))
+    .mockImplementationOnce(() => stale.promise)
+    .mockResolvedValueOnce({ storageUsedBytes: 100, storageLimitBytes: 100 });
+  const { controller, peer } = await openVault({
+    note: "offline edit", storage, upload: () => ({ status: 413, json: { error: "quota_exceeded" } }),
+  });
+  peer.hello.resolve();
+  peer.page.resolve();
+  try {
+    await controller.ensureAutoSyncState();
+    expect(storage).toHaveBeenCalledOnce();
+    const purge = controller.purgeDeletedFiles([{ entryId: "entry-1", revision: 2, path: "old.md", deletedAt: 1 }]);
+    await expect.poll(() => peer.sockets.at(-1)?.sent.length).toBe(2);
+    const socket = peer.sockets.at(-1)!;
+    const frame = socket.sentMessageAt(1);
+    expect(frame.type).toBe("purge_deleted_entries");
+    vi.useFakeTimers();
+    socket.emitMessage({
+      type: "deleted_entries_purged", requestId: frame.requestId,
+      results: [{ entryId: "entry-1", status: "accepted" }],
+    });
+    expect((await purge).purged).toBe(1);
+    expect(storage).toHaveBeenCalledTimes(2);
+    stale.resolve({ storageUsedBytes: 80, storageLimitBytes: 100 });
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(controller.getStorageStatus()?.storageUsedBytes).toBe(100);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(storage).toHaveBeenCalledTimes(3);
+    expect(controller.getStorageStatus()).toEqual({ storageUsedBytes: 60, storageLimitBytes: 100 });
+    expect(controller.isSyncEnabled()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    await controller.stop();
+  }
 });
 
 it("publishes granular UI events for a sync that discovers an incompatible path", async () => {

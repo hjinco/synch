@@ -9,6 +9,7 @@ import type {
 import { getServerDeployment } from "../../config";
 import { t } from "../../i18n";
 import { confirmSignOut } from "../modals/confirm-modal";
+import { isBillingManagerRole } from "./format";
 import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
@@ -191,7 +192,12 @@ export function buildSynchSettingDefinitions(
   } else {
     definitions.push({
       name: t("sync.label"),
-      aliases: [t("sync.start"), t("sync.stop"), t("sync.now")],
+      aliases: [
+        t("sync.start"),
+        t("sync.stop"),
+        t("sync.now"),
+        t("plugin.retryServer"),
+      ],
       render: (setting) => {
         void controller.ensureVaultSettings();
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));
@@ -216,55 +222,33 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  // Onboarding follows the current connection state, including after disconnect.
-  if (!hasConnectedRemoteVault) {
-    definitions.push({
-      name: t("authentication"),
-      aliases: [t("auth.signOut")],
-      render: (setting) => {
-        populateAuthenticationSetting(
-          setting,
-          host.app,
-          controller,
-          isDeviceLoginInProgress,
-          requestRefresh,
-        );
-      },
-    });
-    definitions.push(...diagnosticsDefinitions(host));
-    return definitions;
-  }
-
-  definitions.push({
-    type: "group",
-    heading: t("account"),
-    items: [
-      {
-        name: t("authentication"),
-        aliases: [t("auth.signOut")],
-        render: (setting) => {
-          populateAuthenticationSetting(
-            setting,
-            host.app,
-            controller,
-            isDeviceLoginInProgress,
-            requestRefresh,
-          );
-        },
-      },
-      {
-        name: t("vault.remote"),
-        aliases: [t("sync.disconnect"), t("vault.disconnect")],
-        render: (setting) => {
-          populateRemoteVaultSetting(setting, host.app, controller, requestRefresh);
-        },
-      },
-    ],
-  });
-
   const organizationRole = controller.getOrganizationRole();
+  const isBillingManager = isBillingManagerRole(organizationRole);
+  const showSubscription = isOfficialCloud &&
+    (isBillingManager || (!hasConnectedRemoteVault && organizationRole === null));
+  const authentication: SettingDefinition<SynchSettingControlKey> = {
+    name: t("authentication"),
+    aliases: [t("auth.signOut")],
+    render: (setting) => {
+      populateAuthenticationSetting(setting, host.app, controller, isDeviceLoginInProgress, requestRefresh);
+    },
+  };
 
-  if (isOfficialCloud && organizationRole === "owner") {
+  if (hasConnectedRemoteVault) {
+    definitions.push({
+      type: "group",
+      heading: t("account"),
+      items: [
+        authentication,
+        {
+          name: t("vault.remote"),
+          aliases: [t("sync.disconnect"), t("vault.disconnect")],
+          render: (setting) => populateRemoteVaultSetting(setting, host.app, controller, requestRefresh),
+        },
+      ],
+    });
+  }
+  if (showSubscription) {
     definitions.push({
       name: t("subscription.label"),
       render: (setting) => {
@@ -273,20 +257,20 @@ export function buildSynchSettingDefinitions(
       },
     });
   }
+  if (!hasConnectedRemoteVault) {
+    definitions.push(authentication, ...diagnosticsDefinitions(host));
+    return definitions;
+  }
 
   // Older self-hosted servers lack organization discovery but still support
   // vault management. Keep that capability separate from a verified role.
   const legacyVaultManagement =
     !isOfficialCloud && controller.isOrganizationRoleApiUnavailable();
-  if (organizationRole === "owner" || organizationRole === "admin" || legacyVaultManagement) {
+  if (isBillingManager || legacyVaultManagement) {
     definitions.push({
       name: t("vault.manage"),
       desc: t("vault.manageDesc"),
       render: (setting) => {
-        // Admins still need the plan status to show the sharing action.
-        if (isOfficialCloud && organizationRole === "admin") {
-          void controller.ensureSubscriptionStatusCheck();
-        }
         populateVaultManageSetting(setting, controller);
       },
     });

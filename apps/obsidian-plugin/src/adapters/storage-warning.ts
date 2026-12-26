@@ -1,8 +1,6 @@
 import type { SyncStorageStatus } from "@synch/sync-runtime";
 
-const STORAGE_WARNING_RATIO = 0.95;
-
-export type StorageDisplayState = "normal" | "near_limit" | "needs_more_storage";
+export type StorageDisplayState = "normal" | "approaching_limit" | "near_limit" | "needs_more_storage";
 
 export function getStorageDisplayState(
   status: SyncStorageStatus | null,
@@ -13,5 +11,6 @@ export function getStorageDisplayState(
 
   const ratio = status.storageUsedBytes / status.storageLimitBytes;
   if (ratio >= 1) return "needs_more_storage";
-  return ratio >= STORAGE_WARNING_RATIO ? "near_limit" : "normal";
+  if (ratio >= 0.95) return "near_limit";
+  return ratio >= 0.8 ? "approaching_limit" : "normal";
 }

@@ -1,8 +1,11 @@
+import type { SharingOrganizationSummary } from "@synch/sync-client/remote";
+import { buildBillingWebPageUrl } from "../../app/billing-web-url";
+import { getServerDeployment } from "../../config";
 import type { Plugin } from "obsidian";
 
-import { getSynchLocale, type SynchErrorContextKey } from "../../i18n";
+import { getSynchLocale, t, type SynchErrorContextKey } from "../../i18n";
 import { openExternalUrl } from "../../adapters/external-browser";
-import { openCreateRemoteVaultModal } from "./remote-vault-modals";
+import { openCreateRemoteVaultModal, openVaultLimitModal } from "./remote-vault-modals";
 import { hasExistingVaultFiles } from "../../adapters/local-vault-content";
 import { ConnectVaultFlow, type VaultAccessContext } from "./connect-vault-flow";
 import { openConnectVaultModal } from "./connect-vault-modal";
@@ -46,7 +49,9 @@ export class SynchRemoteVaultController {
         throw new Error("Disconnect the current vault before creating another one.");
       }
 
-      const organizations = await this.deps.remoteVaultManager.listCreatableOrganizations();
+      const organizations = await this.availableOrganizations();
+      if (!organizations) return;
+
       const input = await openCreateRemoteVaultModal(
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
@@ -64,6 +69,38 @@ export class SynchRemoteVaultController {
     } finally {
       this.vaultSetupInProgress = false;
     }
+  }
+
+  private async availableOrganizations(): Promise<SharingOrganizationSummary[] | null> {
+    const { remoteVaultManager, plugin } = this.deps;
+    const organizations = await remoteVaultManager.listCreatableOrganizations();
+    // Older servers can create vaults without organization or plan metadata.
+    if (!organizations.some((org) => (org.plan?.limits.syncedVaults ?? 0) > 0)) {
+      return organizations;
+    }
+
+    const counts = new Map<string, number>();
+    for (const { organizationId } of await remoteVaultManager.listRemoteVaults()) {
+      counts.set(organizationId, (counts.get(organizationId) ?? 0) + 1);
+    }
+    const available = organizations.filter((org) => {
+      const limit = org.plan?.limits.syncedVaults ?? 0;
+      return limit <= 0 || (counts.get(org.id) ?? 0) < limit;
+    });
+    if (available.length) return available;
+
+    const plan = organizations.length === 1 ? organizations[0]?.plan : undefined;
+    const billingOrg = organizations.find((org) => org.billingUrl);
+    const apiBaseUrl = this.deps.getApiBaseUrl();
+    await openVaultLimitModal(plugin.app, {
+      message: plan
+        ? t("vault.limitReachedDesc", { plan: plan.name, limit: plan.limits.syncedVaults })
+        : t("vault.limitReachedMultiOrgDesc"),
+      billingUrl: billingOrg && getServerDeployment(apiBaseUrl) === "official_cloud"
+        ? buildBillingWebPageUrl(apiBaseUrl, "billing", getSynchLocale(), billingOrg.id)
+        : null,
+    });
+    return null;
   }
 
   async connectRemoteVaultFromPrompt(): Promise<void> {

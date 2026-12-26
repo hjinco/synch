@@ -6,7 +6,6 @@ import type {
   SyncDeletedEntry,
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
-  UserVisibleSyncState,
 } from "@synch/sync-runtime";
 import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 
@@ -23,7 +22,7 @@ export interface AppWithSettings {
   setting?: ObsidianSettingsApi;
 }
 
-export type SynchSyncState = UserVisibleSyncState | "update_required";
+export type { SynchDisplaySyncState as SynchSyncState } from "../i18n/sync-status";
 
 export interface SynchSyncLogs {
   count: number;

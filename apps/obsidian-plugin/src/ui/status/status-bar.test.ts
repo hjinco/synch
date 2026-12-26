@@ -211,6 +211,21 @@ describe("SynchStatusBar", () => {
     },
   );
 
+  it("shows an approaching storage warning at 80 percent usage", () => {
+    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 80, storageLimitBytes: 100 });
+
+    const item = plugin.addedStatusBarItems[0];
+    const button = getStatusButton(item);
+    const icon = getStatusIcon(item);
+    expect(item.classList).toContain("synch-status-up-to-date");
+    expect(item.classList).toContain("synch-status-storage-approaching");
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+    expect(button.getAttribute("aria-label")).toBe(t("status.storageApproachingLimit"));
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("approaching_limit");
+    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
   it("shows a storage warning without changing the sync state", () => {
     const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
 

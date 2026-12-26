@@ -15,7 +15,7 @@ import { readSyncTokenFromRequest } from "../access/request-auth";
 import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 export type CoordinatorHttpServices = Pick<CoordinatorApi,
-	| "setSyncPause" | "repairSyncState" | "readSyncPause"
+	| "storageStatus" | "setSyncPause" | "repairSyncState" | "readSyncPause"
 	| "stageBlob" | "abortStagedBlob" | "canReadBlob" | "applyVaultPolicy" | "purgeVault"
 	| "prepareSocketSession" | "completeSocketOpen" | "assertSessionAccess"
 >;
@@ -40,6 +40,9 @@ export function createCoordinatorApp(deps: {
 }) {
 	const app = new Hono();
 	if (deps.transfers) app.route("/v1/sync", createTransferRoutes(deps.transfers));
+	app.get("/internal/v1/vaults/:vaultId/storage", vaultParams, (c) =>
+		c.json(deps.services.storageStatus()),
+	);
 	app.post("/internal/v1/vaults/:vaultId/sync-pause",
 		vaultParams,
 		zValidator("json", z.object({ reason: z.string().trim().min(1).max(500) })),

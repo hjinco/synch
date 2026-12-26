@@ -5,9 +5,12 @@ export function buildBillingWebPageUrl(
   apiBaseUrl: string,
   page: BillingWebPage,
   locale: BillingWebLocale,
+  organizationId?: string,
 ): string {
   const path = locale === "en" ? `/${page}` : `/${locale}/${page}`;
-  return new URL(path, inferWebBaseUrl(apiBaseUrl)).toString();
+  const url = new URL(path, inferWebBaseUrl(apiBaseUrl));
+  if (organizationId) url.searchParams.set("organizationId", organizationId);
+  return url.toString();
 }
 
 function inferWebBaseUrl(apiBaseUrl: string): string {

@@ -464,6 +464,17 @@ describe("vault integration", () => {
 		expect(duplicate.text).toContain("vault_limit_exceeded");
 	});
 
+	it("omits billing URLs for self-hosted organization lists and details", async () => {
+		const primary = await signUpAndCreateVault();
+		const config = { ...env, AUTH_ALLOWED_EMAILS: primary.email };
+		const init = { headers: { cookie: primary.sessionCookie } };
+		const list = await jsonRequestWithEnv("/v1/organizations", config, init);
+		const detail = await jsonRequestWithEnv(`/v1/organizations/${primary.organizationId}`, config, init);
+		const expected = { id: primary.organizationId, plan: { id: "self_hosted" }, billingUrl: null };
+		expect(list.json).toMatchObject({ organizations: [expected] });
+		expect(detail.json).toMatchObject(expected);
+	});
+
 	it("allows a second vault when the API runs in self-hosted mode", async () => {
 		const primary = await signUpAndCreateVault("Self Hosted Personal");
 		const duplicate = await jsonRequestWithEnv<{ vault: { id: string; name: string } }>(

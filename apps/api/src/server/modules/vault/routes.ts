@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 
+import type { StorageStatusSnapshot } from "../../engine";
 import type { SessionReader } from "../auth";
 import { createEnsureAuthenticatedSession } from "../../platform/http/authenticated-session";
 import { vaultParams } from "../../platform/http/vault-params";
@@ -13,11 +14,21 @@ export function registerVaultRoutes(
 	app: Hono,
 	deps: {
 		vaultService: VaultService;
+		readStorageStatus: (vaultId: string) => Promise<StorageStatusSnapshot>;
 		sessionReader: SessionReader;
 		requireTrustedWriteOrigin: MiddlewareHandler;
 	},
 ): void {
 	const ensureAuthenticatedSession = createEnsureAuthenticatedSession(deps.sessionReader);
+
+	// The list uses delayed summaries. Paused clients need live usage after a purge.
+	app.get("/v1/vaults/:vaultId/storage", ensureAuthenticatedSession, vaultParams, async (c) => {
+		const { vaultId } = c.req.valid("param");
+		const vault = await deps.vaultService.getAccessibleVault(c.var.user.id, vaultId);
+		if (!vault) return c.json({ error: "vault_access_denied" }, 403);
+		c.header("Cache-Control", "no-store");
+		return c.json(await deps.readStorageStatus(vault.id));
+	});
 
 	app.get("/v1/vaults", ensureAuthenticatedSession, async (c) => {
 		const user = c.var.user;
@@ -33,6 +44,8 @@ export function registerVaultRoutes(
 				deletedAt: vault.deletedAt?.toISOString() ?? null,
 				deletionStatus: vault.purgeStatus,
 				deletionError: vault.purgeError,
+				storageUsedBytes: vault.storageUsedBytes ?? 0,
+				storageLimitBytes: vault.storageLimitBytes ?? 0,
 			})),
 		});
 	});

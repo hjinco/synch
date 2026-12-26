@@ -531,7 +531,7 @@ describe("SynchSettingTab", () => {
 
   it.each([
     ["owner", true, true],
-    ["admin", false, true],
+    ["admin", true, true],
     ["member", false, false],
     [null, false, false],
   ] as const)("limits management settings for organization role %s", (role, subscription, management) => {
@@ -568,6 +568,47 @@ describe("SynchSettingTab", () => {
     expect(getSettingDescriptions()).toContain(t("subscription.checking"));
   });
 
+  it("shows subscription status and upgrade action for signed-in official cloud users without a connected vault", async () => {
+    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
+    const openUpgradePage = vi.fn();
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+      getOrganizationRole: () => null,
+      ensureSubscriptionStatusCheck,
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "free",
+        billingInterval: null,
+        active: false,
+        status: "none",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openUpgradePage,
+    });
+
+    expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
+    expect(getSettingNames()).toContain(t("subscription.label"));
+    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    await findButton(t("subscription.upgrade"))?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides subscription settings for signed-in self-hosted users without a connected vault", () => {
+    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+      getApiBaseUrl: () => "https://custom.synch.test",
+      getOrganizationRole: () => null,
+      ensureSubscriptionStatusCheck,
+    });
+
+    expect(ensureSubscriptionStatusCheck).not.toHaveBeenCalled();
+    expect(getSettingNames()).not.toContain(t("subscription.label"));
+  });
+
   it("hides subscription settings for custom API servers", () => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
     openConnectedSettingsTab({
@@ -602,9 +643,11 @@ describe("SynchSettingTab", () => {
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
-  it("opens billing management from paid subscription settings", async () => {
+  it("shows Starter with Upgrade to Plus and Manage subscription buttons", async () => {
+    const openUpgradePage = vi.fn();
     const openBillingManagementPage = vi.fn();
     openConnectedSettingsTab({
+      getOrganizationRole: () => "admin",
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "starter",
@@ -614,13 +657,40 @@ describe("SynchSettingTab", () => {
         cancelAtPeriodEnd: false,
         periodEnd: "2026-05-09T00:00:00.000Z",
       }),
+      openUpgradePage,
       openBillingManagementPage,
     });
 
     expect(getSettingDescriptions()).toContain(t("subscription.starterPlan"));
+    const upgradeToPlusButton = findButton(t("subscription.upgradeToPlus"));
+    expect(upgradeToPlusButton?.cta).toBe(true);
+    await upgradeToPlusButton?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+
     const manageButton = findButton(t("subscription.manage"));
     await manageButton?.click();
+    expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
+  });
 
+  it("shows Plus with Manage subscription only", async () => {
+    const openBillingManagementPage = vi.fn();
+    openConnectedSettingsTab({
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "plus",
+        billingInterval: "monthly",
+        active: true,
+        status: "active",
+        cancelAtPeriodEnd: false,
+        periodEnd: "2026-05-09T00:00:00.000Z",
+      }),
+      openBillingManagementPage,
+    });
+
+    expect(getSettingDescriptions()).toContain(t("subscription.plusPlan"));
+    expect(findButton(t("subscription.upgradeToPlus"))).toBeUndefined();
+    const manageButton = findButton(t("subscription.manage"));
+    await manageButton?.click();
     expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
   });
 
@@ -698,37 +768,6 @@ describe("SynchSettingTab", () => {
     await saveButton?.click();
 
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
-  });
-
-  it("does not own remote storage usage watching while visible", () => {
-    const watchStorageStatus = vi.fn();
-    const unwatchStorageStatus = vi.fn();
-    const tab = openConnectedSettingsTab({ watchStorageStatus, unwatchStorageStatus });
-    tab.open();
-    tab.hide();
-
-    expect(watchStorageStatus).not.toHaveBeenCalled();
-    expect(unwatchStorageStatus).not.toHaveBeenCalled();
-  });
-
-  it("does not watch remote storage usage when a hidden settings tab refreshes", () => {
-    const watchStorageStatus = vi.fn();
-    const tab = createConnectedSettingsTab({ watchStorageStatus });
-
-    tab.refresh();
-
-    expect(watchStorageStatus).toHaveBeenCalledTimes(0);
-  });
-
-  it("does not watch remote storage usage without a connected vault", () => {
-    const watchStorageStatus = vi.fn();
-    openSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => false,
-      watchStorageStatus,
-    });
-
-    expect(watchStorageStatus).toHaveBeenCalledTimes(0);
   });
 
   // Obsidian's declarative settings renderer only keeps the DOM nodes it

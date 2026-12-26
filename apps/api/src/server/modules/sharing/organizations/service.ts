@@ -35,7 +35,7 @@ export class OrganizationService {
 		private readonly config: { billingBaseURL?: string },
 	) {}
 
-	private billingUrl(organizationId: string) {
+	private billingUrl(organizationId: string): string | null {
 		return this.config.billingBaseURL
 			? new URL(
 					`/billing?organizationId=${encodeURIComponent(organizationId)}`,

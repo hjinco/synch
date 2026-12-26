@@ -41,6 +41,7 @@ interface MarkdownRenderCall {
 }
 
 export class MockElement {
+  hidden = false;
   text = "";
   disabled = false;
   readonly attributes: Record<string, string>;
@@ -210,6 +211,7 @@ export class MockButtonComponent {
   text = "";
   disabled = false;
   destructive = false;
+  cta = false;
   private clickCallback: (() => unknown) | null = null;
 
   constructor(private readonly dismiss?: () => void) {}
@@ -224,6 +226,7 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.cta = true;
     return this;
   }
 

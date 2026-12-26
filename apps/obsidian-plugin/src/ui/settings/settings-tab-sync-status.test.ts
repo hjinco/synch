@@ -147,27 +147,29 @@ describe("SynchSettingTab sync status", () => {
     expect(getSyncSpinnerElements()).toHaveLength(0);
   });
 
-  it("refreshes storage status without rerendering the settings tab", () => {
-    let storageStatus: ReturnType<SynchSettingsController["getStorageStatus"]> = {
-      storageUsedBytes: 10,
-      storageLimitBytes: 100,
-    };
-    const tab = openConnectedSettingsTab({ getStorageStatus: () => storageStatus });
+  it("updates and clears storage warnings in place as usage changes", () => {
+    let used = 10;
+    const tab = openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: used, storageLimitBytes: 100 }),
+    });
+    const names = getSettingNames();
+    const [bar] = getProgressBarComponents();
+    expect(bar.value).toBe(10);
 
-    const settingNamesAfterDisplay = getSettingNames();
+    const cases: [number, string, string[]][] = [
+      [80, t("storage.approaching", { usage: "80 B / 100 B (80%)" }), ["synch-storage-approaching"]],
+      [95, t("storage.warning", { usage: "95 B / 100 B (95%)" }), ["synch-storage-warning"]],
+      [79, "79 B / 100 B (79%)", []],
+    ];
+    for (const [percent, description, classes] of cases) {
+      used = percent;
+      tab.handleUiEvent({ type: "storage-status-changed" });
+      expect(bar.value).toBe(percent);
+      expect(getSettingDescriptions()[1]).toBe(description);
+      expect(getSettingClasses()[1].filter((cls) => cls.startsWith("synch-storage-"))).toEqual(classes);
+    }
+    expect(getSettingNames()).toEqual(names);
     expect(getProgressBarComponents()).toHaveLength(1);
-    expect(getProgressBarComponents()[0]?.value).toBe(10);
-
-    storageStatus = {
-      storageUsedBytes: 95,
-      storageLimitBytes: 100,
-    };
-    tab.handleUiEvent({ type: "storage-status-changed" });
-
-    expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
-    expect(getProgressBarComponents()).toHaveLength(1);
-    expect(getProgressBarComponents()[0]?.value).toBe(95);
-    expect(getSettingClasses()[1]).toContain("synch-storage-warning");
   });
 
   it("shows a stop button while sync is enabled", async () => {
@@ -479,7 +481,7 @@ describe("SynchSettingTab sync status", () => {
 
   it.each([
     ["with a rounded percentage", 24_300_000, 50_000_000, "24.3 MB / 50 MB (49%)", 49],
-    ["just below the warning threshold", 94, 100, "94 B / 100 B (94%)", 94],
+    ["just below the warning threshold", 79, 100, "79 B / 100 B (79%)", 79],
     ["without a quota", 24_300_000, 0, "24.3 MB", 0],
   ] as const)("shows normal storage usage %s", (_, storageUsedBytes, storageLimitBytes, usage, percent) => {
     openStorageSettings({ storageUsedBytes, storageLimitBytes });
@@ -493,30 +495,74 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
   });
 
-  it("warns when remote storage is at least 95 percent full", () => {
-    openStorageSettings({ storageUsedBytes: 95, storageLimitBytes: 100 });
+  it("keeps exact usage and the original sync start button when over quota", () => {
+    openConnectedSettingsTab({
+      getOrganizationRole: () => "admin",
+      isSyncEnabled: () => false,
+      getStorageStatus: () => ({ storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 }),
+    });
 
-    const warningDescription = getSettingDescriptions()[1];
-    expect(warningDescription).toBe(
-      t("storage.warning", { usage: "95 B / 100 B (95%)" }),
+    expect(getSettingDescriptions()[1]).toBe(
+      t("storage.needsMoreWithUsage", { usage: "30.4 MB / 30 MB (101%)" }),
     );
-    expect(warningDescription).toContain("95 B / 100 B (95%)");
-    expect(getProgressBarComponents()[0]?.value).toBe(95);
-    expect(getSettingClasses()[1]).toContain("synch-storage-warning");
-  });
-
-  it.each([100, 101])("shows that more storage is needed at %d percent usage", (storageUsedBytes) => {
-    openStorageSettings({ storageUsedBytes, storageLimitBytes: 100 });
-
-    const storageDescription = getSettingDescriptions()[1];
-    expect(storageDescription).toBe(t("storage.needsMore"));
     expect(getProgressBarComponents()[0]?.value).toBe(100);
     expect(getSettingClasses()[1]).toContain("synch-storage-needs-more");
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
+    expect(findButton(t("sync.start"))).toBeDefined();
   });
 
-  it("shows that more storage is needed when quota state has no live usage snapshot", () => {
+  it("shows exact usage without billing buttons on self-hosted servers", () => {
     openConnectedSettingsTab({
+      getApiBaseUrl: () => "https://self-hosted.example.com",
+      getStorageStatus: () => ({ storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 }),
+    });
+
+    expect(getSettingDescriptions()[1]).toBe(
+      t("storage.needsMoreWithUsage", { usage: "30.4 MB / 30 MB (101%)" }),
+    );
+    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
+  });
+
+  it("shows exact usage and an admin upgrade note for non-billing members", () => {
+    openConnectedSettingsTab({
+      getOrganizationRole: () => "member",
+      getStorageStatus: () => ({ storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 }),
+    });
+
+    expect(getSettingDescriptions()[1]).toBe(
+      `${t("storage.needsMoreWithUsage", { usage: "30.4 MB / 30 MB (101%)" })} ${t("storage.askAdminToUpgrade")}`,
+    );
+    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
+  });
+
+  it("replaces sync controls with Retry connection during a server pause", async () => {
+    let state: SynchSyncState = "server_paused";
+    const setSyncEnabled = vi.fn(async () => {});
+    const tab = openConnectedSettingsTab({
+      getSyncState: () => state,
+      isSyncEnabled: () => state !== "server_paused",
+      setSyncEnabled,
+    });
+
+    expect(getSettingDescriptions()[0]).toBe(t("sync.state.server_paused"));
+    expect(getSettingClasses()[0]).toContain("synch-sync-server-paused");
+    expect(findButton(t("sync.start"))).toBeUndefined();
+    expect(findButton(t("sync.now"))?.buttonEl.hidden).toBe(true);
+    await findButton(t("plugin.retryServer"))?.click();
+    expect(setSyncEnabled).toHaveBeenCalledWith(true);
+
+    state = "up_to_date";
+    tab.handleUiEvent({ type: "sync-status-changed" });
+    expect(getSettingClasses()[0]).not.toContain("synch-sync-server-paused");
+    expect(findButton(t("plugin.retryServer"))).toBeUndefined();
+    expect(findButton(t("sync.stop"))).toBeDefined();
+    expect(findButton(t("sync.now"))?.buttonEl.hidden).toBe(false);
+    expect(findButton(t("sync.now"))?.disabled).toBe(false);
+  });
+
+  it("shows the quota warning without a usage snapshot", () => {
+    openConnectedSettingsTab({
+      isSyncEnabled: () => false,
       getStorageStatus: () => null,
       getStorageDisplayState: () => "needs_more_storage",
     });

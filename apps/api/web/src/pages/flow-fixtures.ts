@@ -21,6 +21,13 @@ export const organization: Organization = {
   invitations: [],
   vaults: [],
 };
+// Older Cloudflare community deployments also supplied a billing link.
+export const selfHostedOrganization: Organization = {
+  ...organization,
+  plan: { id: "self_hosted", name: "Self Hosted", limits: { syncedVaults: 0, storageLimitBytes: 0 } },
+  billingUrl: "https://community.example/billing",
+};
+
 export const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {
     status,

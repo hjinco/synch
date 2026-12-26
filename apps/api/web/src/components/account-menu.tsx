@@ -1,5 +1,10 @@
-import type { OrganizationSummary } from "../lib/organizations";
-import { LogOut01, Trash01 } from "@untitledui/icons";
+import {
+  isUpgradeablePlan,
+  isSelfHosted,
+  organizationBillingUrl,
+  type OrganizationSummary,
+} from "../lib/organizations";
+import { CreditCard01, LogOut01, Trash01 } from "@untitledui/icons";
 import {
   DropdownMenu,
   DropdownContent,
@@ -75,6 +80,15 @@ export function AccountMenu({
 
   const choices = organizations.length === 1 && organizations[0].id === selectedId ? [] : organizations;
   const checked = choices.findIndex((item) => item.id === selectedId);
+  const selectedOrganization = organizations.find((item) => item.id === selectedId);
+  const billingHref = organizationBillingUrl(selectedOrganization, locale);
+  const billingLabel = isUpgradeablePlan(selectedOrganization?.plan)
+    ? t("accountUpgrade")
+    : t("accountManageBilling");
+  const settingsIndex = choices.length;
+  const billingIndex = settingsIndex + (settings ? 1 : 0);
+  const signOutIndex = billingIndex + (billingHref ? 1 : 0);
+  const deleteAccountIndex = signOutIndex + 1;
 
   return (
     <div className="ms-auto grid min-w-0 justify-items-end gap-2">
@@ -127,13 +141,22 @@ export function AccountMenu({
           ))}
           {settings && (
             <MenuItem
-              index={choices.length}
+              index={settingsIndex}
               label={settings.label}
               onSelect={settings.open}
             />
           )}
+          {billingHref && (
+            <MenuItem
+              index={billingIndex}
+              icon={CreditCard01}
+              label={billingLabel}
+              disabled={busy}
+              onSelect={() => location.assign(billingHref)}
+            />
+          )}
           <MenuItem
-            index={choices.length + (settings ? 1 : 0)}
+            index={signOutIndex}
             icon={LogOut01}
             label={t("signOut")}
             disabled={busy}
@@ -141,7 +164,7 @@ export function AccountMenu({
           />
           <div className="mx-2 my-1 h-px bg-border" role="separator" />
           <MenuItem
-            index={choices.length + (settings ? 2 : 1)}
+            index={deleteAccountIndex}
             icon={Trash01}
             destructive
             label={t("deleteAccount")}
@@ -153,6 +176,7 @@ export function AccountMenu({
       <Status id="sign-out-error" message={error} tone="error" />
       {deleting && (
         <DeleteAccountDialog
+          selfHosted={organizations.some(isSelfHosted)}
           user={user}
           t={t}
           locale={locale}

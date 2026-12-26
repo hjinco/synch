@@ -343,6 +343,74 @@
   }
 }
 
+.synch-storage-approaching,
+.synch-storage-warning,
+.synch-storage-needs-more {
+  align-items: stretch;
+  border-radius: var(--radius-m);
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0.5rem;
+  padding: 1rem;
+}
+
+.synch-storage-approaching {
+  --synch-storage-accent: var(--color-yellow);
+  background: rgba(var(--color-yellow-rgb), 0.08);
+  border: 1px solid rgba(var(--color-yellow-rgb), 0.25);
+}
+
+.synch-storage-warning {
+  --synch-storage-accent: var(--text-warning);
+  background: rgba(var(--color-orange-rgb), 0.12);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.35);
+}
+
+.synch-storage-needs-more {
+  --synch-storage-accent: var(--text-error);
+  background: rgba(var(--color-red-rgb), 0.12);
+  border: 1px solid rgba(var(--color-red-rgb), 0.35);
+}
+
+.synch-storage-approaching .setting-item-info,
+.synch-storage-warning .setting-item-info,
+.synch-storage-needs-more .setting-item-info {
+  margin-inline-end: 0;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control,
+.synch-storage-warning .setting-item-control,
+.synch-storage-needs-more .setting-item-control {
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress,
+.synch-storage-warning .setting-item-control progress,
+.synch-storage-needs-more .setting-item-control progress {
+  accent-color: var(--synch-storage-accent);
+  appearance: none;
+  height: 0.5rem;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-warning .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-bar {
+  background: var(--background-modifier-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-value,
+.synch-storage-warning .setting-item-control progress::-webkit-progress-value,
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-value {
+  background: var(--synch-storage-accent);
+  border-radius: 999px;
+}
+
+.synch-sync-server-paused .setting-item-description,
+.synch-storage-approaching .setting-item-description,
 .synch-storage-warning .setting-item-description {
   color: var(--text-warning);
 }
@@ -355,6 +423,10 @@
   align-items: center;
   display: inline-flex;
   justify-content: center;
+}
+
+.synch-status-bar.synch-status-server-paused {
+  color: var(--text-warning);
 }
 
 .synch-status-bar {
@@ -405,6 +477,7 @@ button.synch-status-bar-button:focus-visible {
   color: var(--text-error);
 }
 
+.synch-status-bar.synch-status-storage-approaching,
 .synch-status-bar.synch-status-storage-warning {
   color: var(--text-warning);
 }
@@ -461,6 +534,7 @@ button.synch-status-bar-button:focus-visible {
   color: var(--text-error);
 }
 
+.synch-mobile-status-indicator.synch-status-storage-approaching,
 .synch-mobile-status-indicator.synch-status-storage-warning {
   color: var(--text-warning);
 }

@@ -55,4 +55,45 @@ describe("Synch i18n", () => {
       '동기화 충돌이 감지되었습니다. 로컬 변경 사항을 "메모/충돌.md"에 저장했습니다.',
     );
   });
+
+  it.each([
+    ["en", "en"],
+    ["ko", "ko-KR"],
+    ["ja", "ja-JP"],
+    ["de", "de-DE"],
+    ["zh-tw", "zh-TW"],
+    ["zh-cn", "zh-CN"],
+  ] as const)("maps all 6 documented backend error codes in %s without exposing raw server strings", (_locale, language) => {
+    setLanguage(language);
+    const codes = [
+      "sync_paused",
+      "sharing_suspended",
+      "quota_exceeded",
+      "vault_limit_exceeded",
+      "vault_access_denied",
+      "cursor_ahead_of_server",
+    ] as const;
+
+    for (const code of codes) {
+      const result = formatErrorNotice(
+        Object.assign(new Error("raw english server message"), { code }),
+        "error.autoSync",
+      );
+      expect(result).not.toContain("raw english server message");
+      expect(result.length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each(["unknown_future_code", "constructor"])("localizes unknown error code %s", (code) => {
+    setLanguage("ko-KR");
+
+    const result = formatErrorNotice(
+      Object.assign(new Error("raw english server message"), { code }),
+      "error.autoSync",
+    );
+    expect(result).toBe(
+      t("error.unknownCode", { context: t("error.autoSync"), code }),
+    );
+    expect(result).not.toContain("raw english server message");
+  });
 });

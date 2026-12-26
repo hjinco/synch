@@ -63,16 +63,12 @@ export class SynchSubscriptionService {
   }
 
   private openBillingWebPage(page: BillingWebPage): void {
-    const url = buildBillingWebPageUrl(
+    openExternalUrl(buildBillingWebPageUrl(
       this.deps.getApiBaseUrl(),
       page,
       getSynchLocale(),
-    );
-    const scopedUrl = new URL(url);
-    const organizationId = this.deps.getOrganizationId?.();
-    if (organizationId)
-      scopedUrl.searchParams.set("organizationId", organizationId);
-    openExternalUrl(scopedUrl.toString());
+      this.deps.getOrganizationId?.(),
+    ));
   }
 
   private async checkSubscriptionStatus(force: boolean): Promise<void> {
