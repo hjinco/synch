@@ -29,14 +29,7 @@ fn waiting_for_a_receipt_cannot_hide_the_next_owners_file() -> Result<()> {
     world.clock.run(d.scan_with_lookup(false))?;
     world.settle_edits(0)?;
     world.pull_all()?;
-    let ids = world.verify_store(1)?;
-    assert_eq!(ids["c.md"], third);
-    assert_eq!(ids["b.md"], c);
-    assert_eq!(world.files(1)["c.md"], b"separate");
-    assert_eq!(world.files(1)["b.md"], b"incoming");
-    assert_eq!(ids.len(), 2);
-    assert_eq!(world.verify_store(0)?, ids);
-    Ok(())
+    world.expect_histories(&[("b.md", b"incoming", &c), ("c.md", b"separate", &third)])
 }
 
 #[test]

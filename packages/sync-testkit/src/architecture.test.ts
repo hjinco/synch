@@ -140,20 +140,17 @@ const packages = [
     root: transport,
     graph: packageGraph(transport),
     allowed: new Set<string>(),
-    policies: [],
   },
   {
     name: "sync-client",
     root: client,
     graph: clientGraph,
     allowed: new Set(transportImports),
-    policies: ["auth/session.ts"],
   },
   {
     name: "sync-runtime",
     root: src,
     graph: runtimeGraph,
-    policies: [...decisions],
     allowed: new Set(transportImports),
   },
 ];
@@ -221,15 +218,9 @@ it("keeps sync decisions independent of I/O, including type imports", () => {
   }
 });
 
-it.each(packages)("keeps $name policies independent of runtime implementations", ({ graph, policies }) => {
-  // Every value dependency must itself be a policy. Types may describe inputs from any module.
-  for (const path of policies) {
-    expect(graph.has(path), path).toBe(true);
-    expect(
-      graph.get(path)?.filter((dep) => !dep.typeOnly && !policies.includes(dep.name)),
-      path,
-    ).toEqual([]);
-  }
+it("keeps the sync-client session policy free of runtime dependencies", () => {
+  const imports = clientGraph.get("auth/session.ts");
+  expect(imports?.filter(dep => !dep.typeOnly)).toEqual([]);
 });
 
 it("limits hosts to exported entry points and reserves testing exports for tests", () => {

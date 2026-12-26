@@ -8,18 +8,18 @@ describe("Synch i18n", () => {
     resetObsidianMocks();
   });
 
-  it("defaults unsupported languages to English", () => {
-    setLanguage("fr");
+  it.each([
+    ["fr", "en", "Sync"],
+    ["ko-KR", "ko", "동기화"],
+    ["ja-JP", "ja", "同期"],
+    ["zh-CN", "zh-cn", "同步"],
+    ["zh-TW", "zh-tw", "同步"],
+    ["de-DE", "de", "Synchronisierung"],
+  ] as const)("maps Obsidian language %s to locale %s and its sync label", (language, locale, label) => {
+    setLanguage(language);
 
-    expect(getSynchLocale()).toBe("en");
-    expect(t("sync.label")).toBe("Sync");
-  });
-
-  it("uses Korean for ko language codes", () => {
-    setLanguage("ko-KR");
-
-    expect(getSynchLocale()).toBe("ko");
-    expect(t("sync.label")).toBe("동기화");
+    expect(getSynchLocale()).toBe(locale);
+    expect(t("sync.label")).toBe(label);
   });
 
   it("localizes cursor mismatch errors without exposing the server message", () => {
@@ -54,33 +54,5 @@ describe("Synch i18n", () => {
     expect(t("sync.conflictLocalSaved", { path: "메모/충돌.md" })).toBe(
       '동기화 충돌이 감지되었습니다. 로컬 변경 사항을 "메모/충돌.md"에 저장했습니다.',
     );
-  });
-
-  it("uses Japanese for ja language codes", () => {
-    setLanguage("ja-JP");
-
-    expect(getSynchLocale()).toBe("ja");
-    expect(t("sync.label")).toBe("同期");
-  });
-
-  it("uses simplified Chinese for zh-CN language codes", () => {
-    setLanguage("zh-CN");
-
-    expect(getSynchLocale()).toBe("zh-cn");
-    expect(t("sync.label")).toBe("同步");
-  });
-
-  it("uses traditional Chinese for zh-TW language codes", () => {
-    setLanguage("zh-TW");
-
-    expect(getSynchLocale()).toBe("zh-tw");
-    expect(t("sync.label")).toBe("同步");
-  });
-
-  it("uses German for de language codes", () => {
-    setLanguage("de-DE");
-
-    expect(getSynchLocale()).toBe("de");
-    expect(t("sync.label")).toBe("Synchronisierung");
   });
 });

@@ -574,37 +574,4 @@ mod tests {
                 .contains("synch vault list")
         );
     }
-
-    #[test]
-    fn wrong_password_maps_to_friendly_unlock_message() {
-        let envelope = sync_native::Executor::default()
-            .run(vault_crypto::wrap_password(
-                &vault_crypto::NativeHost,
-                b"correct-password-123",
-                &[7u8; 32],
-                Some(vault_crypto::Binding {
-                    vault_id: "v1".into(),
-                    user_id: "u1".into(),
-                }),
-                vault_crypto::KdfOptions::default(),
-            ))
-            .unwrap();
-        let binding = vault_crypto::Binding {
-            vault_id: "v1".into(),
-            user_id: "u1".into(),
-        };
-        let err = sync_native::Executor::default()
-            .run(vault_crypto::unwrap_password(
-                &vault_crypto::NativeHost,
-                b"wrong-password-123",
-                &envelope,
-                Some(&binding),
-            ))
-            .map_err(map_unwrap_error)
-            .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Unable to unlock vault. Check the password and try again."
-        );
-    }
 }

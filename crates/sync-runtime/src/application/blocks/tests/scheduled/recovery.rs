@@ -1388,34 +1388,11 @@ fn never_reinterpret_a_moved_replacement_as_an_append_to_the_preimage() {
     }
 }
 
-#[test]
-fn a_short_append_to_a_renamed_draft_is_checked_against_the_incoming_bytes() {
+fn assert_short_append_to_moved_draft(remote: &[u8]) {
     let (a, b) = pair();
     b.change(Some((MOVED, b"mine")));
     b.recreate_source();
-    a.push(1, b"a much longer remote edit").unwrap();
-    let b = interrupt(&b, true);
-    b.write_at(MOVED, b"mine plus");
-    omitted(&b, 35);
-    assert_eq!(b.state().base.revision, 2);
-    let files = b.writer().files.borrow();
-    assert_eq!(files.len(), 3);
-    assert_eq!(files[PATH], b"new");
-    assert_eq!(files[MOVED], b"a much longer remote edit");
-    assert!(
-        files
-            .iter()
-            .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
-    );
-}
-
-#[test]
-fn a_manifest_replacement_can_prove_a_short_append_to_a_moved_draft() {
-    let (a, b) = pair();
-    b.change(Some((MOVED, b"mine")));
-    b.recreate_source();
-    let remote = vec![b'a'; sync_content::v3::MAX_BLOCK + 10];
-    a.push(1, &remote).unwrap();
+    a.push(1, remote).unwrap();
     let b = interrupt(&b, true);
     b.write_at(MOVED, b"mine plus");
     omitted(&b, 35);
@@ -1429,6 +1406,16 @@ fn a_manifest_replacement_can_prove_a_short_append_to_a_moved_draft() {
             .iter()
             .any(|(p, v)| p.contains(" (conflict ") && v == b"mine plus")
     );
+}
+
+#[test]
+fn a_short_append_to_a_renamed_draft_is_checked_against_the_incoming_bytes() {
+    assert_short_append_to_moved_draft(b"a much longer remote edit");
+}
+
+#[test]
+fn a_manifest_replacement_can_prove_a_short_append_to_a_moved_draft() {
+    assert_short_append_to_moved_draft(&vec![b'a'; sync_content::v3::MAX_BLOCK + 10]);
 }
 
 #[test]

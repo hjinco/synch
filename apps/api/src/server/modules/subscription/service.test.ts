@@ -14,52 +14,12 @@ describe("SubscriptionService", () => {
 			);
 		});
 
-		it("uses the starter policy for a matching active product subscription", async () => {
-			const service = new SubscriptionService({
-				dataReader: policyDataReader({
-					subscriptions: [
-						{
-							productId: "starter-annual-product",
-							status: "active",
-							periodEnd: null,
-						},
-					],
-				}),
-				productIdsByPlanId: {
-					starter: {
-						monthly: "starter-monthly-product",
-						annual: "starter-annual-product",
-					},
-				},
-			});
-
-			await expect(service.readOrganizationPolicy("org-1")).resolves.toMatchObject({
-				id: "starter",
-			});
-		});
-
-		it("ignores active subscriptions for unknown products", async () => {
-			const service = new SubscriptionService({
-				dataReader: policyDataReader({
-					subscriptions: [
-						{
-							productId: "other-product",
-							status: "active",
-							periodEnd: null,
-						},
-					],
-				}),
-				productIdsByPlanId: {
-					starter: {
-						monthly: "starter-monthly-product",
-						annual: "starter-annual-product",
-					},
-				},
-			});
-
-			await expect(service.readOrganizationPolicy("org-1")).resolves.toMatchObject({
-				id: "free",
-			});
+		it.each([
+			{ productId: "starter-annual-product", plan: "starter" },
+			{ productId: "other-product", plan: "free" },
+		])("maps an active $productId subscription to the $plan policy", async ({ productId, plan }) => {
+			const service = serviceWithActiveProduct(productId);
+			await expect(service.readOrganizationPolicy("org-1")).resolves.toMatchObject({ id: plan });
 		});
 
 		it("applies organization synced vault overrides on top of the plan policy", async () => {
@@ -85,23 +45,7 @@ describe("SubscriptionService", () => {
 			const vaultPolicyWriter = {
 				applyVaultPolicy: vi.fn(async () => {}),
 			};
-			const service = new SubscriptionService({
-				dataReader: policyDataReader({
-					subscriptions: [
-						{
-							productId: "starter-annual-product",
-							status: "active",
-							periodEnd: null,
-						},
-					],
-				}),
-				productIdsByPlanId: {
-					starter: {
-						monthly: "starter-monthly-product",
-						annual: "starter-annual-product",
-					},
-				},
-			});
+			const service = serviceWithActiveProduct("starter-annual-product");
 			const expiries = { markExpiriesRefreshed: vi.fn() };
 			const refresh = createPolicyRefresh(service, vaultReader, vaultPolicyWriter, expiries);
 
@@ -171,6 +115,17 @@ describe("SubscriptionService", () => {
 		});
 	});
 });
+
+function serviceWithActiveProduct(productId: string) {
+	return new SubscriptionService({
+		dataReader: policyDataReader({
+			subscriptions: [{ productId, status: "active", periodEnd: null }],
+		}),
+		productIdsByPlanId: {
+			starter: { monthly: "starter-monthly-product", annual: "starter-annual-product" },
+		},
+	});
+}
 
 function policyDataReader(
 	data: Partial<Awaited<ReturnType<SubscriptionPolicyDataReader["readOrganizationPolicyData"]>>>,

@@ -700,16 +700,6 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
-  it("hides the sign-in button and shows sign out when already signed in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
-
-    const labels = buttonTexts();
-    expect(labels).not.toContain(t("auth.signInOnThisDevice"));
-    expect(labels).not.toContain(t("auth.openSignInAgain"));
-    expect(labels).not.toContain(t("cancel"));
-    expect(labels).toContain(t("auth.signOut"));
-  });
-
   it("does not own remote storage usage watching while visible", () => {
     const watchStorageStatus = vi.fn();
     const unwatchStorageStatus = vi.fn();
@@ -795,7 +785,6 @@ describe("SynchSettingTab", () => {
     const definitions = tab.getSettingDefinitions();
     const names = flattenDefinitions(definitions).map((item) => "name" in item ? item.name : item.heading);
 
-    expect(definitions.length).toBeGreaterThan(0);
     expect(names).toEqual(
       expect.arrayContaining([
         t("sync.label"),

@@ -2,8 +2,8 @@ import { it, expect } from "bun:test";
 import { path, encode, moveNote } from "./context";
 import type { Context, Replica } from "./context";
 
-export function moves({ setup, protocol, mobile, baseUrl }: Context) {
-  it.runIf(mobile && protocol === "v3")("resumes a declined install on mobile storage that overwrites occupied copies", async () => {
+export function moves({ setup, mobile, baseUrl }: Context) {
+  it.runIf(mobile)("resumes a declined install on mobile storage that overwrites occupied copies", async () => {
     const sender = await setup();
     const note = "note.md";
     const original = encode("initial");
@@ -57,7 +57,7 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(await sender.store.getCursor());
   });
 
-  it.runIf(protocol === "v3").each([
+  it.each([
     ["rename", "edit", "new"], ["edit", "rename", "new"],
     ["rename", "other", "new"], ["other", "rename", "new"],
     ["rename", "delete", "new"], ["delete", "rename", "new"],
@@ -159,7 +159,7 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
     expect(a.device.network.uploads.length + b.device.network.uploads.length).toBe(changed || deleted ? 2 : 1);
   });
 
-  it.runIf(protocol === "v3").each(["rename", "create"])(
+  it.each(["rename", "create"])(
     "preserves both files at an occupied move destination when the %s arrives first", async first => {
       const source = "source.md";
       const to = "destination.md";
@@ -218,7 +218,7 @@ export function moves({ setup, protocol, mobile, baseUrl }: Context) {
     },
   );
 
-  it.runIf(protocol === "v3")("preserves local edits while replaying a rename into a re-included folder", async () => {
+  it("preserves local edits while replaying a rename into a re-included folder", async () => {
     const sender = await setup();
     const bytes = Uint8Array.of(1, 2, 3);
     const to = "Archive/moved.png";

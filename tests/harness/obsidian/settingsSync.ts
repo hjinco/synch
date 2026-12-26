@@ -2,7 +2,7 @@ import { it, expect } from "bun:test";
 import { MiB, path, hash, settings, encode } from "./context";
 import type { Context } from "./context";
 
-export function settingsSync({ setup, protocol, baseUrl }: Context) {
+export function settingsSync({ setup, baseUrl }: Context) {
   const enabled = { enabled: true, mainSettings: true };
   async function settingsPair() {
     const sender = await setup();
@@ -17,7 +17,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     return { sender, peer };
   }
 
-  it.runIf(protocol === "v3")("syncs managed settings, replaces them conditionally and applies a deletion", async () => {
+  it("syncs managed settings, replaces them conditionally and applies a deletion", async () => {
     const { sender, peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.runtime.pullOnlyOnce();
@@ -34,7 +34,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(3);
   });
 
-  it.runIf(protocol === "v3")("replaces existing attachments across the manifest boundary", async () => {
+  it("replaces existing attachments across the manifest boundary", async () => {
     const sender = await setup();
     const peer = await setup(undefined, { remote: sender.remote });
     for (const size of [3, 5, 9 * MiB, 4]) {
@@ -51,7 +51,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     }
   });
 
-  it.runIf(protocol === "v3")("replaces binary theme assets in managed settings across the manifest boundary", async () => {
+  it("replaces binary theme assets in managed settings across the manifest boundary", async () => {
     const { sender, peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     const asset = ".obsidian/themes/Example/image.bin";
@@ -69,7 +69,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     }
   });
 
-  it.runIf(protocol === "v3")("stops publication of managed settings while checking the private copy", async () => {
+  it("stops publication of managed settings while checking the private copy", async () => {
     const { peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     let disabled = false;
@@ -83,7 +83,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(0);
   });
 
-  it.runIf(protocol === "v3")("applies a managed settings deletion over a queued edit", async () => {
+  it("applies a managed settings deletion over a queued edit", async () => {
     const { sender, peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.runtime.pullOnlyOnce();
@@ -98,7 +98,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(2);
   });
 
-  it.runIf(protocol === "v3")("restores managed settings when a category is enabled at the current cursor", async () => {
+  it("restores managed settings when a category is enabled at the current cursor", async () => {
     const { peer } = await settingsPair();
     peer.device.updateConfigRules({ enabled: true, mainSettings: false });
     await peer.runtime.pullOnlyOnce();
@@ -116,7 +116,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(peer.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("adopts managed settings over an unsent first-scan draft", async () => {
+  it("adopts managed settings over an unsent first-scan draft", async () => {
     const { peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.vault.adapter.mkdir(".obsidian");
@@ -128,7 +128,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(peer.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("automatically recovers managed settings after a canceled deletion and restart", async () => {
+  it("automatically recovers managed settings after a canceled deletion and restart", async () => {
     const { peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.runtime.pullOnlyOnce();
@@ -147,7 +147,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(resumed.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("accepts a remote deletion of managed settings after canceling the local delete", async () => {
+  it("accepts a remote deletion of managed settings after canceling the local delete", async () => {
     const { sender, peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.runtime.pullOnlyOnce();
@@ -168,7 +168,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(peer.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("retries managed settings after publishing a v2 file without a metadata hash", async () => {
+  it("retries managed settings after publishing a v2 file without a metadata hash", async () => {
     const { seedLegacy } = await import("../legacy");
     const peer = await setup();
     peer.device.updateConfigRules(enabled);
@@ -199,7 +199,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(peer.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("filters private v2 paths and restores only allowed managed settings", async () => {
+  it("filters private v2 paths and restores only allowed managed settings", async () => {
     const { seedLegacy } = await import("../legacy");
     const peer = await setup();
     const privatePaths = [".obsidian/workspace.json", ".obsidian/workspace-mobile.json", ".obsidian/plugins/synch/data.json", ".obsidian/plugins/Synch/main.js"];
@@ -215,7 +215,7 @@ export function settingsSync({ setup, protocol, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(5);
   });
 
-  it.runIf(protocol === "v3").each(["edit", "disable"])("protects managed settings during download on %s", async action => {
+  it.each(["edit", "disable"])("protects managed settings during download on %s", async action => {
     const { sender, peer } = await settingsPair();
     peer.device.updateConfigRules(enabled);
     await peer.runtime.pullOnlyOnce();

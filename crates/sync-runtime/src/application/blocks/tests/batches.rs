@@ -255,6 +255,22 @@ fn queue(client: &Client) -> queue::Queue<'_, Client, Memory, Client> {
     queue
 }
 
+#[track_caller]
+fn wait_for_commits(
+    server: &Server,
+    mut task: std::pin::Pin<&mut impl Future>,
+    expected: usize,
+    max_polls: usize,
+) {
+    for _ in 0..max_polls {
+        assert!(task.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == expected {
+            return;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), expected);
+}
+
 #[test]
 fn a_single_note_rechecks_upload_permission_after_the_commit_journal_write() {
     use crate::test_support::faults::Point;
@@ -308,6 +324,9 @@ fn fresh_blocks_commit_after_seal_or_identity_bound_receipt() {
         );
         assert_eq!(result.mutations_pushed, 3);
         assert_eq!(*server.batch_put.requests.borrow(), [3]);
+        if fault.is_none() {
+            assert_eq!(*server.batch_put.commits.borrow(), [3]);
+        }
         assert_eq!(server.commits.borrow().len(), 3);
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(server.puts.get(), 0);
@@ -573,16 +592,6 @@ fn stalled_batch_keeps_all_payloads_until_detached_io_exits() {
 }
 
 #[test]
-fn prepared_files_share_a_commit_after_persisting_their_own_journals() {
-    let server = Rc::default();
-    let client = uploader(&server, 3);
-    let result = run_ready(queue(&client).push(vec![], || false)).unwrap();
-    assert_eq!(result.mutations_pushed, 3);
-    assert_eq!(*server.batch_put.commits.borrow(), [3]);
-    assert_eq!(server.commits.borrow().len(), 3);
-}
-
-#[test]
 fn ambiguous_acknowledgements_keep_only_unconfirmed_journals_and_the_cursor_gap() {
     for fault in [
         "lost",
@@ -635,12 +644,7 @@ fn invalidation_before_commit_reply_preserves_all_exact_ids() {
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut work = Box::pin(queue.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 3 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 3, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [3]);
     client.stages().unwrap().invalidate();
     assert!(run_ready(work).is_err());
@@ -665,12 +669,7 @@ fn a_stalled_source_check_cannot_delay_verified_peers_or_publish_a_late_edit() {
     server.batch_put.stall_check.set(true);
     let q = queue(&client);
     let mut work = Box::pin(q.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 2 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 2, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [2]);
     assert!(!server.commits.borrow().contains(&json!(id(4))));
     assert!(
@@ -791,12 +790,7 @@ fn a_stalled_metadata_batch_holds_no_payload_and_cancellation_keeps_the_journals
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut work = Box::pin(queue.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 3 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 3, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [3]);
     assert_eq!(queue.blocks.waiting_metadata(), 3);
     assert_eq!(client.budget().usage().reserved, 0.);
@@ -842,13 +836,7 @@ fn a_stalled_rename_does_not_hold_back_the_end_of_a_large_folder_move() {
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut push = Box::pin(queue.push(vec![], || false));
-    for _ in 0..512 {
-        assert!(push.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 517 {
-            break;
-        }
-    }
-    assert_eq!(server.commits.borrow().len(), 517);
+    wait_for_commits(&server, push.as_mut(), 517, 512);
     assert_eq!(server.puts.get(), 0);
     assert!(server.batch_put.requests.borrow().is_empty());
     assert!(server.batch_put.commits.borrow().iter().all(|&n| n <= 100));
@@ -872,13 +860,7 @@ fn a_mixed_folder_does_not_wait_for_unrelated_uploads_to_send_the_last_rename() 
     server.batch_put.commit_fault.set(Some("stall_two"));
     let queue = queue(&client);
     let mut push = Box::pin(queue.push(vec![], || false));
-    for _ in 0..512 {
-        assert!(push.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 211 {
-            break;
-        }
-    }
-    assert_eq!(server.commits.borrow().len(), 211);
+    wait_for_commits(&server, push.as_mut(), 211, 512);
     assert!(server.batch_put.commits.borrow().len() >= 3);
     assert_eq!(server.puts.get(), 0);
     assert!(server.batch_put.requests.borrow().is_empty());

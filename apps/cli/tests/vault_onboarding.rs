@@ -111,59 +111,33 @@ fn vault_list_connect_wrong_password_and_disconnect_flow() {
     assert!(list_stdout.contains(vault_id));
     assert!(list_stdout.contains("Dev Notes"));
 
+    let connect = |args: &[&str], password: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_synch"))
+            .env("SYNCH_DATA_DIR", &data_dir)
+            .arg("--vault")
+            .arg(&vault_dir)
+            .args(["vault", "connect"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(password).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
     // 2. synch vault connect --vault-id with wrong password -> friendly message
-    let mut wrong_child = Command::new(env!("CARGO_BIN_EXE_synch"))
-        .env("SYNCH_DATA_DIR", &data_dir)
-        .args([
-            "--vault",
-            vault_dir.to_str().unwrap(),
-            "vault",
-            "connect",
-            "--vault-id",
-            vault_id,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wrong_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"wrong-passphrase\n")
-        .unwrap();
-    let wrong_out = wrong_child.wait_with_output().unwrap();
+    let wrong_out = connect(&["--vault-id", vault_id], b"wrong-passphrase\n");
     assert!(!wrong_out.status.success());
     let wrong_stderr = String::from_utf8(wrong_out.stderr).unwrap();
-    assert!(
-        wrong_stderr.contains("Unable to unlock vault. Check the password and try again."),
-        "unexpected stderr: {wrong_stderr}"
+    assert_eq!(
+        wrong_stderr.trim_end(),
+        "error: Unable to unlock vault. Check the password and try again."
     );
-    assert!(!wrong_stderr.contains("Vault key authentication failed"));
 
     // 3. synch vault connect <name> with correct piped password
-    let mut ok_child = Command::new(env!("CARGO_BIN_EXE_synch"))
-        .env("SYNCH_DATA_DIR", &data_dir)
-        .args([
-            "--vault",
-            vault_dir.to_str().unwrap(),
-            "vault",
-            "connect",
-            "Dev Notes",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    ok_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"correct-passphrase\n")
-        .unwrap();
-    let ok_out = ok_child.wait_with_output().unwrap();
+    let ok_out = connect(&["Dev Notes"], b"correct-passphrase\n");
     assert!(ok_out.status.success(), "{ok_out:?}");
     let creds_after_connect: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(data_dir.join("credentials.json")).unwrap())

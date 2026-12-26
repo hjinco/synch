@@ -58,20 +58,20 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("only offers create, connect, sign out, and diagnostics before connection", () => {
+  it("shows only sync, authentication, and diagnostics after sign-in before connecting a vault", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
+    expect(getSettingNames()).toEqual([
+      t("sync.label"),
+      t("authentication"),
+      t("diagnostics.groupHeading"),
+      t("diagnostics.header"),
+    ]);
     expect(buttonTexts()).toEqual([
       t("vault.create"),
       t("vault.connect"),
       t("auth.signOut"),
       t("diagnostics.open"),
     ]);
-    expect(getSettingNames()).not.toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(getSettingNames()).not.toContain(t("deleted.header"));
-    expect(getSettingNames()).not.toContain(t("fileSync.header"));
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
-    expect(getSettingNames()).toContain(t("diagnostics.header"));
   });
 
   it("returns to create and connect after confirmed disconnection", async () => {
@@ -451,21 +451,5 @@ describe("SynchSettingTab remote vault settings", () => {
 
     expect(getMarkdownRenderCalls()).toEqual([]);
     expect(getCreatedElementTexts()).toContain("previous content");
-  });
-
-  it("does not show vault configuration sync controls after sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true });
-
-    expect(getSettingNames()).not.toEqual(
-      expect.arrayContaining([
-        "Vault configuration sync",
-        "App settings",
-        "Appearance, themes, and snippets",
-        "Hotkeys",
-        "Core plugin list",
-        "Core plugin settings",
-        "Community plugin list",
-      ]),
-    );
   });
 });

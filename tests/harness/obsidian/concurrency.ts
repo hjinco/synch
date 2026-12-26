@@ -2,10 +2,10 @@ import { it, expect } from "bun:test";
 import { encode } from "./context";
 import type { Context } from "./context";
 
-export function concurrency({ setup, protocol, mobile }: Context) {
+export function concurrency({ setup, mobile }: Context) {
   // Adaptive can prepare the whole small batch while earlier commits or
   // installs wait. Its HTTP target limits concurrent requests, not total requests.
-  it.runIf(protocol === "v3")("syncs independent notes while the first commit and copy are waiting", async () => {
+  it("syncs independent notes while the first commit and copy are waiting", async () => {
     const sender = await setup();
     const width = mobile ? 8 : 12;
     const notes = Array.from({ length: width }, (_, i) => `note-${i}.md`);
@@ -39,7 +39,7 @@ export function concurrency({ setup, protocol, mobile }: Context) {
     expect(peer.device.errors).toEqual([]);
   });
 
-  it.runIf(protocol === "v3")("finishes active uploads after a sibling fails and retries only pending notes", async () => {
+  it("finishes active uploads after a sibling fails and retries only pending notes", async () => {
     const sender = await setup();
     // This test injects a per-file PUT failure on a server without SBT2.
     sender.device.network.blockPutBatch = false;
@@ -61,7 +61,7 @@ export function concurrency({ setup, protocol, mobile }: Context) {
     expect(controls.uploadAttempts).toBe(width + 2);
   });
 
-  it.runIf(protocol === "v3")("waits for an active vault copy when a sibling install fails", async () => {
+  it("waits for an active vault copy when a sibling install fails", async () => {
     const sender = await setup();
     const width = mobile ? 2 : 4;
     const notes = Array.from({ length: width + 1 }, (_, i) => `note-${i}.md`);

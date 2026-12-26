@@ -161,14 +161,18 @@ describe("SynchSettingsStore", () => {
     expect(pluginDataStore.saveCount).toBe(1);
   });
 
-  it("rejects invalid API base URL updates without saving", async () => {
+  it.each([
+    "ftp://api.synch.test",
+    "https://api.synch.test?env=dev",
+    "https://api.synch.test#dev",
+  ])("rejects API base URL %s without saving", async (apiBaseUrl) => {
     const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
 
-    await expect(store.updateApiBaseUrl("ftp://api.synch.test")).rejects.toThrow();
+    await expect(store.updateApiBaseUrl(apiBaseUrl)).rejects.toThrow();
 
     expect(pluginDataStore.saveCount).toBe(0);
     expect(store.getSnapshot().apiBaseUrl).toBe("https://api.synch.test");
@@ -186,24 +190,6 @@ describe("SynchSettingsStore", () => {
 
     expect(store.getSnapshot().apiBaseUrl).toBe("https://custom.synch.test");
     expect(pluginDataStore.saveCount).toBe(1);
-  });
-
-  it("rejects API base URL updates with query strings or fragments", async () => {
-    const { pluginDataStore, store } = openStore({
-      apiBaseUrl: "https://api.synch.test",
-      syncEnabled: true,
-      fileRules: DEFAULT_SYNC_FILE_RULES,
-    });
-
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test?env=dev"),
-    ).rejects.toThrow();
-    await expect(
-      store.updateApiBaseUrl("https://api.synch.test#dev"),
-    ).rejects.toThrow();
-
-    expect(pluginDataStore.saveCount).toBe(0);
-    expect(store.getSnapshot().apiBaseUrl).toBe("https://api.synch.test");
   });
 
   it("preserves other settings when updating sync enabled", async () => {

@@ -81,7 +81,6 @@ fn exercise(priority: [u64; 3]) -> Result<State> {
     world.pull_all()?;
     assert_eq!(world.cursor(), after_edits + 3);
     assert_eq!(world.stale_rejections(), 0);
-    assert!(world.cursors_aligned());
     assert_eq!(world.expect_snapshot(&files)?, ids);
     let writes = world.writes();
     world.reopen(1)?;

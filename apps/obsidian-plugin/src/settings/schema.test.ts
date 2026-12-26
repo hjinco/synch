@@ -1,11 +1,10 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { describe, expect, it } from "bun:test";
 
-
 import { normalizeSynchPluginSettings } from "./schema";
 
 describe("normalizeSynchPluginSettings", () => {
-  const defaultApiBaseUrl = "https://api.synch.test";
+  const defaultApiBaseUrl = "https://default.synch.test";
 
   function normalize(overrides: Record<string, unknown>) {
     return normalizeSynchPluginSettings({ fileRules: DEFAULT_SYNC_FILE_RULES, ...overrides }, defaultApiBaseUrl);
@@ -36,16 +35,13 @@ describe("normalizeSynchPluginSettings", () => {
     expect(normalize({ apiBaseUrl: " https://api.synch.test/// " }).apiBaseUrl).toBe("https://api.synch.test");
   });
 
-  it("defaults invalid and non-http API base URLs", () => {
-    expect(normalize({ apiBaseUrl: "not-a-url" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-
-    expect(normalize({ apiBaseUrl: "ftp://api.synch.test" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-  });
-
-  it("defaults API base URLs with query strings or fragments", () => {
-    expect(normalize({ apiBaseUrl: "https://api.synch.test?env=dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
-
-    expect(normalize({ apiBaseUrl: "https://api.synch.test#dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
+  it.each([
+    "not-a-url",
+    "ftp://api.synch.test",
+    "https://api.synch.test?env=dev",
+    "https://api.synch.test#dev",
+  ])("falls back to the default for invalid saved API URL %s", (apiBaseUrl) => {
+    expect(normalize({ apiBaseUrl }).apiBaseUrl).toBe(defaultApiBaseUrl);
   });
 
   it("normalizes the persisted sync enabled flag", () => {

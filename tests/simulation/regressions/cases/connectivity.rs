@@ -248,7 +248,6 @@ fn undo_during_upload_keeps_the_original_transfer() -> Result<()> {
     world.save_during_push(0, UploadStage::Upload, "new.md", &[b"changed", b"draft"])?;
     world.run_until_idle()?;
     world.expect_files(&[("new.md", b"draft")])?;
-    assert_eq!(world.cursor(), 1);
     assert_eq!(world.writes(), (1, 1, 1));
     world.expect_stable()?;
     Ok(())

@@ -52,6 +52,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
         world.interrupt_on(0, Request::Push, Fault::NetworkError, 0)?;
         let device = &world.devices[0];
         assert!(remote(&world, &status).is_ok());
+        let mut expected = vec![("b.md", b"latest".as_slice())];
         if other_device {
             // The same vault database can be reopened by another editor.
             // The engine forbids cancelling a different device's transfer.
@@ -62,6 +63,7 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
             world.push(1)?;
             assert!(remote(&world, &status).is_ok());
             assert!(world.verify_store(1)?.contains_key("other.md"));
+            expected.push(("other.md", b"independent"));
             device.store.copy_from(&other.store);
             device.vault.copy_from(&other.vault);
         }
@@ -73,9 +75,8 @@ fn a_retired_transfer_releases_its_reservation_after_a_restart() -> Result<()> {
         world.push(0)?;
         assert_released(&world, upload);
         world.pull_all()?;
-        assert_eq!(world.files(1)["b.md"], b"latest");
-        assert_eq!(world.verify_store(1)?["b.md"], original);
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        let ids = world.expect_files(&expected)?;
+        assert_eq!(ids["b.md"], original);
     }
     Ok(())
 }
@@ -138,8 +139,7 @@ fn retirement_cannot_overtake_a_delayed_first_put() -> Result<()> {
         }
         assert_released(&world, upload);
         world.pull_all()?;
-        assert_eq!(world.verify_store(1)?["b.md"], original);
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        world.expect_histories(&[("b.md", b"published", &original)])?;
     }
     Ok(())
 }

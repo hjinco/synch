@@ -13,9 +13,11 @@ describe("plugin", () => {
       const replicas = new Map<string, Awaited<ReturnType<typeof pluginDevice>>>();
       for (const id of scenario.devices) {
         const peer = id === scenario.devices[0] ? plugin : await freshPeer(id);
-        if (peer !== plugin) await peer.connect();
-        await peer.waitForSync(before);
-        expect(await expectPluginFiles(peer, scenario.initial, before)).toEqual(originals);
+        if (peer !== plugin) {
+          await peer.connect();
+          await peer.waitForSync(before);
+          expect(await expectPluginFiles(peer, scenario.initial, before)).toEqual(originals);
+        }
         if (scenario.sync !== "automatic") peer.disconnect();
         replicas.set(id, await pluginDevice(peer));
       }

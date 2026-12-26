@@ -226,9 +226,7 @@ fn requeue_after_path_release_preserves_the_v3_edit_base() {
     assert_eq!(displaced.base_path.as_deref(), Some("a.md"));
 
     apply(&store, json!({"markDirty":{"mutation":delete}})).unwrap();
-    let queued = store.get(ENTRY).unwrap();
-    assert_eq!(queued.base_path, displaced.base_path);
-    assert_eq!(queued, displaced);
+    assert_eq!(store.get(ENTRY).unwrap(), displaced);
 }
 
 #[test]
