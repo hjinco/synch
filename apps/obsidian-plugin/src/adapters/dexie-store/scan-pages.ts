@@ -6,11 +6,29 @@ import { project, restore, type Encoder, type PageKey, type ScanPage } from "./s
 
 // Bound the extra memory for a cold scan. Further scans fill remaining holes.
 const MAX_FILL_CHARS = 4 * 1024 * 1024;
+// Keep the request count bounded even when applying a large reconciliation plan.
+const MAX_PAGE_LOOKUPS = 4;
+
+type PageCache = SyncDexieDatabase["scanPages"];
+
+async function nearbyPages(cache: PageCache, id: string): Promise<PageKey[]> {
+  // [last, after] orders the first possible match at or above this key.
+  const start: PageKey = [id, 0];
+  const ahead = await cache.where(":id").aboveOrEqual(start).limit(2).primaryKeys();
+  const page = ahead[0];
+  if (!page || (page[1] !== 0 && page[1] >= id)) return [];
+  // Removing a page can hide an overlap with either neighbor. Check both
+  // before deleting it, but skip the backward lookup for holes in the cache.
+  const prior = await cache.where(":id").below(start).reverse().limit(1).primaryKeys();
+  return prior.concat(ahead);
+}
 
 // Search and reuse require non-overlapping ranges. A broken key could
 // otherwise mask the page that an edit should invalidate.
-export async function pageRanges(cache: SyncDexieDatabase["scanPages"]): Promise<PageKey[]> {
-  const ranges = await cache.toCollection().primaryKeys();
+async function pageRanges(cache: PageCache, id?: string): Promise<PageKey[]> {
+  const ranges = id === undefined
+    ? await cache.toCollection().primaryKeys()
+    : await nearbyPages(cache, id);
   let prior: string | undefined;
   for (const [last, after] of ranges) {
     if (typeof last !== "string" || (after !== 0 && (typeof after !== "string" || after >= last)) ||
@@ -24,12 +42,13 @@ export async function pageRanges(cache: SyncDexieDatabase["scanPages"]): Promise
 }
 
 /** Repeated writes into a hole must leave its neighbors intact. */
-export async function invalidatePages(
-  cache: SyncDexieDatabase["scanPages"], ranges: PageKey[], writes: EntryWrites,
-): Promise<void> {
-  if (!ranges.length) return;
-  const drop = new Set<PageKey>();
-  const invalidate = (id: string) => {
+export async function invalidatePages(cache: PageCache, writes: EntryWrites): Promise<void> {
+  const ids = new Set(writes.remove);
+  for (const row of writes.put) ids.add(row.entryId);
+  if (!ids.size) return;
+  // Independent lookups of the same page return distinct key arrays.
+  const drop = new Map<string, PageKey>();
+  const invalidate = (id: string, ranges: PageKey[]) => {
     let lo = 0, hi = ranges.length;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
@@ -37,11 +56,16 @@ export async function invalidatePages(
       else hi = mid;
     }
     const range = ranges[lo];
-    if (range && (range[1] === 0 || range[1] < id)) drop.add(range);
+    if (range && (range[1] === 0 || range[1] < id)) drop.set(range[0], range);
   };
-  writes.remove.forEach(invalidate);
-  for (const row of writes.put) invalidate(row.entryId);
-  if (drop.size) await cache.bulkDelete([...drop]);
+  if (ids.size <= MAX_PAGE_LOOKUPS) {
+    await Promise.all(Array.from(ids, async id => invalidate(id, await pageRanges(cache, id))));
+  } else {
+    const ranges = await pageRanges(cache);
+    if (!ranges.length) return;
+    for (const id of ids) invalidate(id, ranges);
+  }
+  if (drop.size) await cache.bulkDelete([...drop.values()]);
 }
 
 interface Cursor {

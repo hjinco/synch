@@ -23,7 +23,7 @@ import {
   indexEntry,
   syncStoreDbName,
 } from "./database";
-import { invalidatePages, pageRanges, scanPages, visitEntries } from "./scan-pages";
+import { invalidatePages, scanPages, visitEntries } from "./scan-pages";
 import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
@@ -205,9 +205,8 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
     const { entries: table, blobs: contents, metadata, uploadParts, scanPages } = this.db;
     return await this.db.transaction("rw", [table, contents, metadata, uploadParts, scanPages], async () => {
-      const [entries, blobs, ranges] = await Promise.all([
+      const [entries, blobs] = await Promise.all([
         this.readEntries(reads.entries), reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
-        pageRanges(scanPages),
       ]);
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
@@ -230,7 +229,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
       const { completedEntries, totalEntries } = writes.progress;
       const [snapshot] = await Promise.all([
         completedEntries || totalEntries ? this.readMetadata() : undefined,
-        invalidatePages(scanPages, ranges, writes),
+        invalidatePages(scanPages, writes),
         writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
         writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
       ]);
