@@ -10,7 +10,12 @@ import { openConfirmModal } from "../modals/confirm-modal";
 import { LiveRegionAnnouncer } from "../live-region";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
-import type { ConflictPreview } from "./conflict-preview";
+import {
+  snapshotForBulk,
+  type BulkConflictSnapshot,
+  type ConflictPreview,
+  type ConflictSnapshot,
+} from "./conflict-preview";
 
 export const SYNCH_CONFLICT_VIEW_TYPE = "synch-conflict-view";
 
@@ -22,7 +27,7 @@ export interface ConflictViewController {
   resolveConflict(
     copyPath: string,
     action: ConflictAction,
-    preview: ConflictPreview,
+    preview: ConflictSnapshot,
   ): Promise<void>;
   hideConflict(copyPath: string): void;
 }
@@ -438,32 +443,48 @@ export class SynchConflictView extends ItemView {
       return;
     }
 
-    const count = selected.length;
-    const question = action === "keep-original"
-      ? t("conflict.bulkConfirmKeepOriginal", { count })
-      : t("conflict.bulkConfirmKeepCopy", { count });
-    const confirmLabel = action === "keep-original"
-      ? t("conflict.keepOriginalCount", { count })
-      : t("conflict.keepCopyCount", { count });
-    if (!(await openConfirmModal(this.app, question, confirmLabel))) return;
-
     this.resolving = true;
     this.render();
-    let resolved = 0;
+    const prepared: Array<{ conflict: SynchConflictFile; snapshot: BulkConflictSnapshot }> = [];
     const failures: Array<{ path: string; message: string }> = [];
-
+    const recordFailure = (conflict: SynchConflictFile, error: unknown) => {
+      failures.push({
+        path: conflict.originalPath,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    };
+    let resolved = 0;
     try {
+      // Freeze the entire batch before confirmation, including absent originals.
       for (const conflict of selected) {
+        if (this.closed) return;
         try {
           const preview = await this.controller.previewConflict(conflict.copyPath);
-          await this.controller.resolveConflict(conflict.copyPath, action, preview);
+          prepared.push({ conflict, snapshot: await snapshotForBulk(preview) });
+        } catch (error) {
+          recordFailure(conflict, error);
+        }
+      }
+
+      if (this.closed) return;
+      const count = prepared.length;
+      if (count > 0) {
+        const question = action === "keep-original"
+          ? t("conflict.bulkConfirmKeepOriginal", { count })
+          : t("conflict.bulkConfirmKeepCopy", { count });
+        const confirmLabel = action === "keep-original"
+          ? t("conflict.keepOriginalCount", { count })
+          : t("conflict.keepCopyCount", { count });
+        if (!(await openConfirmModal(this.app, question, confirmLabel)) || this.closed) return;
+      }
+
+      for (const { conflict, snapshot } of prepared) {
+        try {
+          await this.controller.resolveConflict(conflict.copyPath, action, snapshot);
           this.selectedPaths.delete(conflict.copyPath);
           resolved += 1;
         } catch (error) {
-          failures.push({
-            path: conflict.originalPath,
-            message: error instanceof Error ? error.message : String(error),
-          });
+          recordFailure(conflict, error);
         }
       }
 

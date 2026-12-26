@@ -65,7 +65,17 @@ function createDomView(conflicts: SynchConflictFile[]) {
       },
     },
   });
-  return { view, root, controller, openFile };
+  const runConfirmedBatch = async (button: HTMLButtonElement) => {
+    const refreshed = Promise.withResolvers<void>();
+    vi.mocked(controller.listConflicts).mockImplementationOnce(async () => {
+      refreshed.resolve();
+      return conflicts;
+    });
+    vi.mocked(openConfirmModal).mockResolvedValueOnce(true);
+    button.click();
+    await refreshed.promise;
+  };
+  return { view, root, controller, openFile, runConfirmedBatch };
 }
 
 function selectAll(root: HTMLElement) {
@@ -85,7 +95,7 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
 
   it("requires one copy per original only when replacing originals", async () => {
     const older = { ...conflictA, copyPath: "Projects/Roadmap.sync-conflict-20261219-001.md" };
-    const { view, root, controller } = createDomView([conflictA, older]);
+    const { view, root, controller, runConfirmedBatch } = createDomView([conflictA, older]);
     await view.refresh();
     selectAll(root);
     const buttons = root.querySelectorAll<HTMLButtonElement>(".synch-conflict-bulk-actions button");
@@ -94,14 +104,28 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     expect(controller.resolveConflict).not.toHaveBeenCalled();
     expect(getNotices().at(-1)?.message).toBe("Select only one conflict copy per original file.");
 
-    vi.mocked(openConfirmModal).mockResolvedValueOnce(true);
-    root.querySelector<HTMLButtonElement>(".synch-conflict-bulk-actions button")!.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runConfirmedBatch(buttons[0]!);
     expect(controller.resolveConflict).toHaveBeenCalledTimes(2);
   });
 
-  it("supports Select all, bulk confirmation, and reports per-file failures", async () => {
+  it("captures every pair before confirmation and never writes on cancellation", async () => {
     const { view, root, controller } = createDomView([conflictA, conflictB]);
+    await view.refresh();
+    selectAll(root);
+    const prompted = Promise.withResolvers<number>();
+    vi.mocked(openConfirmModal).mockImplementationOnce(async () => {
+      prompted.resolve(vi.mocked(controller.previewConflict).mock.calls.length);
+      return false;
+    });
+    root.querySelector<HTMLButtonElement>(".synch-conflict-bulk-actions button")!.click();
+    expect(await prompted.promise).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(controller.resolveConflict).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLButtonElement>(".synch-conflict-bulk-actions button")?.disabled).toBe(false);
+  });
+
+  it("supports Select all, bulk confirmation, and reports per-file failures", async () => {
+    const { view, root, controller, runConfirmedBatch } = createDomView([conflictA, conflictB]);
     await view.refresh();
 
     // Initially no bulk bar
@@ -120,15 +144,17 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     ]);
 
     // Simulate second file failing CAS validation
-    vi.mocked(openConfirmModal).mockResolvedValueOnce(true);
     vi.mocked(controller.resolveConflict)
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error("The files changed."));
 
-    bulkButtons[0]!.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runConfirmedBatch(bulkButtons[0]!);
 
     expect(openConfirmModal).toHaveBeenCalledOnce();
+    expect(controller.previewConflict).toHaveBeenCalledTimes(2);
+    expect(controller.resolveConflict).toHaveBeenCalledWith(
+      conflictA.copyPath, "keep-original", expect.objectContaining({ kind: "bulk" }),
+    );
     expect(controller.resolveConflict).toHaveBeenCalledTimes(2);
     const notices = getNotices();
     expect(notices[notices.length - 1]?.message).toContain("Resolved 1 conflict");

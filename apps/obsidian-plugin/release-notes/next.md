@@ -5,7 +5,7 @@
 - Add an `Upgrade to Plus` button in the Subscription settings row.
 - Show a localized notice when the server pauses sync for repairs and replace the usual sync controls with `Retry connection`.
 - Interactive per-hunk conflict merge in the conflict preview modal (`Keep original`, `Keep copy`, `Keep both`), with a merged preview toggle and one-step apply.
-- Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view. When keeping copies, select only one per original file.
+- Multi-select checkboxes, `Select all`, and one-confirmation bulk `Keep original` / `Keep copy` resolution in the Sync conflicts view. When keeping copies, select only one per original file. Files changed during confirmation are skipped.
 - Actionable 10-second sync conflict notices with an **Open conflict view** button.
 - Unresolved conflict count badge in the desktop status bar and mobile status indicator that opens the Sync conflicts view on click.
 - **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.

@@ -6,7 +6,7 @@ import { SynchPluginController } from "../../app/plugin-controller";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { SynchConflictView, type ConflictViewController } from "./conflict-view";
 import type { ConflictAction } from "./conflict-files";
-import type { ConflictPreview } from "./conflict-preview";
+import { snapshotForBulk, type ConflictPreview } from "./conflict-preview";
 import type { WorkspaceLeaf } from "obsidian";
 
 const copyPath = "note.sync-conflict-20260424-001419.md";
@@ -134,6 +134,38 @@ async function resolvePreview(controller: SynchConflictController, path: string,
 }
 
 describe("SynchConflictController resolution", () => {
+  it("preserves an original created after preparing a bulk replacement", async () => {
+    const vault = createVault([vaultFile(copyPath, "copy", 2)]);
+    const controller = createController(vault);
+    const snapshot = await snapshotForBulk(await controller.previewConflict(copyPath));
+    await vault.create("note.md", "new edit");
+    await expect(controller.resolveConflict(copyPath, "keep-copy", snapshot)).rejects.toThrow("files changed");
+    expect(vault.files.get("note.md")?.content).toBe("new edit");
+    expect(vault.trashed).toEqual([]);
+  });
+
+  for (const [path, action] of [["note.md", "keep-copy"], [copyPath, "keep-original"]] as const) {
+    it(`skips bulk ${action} when ${path} changed without changing size or mtime`, async () => {
+      const vault = createVault([vaultFile("note.md", "text", 1), vaultFile(copyPath, "copy", 2)]);
+      const controller = createController(vault);
+      const snapshot = await snapshotForBulk(await controller.previewConflict(copyPath));
+      vault.files.get(path)!.content = "edit";
+      await expect(controller.resolveConflict(copyPath, action, snapshot)).rejects.toThrow("files changed");
+      expect(vault.files.get(path)?.content).toBe("edit");
+      expect(vault.trashed).toEqual([]);
+    });
+  }
+
+  it("applies an unchanged binary copy from a bulk snapshot", async () => {
+    const bytes = new Uint8Array([0, 255]);
+    const vault = createVault([vaultFile("note.md", "old", 1), vaultFile(copyPath, bytes, 2)]);
+    const controller = createController(vault);
+    const snapshot = await snapshotForBulk(await controller.previewConflict(copyPath));
+    await controller.resolveConflict(copyPath, "keep-copy", snapshot);
+    expect(vault.files.get("note.md")?.content).toEqual(bytes);
+    expect(vault.trashed).toEqual([copyPath]);
+  });
+
   it("keeps the original and sends only the conflict copy to the trash", async () => {
     const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);

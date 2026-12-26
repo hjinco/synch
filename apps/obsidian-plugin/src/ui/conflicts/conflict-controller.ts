@@ -4,7 +4,9 @@ import { toArrayBuffer } from "@synch/vault-crypto";
 
 import {
   decodeConflictText,
+  matchesConflictDigest,
   sameConflictBytes,
+  type ConflictSnapshot,
   type ConflictPreview,
   type ConflictFileSnapshot,
 } from "./conflict-preview";
@@ -151,7 +153,7 @@ export class SynchConflictController implements ConflictViewController {
   async resolveConflict(
     copyPath: string,
     action: ConflictAction,
-    displayedPreview: ConflictPreview,
+    displayedPreview: ConflictSnapshot,
   ): Promise<void> {
     if (!displayedPreview) {
       throw new Error("Open the conflict comparison before resolving.");
@@ -167,7 +169,15 @@ export class SynchConflictController implements ConflictViewController {
     // All actions validate the pair the user reviewed. A missing original is
     // also part of the snapshot: a newly created file must never be overwritten.
     const current = await this.readPair(originalPath, copyPath);
-    this.assertPairMatches(current, displayedPreview.originalFile, displayedPreview.copyFile);
+    if ("kind" in displayedPreview) {
+      const { originalFile, copyFile } = displayedPreview;
+      if (
+        !(await matchesConflictDigest(current.original, originalFile)) ||
+        !(await matchesConflictDigest(current.copy, copyFile))
+      ) throw filesChanged();
+    } else {
+      this.assertPairMatches(current, displayedPreview.originalFile, displayedPreview.copyFile);
+    }
     let expectedOriginal = current.original?.bytes ?? null;
 
     if (action === "keep-original") {
@@ -236,7 +246,7 @@ export class SynchConflictController implements ConflictViewController {
     this.assertPairMatches(
       finalPair,
       expectedOriginal ? { path: originalPath, bytes: expectedOriginal } : null,
-      displayedPreview.copyFile,
+      current.copy,
     );
     if (!finalPair.original) throw filesChanged();
     this.assertCurrent(finalPair.original);
