@@ -36,7 +36,6 @@ export const en = {
     "sharing.approve": "Approve",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `Approved ${member}'s access to "${vault}".`,
     "sharing.setPassword": "Set my vault password",
-    "sharing.save": "Save",
     "sharing.accountChanged": "Your account or server changed. Reopen this window.",
 
     "sync.downloading": "Downloading",
@@ -315,7 +314,6 @@ export const en = {
     "vault.passwordRepeated": "Password cannot be one repeated character.",
     "vault.passwordSequence": "Password cannot be a simple sequence.",
     "vault.passwordPlaceholder": "Enter vault password",
-    "vault.setting": "Vault",
     "vault.showPassword": "Show password",
     "vault.viewDeletedFiles": "View deleted files",
     "vault.deletedFilesDesc": "Review synced files that were deleted from this vault.",

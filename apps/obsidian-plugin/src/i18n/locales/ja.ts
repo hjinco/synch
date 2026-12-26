@@ -42,7 +42,6 @@ export const ja = {
     "sharing.approve": "承認",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `${member} の「${vault}」へのアクセスを承認しました。`,
     "sharing.setPassword": "自分の Vault パスワードを設定",
-    "sharing.save": "保存",
     "sharing.accountChanged": "アカウントまたはサーバーが変わりました。この画面を開き直してください。",
 
     "sync.downloading": "ダウンロード中",
@@ -304,7 +303,6 @@ export const ja = {
     "vault.passwordRepeated": "パスワードに同じ1文字だけの繰り返しは使用できません。",
     "vault.passwordSequence": "パスワードに単純な連続文字列は使用できません。",
     "vault.passwordPlaceholder": "Vaultパスワードを入力",
-    "vault.setting": "Vault",
     "vault.showPassword": "パスワードを表示",
     "vault.viewDeletedFiles": "削除済みファイルを表示",
     "vault.deletedFilesDesc": "このvaultから削除された同期済みファイルを確認します。",

@@ -12,9 +12,6 @@ const progressBarComponents: MockProgressBarComponent[] = [];
 const extraButtonComponents: MockExtraButtonComponent[] = [];
 const createdElementTexts: string[] = [];
 const markdownRenderCalls: MarkdownRenderCall[] = [];
-const settingNames: string[] = [];
-const settingDescriptions: string[] = [];
-const settingClasses: string[][] = [];
 const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
@@ -45,7 +42,6 @@ export class MockElement {
   text = "";
   disabled = false;
   readonly attributes: Record<string, string>;
-  private shown = true;
   private readonly children: MockElement[] = [];
   private readonly eventListeners = new Map<string, Array<(event?: unknown) => void>>();
 
@@ -74,11 +70,7 @@ export class MockElement {
   }
 
   isShown(): boolean {
-    return this.shown;
-  }
-
-  setShown(shown: boolean): void {
-    this.shown = shown;
+    return true;
   }
 
   empty(): void {
@@ -289,7 +281,6 @@ export class MockTextComponent {
     removeAttribute: (name: string): void => {
       delete this.inputAttributes[name];
     },
-    rows: 0,
     classList: {
       add(_value: string): void {},
     },
@@ -351,8 +342,6 @@ interface MockKeyboardEvent {
   isComposing: boolean;
   preventDefault(): void;
 }
-
-class MockTextAreaComponent extends MockTextComponent {}
 
 export class MockToggleComponent {
   toggleEl = new MockSettingElement();
@@ -503,8 +492,6 @@ export const Platform = {
   isMobile: false,
   isDesktopApp: false,
   isMobileApp: false,
-  isIosApp: false,
-  isAndroidApp: false,
 };
 
 export class TAbstractFile {
@@ -620,7 +607,6 @@ export class MarkdownRenderer {
 
 export class PluginSettingTab {
   containerEl = new MockElement();
-  settingItems: unknown[] = [];
 
   constructor(public app: unknown, public plugin: unknown) {}
 
@@ -660,27 +646,7 @@ export class MockSettingElement extends MockElement {
   }
 
   removeClass(value: string): void {
-    // Mutate in place: getSettingClasses tracks this array by reference.
-    this.classes.splice(0, this.classes.length, ...this.classes.filter(
-      (className) => className !== value,
-    ));
-  }
-
-  toggleClass(value: string, enabled: boolean): void {
-    if (enabled) {
-      this.addClass(value);
-      return;
-    }
-
-    this.removeClass(value);
-  }
-
-  get className(): string {
-    return this.classes.join(" ");
-  }
-
-  set className(value: string) {
-    this.classes.splice(0, this.classes.length, ...value.split(" ").filter(Boolean));
+    this.classes = this.classes.filter((className) => className !== value);
   }
 
   override remove(): void {
@@ -695,33 +661,20 @@ export class Setting {
   controlEl = new MockElement();
 
   constructor(_containerEl: unknown) {
-    settingClasses.push(this.settingEl.classes);
     settings.push(this);
   }
 
-  private nameIndex: number | null = null;
-  private descIndex: number | null = null;
+  name?: string;
+  desc?: string;
 
-  // A row shows a single name/description, so repeated calls replace the
-  // recorded value instead of appending a phantom row.
   setName(value: string): this {
-    if (this.nameIndex === null) {
-      this.nameIndex = settingNames.length;
-      settingNames.push(value);
-    } else {
-      settingNames[this.nameIndex] = value;
-    }
+    this.name = value;
     this.nameEl.setText(value);
     return this;
   }
 
   setDesc(value: string): this {
-    if (this.descIndex === null) {
-      this.descIndex = settingDescriptions.length;
-      settingDescriptions.push(value);
-    } else {
-      settingDescriptions[this.descIndex] = value;
-    }
+    this.desc = value;
     this.descEl.setText(value);
     return this;
   }
@@ -748,10 +701,6 @@ export class Setting {
     return this.addComponent(textComponents, new MockTextComponent(), callback);
   }
 
-  addTextArea(callback: (text: MockTextAreaComponent) => void): this {
-    return this.addComponent(textComponents, new MockTextAreaComponent(), callback);
-  }
-
   addToggle(callback: (toggle: MockToggleComponent) => void): this {
     return this.addComponent(toggleComponents, new MockToggleComponent(), callback);
   }
@@ -769,7 +718,6 @@ export class MockMenuItem {
   title = "";
   icon: string | null = null;
   disabled = false;
-  isLabel = false;
   private clickCallback: ((evt: MouseEvent | KeyboardEvent) => unknown) | null = null;
 
   setTitle(title: string): this {
@@ -787,11 +735,6 @@ export class MockMenuItem {
     return this;
   }
 
-  setIsLabel(isLabel: boolean): this {
-    this.isLabel = isLabel;
-    return this;
-  }
-
   onClick(callback: (evt: MouseEvent | KeyboardEvent) => unknown): this {
     this.clickCallback = callback;
     return this;
@@ -805,27 +748,21 @@ export class MockMenuItem {
   }
 }
 
-export type MockMenuEntry =
-  | { type: "item"; item: MockMenuItem }
-  | { type: "separator" };
-
 export class Menu {
-  entries: MockMenuEntry[] = [];
+  items: MockMenuItem[] = [];
   shownAtPosition: {
     position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean };
     doc?: Document;
   } | null = null;
-  shownAtMouseEvent: MouseEvent | null = null;
 
   addItem(callback: (item: MockMenuItem) => unknown): this {
     const item = new MockMenuItem();
     callback(item);
-    this.entries.push({ type: "item", item });
+    this.items.push(item);
     return this;
   }
 
   addSeparator(): this {
-    this.entries.push({ type: "separator" });
     return this;
   }
 
@@ -836,18 +773,6 @@ export class Menu {
     this.shownAtPosition = { position, doc };
     openedMenus.push(this);
     return this;
-  }
-
-  showAtMouseEvent(evt: MouseEvent): this {
-    this.shownAtMouseEvent = evt;
-    openedMenus.push(this);
-    return this;
-  }
-
-  get items(): MockMenuItem[] {
-    return this.entries
-      .filter((entry): entry is { type: "item"; item: MockMenuItem } => entry.type === "item")
-      .map((entry) => entry.item);
   }
 }
 
@@ -975,15 +900,15 @@ export function getMarkdownRenderCalls(): MarkdownRenderCall[] {
 }
 
 export function getSettingNames(): string[] {
-  return [...settingNames];
+  return settings.flatMap(({ name }) => name ?? []);
 }
 
 export function getSettingDescriptions(): string[] {
-  return [...settingDescriptions];
+  return settings.flatMap(({ desc }) => desc ?? []);
 }
 
 export function getSettingClasses(): string[][] {
-  return settingClasses.map((classes) => [...classes]);
+  return settings.map(({ settingEl }) => [...settingEl.classes]);
 }
 
 export function getSettings(): Setting[] {
@@ -1016,9 +941,6 @@ export function resetObsidianMocks(): void {
   createdElementTexts.length = 0;
   createdElements.length = 0;
   markdownRenderCalls.length = 0;
-  settingNames.length = 0;
-  settingDescriptions.length = 0;
-  settingClasses.length = 0;
   settings.length = 0;
   notices.length = 0;
 }

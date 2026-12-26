@@ -113,7 +113,6 @@ export function createSettingsTab(
       latestVersion: "0.0.1",
     }),
     ensureCommunityPluginUpdateCheck: vi.fn(async () => {}),
-    retryCommunityPluginUpdateCheck: vi.fn(async () => {}),
     getServerCompatibilityStatus: () => ({ state: "idle" }),
     getOrganizationRole: () => "owner",
     isOrganizationRoleApiUnavailable: () => false,

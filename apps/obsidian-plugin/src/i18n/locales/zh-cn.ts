@@ -42,7 +42,6 @@ export const zhCn = {
     "sharing.approve": "批准",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `已批准 ${member} 访问“${vault}”。`,
     "sharing.setPassword": "设置我的 Vault 密码",
-    "sharing.save": "保存",
     "sharing.accountChanged": "账户或服务器已更改。请重新打开此窗口。",
 
     "sync.downloading": "正在下载",
@@ -304,7 +303,6 @@ export const zhCn = {
     "vault.passwordRepeated": "密码不能是同一个字符重复。",
     "vault.passwordSequence": "密码不能是简单的连续序列。",
     "vault.passwordPlaceholder": "输入 vault 密码",
-    "vault.setting": "Vault",
     "vault.showPassword": "显示密码",
     "vault.viewDeletedFiles": "查看已删除文件",
     "vault.deletedFilesDesc": "查看从此 vault 删除的已同步文件。",

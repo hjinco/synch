@@ -12,14 +12,14 @@ import { createNativeIconButton } from "../native-button";
 
 import { openSynchStatusMenu } from "./status-menu";
 
-export interface SynchStatusBarState {
+interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
 }
 
-export interface SynchStatusBarActions {
+export interface SynchStatusBarController extends SynchStatusBarState {
   isSyncEnabled(): boolean;
   hasConnectedRemoteVault(): boolean;
   setSyncEnabled(enabled: boolean): Promise<void>;
@@ -29,72 +29,25 @@ export interface SynchStatusBarActions {
   openConflictPane(): Promise<void>;
 }
 
-export interface SynchStatusBarController extends SynchStatusBarState, SynchStatusBarActions {}
+const STATUS_STYLES: Record<SynchSyncState, { className: string; icon: string }> = {
+  not_ready: { className: "synch-status-not-ready", icon: "circle" },
+  paused: { className: "synch-status-paused", icon: "pause" },
+  server_paused: { className: "synch-status-server-paused", icon: "triangle-alert" },
+  pending: { className: "synch-status-pending", icon: "clock" },
+  reconciling: { className: "synch-status-reconciling", icon: "loader" },
+  syncing: { className: "synch-status-syncing", icon: "loader" },
+  offline: { className: "synch-status-offline", icon: "wifi-off" },
+  reconnecting: { className: "synch-status-reconnecting", icon: "loader" },
+  up_to_date: { className: "synch-status-up-to-date", icon: "check" },
+  attention_needed: { className: "synch-status-attention-needed", icon: "triangle-alert" },
+  update_required: { className: "synch-status-update-required", icon: "triangle-alert" },
+};
 
-export const STATUS_BAR_STATE_CLASSES = [
-  "synch-status-not-ready",
-  "synch-status-paused",
-  "synch-status-server-paused",
-  "synch-status-pending",
-  "synch-status-reconciling",
-  "synch-status-syncing",
-  "synch-status-offline",
-  "synch-status-reconnecting",
-  "synch-status-up-to-date",
-  "synch-status-attention-needed",
-  "synch-status-update-required",
-];
+const statusClasses = Object.values(STATUS_STYLES).map(({ className }) => className);
 
-export function getStatusBarStateClass(state: SynchSyncState): string {
-  switch (state) {
-    case "not_ready":
-      return "synch-status-not-ready";
-    case "paused":
-      return "synch-status-paused";
-    case "server_paused":
-      return "synch-status-server-paused";
-    case "pending":
-      return "synch-status-pending";
-    case "reconciling":
-      return "synch-status-reconciling";
-    case "syncing":
-      return "synch-status-syncing";
-    case "offline":
-      return "synch-status-offline";
-    case "reconnecting":
-      return "synch-status-reconnecting";
-    case "up_to_date":
-      return "synch-status-up-to-date";
-    case "attention_needed":
-      return "synch-status-attention-needed";
-    case "update_required":
-      return "synch-status-update-required";
-  }
-}
-
-export function getStatusBarIcon(state: SynchSyncState): string {
-  switch (state) {
-    case "not_ready":
-      return "circle";
-    case "paused":
-      return "pause";
-    case "server_paused":
-      return "triangle-alert";
-    case "pending":
-      return "clock";
-    case "reconciling":
-      return "loader";
-    case "syncing":
-    case "reconnecting":
-      return "loader";
-    case "offline":
-      return "wifi-off";
-    case "up_to_date":
-      return "check";
-    case "attention_needed":
-    case "update_required":
-      return "triangle-alert";
-  }
+export function setSyncStateClass(element: HTMLElement, state: SynchSyncState | null): void {
+  for (const className of statusClasses) element.removeClass(className);
+  if (state) element.addClass(STATUS_STYLES[state].className);
 }
 
 export function openSynchSettings(plugin: Plugin): void {
@@ -115,7 +68,7 @@ export function getStatusSummary(source: SynchStatusBarState) {
       : storage === "approaching_limit"
         ? t("status.storageApproachingLimit")
         : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
-  const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
+  const icon = hasStorageWarning ? "triangle-alert" : STATUS_STYLES[state].icon;
   return { state, percent, storage, hasStorageWarning, label, icon };
 }
 
@@ -178,10 +131,7 @@ export class SynchStatusBar {
       this.state,
       this.button,
     );
-    for (const className of STATUS_BAR_STATE_CLASSES) {
-      this.statusBar.removeClass(className);
-    }
-    this.statusBar.addClass(getStatusBarStateClass(state));
+    setSyncStateClass(this.statusBar, state);
     this.statusBar.removeAttribute("title");
     this.button.removeAttribute("title");
     if (this.icon) {

@@ -1,17 +1,11 @@
 /** @jest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import { createState, createStatusPlugin } from "./__tests__/status-helpers";
+import { createState, createStatusPlugin, statusCases, storageWarnings } from "./__tests__/status-helpers";
 
+import { getStorageDisplayState } from "../../adapters/storage-warning";
 import { t } from "../../i18n";
 import { getNotices, getOpenedMenus, resetObsidianMocks } from "../../test-stubs/obsidian";
-import {
-  getStatusBarIcon,
-  getStatusBarStateClass,
-  SynchStatusBar,
-} from "./status-bar";
-import type {
-  SynchSyncState,
-} from "../contracts";
+import { SynchStatusBar } from "./status-bar";
 
 function getStatusButton(item: HTMLElement): HTMLButtonElement {
   const button = item.firstElementChild;
@@ -28,47 +22,6 @@ function getStatusIcon(item: HTMLElement): HTMLElement {
     throw new Error("Expected icon element inside status bar button");
   }
   return icon;
-}
-
-function expectElementState(
-  item: HTMLElement,
-  syncState: SynchSyncState,
-  percent: number,
-): void {
-  const button = getStatusButton(item);
-  const icon = getStatusIcon(item);
-
-  expect(item.classList).toContain("synch-status-bar");
-  expect(item.classList).toContain(getStatusBarStateClass(syncState));
-  expect(item.hasAttribute("role")).toBe(false);
-  expect(item.hasAttribute("title")).toBe(false);
-  expect(button.getAttribute("type")).toBe("button");
-  expect(button.hasAttribute("title")).toBe(false);
-  expect(button.getAttribute("aria-label")).toBe(expectedSyncStatusLabel(syncState, percent));
-  expect(item.getAttribute("data-synch-sync-state")).toBe(syncState);
-  expect(item.getAttribute("data-synch-sync-percent")).toBe(String(percent));
-  expect(item.getAttribute("data-synch-storage-warning")).toBe("false");
-  expect(item.getAttribute("data-synch-storage-state")).toBe("normal");
-  expect(icon.getAttribute("data-icon")).toBe(getStatusBarIcon(syncState));
-}
-
-function expectedSyncStatusLabel(syncState: SynchSyncState, percent: number): string {
-  if (syncState === "update_required") {
-    return t("plugin.updateRequiredStatus");
-  }
-
-  if (syncState === "paused") {
-    return t("sync.state.paused");
-  }
-
-  if (syncState === "reconciling") {
-    return t("sync.state.reconciling");
-  }
-
-  return t("sync.status", {
-    label: t(`sync.state.${syncState}`),
-    percent,
-  });
 }
 
 function renderStatusBar(...args: Parameters<typeof createState>) {
@@ -96,14 +49,18 @@ describe("SynchStatusBar", () => {
     expect(button.children).toHaveLength(1);
     expect(icon.classList).toContain("synch-status-bar-icon");
     expect(icon.getAttribute("aria-hidden")).toBe("true");
-    expectElementState(item, "syncing", 37);
+    expect(item.classList).toContain("synch-status-bar");
+    expect(item.hasAttribute("role")).toBe(false);
+    expect(item.hasAttribute("title")).toBe(false);
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.hasAttribute("title")).toBe(false);
   });
 
   it("uses one progress reading per refresh and clears stale warnings", () => {
     const plugin = createStatusPlugin();
     let percent = 10;
     let warning = true;
-    const bar = new SynchStatusBar(plugin, createState("syncing", 10, null, undefined, {
+    const bar = new SynchStatusBar(plugin, createState("syncing", 10, {
       getSyncPercent: () => ++percent,
       getStorageDisplayState: () => warning ? "near_limit" : "normal",
     }));
@@ -112,12 +69,16 @@ describe("SynchStatusBar", () => {
     expect(item.getAttribute("data-synch-sync-percent")).toBe("11");
     warning = false;
     bar.refresh();
-    expectElementState(item, "syncing", 12);
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("12");
+    expect(getStatusButton(item).getAttribute("aria-label")).toBe(t("sync.status", { label: t("sync.state.syncing"), percent: 12 }));
+    expect(getStatusIcon(item).getAttribute("data-icon")).toBe("loader");
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("false");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("normal");
     expect(item.classList).not.toContain("synch-status-storage-warning");
   });
 
   it("opens a native status menu on click with status header and all six actions", async () => {
-    const plugin = renderStatusBar("syncing", 64, null, undefined, {
+    const plugin = renderStatusBar("syncing", 64, {
       getSyncProgress: () => ({ direction: "pull", completedEntries: 8, totalEntries: 12, totalKnown: true }),
     });
     getStatusButton(plugin.addedStatusBarItems[0]).click();
@@ -169,7 +130,7 @@ describe("SynchStatusBar", () => {
   });
 
   it("disables Sync now when no remote vault is connected", () => {
-    const plugin = renderStatusBar("not_ready", 0, null, undefined, {
+    const plugin = renderStatusBar("not_ready", 0, {
       isSyncEnabled: () => true,
       hasConnectedRemoteVault: () => false,
     });
@@ -180,7 +141,7 @@ describe("SynchStatusBar", () => {
   });
 
   it("shows a notice if pausing sync fails from the status menu", async () => {
-    const plugin = renderStatusBar("up_to_date", 100, null, undefined, {
+    const plugin = renderStatusBar("up_to_date", 100, {
       setSyncEnabled: vi.fn(async () => {
         throw new Error("disk full");
       }),
@@ -192,83 +153,30 @@ describe("SynchStatusBar", () => {
     expect(getNotices().map((notice) => notice.message)).toContain(t("sync.pauseSaveFailed"));
   });
 
-  it.each([
-    ["not_ready", 0],
-    ["paused", 0],
-    ["pending", 100],
-    ["reconciling", 100],
-    ["offline", 0],
-    ["reconnecting", 0],
-    ["up_to_date", 100],
-    ["attention_needed", 0],
-  ] satisfies Array<[SynchSyncState, number]>)(
-    "maps %s to status bar attributes and classes",
-    (syncState, percent) => {
-      const plugin = renderStatusBar(syncState, percent);
+  it.each(statusCases)("maps %s to status bar attributes and classes", (state, percent, icon, label) => {
+    const plugin = renderStatusBar(state, percent);
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.classList).toContain(`synch-status-${state.replaceAll("_", "-")}`);
+    expect(item.getAttribute("data-synch-sync-state")).toBe(state);
+    expect(item.getAttribute("data-synch-sync-percent")).toBe(String(percent));
+    expect(getStatusButton(item).getAttribute("aria-label")).toBe(label);
+    expect(getStatusIcon(item).getAttribute("data-icon")).toBe(icon);
+  });
 
-      expect(plugin.addedStatusBarItems).toHaveLength(1);
-      expectElementState(plugin.addedStatusBarItems[0], syncState, percent);
+  it.each(storageWarnings)(
+    "shows a storage warning at %i%% usage while %s",
+    (used, state, warning, className, label) => {
+      const plugin = renderStatusBar(state, state === "paused" ? 0 : 100, {
+        getStorageDisplayState: () => getStorageDisplayState({ storageUsedBytes: used, storageLimitBytes: 100 }),
+      });
+      const item = plugin.addedStatusBarItems[0];
+      expect(item.classList).toContain(`synch-status-${state.replaceAll("_", "-")}`);
+      expect(getStatusButton(item).getAttribute("aria-label")).toBe(t(label));
+      expect(getStatusIcon(item).getAttribute("data-icon")).toBe("triangle-alert");
+      expect([...item.classList].filter(cls => cls.startsWith("synch-status-storage-"))).toEqual([className]);
+      expect(item.getAttribute("data-synch-sync-state")).toBe(state);
+      expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+      expect(item.getAttribute("data-synch-storage-state")).toBe(warning);
     },
   );
-
-  it("shows an approaching storage warning at 80 percent usage", () => {
-    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 80, storageLimitBytes: 100 });
-
-    const item = plugin.addedStatusBarItems[0];
-    const button = getStatusButton(item);
-    const icon = getStatusIcon(item);
-    expect(item.classList).toContain("synch-status-up-to-date");
-    expect(item.classList).toContain("synch-status-storage-approaching");
-    expect(item.classList).not.toContain("synch-status-storage-warning");
-    expect(button.getAttribute("aria-label")).toBe(t("status.storageApproachingLimit"));
-    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
-    expect(item.getAttribute("data-synch-storage-state")).toBe("approaching_limit");
-    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
-  });
-
-  it("shows a storage warning without changing the sync state", () => {
-    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
-
-    const item = plugin.addedStatusBarItems[0];
-    const button = getStatusButton(item);
-    const icon = getStatusIcon(item);
-    expect(item.classList).toContain("synch-status-up-to-date");
-    expect(item.classList).toContain("synch-status-storage-warning");
-    expect(button.getAttribute("aria-label")).toBe(t("status.storageAlmostFull"));
-    expect(item.getAttribute("data-synch-sync-state")).toBe("up_to_date");
-    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
-    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
-  });
-
-  it("shows when more storage is needed after the quota is exceeded", () => {
-    const plugin = renderStatusBar(
-      "paused",
-      0,
-      { storageUsedBytes: 101, storageLimitBytes: 100 },
-      "needs_more_storage",
-    );
-
-    const item = plugin.addedStatusBarItems[0];
-    const button = getStatusButton(item);
-    const icon = getStatusIcon(item);
-    expect(item.classList).toContain("synch-status-paused");
-    expect(item.classList).toContain("synch-status-storage-needs-more");
-    expect(item.classList).not.toContain("synch-status-storage-warning");
-    expect(button.getAttribute("aria-label")).toBe(t("storage.needsMore"));
-    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
-    expect(item.getAttribute("data-synch-storage-state")).toBe("needs_more_storage");
-    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
-  });
-
-  it("shows plugin update required as an alert state", () => {
-    const plugin = renderStatusBar("update_required", 0);
-
-    const item = plugin.addedStatusBarItems[0];
-    const button = getStatusButton(item);
-    const icon = getStatusIcon(item);
-    expect(item.classList).toContain("synch-status-update-required");
-    expect(button.getAttribute("aria-label")).toBe(t("plugin.updateRequiredStatus"));
-    expect(item.getAttribute("data-synch-sync-state")).toBe("update_required");
-    expect(icon.getAttribute("data-icon")).toBe("triangle-alert");
-  });
 });

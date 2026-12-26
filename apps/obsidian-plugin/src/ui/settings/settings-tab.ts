@@ -36,11 +36,7 @@ export class SynchSettingTab extends PluginSettingTab {
     // after a vault disconnect). Drop the previous render's controls so
     // stale rows stop receiving UI events; rows still present re-register
     // their controls from their render callbacks.
-    this.signInButton = null;
-    this.syncRowControls?.dispose();
-    this.syncRowControls = null;
-    this.storageRowControls?.dispose();
-    this.storageRowControls = null;
+    this.disposeControls();
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
 
@@ -60,8 +56,12 @@ export class SynchSettingTab extends PluginSettingTab {
     this.update();
   }
 
-  refreshBlockedFileWarning(): void {
-    this.syncRowControls?.refreshBlockedFileWarning();
+  private disposeControls(): void {
+    this.signInButton = null;
+    this.syncRowControls?.dispose();
+    this.syncRowControls = null;
+    this.storageRowControls?.dispose();
+    this.storageRowControls = null;
   }
 
   /**
@@ -84,17 +84,13 @@ export class SynchSettingTab extends PluginSettingTab {
         this.storageRowControls?.refreshStorageStatus();
         return;
       case "blocked-file-changed":
-        this.refreshBlockedFileWarning();
+        this.syncRowControls?.refreshBlockedFileWarning();
         return;
     }
   }
 
   hide(): void {
-    this.signInButton = null;
-    this.syncRowControls?.dispose();
-    this.syncRowControls = null;
-    this.storageRowControls?.dispose();
-    this.storageRowControls = null;
+    this.disposeControls();
     this.serverVersion = new ServerVersionRow();
     super.hide();
   }

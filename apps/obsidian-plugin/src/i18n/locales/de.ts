@@ -42,7 +42,6 @@ export const de = {
     "sharing.approve": "Genehmigen",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `Zugriff von ${member} auf „${vault}“ genehmigt.`,
     "sharing.setPassword": "Mein Vault-Passwort festlegen",
-    "sharing.save": "Speichern",
     "sharing.accountChanged": "Konto oder Server wurde geändert. Öffne dieses Fenster erneut.",
 
     "sync.downloading": "Wird heruntergeladen",
@@ -321,7 +320,6 @@ export const de = {
     "vault.passwordRepeated": "Das Passwort darf nicht aus einem wiederholten Zeichen bestehen.",
     "vault.passwordSequence": "Das Passwort darf keine einfache Zeichenfolge sein.",
     "vault.passwordPlaceholder": "Vault-Passwort eingeben",
-    "vault.setting": "Vault",
     "vault.showPassword": "Passwort anzeigen",
     "vault.viewDeletedFiles": "Gelöschte Dateien anzeigen",
     "vault.deletedFilesDesc": "Synchronisierte Dateien prüfen, die aus diesem Vault gelöscht wurden.",

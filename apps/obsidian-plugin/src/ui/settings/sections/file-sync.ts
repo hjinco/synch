@@ -1,122 +1,63 @@
-import type { SyncFileRules } from "@synch/sync-runtime/rules";
-import { App, Setting } from "obsidian";
+import type { App, SettingDefinitionRender } from "obsidian";
 import { t } from "../../../i18n";
-import type { SynchSettingsController } from "../controller";
 import { FolderSelectionModal } from "../modals";
-import { RefreshSettings } from "./shared";
+import type { RefreshSettings } from "./shared";
 
-export type FolderRuleKind = "excluded" | "hidden";
-
-interface FolderRuleConfig {
-  headerKey: "excluded.header" | "hiddenFolders.header";
-  countKey: "excluded.count" | "hiddenFolders.count";
-  noneKey: "excluded.none" | "hiddenFolders.none";
-  folderDescKey: "excluded.folderDesc" | "hiddenFolders.folderDesc";
-  removeKey: "excluded.remove" | "hiddenFolders.remove";
-  selectHintKey: "excluded.selectHint" | "hiddenFolders.selectHint";
-  availableEmptyKey: "excluded.availableEmpty" | "hiddenFolders.availableEmpty";
-  inheritedKey: "excluded.inherited" | "hiddenFolders.inherited";
-  getFolders: (fileRules: SyncFileRules) => string[];
-  loadAvailableFolders: (
-    controller: SynchSettingsController,
-  ) => string[] | Promise<string[]>;
-  updateFolders: (
-    controller: SynchSettingsController,
-    paths: string[],
-  ) => Promise<void>;
+interface FolderRule {
+  prefix: "excluded" | "hiddenFolders";
+  folders: string[];
+  load: () => string[] | Promise<string[]>;
+  update: (paths: string[]) => Promise<void>;
 }
 
-const FOLDER_RULE_CONFIGS: Record<FolderRuleKind, FolderRuleConfig> = {
-  excluded: {
-    headerKey: "excluded.header",
-    countKey: "excluded.count",
-    noneKey: "excluded.none",
-    folderDescKey: "excluded.folderDesc",
-    removeKey: "excluded.remove",
-    selectHintKey: "excluded.selectHint",
-    availableEmptyKey: "excluded.availableEmpty",
-    inheritedKey: "excluded.inherited",
-    getFolders: (fileRules) => fileRules.excludedFolders,
-    loadAvailableFolders: (controller) =>
-      controller.listSelectableExcludedFolderPaths(),
-    updateFolders: (controller, paths) =>
-      controller.updateExcludedFolders(paths),
-  },
-  hidden: {
-    headerKey: "hiddenFolders.header",
-    countKey: "hiddenFolders.count",
-    noneKey: "hiddenFolders.none",
-    folderDescKey: "hiddenFolders.folderDesc",
-    removeKey: "hiddenFolders.remove",
-    selectHintKey: "hiddenFolders.selectHint",
-    availableEmptyKey: "hiddenFolders.availableEmpty",
-    inheritedKey: "hiddenFolders.inherited",
-    getFolders: (fileRules) => fileRules.includedHiddenFolders,
-    loadAvailableFolders: (controller) =>
-      controller.listSelectableIncludedHiddenFolderPaths(),
-    updateFolders: (controller, paths) =>
-      controller.updateIncludedHiddenFolders(paths),
-  },
-};
-
-export function populateFolderRuleSetting(
-  setting: Setting,
+export function folderRuleItems(
   app: App,
-  controller: SynchSettingsController,
   refresh: RefreshSettings,
-  fileRules: SyncFileRules,
-  kind: FolderRuleKind,
-): void {
-  const config = FOLDER_RULE_CONFIGS[kind];
-  const folders = config.getFolders(fileRules);
-  setting
-    .setName(t(config.headerKey))
-    .setDesc(
-      folders.length > 0
-        ? t(config.countKey, { count: folders.length })
-        : t(config.noneKey),
-    )
-    .addButton((button) =>
-      button.setButtonText(t("manage")).onClick(async () => {
-        const availableFolders = await config.loadAvailableFolders(controller);
-        new FolderSelectionModal(app, {
-          availableFolders,
-          initialSelection: folders,
-          onSubmit: async (paths) => {
-            await config.updateFolders(controller, paths);
-            refresh();
-          },
-          labels: {
-            header: t(config.headerKey),
-            selectHint: t(config.selectHintKey),
-            availableEmpty: t(config.availableEmptyKey),
-            inherited: (parent) => t(config.inheritedKey, { parent }),
-          },
-        }).open();
-      }),
-    );
-}
+  { prefix, folders, load, update }: FolderRule,
+): SettingDefinitionRender[] {
+  const header = t(`${prefix}.header`);
 
-export function populateFolderRuleRow(
-  setting: Setting,
-  controller: SynchSettingsController,
-  refresh: RefreshSettings,
-  fileRules: SyncFileRules,
-  folder: string,
-  kind: FolderRuleKind,
-): void {
-  const config = FOLDER_RULE_CONFIGS[kind];
-  const folders = config.getFolders(fileRules);
-  setting
-    .setName(folder)
-    .setDesc(t(config.folderDescKey))
-    .addButton((button) =>
-      button.setButtonText(t(config.removeKey)).onClick(async () => {
-        await config.updateFolders(
-          controller,
-          folders.filter((value) => value !== folder),
-        );
-        refresh();
-      }),
-    );
+  async function save(paths: string[]): Promise<void> {
+    await update(paths);
+    refresh();
+  }
+
+  async function manage(): Promise<void> {
+    const availableFolders = await load();
+    new FolderSelectionModal(app, {
+      availableFolders,
+      initialSelection: folders,
+      onSubmit: save,
+      labels: {
+        header,
+        selectHint: t(`${prefix}.selectHint`),
+        availableEmpty: t(`${prefix}.availableEmpty`),
+        inherited: (parent) => t(`${prefix}.inherited`, { parent }),
+      },
+    }).open();
+  }
+
+  const items: SettingDefinitionRender[] = [{
+    name: header,
+    render(setting) {
+      setting.setDesc(folders.length
+        ? t(`${prefix}.count`, { count: folders.length })
+        : t(`${prefix}.none`));
+      setting.addButton(button => button.setButtonText(t("manage")).onClick(manage));
+    },
+  }];
+
+  for (const folder of folders) {
+    items.push({
+      name: folder,
+      searchable: false,
+      render(setting) {
+        setting.setDesc(t(`${prefix}.folderDesc`));
+        setting.addButton(button => button
+          .setButtonText(t(`${prefix}.remove`))
+          .onClick(() => save(folders.filter(value => value !== folder))));
+      },
+    });
+  }
+  return items;
 }

@@ -16,8 +16,7 @@ import {
   getPluginUpdateRowContent,
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
-  populateFolderRuleRow,
-  populateFolderRuleSetting,
+  folderRuleItems,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -31,10 +30,8 @@ import {
   populateRemoteVaultSetting,
   populateVaultManageSetting,
   type ApiBaseUrlSettingOptions,
-} from "./sections";
-import type {
-  StorageRowSettingControls,
-  SyncRowSettingControls,
+  type StorageRowSettingControls,
+  type SyncRowSettingControls,
 } from "./sections";
 
 type BooleanKeys<T> = Extract<
@@ -276,15 +273,11 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  if (hasConnectedRemoteVault) {
-    definitions.push({
-      name: t("deleted.header"),
-      aliases: [t("vault.viewDeletedFiles")],
-      render: (setting) => {
-        populateDeletedFilesSetting(setting, host.app, controller, requestRefresh);
-      },
-    });
-  }
+  definitions.push({
+    name: t("deleted.header"),
+    aliases: [t("vault.viewDeletedFiles")],
+    render: (setting) => populateDeletedFilesSetting(setting, host.app, controller, requestRefresh),
+  });
 
   definitions.push({
     type: "group",
@@ -292,7 +285,7 @@ export function buildSynchSettingDefinitions(
     items: buildFileSyncItems(host),
   });
 
-  if (hasConnectedRemoteVault && !syncBlocked) {
+  if (!syncBlocked) {
     definitions.push({
       name: t("sync.frequency"),
       desc: t("sync.frequencyDesc"),
@@ -395,68 +388,19 @@ function buildFileSyncItems(
       t("fileSync.otherDesc"),
       "includeOtherFiles",
     ),
-    {
-      name: t("excluded.header"),
-      render: (setting) => {
-        populateFolderRuleSetting(
-          setting,
-          host.app,
-          controller,
-          requestRefresh,
-          fileRules,
-          "excluded",
-        );
-      },
-    },
+    ...folderRuleItems(host.app, requestRefresh, {
+      prefix: "excluded",
+      folders: fileRules.excludedFolders,
+      load: () => controller.listSelectableExcludedFolderPaths(),
+      update: paths => controller.updateExcludedFolders(paths),
+    }),
+    ...folderRuleItems(host.app, requestRefresh, {
+      prefix: "hiddenFolders",
+      folders: fileRules.includedHiddenFolders,
+      load: () => controller.listSelectableIncludedHiddenFolderPaths(),
+      update: paths => controller.updateIncludedHiddenFolders(paths),
+    }),
   ];
-
-  for (const folder of fileRules.excludedFolders) {
-    items.push({
-      name: folder,
-      searchable: false,
-      render: (setting) => {
-        populateFolderRuleRow(
-          setting,
-          controller,
-          requestRefresh,
-          fileRules,
-          folder,
-          "excluded",
-        );
-      },
-    });
-  }
-
-  items.push({
-    name: t("hiddenFolders.header"),
-    render: (setting) => {
-      populateFolderRuleSetting(
-        setting,
-        host.app,
-        controller,
-        requestRefresh,
-        fileRules,
-        "hidden",
-      );
-    },
-  });
-
-  for (const folder of fileRules.includedHiddenFolders) {
-    items.push({
-      name: folder,
-      searchable: false,
-      render: (setting) => {
-        populateFolderRuleRow(
-          setting,
-          controller,
-          requestRefresh,
-          fileRules,
-          folder,
-          "hidden",
-        );
-      },
-    });
-  }
 
   // Description-only hint row; the no-op render keeps the definition from
   // being filtered out (rows need a name, control, action, or render).

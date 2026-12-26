@@ -72,7 +72,8 @@ describe("SynchSettingTab", () => {
   });
 
   it("shows the idle sign-in action above server settings and persistent diagnostics when signed out", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
+    const updateApiBaseUrl = vi.fn(async () => {});
+    openSettingsTab({ updateApiBaseUrl });
 
     expect(getSettingNames()).toEqual([
       t("account"),
@@ -89,6 +90,8 @@ describe("SynchSettingTab", () => {
     expect(getButtonComponents()[0]?.disabled).toBe(false);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
+    expect(getTextComponents()).toEqual([]);
+    expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
   it("shows offline retry, server recovery, and diagnostics when stored sign-in needs online verification", async () => {
@@ -215,16 +218,6 @@ describe("SynchSettingTab", () => {
     await unlockedUrlInput?.change("https://new.sync.example.com");
     await unlockedSaveButton?.click();
     expect(updateApiBaseUrl).toHaveBeenCalledWith("https://new.sync.example.com");
-  });
-
-  it("shows sync diagnostics when signed in without a connected remote vault", () => {
-    openSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => false,
-    });
-
-    expect(getSettingNames()).toContain(t("diagnostics.header"));
-    expect(buttonTexts()).toContain(t("diagnostics.open"));
   });
 
   it("shows a first-row update notice that opens Community plugins when an update is available", async () => {
@@ -425,16 +418,6 @@ describe("SynchSettingTab", () => {
     );
   });
 
-  it("does not show the default API base URL before sign-in", async () => {
-    const updateApiBaseUrl = vi.fn(async () => {});
-    openSettingsTab({ getApiBaseUrl: () => "https://api.synch.run", updateApiBaseUrl });
-
-    expect(getToggleComponents()[0]?.value).toBe(false);
-    expect(getTextComponents()).toEqual([]);
-    expect(buttonTexts()).not.toContain(t("save"));
-    expect(updateApiBaseUrl).not.toHaveBeenCalled();
-  });
-
   it.each([true, false])("loads the organization only when connected settings render (blocked=%s)", (blocked) => {
     const ensureVaultSettings = vi.fn(async () => {});
     const tab = createConnectedSettingsTab({
@@ -448,12 +431,6 @@ describe("SynchSettingTab", () => {
     expect(ensureVaultSettings).not.toHaveBeenCalled();
     tab.open();
     expect(ensureVaultSettings).toHaveBeenCalledTimes(1);
-  });
-
-  it("skips the organization lookup until a vault is connected", () => {
-    const ensureVaultSettings = vi.fn(async () => {});
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false, ensureVaultSettings });
-    expect(ensureVaultSettings).not.toHaveBeenCalled();
   });
 
   it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {
@@ -497,10 +474,11 @@ describe("SynchSettingTab", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it("skips server version requests on official cloud", () => {
+  it("omits the server row and version request on official cloud", () => {
     const request = vi.fn();
     setRequestUrlMock(request);
     openConnectedSettingsTab();
+    expect(getSettingNames()).not.toContain(t("server.current"));
     expect(getSettingNames()).not.toContain(t("server.version"));
     expect(request).not.toHaveBeenCalled();
   });
@@ -523,22 +501,17 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
-  it("hides the read-only current server row for signed-in official cloud users", () => {
-    openConnectedSettingsTab({ getApiBaseUrl: () => "https://api.synch.run" });
-
-    expect(getSettingNames()).not.toContain(t("server.current"));
-  });
-
   it.each([
-    ["owner", true, true],
-    ["admin", true, true],
-    ["member", false, false],
-    [null, false, false],
-  ] as const)("limits management settings for organization role %s", (role, subscription, management) => {
+    ["owner", true],
+    ["admin", true],
+    ["member", false],
+    [null, false],
+  ] as const)("limits management settings for organization role %s", (role, management) => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
     openConnectedSettingsTab({ getOrganizationRole: () => role, ensureSubscriptionStatusCheck });
 
-    expect(getSettingNames().includes(t("subscription.label"))).toBe(subscription);
+    expect(getSettingNames().includes(t("subscription.label"))).toBe(management);
+    expect(getSettingDescriptions().includes(t("subscription.checking"))).toBe(management);
     expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
     expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(management ? 1 : 0);
     expect(getSettingNames()).toContain(t("sync.label"));
@@ -559,22 +532,13 @@ describe("SynchSettingTab", () => {
     expect(getSettingNames()).not.toContain(t("subscription.label"));
   });
 
-  it("shows subscription status after vault connection", () => {
-    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    openConnectedSettingsTab({ ensureSubscriptionStatusCheck });
-
-    expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
-    expect(getSettingNames()).toContain(t("subscription.label"));
-    expect(getSettingDescriptions()).toContain(t("subscription.checking"));
-  });
-
-  it("shows subscription status and upgrade action for signed-in official cloud users without a connected vault", async () => {
+  it.each([true, false])("opens the upgrade page on the free cloud plan (connected=%s)", async (connected) => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
     const openUpgradePage = vi.fn();
     openSettingsTab({
       hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => false,
-      getOrganizationRole: () => null,
+      hasConnectedRemoteVault: () => connected,
+      getOrganizationRole: () => connected ? "owner" : null,
       ensureSubscriptionStatusCheck,
       getSubscriptionStatus: () => ({
         state: "loaded",
@@ -595,52 +559,19 @@ describe("SynchSettingTab", () => {
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
-  it("hides subscription settings for signed-in self-hosted users without a connected vault", () => {
+  it.each([true, false])("skips subscriptions on self-hosted servers (connected=%s)", (connected) => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
     openSettingsTab({
       hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => false,
+      hasConnectedRemoteVault: () => connected,
       getApiBaseUrl: () => "https://custom.synch.test",
-      getOrganizationRole: () => null,
-      ensureSubscriptionStatusCheck,
-    });
-
-    expect(ensureSubscriptionStatusCheck).not.toHaveBeenCalled();
-    expect(getSettingNames()).not.toContain(t("subscription.label"));
-  });
-
-  it("hides subscription settings for custom API servers", () => {
-    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    openConnectedSettingsTab({
-      getApiBaseUrl: () => "https://custom.synch.test",
+      getOrganizationRole: () => connected ? "owner" : null,
       ensureSubscriptionStatusCheck,
     });
 
     expect(ensureSubscriptionStatusCheck).not.toHaveBeenCalled();
     expect(getSettingNames()).not.toContain(t("subscription.label"));
     expect(getSettingDescriptions()).not.toContain(t("subscription.checking"));
-  });
-
-  it("opens the upgrade page from free subscription settings", async () => {
-    const openUpgradePage = vi.fn();
-    openConnectedSettingsTab({
-      getSubscriptionStatus: () => ({
-        state: "loaded",
-        planId: "free",
-        billingInterval: null,
-        active: false,
-        status: "none",
-        cancelAtPeriodEnd: false,
-        periodEnd: null,
-      }),
-      openUpgradePage,
-    });
-
-    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
-    const upgradeButton = findButton(t("subscription.upgrade"));
-    await upgradeButton?.click();
-
-    expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
   it("shows Starter with Upgrade to Plus and Manage subscription buttons", async () => {
@@ -729,10 +660,13 @@ describe("SynchSettingTab", () => {
     expect(retrySubscriptionStatusCheck).toHaveBeenCalledTimes(1);
   });
 
-  it("disables the self-hosted server URL during device sign-in", async () => {
+  it.each([
+    ["isDeviceLoginInProgress", "server.descFinishSignIn"],
+    ["hasConnectedRemoteVault", "server.descDisconnectVault"],
+  ] as const)("locks the server URL when %s is true", async (flag, description) => {
     const updateApiBaseUrl = vi.fn(async () => {});
     openSettingsTab({
-      isDeviceLoginInProgress: () => true,
+      [flag]: () => true,
       getApiBaseUrl: () => "https://api.synch.test",
       updateApiBaseUrl,
     });
@@ -742,27 +676,7 @@ describe("SynchSettingTab", () => {
     const saveButton = findButton(t("save"));
     expect(apiBaseUrlInput?.disabled).toBe(true);
     expect(saveButton?.disabled).toBe(true);
-
-    await apiBaseUrlInput?.change("https://custom.synch.test");
-    await saveButton?.click();
-
-    expect(updateApiBaseUrl).not.toHaveBeenCalled();
-  });
-
-  it("disables the self-hosted server URL while a vault is connected", async () => {
-    const updateApiBaseUrl = vi.fn(async () => {});
-    openSettingsTab({
-      hasConnectedRemoteVault: () => true,
-      getApiBaseUrl: () => "https://api.synch.test",
-      updateApiBaseUrl,
-    });
-
-    expect(getToggleComponents()[0]?.disabled).toBe(true);
-    const apiBaseUrlInput = getTextComponents()[0];
-    const saveButton = getButtonComponents()[1];
-    expect(apiBaseUrlInput?.disabled).toBe(true);
-    expect(saveButton?.disabled).toBe(true);
-    expect(getSettingDescriptions()[1]).toBe(t("server.descDisconnectVault"));
+    expect(getSettingDescriptions()[1]).toBe(t(description));
 
     await apiBaseUrlInput?.change("https://custom.synch.test");
     await saveButton?.click();
@@ -784,8 +698,6 @@ describe("SynchSettingTab", () => {
           state: "pending_network" as const,
           token: "stored-token",
         }),
-        // The network-required row has no render callback; an available
-        // update keeps this scenario exercising a rendered row.
         getCommunityPluginUpdateStatus: () => ({
           state: "update_available" as const,
           currentVersion: "0.0.1",
