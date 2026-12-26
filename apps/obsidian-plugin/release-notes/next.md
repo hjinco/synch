@@ -10,6 +10,8 @@
 - Show sync conflict notices for 10 seconds. Include an **Open conflict view** button only when a conflict copy was saved.
 - Unresolved conflict count badge in the desktop status bar and mobile status indicator that opens the Sync conflicts view on click.
 - **Sync conflicts** and **Version history** entries alongside **Deleted files** in Synch settings.
+- Glob-based **Ignore patterns** (`*`, `**`, `?`) in File sync settings with inline syntax validation and a live preview of matching vault files.
+- **Exclude from Synch** / **Include in Synch** actions in the file explorer context menu for folders and files.
 
 ## Changed
 
@@ -29,6 +31,7 @@
 - Localize backend sync and vault policy errors across all 6 supported languages (`en`, `ko`, `ja`, `de`, `zh-tw`, `zh-cn`).
 - Keep the conflict list at the same scroll position when selecting files.
 - Add a loading state and duplicate-click guard on **Resolve…** while conflict previews load.
+- Upgrade the folder picker modal with live search filtering, collapsible folder hierarchy, and in-place toggle updates that preserve scroll position.
 
 ## Fixed
 

@@ -258,6 +258,7 @@ export class MockTextComponent {
   inputEl = {
     type: "text",
     value: "",
+    rows: 0,
     autocomplete: "",
     readOnly: false,
     attributes: this.inputAttributes,
@@ -707,6 +708,10 @@ export class Setting {
   }
 
   addText(callback: (text: MockTextComponent) => void): this {
+    return this.addComponent(textComponents, new MockTextComponent(), callback);
+  }
+
+  addTextArea(callback: (text: MockTextComponent) => void): this {
     return this.addComponent(textComponents, new MockTextComponent(), callback);
   }
 

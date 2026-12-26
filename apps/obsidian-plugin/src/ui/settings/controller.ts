@@ -74,6 +74,8 @@ export interface SynchSettingsController {
   ): Promise<void>;
   updateExcludedFolders(paths: string[]): Promise<void>;
   listSelectableExcludedFolderPaths(): string[];
+  updateExcludedPatterns(patterns: string[]): Promise<void>;
+  listVaultFilePaths(): string[];
   updateIncludedHiddenFolders(paths: string[]): Promise<void>;
   listSelectableIncludedHiddenFolderPaths(): Promise<string[]>;
   updateVaultConfigSyncRule<K extends keyof VaultConfigSyncRules>(

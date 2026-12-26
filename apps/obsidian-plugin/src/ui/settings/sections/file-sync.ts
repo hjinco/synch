@@ -1,6 +1,6 @@
 import type { App, SettingDefinitionRender } from "obsidian";
 import { t } from "../../../i18n";
-import { FolderSelectionModal } from "../modals";
+import { FolderSelectionModal, IgnorePatternsModal } from "../modals";
 import type { RefreshSettings } from "./shared";
 
 interface FolderRule {
@@ -8,6 +8,37 @@ interface FolderRule {
   folders: string[];
   load: () => string[] | Promise<string[]>;
   update: (paths: string[]) => Promise<void>;
+}
+
+interface IgnorePatternsRule {
+  patterns: string[];
+  loadVaultFilePaths: () => string[];
+  update: (patterns: string[]) => Promise<void>;
+}
+
+export function ignorePatternsItem(
+  app: App,
+  refresh: RefreshSettings,
+  { patterns, loadVaultFilePaths, update }: IgnorePatternsRule,
+): SettingDefinitionRender {
+  return {
+    name: t("ignorePatterns.header"),
+    render(setting) {
+      setting.setDesc(patterns.length
+        ? t("ignorePatterns.count", { count: patterns.length })
+        : t("ignorePatterns.none"));
+      setting.addButton(button => button.setButtonText(t("manage")).onClick(() => {
+        new IgnorePatternsModal(app, {
+          initialPatterns: patterns,
+          vaultFilePaths: loadVaultFilePaths(),
+          onSubmit: async (nextPatterns) => {
+            await update(nextPatterns);
+            refresh();
+          },
+        }).open();
+      }));
+    },
+  };
 }
 
 export function folderRuleItems(
