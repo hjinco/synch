@@ -11,6 +11,7 @@ import { openSynchStatusMenu } from "./status-menu";
 export class SynchMobileStatusIndicator {
   private indicator: HTMLElement | null = null;
   private icon: HTMLElement | null = null;
+  private conflictsOnly = false;
   private conflictBadge: HTMLElement | null = null;
 
   constructor(
@@ -35,15 +36,7 @@ export class SynchMobileStatusIndicator {
       if (!this.indicator) {
         return;
       }
-      const state = this.state.getSyncState();
-      const hasStorageWarning = this.state.getStorageDisplayState() !== "normal";
-      const hasConflicts = (this.state.getConflictCount?.() ?? 0) > 0;
-      if (
-        hasConflicts &&
-        !hasStorageWarning &&
-        (state === "up_to_date" || state === "not_ready") &&
-        this.state.openConflictPane
-      ) {
+      if (this.conflictsOnly) {
         void this.state.openConflictPane();
         return;
       }
@@ -72,12 +65,12 @@ export class SynchMobileStatusIndicator {
     const shouldHide = !hasStorageWarning && !hasConflicts && isIdleState;
     this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
     setSyncStateClass(this.indicator, hasStorageWarning ? null : state);
-    const conflictsOnly = !hasStorageWarning && isIdleState && hasConflicts;
+    this.conflictsOnly = !hasStorageWarning && isIdleState && hasConflicts;
     if (this.icon) {
-      setIcon(this.icon, conflictsOnly ? "git-merge" : icon);
+      setIcon(this.icon, this.conflictsOnly ? "git-merge" : icon);
     }
 
-    if (conflictsOnly) {
+    if (this.conflictsOnly) {
       this.indicator.setAttribute("aria-label", t("conflict.badge", { count: conflictCount }));
     }
 

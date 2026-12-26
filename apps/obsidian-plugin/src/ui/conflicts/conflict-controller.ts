@@ -41,12 +41,10 @@ import {
  * the common shape when a device adds to the end of a note, and it is safe
  * because nothing the original had is lost.
  */
-function mergeSides(original: string, copy: string): string | null {
-  if (original === copy) {
-    return original;
-  }
-
-  return copy.startsWith(original) ? copy : null;
+function mergeSides(path: string, original: string | null, copy: string | null): string | null {
+  return original !== null && copy !== null && !isImagePath(path) && copy.startsWith(original)
+    ? copy
+    : null;
 }
 
 export interface SynchConflictControllerDeps {
@@ -144,9 +142,7 @@ export class SynchConflictController implements ConflictViewController {
       copyFile: { path: copy.path, bytes: copy.bytes },
       original: originalText,
       copy: copyText,
-      merged: originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null,
+      merged: mergeSides(originalPath, originalText, copyText),
     };
   }
 
@@ -182,34 +178,23 @@ export class SynchConflictController implements ConflictViewController {
 
     if (action === "keep-original") {
       if (!current.original) throw filesChanged();
-    } else if (typeof action === "object" && action.type === "merge-custom") {
-      const originalText = current.original ? decodeConflictText(current.original.bytes) : null;
-      const copyText = decodeConflictText(current.copy.bytes);
-      if (!current.original || originalText === null || copyText === null || isImagePath(originalPath)) {
-        throw new Error("These versions cannot be merged as text.");
-      }
-      const replacementText = action.mergedText;
-      expectedOriginal = new TextEncoder().encode(replacementText);
-      const { vault } = this.deps.plugin.app;
-      const original = current.original;
-      await vault.process(original.file, (content) => {
-        this.assertCurrent(original);
-        this.assertCurrent(current.copy);
-        if (content !== originalText) throw filesChanged();
-        return replacementText;
-      });
     } else {
       const originalText = current.original ? decodeConflictText(current.original.bytes) : null;
       const copyText = decodeConflictText(current.copy.bytes);
-      const merged = originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null;
-      if (action === "merge" && merged === null) {
+      if (action === "merge" && mergeSides(originalPath, originalText, copyText) === null) {
         throw new Error("These versions cannot be merged automatically.");
       }
-      const replacementText = action === "merge" ? merged : copyText;
-      // An allowed merge is append-only, so its exact bytes are the copy's.
+
+      // An automatic merge is append-only, so only custom merges need new bytes.
+      let replacementText = copyText;
       expectedOriginal = current.copy.bytes;
+      if (typeof action === "object") {
+        if (originalText === null || copyText === null || isImagePath(originalPath)) {
+          throw new Error("These versions cannot be merged as text.");
+        }
+        replacementText = action.mergedText;
+        expectedOriginal = new TextEncoder().encode(replacementText);
+      }
       const { vault } = this.deps.plugin.app;
 
       if (!current.original) {

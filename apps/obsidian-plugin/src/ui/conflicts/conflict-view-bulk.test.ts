@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { TFile, type WorkspaceLeaf } from "obsidian";
+import type { WorkspaceLeaf } from "obsidian";
 
 import { getNotices, resetObsidianMocks } from "../../test-stubs/obsidian";
 import type { SynchConflictFile } from "../contracts";
@@ -39,10 +39,6 @@ function makePreview(conflict: SynchConflictFile): ConflictPreview {
 }
 
 function createDomView(conflicts: SynchConflictFile[]) {
-  const openFile = vi.fn(async () => undefined);
-  const fileMap = new Map(
-    conflicts.map((c) => [c.originalPath, Object.assign(new TFile(), { path: c.originalPath })]),
-  );
   const controller: ConflictViewController = {
     listConflicts: vi.fn(async () => conflicts),
     previewConflict: vi.fn(async (copyPath: string) => {
@@ -54,17 +50,7 @@ function createDomView(conflicts: SynchConflictFile[]) {
   };
   const view = new SynchConflictView({} as WorkspaceLeaf, controller);
   const root = createEl("div");
-  Object.assign(view, {
-    contentEl: root,
-    app: {
-      vault: {
-        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
-      },
-      workspace: {
-        getLeaf: () => ({ openFile }),
-      },
-    },
-  });
+  view.contentEl = root;
   const runConfirmedBatch = async (button: HTMLButtonElement) => {
     const refreshed = Promise.withResolvers<void>();
     vi.mocked(controller.listConflicts).mockImplementationOnce(async () => {
@@ -75,7 +61,7 @@ function createDomView(conflicts: SynchConflictFile[]) {
     button.click();
     await refreshed.promise;
   };
-  return { view, root, controller, openFile, runConfirmedBatch };
+  return { view, root, controller, runConfirmedBatch };
 }
 
 function selectAll(root: HTMLElement) {
@@ -84,7 +70,7 @@ function selectAll(root: HTMLElement) {
   checkbox.dispatchEvent(new Event("change"));
 }
 
-describe("SynchConflictView bulk actions and keyboard controls", () => {
+describe("SynchConflictView bulk actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetObsidianMocks();
@@ -173,30 +159,5 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     expect(notices[notices.length - 1]?.message).toContain("Resolved 1 conflict");
     expect(notices[notices.length - 1]?.message).toContain("1 skipped");
     expect(notices[notices.length - 1]?.message).toContain("Work/Notes.md");
-  });
-
-  it("renders native button controls for refresh, file link, and dismiss", async () => {
-    const { view, root, controller, openFile } = createDomView([conflictA]);
-    await view.refresh();
-    vi.mocked(controller.listConflicts).mockClear();
-
-    const refresh = root.querySelector(".synch-conflict-refresh");
-    expect(refresh).toBeInstanceOf(HTMLButtonElement);
-    expect((refresh as HTMLButtonElement).type).toBe("button");
-    (refresh as HTMLButtonElement).click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(controller.listConflicts).toHaveBeenCalledOnce();
-
-    const fileLink = root.querySelector(".synch-conflict-row-name");
-    expect(fileLink).toBeInstanceOf(HTMLButtonElement);
-    expect((fileLink as HTMLButtonElement).type).toBe("button");
-    (fileLink as HTMLButtonElement).click();
-    expect(openFile).toHaveBeenCalledOnce();
-
-    const dismiss = root.querySelector(".synch-conflict-dismiss");
-    expect(dismiss).toBeInstanceOf(HTMLButtonElement);
-    expect((dismiss as HTMLButtonElement).type).toBe("button");
-    (dismiss as HTMLButtonElement).click();
-    expect(controller.hideConflict).toHaveBeenCalledWith(conflictA.copyPath);
   });
 });

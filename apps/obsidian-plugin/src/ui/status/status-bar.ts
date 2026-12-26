@@ -8,7 +8,7 @@ import type {
   SynchStorageDisplayState,
   SynchSyncState,
 } from "../contracts";
-import { createNativeIconButton } from "../native-button";
+import { createNativeButton, createNativeIconButton } from "../native-button";
 
 import { openSynchStatusMenu } from "./status-menu";
 
@@ -17,7 +17,7 @@ interface SynchStatusBarState {
   getSyncPercent(): number;
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
-  getConflictCount?(): number;
+  getConflictCount(): number;
 }
 
 export interface SynchStatusBarController extends SynchStatusBarState {
@@ -61,7 +61,7 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
-  const conflictCount = Math.max(0, source.getConflictCount?.() ?? 0);
+  const conflictCount = source.getConflictCount();
   const hasStorageWarning = storage !== "normal";
   const label = storage === "needs_more_storage"
     ? t("storage.needsMore")
@@ -146,15 +146,14 @@ export class SynchStatusBar {
     if (conflictCount > 0) {
       const badgeLabel = t("conflict.badge", { count: conflictCount });
       if (!this.conflictBadge) {
-        const badge = this.statusBar.createEl("button", {
+        this.conflictBadge = createNativeButton(this.statusBar, {
           cls: "synch-status-bar-conflicts",
-          attr: { type: "button" },
+          ariaLabel: badgeLabel,
+          onClick: (event) => {
+            event.stopPropagation();
+            void this.state.openConflictPane();
+          },
         });
-        this.plugin.registerDomEvent(badge, "click", (event: Event) => {
-          event.stopPropagation();
-          void this.state.openConflictPane?.();
-        });
-        this.conflictBadge = badge;
       }
       this.conflictBadge.setText(badgeLabel);
       this.conflictBadge.setAttribute("aria-label", badgeLabel);

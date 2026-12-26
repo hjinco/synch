@@ -229,7 +229,6 @@ export class SynchConflictView extends ItemView {
         void this.refresh();
       },
     });
-    refresh.toggleClass("is-disabled", this.loading);
     refresh.setAttribute(FOCUS_KEY_ATTR, "conflict:refresh");
     this.refreshButton = refresh;
   }
@@ -371,12 +370,11 @@ export class SynchConflictView extends ItemView {
     container: HTMLElement,
     label: string,
     onClick: () => void | Promise<void>,
-    primary = false,
   ): HTMLButtonElement {
     return createNativeButton(container, {
       ariaLabel: label,
       text: label,
-      cls: primary ? "synch-conflict-action mod-cta" : "synch-conflict-action",
+      cls: "synch-conflict-action",
       disabled: this.loading || this.resolving,
       onClick: () => {
         void onClick();

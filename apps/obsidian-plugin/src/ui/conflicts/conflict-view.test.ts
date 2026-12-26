@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { TFile, type WorkspaceLeaf } from "obsidian";
 
 import { t } from "../../i18n";
-
+import { getNotices, resetObsidianMocks } from "../../test-stubs/obsidian";
 import type { SynchConflictFile } from "../contracts";
+import type { ConflictPreview } from "./conflict-preview";
 import type { ConflictPreviewModalOptions } from "./conflict-preview-modal";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { SynchConflictView, type ConflictViewController } from "./conflict-view";
@@ -33,16 +34,15 @@ const conflict: SynchConflictFile = {
 type ViewHandlers = {
   render(): void;
   openPreview(conflict: SynchConflictFile): Promise<void>;
-  renderRow(container: HTMLElement, conflict: SynchConflictFile): void;
-  addButton(container: HTMLElement, label: string, onClick: () => void | Promise<void>, primary?: boolean): HTMLButtonElement;
+};
+
+const displayed = {
+  original: "one\n", copy: "one\ncopy\n", merged: "one\ncopy\n",
+  originalFile: { path: "note.md", bytes: new TextEncoder().encode("one\n") },
+  copyFile: { path: conflict.copyPath, bytes: new TextEncoder().encode("one\ncopy\n") },
 };
 
 function fixture() {
-  const displayed = {
-    original: "one\n", copy: "one\ncopy\n", merged: "one\ncopy\n",
-    originalFile: { path: "note.md", bytes: new TextEncoder().encode("one\n") },
-    copyFile: { path: conflict.copyPath, bytes: new TextEncoder().encode("one\ncopy\n") },
-  };
   const controller: ConflictViewController = {
     listConflicts: vi.fn(async () => [conflict]),
     previewConflict: vi.fn(async () => displayed),
@@ -53,14 +53,14 @@ function fixture() {
   const handlers = view as unknown as ViewHandlers;
   vi.spyOn(handlers, "render").mockImplementation(() => {});
   vi.spyOn(view, "refresh").mockResolvedValue(undefined);
-  return { displayed, controller, view, handlers };
+  return { controller, view, handlers };
 }
 
 describe("SynchConflictView merge confirmation", () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it.each(["keep-original", "keep-copy", "merge"] as const)("passes the exact displayed snapshot through confirmation for %s", async (action) => {
-    const { displayed, controller, handlers } = fixture();
+    const { controller, handlers } = fixture();
     let confirm!: (accepted: boolean) => void;
     vi.mocked(openConfirmModal).mockReturnValueOnce(
       new Promise<boolean>((resolve) => { confirm = resolve; }),
@@ -86,24 +86,8 @@ describe("SynchConflictView merge confirmation", () => {
     expect(controller.previewConflict).toHaveBeenCalledOnce();
   });
 
-  it("opens the comparison from the list without preloading file contents", async () => {
-    const { controller, view, handlers } = fixture();
-    const openPreview = vi.spyOn(handlers, "openPreview").mockResolvedValue(undefined);
-    const addButton = vi.spyOn(handlers, "addButton").mockReturnValue({
-      setAttribute: vi.fn(),
-    } as unknown as HTMLButtonElement);
-
-    handlers.renderRow(view.contentEl, conflict);
-    await addButton.mock.calls[0][2]();
-
-    expect(addButton).toHaveBeenCalledOnce();
-    expect(openPreview).toHaveBeenCalledWith(conflict);
-    expect(controller.previewConflict).not.toHaveBeenCalled();
-    expect(controller.resolveConflict).not.toHaveBeenCalled();
-  });
-
   it("applies custom hunk merge in one step without opening a second confirmation modal", async () => {
-    const { displayed, controller, handlers } = fixture();
+    const { controller, handlers } = fixture();
     const resolved = Promise.withResolvers<void>();
     vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
 
@@ -221,6 +205,8 @@ describe("SynchConflictView accessible native buttons", () => {
 
     await view.refresh();
 
+    expect(Array.from(view.contentEl.querySelectorAll("button"), (button) => button.getAttribute("aria-label")))
+      .toEqual([t("refresh"), nestedConflict.originalPath, t("conflict.dismiss"), `${t("conflict.resolve")}…`]);
     const refresh = view.contentEl.querySelector(".synch-conflict-refresh");
     expect(refresh).toBeInstanceOf(HTMLButtonElement);
     if (!(refresh instanceof HTMLButtonElement)) throw new Error("Missing refresh button");
@@ -257,6 +243,46 @@ describe("SynchConflictView accessible native buttons", () => {
     await Promise.resolve();
     expect(controller.hideConflict).toHaveBeenCalledWith(nestedConflict.copyPath);
     expect(controller.listConflicts).toHaveBeenCalledOnce();
+  });
+
+  it("loads a comparison only on demand and prevents duplicate previews", async () => {
+    showComparison.mockClear();
+    const { controller, view } = domFixture([conflict, { ...conflict, copyPath: "other.md" }]);
+    const pending = Promise.withResolvers<ConflictPreview>();
+    vi.mocked(controller.previewConflict).mockReturnValueOnce(pending.promise);
+    await view.refresh();
+    expect(controller.previewConflict).not.toHaveBeenCalled();
+
+    const buttons = () => view.contentEl.querySelectorAll<HTMLButtonElement>("button.synch-conflict-action");
+    expect(buttons()[0].type).toBe("button");
+    buttons()[0].click();
+    expect(buttons()[0].disabled).toBe(true);
+    expect(buttons()[0].textContent).toBe(t("preview.loading"));
+    expect(buttons()[1].textContent).toBe(`${t("conflict.resolve")}…`);
+    buttons()[0].click();
+    buttons()[1].click();
+    expect(controller.previewConflict).toHaveBeenCalledOnce();
+    expect(controller.previewConflict).toHaveBeenCalledWith(conflict.copyPath);
+
+    pending.resolve(displayed);
+    await pending.promise;
+    expect(showComparison).toHaveBeenCalledOnce();
+    expect(buttons()[0].disabled).toBe(false);
+    expect(buttons()[0].textContent).toBe(`${t("conflict.resolve")}…`);
+    expect(controller.resolveConflict).not.toHaveBeenCalled();
+  });
+
+  it("restores the resolve button and reports preview failures", async () => {
+    resetObsidianMocks();
+    const { view, controller } = domFixture();
+    vi.mocked(controller.previewConflict).mockRejectedValueOnce(new Error("Disk busy"));
+    await view.refresh();
+    const resolve = () => view.contentEl.querySelector<HTMLButtonElement>(".synch-conflict-action")!;
+    resolve().click();
+    expect(resolve().disabled).toBe(true);
+    await Promise.resolve();
+    expect(resolve().disabled).toBe(false);
+    expect(getNotices().at(-1)?.message).toBe(t("conflict.resolveFailed", { message: "Disk busy" }));
   });
 
   it("disables the refresh button while loading and restores focus when refresh finishes", async () => {

@@ -55,6 +55,7 @@ export function createState(
   return {
     getSyncState: () => syncState,
     getSyncPercent: () => percent,
+    getConflictCount: () => 0,
     getStorageDisplayState: () => "normal",
     isSyncEnabled: () => syncState !== "paused",
     hasConnectedRemoteVault: () => syncState !== "not_ready",

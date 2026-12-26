@@ -183,14 +183,8 @@ describe("SynchStatusBar", () => {
   it("displays a clickable conflict count badge and clears it at zero", () => {
     const plugin = createStatusPlugin();
     let conflictCount = 3;
-    let openedConflicts = 0;
-    const bar = new SynchStatusBar(plugin, {
-      ...createState("up_to_date", 100),
-      getConflictCount: () => conflictCount,
-      openConflictPane: async () => {
-        openedConflicts += 1;
-      },
-    });
+    const state = createState("up_to_date", 100, { getConflictCount: () => conflictCount });
+    const bar = new SynchStatusBar(plugin, state);
     bar.initialize();
 
     const item = plugin.addedStatusBarItems[0];
@@ -201,7 +195,7 @@ describe("SynchStatusBar", () => {
     expect(item.classList.contains("synch-status-has-conflicts")).toBe(true);
 
     badge.click();
-    expect(openedConflicts).toBe(1);
+    expect(state.openConflictPane).toHaveBeenCalledOnce();
     expect(plugin.openedSettings).toEqual([]);
 
     conflictCount = 1;

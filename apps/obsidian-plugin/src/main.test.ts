@@ -31,7 +31,7 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
-it("refreshes status indicators only for sync and storage events", () => {
+it("refreshes status indicators only for sync, storage, and conflict count events", () => {
   const plugin = createPlugin();
   const handleUiEvent = vi.fn();
   const queueRefresh = vi.fn();

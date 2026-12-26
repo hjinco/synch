@@ -1590,14 +1590,7 @@ button.synch-conflict-dismiss:hover:not(:disabled) {
   color: var(--icon-color-hover);
 }
 
-button.synch-conflict-refresh:focus-visible,
-button.synch-conflict-dismiss:focus-visible {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: 2px;
-}
-
-button.synch-conflict-refresh:disabled,
-.synch-conflict-refresh.is-disabled {
+button.synch-conflict-refresh:disabled {
   cursor: default;
   opacity: 0.5;
   pointer-events: none;
@@ -1761,7 +1754,7 @@ button.synch-conflict-row-name:hover {
 }
 
 button.synch-conflict-row-name:focus-visible,
-.synch-conflict-refresh:focus-visible,
+button.synch-conflict-refresh:focus-visible,
 button.synch-conflict-dismiss:focus-visible,
 .synch-conflict-row-actions button.synch-conflict-action:focus-visible {
   outline: 2px solid var(--interactive-accent);
