@@ -53,8 +53,8 @@ export type EntryLookup =
     pending: {
       limit: number | null;
       exclude: string[];
-      /** Optional watcher hint. Return all deletes, displacements and matching hashes, or the full queue. */
-      event?: { hash: string | null };
+      /** Optional watcher hint. Keep legacy and path-matching deletes, displacements and matching hashes. A full queue is valid. */
+      event?: { path: string; oldPath: string | null; hash: string | null };
     };
   }
   /** Status "blocked" with this `pendingBlockedReason`. */

@@ -120,7 +120,7 @@ describe("Dexie pending pages", () => {
     const store = await createDexieSyncStore(plugin);
     onTestFinished(() => store.close());
     const owners = async (hash: string | null) => {
-      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]);
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event: { path: "new.md", oldPath: null, hash } } }]);
       return rows.map(row => row.entryId);
     };
     expect(await owners(null)).toEqual(["moved", "copy", "deleted"]);
@@ -133,6 +133,38 @@ describe("Dexie pending pages", () => {
     expect(await owners("next-hash")).toEqual(["same"]);
     const [full] = await store.readEntries([{ pending: { limit: null, exclude: [] } }]);
     expect(full.map(row => row.entryId)).toEqual(["same", "unrelated"]);
+  });
+
+  it("reads only matching v3 deletes and keeps legacy deletes across rewrites", async () => {
+    const { store } = await fixture(0);
+    const pendingV3 = { metadataKeyVersion: 1, contentKeyVersion: null, length: null, contentRef: null };
+    const deletion = (id: string): EntryRecord => ({
+      ...pending(id), pendingV3, basePath: id + ".md", pendingOp: "delete",
+      pendingBlobId: null, pendingHash: null, localDeleted: true, localPathKey: null,
+    });
+    const write = (put: EntryRecord[]) => store.transactEntries({ op: "reconcile", entries: [], blobs: [] }, () => ({
+      put, remove: [], blobs: [], progress: { completedEntries: 0, totalEntries: 0 },
+    }));
+    await write([
+      ...records(256).map(row => deletion(row.entryId)),
+      { ...deletion("legacy"), pendingV3: undefined, basePath: null },
+      { ...deletion("blocked"), basePath: "0001.md", pendingStatus: "blocked", pendingBlockedReason: "incompatible_path" },
+    ]);
+    const owners = async (oldPath: string | null) => {
+      const event = { path: "0007.md", oldPath, hash: null };
+      const [rows] = await store.readEntries([{ pending: { limit: null, exclude: [], event } }]);
+      return rows.map(row => row.entryId);
+    };
+    const reads = vi.spyOn(IDBIndex.prototype, "getAll");
+    try {
+      expect(await owners("0001.md")).toEqual(["0001", "0007", "legacy"]);
+      expect(reads.mock.results.reduce((n, read) => read.type === "return" ? n + read.value.result.length : n, 0)).toBe(3);
+    } finally {
+      reads.mockRestore();
+    }
+    await write([deletion("legacy"), clean("0007")]);
+    expect(await owners(null)).toEqual([]);
+    expect(await owners("0001.md")).toEqual(["0001"]);
   });
 
   it("preserves creation order across skipped IDs, ties and short tails", async () => {

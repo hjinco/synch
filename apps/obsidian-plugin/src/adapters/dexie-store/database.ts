@@ -21,7 +21,13 @@ const entriesV4 = "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMu
 const entriesV8 = "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId";
 
 // A sparse index keeps each incremental pull independent of vault size.
-type IndexedEntry = EntryRecord & { installingId?: string };
+type IndexedEntry = EntryRecord & { installingId?: string; legacyDelete?: number };
+
+export const DELETE_PATH_INDEX = "[pendingStatus+pendingOp+basePath]";
+
+function legacyDelete(row: EntryRecord): boolean {
+  return row.pendingStatus === "pending" && row.pendingOp === "delete" && row.pendingV3 == null;
+}
 
 type LegacyEntryFields = {
   dirty?: boolean;
@@ -44,8 +50,9 @@ function sameRevision(a: unknown, b: unknown, depth = 2): boolean {
 
 // Released plugins wrote both copies from the same mutation. Only strip
 // duplicates on the IndexedDB read copy, leaving the original intact on error.
-export function readEntry(row: EntryRecord & LegacyEntryFields): EntryRecord {
+export function readEntry(row: IndexedEntry & LegacyEntryFields): EntryRecord {
   if (!row) return row;
+  delete row.legacyDelete;
   const hasLegacyBase = "pendingBaseRevision" in row || "pendingBaseV3" in row ||
     "pendingBaseBlobId" in row || "pendingBaseHash" in row;
   if (!hasLegacyBase && !("dirty" in row)) return row;
@@ -69,6 +76,8 @@ function installing(row: EntryRecord): boolean {
 export function indexEntry(row: IndexedEntry): IndexedEntry {
   if (installing(row)) row.installingId = row.entryId;
   else delete row.installingId;
+  if (legacyDelete(row)) row.legacyDelete = 1;
+  else delete row.legacyDelete;
   return row;
 }
 
@@ -158,6 +167,17 @@ export class SyncDexieDatabase extends Dexie {
     // IndexedDB maintains these sparse indexes even for writes by an
     // earlier plugin version. No new per-entry flags need backfilling.
     this.version(10).stores({ entries: entriesV8 + ",pendingOp,pendingHash,v3Displacement.slot" });
+    // V2 paths can be encrypted and differ from basePath. Only those
+    // deletions need a separate key, even when basePath is absent.
+    this.version(11).stores({
+      entries: entriesV8 + ",pendingHash,v3Displacement.slot,legacyDelete," + DELETE_PATH_INDEX,
+    }).upgrade(async tx => {
+      await tx.table<IndexedEntry>("entries")
+        .where("[pendingStatus+pendingCreatedAt+entryId]")
+        .between(["pending"], ["pending", []])
+        .filter(legacyDelete)
+        .modify({ legacyDelete: 1 });
+    });
     this.on("populate", enableScanPages);
   }
 }

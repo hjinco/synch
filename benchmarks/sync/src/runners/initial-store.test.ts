@@ -10,7 +10,7 @@ it("keeps owner hints and progress consistent when pending records change", asyn
     pendingOp: "upsert", pendingHash: "digest",
   };
   const owners = async (hash: string | null = null) =>
-    (await store.readEntries([{ pending: { limit: null, exclude: [], event: { hash } } }]))[0];
+    (await store.readEntries([{ pending: { limit: null, exclude: [], event: { path: "a.md", oldPath: null, hash } } }]))[0];
   const write = (put: EntryRecord[], remove: string[], totalEntries = 0) =>
     store.transactEntries({ op: "test", entries: [], blobs: [] }, () => ({
       put, remove, blobs: [], progress: { totalEntries, completedEntries: 0 },

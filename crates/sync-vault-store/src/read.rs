@@ -185,6 +185,8 @@ impl Read for PendingOwners<'_> {
             limit: None,
             exclude: vec![],
             event: Some(super::PendingEvent {
+                path: self.path.to_owned(),
+                old_path: self.old_path.map(str::to_owned),
                 hash: self.hash.map(str::to_owned),
             }),
         };

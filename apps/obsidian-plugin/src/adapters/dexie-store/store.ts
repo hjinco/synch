@@ -20,6 +20,7 @@ import {
   MIN_PENDING_CREATED_AT,
   PROGRESS_SNAPSHOT_VERSION,
   SyncDexieDatabase,
+  DELETE_PATH_INDEX,
   indexEntry,
   readEntry,
   syncStoreDbName,
@@ -327,12 +328,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (event && limit === null && !exclude.length) {
       return this.db.transaction("r", entries, async tx => {
         const indexes = tx.idbtrans.objectStore("entries").indexNames;
-        if (!indexes.contains("pendingOp") || !indexes.contains("v3Displacement.slot")
+        if (!indexes.contains(DELETE_PATH_INDEX) || !indexes.contains("legacyDelete") || !indexes.contains("v3Displacement.slot")
           || (event.hash != null && !indexes.contains("pendingHash"))) return collection.toArray();
-        // A pending delete may need its encrypted v2 path opened in Rust.
-        // Keep all deletes and the original queue order, including ties.
+        const paths = [event.path];
+        if (event.oldPath != null && event.oldPath !== event.path) paths.push(event.oldPath);
         const groups = await Promise.all([
-          entries.where("pendingOp").equals("delete").toArray(),
+          ...paths.map(path => entries.where(DELETE_PATH_INDEX).equals(["pending", "delete", path]).toArray()),
+          entries.where("legacyDelete").equals(1).toArray(),
           entries.where("v3Displacement.slot").aboveOrEqual(0).toArray(),
           event.hash == null ? [] : entries.where("pendingHash").equals(event.hash).toArray(),
         ]);

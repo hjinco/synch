@@ -131,6 +131,8 @@ fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order(
     let owners = |hash: Option<&str>| {
         let lookup = Lookup::Pending {
             event: Some(sync_vault_store::PendingEvent {
+                path: "new.md".into(),
+                old_path: Some("old.md".into()),
                 hash: hash.map(str::to_owned),
             }),
             limit: None,
@@ -161,7 +163,7 @@ fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order(
 }
 
 #[test]
-fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_pending_uploads() {
+fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_uploads_or_deletes() {
     use crate::app_data::AppData;
     use rusqlite::StatementStatus;
 
@@ -172,8 +174,10 @@ fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_pending_
         .connect(vault.path(), "server", "vault")
         .unwrap();
     let db = store.db();
-    db.execute_batch("DROP INDEX pending_recovery; DROP INDEX pending_content;")
-        .unwrap();
+    db.execute_batch(
+        "DROP INDEX pending_fallback; DROP INDEX pending_delete_path; DROP INDEX pending_content;",
+    )
+    .unwrap();
     let mut draft = Record {
         pending_status: Some(Status::Pending),
         pending_blocked_reason: None,
@@ -186,18 +190,36 @@ fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_pending_
         draft.pending_hash = Some(format!("hash-{i}"));
         put(db, std::slice::from_ref(&draft)).unwrap();
     }
+    draft.pending_op = Some(Operation::Delete);
+    draft.pending_hash = None;
+    draft.pending_v3 = Some(
+        serde_json::from_value(json!({
+            "metadataKeyVersion":9, "contentRef":null, "length":null, "contentKeyVersion":null
+        }))
+        .unwrap(),
+    );
+    for i in 0..256 {
+        draft.entry_id = format!("delete-{i}");
+        draft.base_path = Some(format!("{i}.md"));
+        put(db, std::slice::from_ref(&draft)).unwrap();
+    }
     drop(store);
 
     // Count SQLite VM instructions instead of relying on a wall-clock limit.
     let cost = |db: &Connection| {
         let mut query = db.prepare(PENDING_OWNERS).unwrap();
         let result = query
-            .query_map(["hash-42"], read_record)
+            .query_map(["hash-42", "41.md", "43.md"], read_record)
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].entry_id, "file-42");
+        assert_eq!(
+            result
+                .iter()
+                .map(|row| row.entry_id.as_str())
+                .collect::<Vec<_>>(),
+            ["delete-41", "delete-43", "file-42"]
+        );
         query.get_status(StatementStatus::VmStep)
     };
     let before = cost(replica.inspect().unwrap().db());
@@ -222,7 +244,11 @@ fn malformed_extensions_do_not_prevent_opening_or_hide_pending_owners() {
     let lookup = Lookup::Pending {
         limit: None,
         exclude: vec![],
-        event: Some(sync_vault_store::PendingEvent { hash: None }),
+        event: Some(sync_vault_store::PendingEvent {
+            path: "new.md".into(),
+            old_path: None,
+            hash: None,
+        }),
     };
     assert!(lookups(&db, &[lookup]).is_err());
 }
