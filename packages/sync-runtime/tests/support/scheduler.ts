@@ -12,7 +12,7 @@ import { attachTestStore, testPlatform, testSelection, testSessionRuntime, type 
 
 
 export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
-  "setSyncProgress" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
+  "setSyncProgress" | "getSyncIntervalMs" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
   "onPresenceCleared" | "onPresenceAvailabilityChanged" | "onPresenceSessionReset" |
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
   getApiBaseUrl?: SyncEngineDeps["getApiBaseUrl"];

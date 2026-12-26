@@ -15,6 +15,9 @@ impl ApplicationHost<Socket> for Run {
     fn register_events(&self) -> Result<(), JsValue> {
         self.register_vault_events()
     }
+    fn timer_now_ms(&self) -> Option<f64> {
+        Some(js_sys::Date::now())
+    }
     async fn yield_turn(&self) {
         let _ = wasm_bindgen_futures::JsFuture::from(Promise::resolve(&JsValue::UNDEFINED)).await;
     }

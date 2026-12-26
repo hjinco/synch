@@ -10,6 +10,79 @@ enum Activation {
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    pub(super) async fn poll_files(
+        &self,
+        host: &impl ApplicationHost<S>,
+    ) -> Result<Option<Scan>, S::Error> {
+        let epoch = self.session.epoch.get();
+        let watch = self.core.scheduler.watch_store();
+        let version = self.core.version();
+        let current =
+            || self.session.current(epoch) && watch.current() && self.core.version() == version;
+        if self.periodic_covers_poll(host) {
+            return Ok(None);
+        }
+        let mut retried = false;
+        loop {
+            // Let already admitted scans publish their baseline before probing.
+            // Never hold a local ticket while waiting on the host.
+            let requests = self.core.scan_requests();
+            if let Some(wait) = self.core.local_barrier() {
+                wait.await;
+            }
+            if !current() {
+                return Ok(None);
+            }
+            let io = watch.call(T::changed, || Ok(host.scan_io()))?;
+            if !current() {
+                return Ok(None);
+            }
+            let unchanged = self.core.scanned() && io.poll_unchanged().await;
+            if !current() {
+                return Ok(None);
+            }
+            // A concurrent full scan may have superseded this observation.
+            // Verify its new snapshot so edits after its listing still count.
+            let superseded = requests != self.core.scan_requests();
+            if superseded && !retried {
+                retried = true;
+                continue;
+            }
+            if !superseded && unchanged {
+                return Ok(None);
+            }
+            // Under sustained contention take a FIFO slot instead of
+            // repeating metadata reads indefinitely.
+            let scan = watch
+                .during(T::changed, async || queue_scan(io)?.await)
+                .await?;
+            return Ok(Some((&scan).into()));
+        }
+    }
+
+    // The host can deliver the repeating poll and one-shot sync in either
+    // order. Allow a little dispatch jitter, but never move either deadline.
+    fn periodic_covers_poll(&self, h: &impl ApplicationHost<S>) -> bool {
+        const JITTER_MS: f64 = 250.;
+        let state = &self.session;
+        if !state.enabled.get() {
+            return false;
+        }
+        let Some(now) = h.timer_now_ms() else {
+            return false;
+        };
+        (self.core.scheduler.timers.armed(Timer::Periodic)
+            && state
+                .periodic_due
+                .get()
+                .is_some_and(|due| (due - now).abs() <= JITTER_MS))
+            || (self.core.scanned()
+                && state
+                    .last_periodic_scan
+                    .get()
+                    .is_some_and(|started| (0.0..=JITTER_MS).contains(&(now - started))))
+    }
+
     pub fn pending_periodic_change(&self, h: &impl ApplicationHost<S>) -> bool {
         h.interval_ms() > 0. && !self.periodic_busy()
     }
@@ -26,6 +99,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let scheduler = &self.core.scheduler;
         let epoch = self.session.epoch.get();
         let delay = h.interval_ms();
+        let now = h.timer_now_ms();
         if !self.session.current(epoch) {
             return;
         }
@@ -35,7 +109,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             scheduler.rules_pending(),
             scheduler.timers.armed(Timer::Periodic),
         );
-        scheduler.timers.apply(h, update);
+        if update != Update::Keep {
+            self.session.periodic_due.set(now.map(|now| now + delay));
+            scheduler.timers.apply(h, update);
+        }
     }
     pub async fn start_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         self.activate(h, Activation::Start).await
@@ -166,10 +243,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
         }
-        self.core.scheduler.timers.cancel(Timer::Periodic);
-        if !state.current(epoch) {
-            return Ok(());
-        }
         let job = Job::new(epoch, h);
         job.request(request);
         state.periodic.set(&job);
@@ -181,7 +254,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         });
         job.run(async {
             let result = async {
+                // Cancellation can synchronously request a manual sync. Make
+                // the owner joinable before calling into the host.
+                self.core.scheduler.timers.cancel(Timer::Periodic);
+                let started = h.timer_now_ms();
+                if !state.current(epoch) {
+                    return Ok(());
+                }
                 let scan = self.scan_cycle(h, Source::Periodic).await?;
+                state.last_periodic_scan.set(started);
                 if self.can_sync(h, epoch)
                     && self
                         .core

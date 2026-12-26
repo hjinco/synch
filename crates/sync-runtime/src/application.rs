@@ -46,6 +46,8 @@ impl<F: Fn()> Drop for OnDrop<F> {
 pub(crate) struct Session<E> {
     snapshots: std::cell::RefCell<snapshots::SnapshotRetries>,
     periodic: Slot<E>,
+    periodic_due: Cell<Option<f64>>,
+    last_periodic_scan: Cell<Option<f64>>,
     enabled: Cell<bool>,
     rules: rules::RuleUpdates,
     scans: ScanRequests<E>,
@@ -57,6 +59,8 @@ impl<E> Default for Session<E> {
         Self {
             snapshots: Default::default(),
             periodic: Default::default(),
+            periodic_due: Cell::default(),
+            last_periodic_scan: Cell::default(),
             enabled: Default::default(),
             rules: Default::default(),
             epoch: Default::default(),
@@ -69,6 +73,8 @@ impl<E> Session<E> {
     pub(crate) fn invalidate(&self) {
         self.snapshots.take();
         self.enabled.set(false);
+        self.periodic_due.take();
+        self.last_periodic_scan.take();
         self.scans.forget();
         self.rescans.forget();
         self.epoch.set(self.epoch.get().wrapping_add(1));
@@ -108,6 +114,10 @@ pub enum Event<'a> {
 pub trait ApplicationHost<S: Socket>: SessionHost<S> {
     /// Let requests from the same event turn join before listing files.
     async fn yield_turn(&self) {}
+    /// Optional hint for coalescing timers. Never used to fire a timer.
+    fn timer_now_ms(&self) -> Option<f64> {
+        None
+    }
     fn register_events(&self) -> Result<(), S::Error>;
     async fn failure(&self, error: S::Error, phase: &'static str) -> Result<(), S::Error>;
     async fn snapshot_failures(&self, _files: &[(String, String)]) -> Result<(), S::Error> {
