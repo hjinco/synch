@@ -21,10 +21,11 @@ const plugin = "apps/obsidian-plugin";
 const filter = "@synch/obsidian-plugin...";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { check: { type: "boolean" }, artifacts: { type: "string" } },
+  options: { review: { type: "boolean" }, check: { type: "boolean" }, artifacts: { type: "string" } },
 });
-if (positionals.length > 1 || (!values.check && !positionals.length)) {
-  throw new Error("Usage: export.mjs [--check] [--artifacts <directory>] [source-directory]");
+if (values.review && (positionals.length || values.check || values.artifacts)) throw new Error("Use --review alone");
+if (!values.review && (positionals.length > 1 || (!values.check && !positionals.length))) {
+  throw new Error("Usage: export.mjs --review | [--check] [--artifacts <directory>] [source-directory]");
 }
 const output = positionals.length ? resolve(positionals[0]) : null;
 const artifacts = values.artifacts ? resolve(values.artifacts) : null;
@@ -61,6 +62,41 @@ delete env.OBSIDIAN_PLUGIN_DIR;
 
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "synch-obsidian-")));
 try {
+  if (values.review) reviewWorkingTree();
+  else verifyRelease();
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
+
+function reviewWorkingTree() {
+  // Stage uncommitted edits and new files without copying ignored .env files,
+  // node_modules, generated test bindings or previous builds.
+  const source = join(temp, "obsidian-source");
+  const assets = join(temp, "obsidian-assets");
+  const paths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  });
+  const included = new Set();
+  for (const file of paths.split("\0")) {
+    for (let path = file; path && path !== "." && !included.has(path); path = dirname(path)) {
+      included.add(path);
+    }
+  }
+  mkdirSync(source);
+  exportWorkspace(root, source, (path) => included.has(relative(root, path)));
+  for (const path of wasmModules) cpSync(join(root, path), join(source, path));
+  execFileSync("pnpm", ["-C", plugin, "exec", "bun", "--no-env-file", "esbuild.config.mjs", "production", assets], {
+    cwd: root, stdio: "inherit", env: { ...env, API_BASE_URL: apiBaseUrl, OBSIDIAN_PLUGIN_DIR: "" },
+  });
+  const reviewEnv = { ...env, RUNNER_TEMP: temp, GITHUB_REPOSITORY: env.GITHUB_REPOSITORY || "hjinco/synch" };
+  delete reviewEnv.GITHUB_TOKEN;
+  delete reviewEnv.GH_TOKEN;
+  for (const script of ["fetch-obsidian-scanner", "review-obsidian-release"]) {
+    execFileSync("bash", [`.github/scripts/${script}.sh`], { cwd: root, stdio: "inherit", env: reviewEnv });
+  }
+}
+
+function verifyRelease() {
   const original = join(temp, "original");
   const source = join(temp, "source");
   const verification = join(temp, "verification");
@@ -103,8 +139,6 @@ try {
     }
     console.log(`Verified release source: ${output}`);
   }
-} finally {
-  rmSync(temp, { recursive: true, force: true });
 }
 
 function readJson(path) {
@@ -115,7 +149,7 @@ function writeJson(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 }
 
-function exportWorkspace(original, source) {
+function exportWorkspace(original, source, filterPath) {
   const projects = JSON.parse(
     execFileSync(
       "pnpm",
@@ -151,7 +185,7 @@ function exportWorkspace(original, source) {
     ".github/assets",
     "scripts/obsidian-release/build.mjs",
   ]) {
-    cpSync(join(original, path), join(source, path), { recursive: true });
+    cpSync(join(original, path), join(source, path), { recursive: true, filter: filterPath });
   }
 
   // Only crates/ is copied into the export. Prune dependencies of omitted

@@ -37,8 +37,17 @@ summary="$RUNNER_TEMP/obsidian-review.md"
 trap 'cat "$summary" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"' EXIT
 env PATH="$bin:$PATH" GITHUB_WORKSPACE="$PWD" GITHUB_STEP_SUMMARY="$summary" \
   INPUT_TYPE=plugin INPUT_MODE=pr INPUT_BUILD=false INPUT_LINT=true \
-  INPUT_SCANNER-LINT=true INPUT_STRICT=true node "$RUNNER_TEMP/obsidian-workflows.mjs"
-if ! grep -qF '**Inconclusive:** 0' "$summary"; then
-  echo "::error::Obsidian could not complete the release checks." >&2
+  INPUT_SCANNER-LINT=true INPUT_STRICT=true node "$RUNNER_TEMP/obsidian-workflows.mjs" |
+  # The action also prints the full ESLint and Stylelint JSON. Keep its annotations and summary.
+  sed -E '/^\[\{"(source|filePath)":/d'
+# Both production modules ship inline for offline startup. The scanner reports
+# one finding per bundle. Keep it visible and reject any additional warnings.
+allowed=0
+if grep -qF '| bundle-inline-wasm | warning | failed | main.js |' "$summary"; then
+  allowed=1
+fi
+if ! grep -F "**Overall:** Passed · **Errors:** 0 · **Warnings:** $allowed ·" "$summary" |
+    grep -qF '**Inconclusive:** 0'; then
+  echo "::error::Obsidian review allows only the inline Wasm warning for main.js." >&2
   exit 1
 fi

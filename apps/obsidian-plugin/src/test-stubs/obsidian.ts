@@ -30,7 +30,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
-  element: MockElement;
+  element?: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -127,13 +127,13 @@ export class MockElement {
   }
 
   private createChild(tag: string, options?: { text?: string; cls?: string }): MockElement {
-    const record = {
+    const record: StoredElementRecord = {
       tag,
       text: options?.text ?? "",
-      classes: [] as string[],
-      attributes: {} as Record<string, string>,
+      classes: [],
+      attributes: {},
       removed: false,
-    } as StoredElementRecord;
+    };
     const element = new MockElement(record);
     record.element = element;
     createdElements.push(record);

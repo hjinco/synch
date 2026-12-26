@@ -28,7 +28,17 @@ import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
 
-type OwnerLookup = Extract<EntryLookup, { id: string } | { localPath: string } | { remotePath: string }>;
+type IdLookup = Extract<EntryLookup, { id: string }>;
+type PathLookup = Extract<EntryLookup, { localPath: string } | { remotePath: string }>;
+type OwnerLookup = IdLookup | PathLookup;
+
+function isIdLookup(lookup: EntryLookup): lookup is IdLookup {
+  return lookup !== "all" && "id" in lookup;
+}
+
+function isPathLookup(lookup: EntryLookup): lookup is PathLookup {
+  return lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup);
+}
 
 function one(row: EntryRecord | undefined): EntryRecord[] {
   return row ? [row] : [];
@@ -125,14 +135,12 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
-    if (lookups.length > 1 && lookups.every(lookup => lookup !== "all" && "id" in lookup)) {
+    if (lookups.length > 1 && lookups.every(isIdLookup)) {
       // bulkGet preserves input order, duplicate keys and holes in one snapshot.
       const rows = await this.db.entries.bulkGet(lookups.map(lookup => lookup.id));
       return rows.map(one);
     }
-    if (lookups.length > 2 && lookups.every(lookup =>
-      lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
-    )) {
+    if (lookups.length > 2 && lookups.every(isPathLookup)) {
       // Resolve both unique indexes in one snapshot. IndexedDB returns keys
       // in index order, while Rust expects one group per lookup in input order.
       const { entries } = this.db;
@@ -153,9 +161,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         return row ? [row] : [];
       });
     }
-    if (lookups.length > 1 && lookups.every(lookup =>
-      lookup !== "all" && ("id" in lookup || "localPath" in lookup || "remotePath" in lookup)
-    )) {
+    if (lookups.length > 1 && lookups.every(lookup => isIdLookup(lookup) || isPathLookup(lookup))) {
       return this.db.transaction("r", this.db.entries, () => this.readOwners(lookups));
     }
     const found: EntryRecord[][] = [];

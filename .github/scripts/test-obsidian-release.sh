@@ -46,7 +46,9 @@ assert.equal(env["INPUT_SCANNER-LINT"], "true");
 for (const file of ["main.js", "manifest.json", "styles.css"]) {
   assert.deepEqual(readFileSync(file), readFileSync("../obsidian-assets/" + file));
 }
-writeFileSync(env.GITHUB_STEP_SUMMARY, "**Inconclusive:** 0\n");
+writeFileSync(env.GITHUB_STEP_SUMMARY, `**Overall:** Passed · **Errors:** 0 · **Warnings:** 1 · **Recommendations:** 0 · **Inconclusive:** 0
+| bundle-inline-wasm | warning | failed | main.js | Embedded Wasm | — |
+`);
 MOCK
   local before commit
   before=$(git ls-remote origin)

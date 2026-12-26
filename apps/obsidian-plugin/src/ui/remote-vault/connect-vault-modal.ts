@@ -158,7 +158,7 @@ export class ConnectVaultModal extends ConfirmationModal {
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
     this.errorRegion.setError(null);
-    this.controls.forEach((control) => control.setDisabled(this.busy));
+    for (const control of this.controls) control.setDisabled(this.busy);
     try {
       this.flow.assertCurrentAccount();
       await action();
@@ -167,7 +167,7 @@ export class ConnectVaultModal extends ConfirmationModal {
     } finally {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
-      this.controls.forEach((control) => control.setDisabled(this.busy));
+      for (const control of this.controls) control.setDisabled(this.busy);
       if (this.connected || this.createRequested) {
         this.close();
       } else if (!this.closed) {

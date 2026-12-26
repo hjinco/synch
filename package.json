@@ -10,6 +10,7 @@
     "ci:plan": "bun --no-env-file scripts/ci-plan.mjs",
     "lint": "bun lint --no-script --config .oxlintrc.json --type-aware --max-warnings=0",
     "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
+    "review:obsidian": "pnpm build:wasm:production && bun --no-env-file scripts/obsidian-release/export.mjs --review",
     "lint:all": "pnpm lint && pnpm lint:obsidian",
     "dev:api": "pnpm --filter @synch/api dev",
     "dev:plugin": "pnpm --filter @synch/obsidian-plugin dev",

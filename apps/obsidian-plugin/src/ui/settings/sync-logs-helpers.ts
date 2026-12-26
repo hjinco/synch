@@ -195,7 +195,7 @@ export function downloadTextFile(
 ): boolean {
   const targetDoc = doc ?? (typeof activeDocument !== "undefined" ? activeDocument : null);
   if (
-    !targetDoc
+    !targetDoc?.body
     || typeof Blob === "undefined"
     || typeof URL === "undefined"
     || typeof URL.createObjectURL !== "function"
@@ -206,13 +206,15 @@ export function downloadTextFile(
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const objectUrl = URL.createObjectURL(blob);
   try {
-    const anchor = targetDoc.createElement("a");
+    const anchor = targetDoc.body.createEl("a");
     anchor.href = objectUrl;
     anchor.download = filename;
     anchor.hidden = true;
-    targetDoc.body?.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+    try {
+      anchor.click();
+    } finally {
+      anchor.remove();
+    }
     return true;
   } finally {
     if (typeof URL.revokeObjectURL === "function") {

@@ -5,6 +5,13 @@ function aesGcm(nonce: Uint8Array, additionalData: Uint8Array): AesGcmParams {
   return { name: "AES-GCM", iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(additionalData) };
 }
 
+// Keep subarrays zero-copy and give Web Crypto an ArrayBuffer-backed view.
+function payload(bytes: Uint8Array): BufferSource {
+  return bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
+}
+
 /** WebCrypto keeps derived keys non-extractable. Payloads are passed as views. */
 export const webCryptoHost: CryptoHost = {
   async deriveAesKey(secret, info) {
@@ -12,8 +19,7 @@ export const webCryptoHost: CryptoHost = {
     return await deriveUsageKey(root, info);
   },
   async seal(key, nonce, aad, header, plaintext) {
-    // The lib types accept only ArrayBuffer-backed views. Runtime inputs are.
-    const sealed = new Uint8Array(await crypto.subtle.encrypt(aesGcm(nonce, aad), key, plaintext as BufferSource));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt(aesGcm(nonce, aad), key, payload(plaintext)));
     if (!header.length) return sealed;
     const output = new Uint8Array(header.length + sealed.length);
     output.set(header);
@@ -21,7 +27,7 @@ export const webCryptoHost: CryptoHost = {
     return output;
   },
   async open(key, nonce, aad, sealed, start) {
-    return new Uint8Array(await crypto.subtle.decrypt(aesGcm(nonce, aad), key, sealed.subarray(start) as BufferSource));
+    return new Uint8Array(await crypto.subtle.decrypt(aesGcm(nonce, aad), key, payload(sealed.subarray(start))));
   },
   // Resolve the export at call time so tests can replay recorded nonces.
   random: length => randomBytes(length),

@@ -68,13 +68,9 @@ jobs:
         with:
           cache-scope: obsidian-release
       - uses: ./.github/actions/setup-sync-wasm
-      # Run the pinned action entry point inside the exported plugin workspace.
       - name: Fetch Obsidian Workflows
         if: ${{ !inputs.skip_obsidian_review }}
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/obsidianmd/obsidian-workflows/8167caed39664214d82c86fdfa32e06d8d55f61d/dist/index.js -o obsidian-workflows.mjs
-          echo '0cefb01db0012943ac14b67e1f19b780a73a104aa3ab34b908ddc44bd82b49c1  obsidian-workflows.mjs' | sha256sum -c -
+        run: bash .github/scripts/fetch-obsidian-scanner.sh
       - name: Build and verify the release
         id: prepare
         env:

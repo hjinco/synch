@@ -6,7 +6,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const pluginRoot = path.dirname(fileURLToPath(import.meta.url));
-const releaseDir = path.join(pluginRoot, "dist");
+const releaseDir = process.argv[3] ?? path.join(pluginRoot, "dist");
 loadEnv({ path: path.join(pluginRoot, ".env") });
 
 const production = process.argv[2] === "production";

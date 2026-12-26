@@ -118,7 +118,10 @@ function remember(app: App, path: string): void {
   const key = vaultPathAliasKey(path);
   recent.delete(key);
   recent.add(key);
-  if (recent.size > 256) recent.delete(recent.values().next().value!);
+  if (recent.size > 256) {
+    const oldest = recent.values().next();
+    if (!oldest.done) recent.delete(oldest.value);
+  }
 }
 
 export function recentlyReplaced(app: Host, path: string): boolean {
