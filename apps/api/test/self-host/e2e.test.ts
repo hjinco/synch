@@ -53,6 +53,11 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
         const response = await fetch(`${baseUrl}${path}`, { method, headers: { cookie, origin: baseUrl, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
         return { response, json: await response.json() as Record<string, any> };
       };
+      const storagePath = `/v1/vaults/${owner.vaultId}/storage`;
+      expect((await request(memberCookie, storagePath)).response.status).toBe(403);
+      const storage = await request(owner.sessionCookie, storagePath);
+      expect(storage.response.headers.get("cache-control")).toBe("no-store");
+      expect(storage.json).toMatchObject({ storageUsedBytes: 0 });
       const ownerIdentity = await request(owner.sessionCookie, "/v1/auth/get-session");
       const organizationId = (await request(owner.sessionCookie, "/v1/organizations")).json.organizations[0].id as string;
       const wrapped = await createPasswordWrappedRemoteVaultKey("owner keeps a private passphrase");
@@ -298,6 +303,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		});
 		expect(await policy.json()).toMatchObject({ applied: true });
 		await uploadBlob(baseUrl, token, vaultId, testId("blob-1"), "body");
+		const usage = await fetch(`${baseUrl}/v1/vaults/${vaultId}/storage`, { headers: { cookie: sessionCookie } });
+		expect(await usage.json()).toEqual({ storageUsedBytes: 4, storageLimitBytes: 4 });
 		await commitFirstEntry(ws, "before");
 		ws.send(JSON.stringify({
 			type: "commit_mutations", requestId: "del",

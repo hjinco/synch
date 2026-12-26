@@ -64,13 +64,18 @@ export function localizedBillingUrl(billingUrl: string, locale: string) {
   return url.toString();
 }
 
-export function safeLocalizedBillingUrl(
-  billingUrl: string | null | undefined,
+export function isSelfHosted(organization?: OrganizationSummary | null): boolean {
+  return organization?.plan?.id === "self_hosted";
+}
+
+export function organizationBillingUrl(
+  organization: OrganizationSummary | null | undefined,
   locale: string,
 ): string | null {
-  if (!billingUrl) return null;
+  // Older community servers returned a billing URL even without billing support.
+  if (!organization?.billingUrl || isSelfHosted(organization)) return null;
   try {
-    return localizedBillingUrl(billingUrl, locale);
+    return localizedBillingUrl(organization.billingUrl, locale);
   } catch {
     return null;
   }

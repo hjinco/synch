@@ -275,14 +275,14 @@ describe("pre-flight vault limit checks", () => {
     expect(deps.notifyError).not.toHaveBeenCalled();
   });
 
-  it("hides the Upgrade button on self-hosted instances with no billingUrl", async () => {
-    const { controller, createRemoteVault } = creationFixture(
+  it.each([null, "https://other.example/billing", "invalid"])("hides self-hosted billing links (%s)", async (billingUrl) => {
+    const { controller, deps, createRemoteVault } = creationFixture(
       [
         {
           id: "org-1",
           name: "Self Hosted",
           role: "owner",
-          billingUrl: null,
+          billingUrl,
           plan: {
             id: "free",
             name: "Sync Free",
@@ -301,6 +301,7 @@ describe("pre-flight vault limit checks", () => {
       ],
     );
 
+    deps.getApiBaseUrl = () => "https://sync.example.com";
     const flow = controller.createRemoteVaultFromPrompt();
     await nextTask();
 

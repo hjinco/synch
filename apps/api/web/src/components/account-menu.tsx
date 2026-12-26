@@ -1,6 +1,7 @@
 import {
   isUpgradeablePlan,
-  localizedBillingUrl,
+  isSelfHosted,
+  organizationBillingUrl,
   type OrganizationSummary,
 } from "../lib/organizations";
 import { CreditCard01, LogOut01, Trash01 } from "@untitledui/icons";
@@ -80,9 +81,7 @@ export function AccountMenu({
   const choices = organizations.length === 1 && organizations[0].id === selectedId ? [] : organizations;
   const checked = choices.findIndex((item) => item.id === selectedId);
   const selectedOrganization = organizations.find((item) => item.id === selectedId);
-  const billingHref = selectedOrganization?.billingUrl
-    ? localizedBillingUrl(selectedOrganization.billingUrl, locale)
-    : null;
+  const billingHref = organizationBillingUrl(selectedOrganization, locale);
   const billingLabel = isUpgradeablePlan(selectedOrganization?.plan)
     ? t("accountUpgrade")
     : t("accountManageBilling");
@@ -177,6 +176,7 @@ export function AccountMenu({
       <Status id="sign-out-error" message={error} tone="error" />
       {deleting && (
         <DeleteAccountDialog
+          selfHosted={organizations.some(isSelfHosted)}
           user={user}
           t={t}
           locale={locale}

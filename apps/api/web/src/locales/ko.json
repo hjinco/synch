@@ -206,7 +206,6 @@
     "planFree": "Free",
     "planStarter": "Starter",
     "planPlus": "Plus",
-    "planSelfHosted": "Self Hosted",
     "quotaSummaryLabel": "플랜 할당량 요약",
     "vaultCount": "Vault {limit}개 중 {used}개 사용 중",
     "vaultCountPlural": "Vault {limit}개 중 {used}개 사용 중",

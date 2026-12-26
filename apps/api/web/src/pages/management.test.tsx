@@ -6,9 +6,24 @@ import { describe, expect, it, vi } from "bun:test";
 import { OrganizationsPage } from "./organizations";
 import { VaultsPage } from "./vaults";
 import { translator } from "../lib/i18n";
-import { session, organization, json, useFlowFetch } from "./flow-fixtures";
+import { session, organization, selfHostedOrganization, json, useFlowFetch } from "./flow-fixtures";
 
 const fetchMock = useFlowFetch();
+
+it.each([true, false])("omits billing and Plus prompts in community settings (sharing enabled %s)", async enabled => {
+  const org = { ...selfHostedOrganization, sharing: { enabled } };
+  fetchMock.mockImplementation(async input => {
+    const url = requestUrl(input);
+    if (url.includes("get-session")) return json(session);
+    return json(url === "/v1/organizations" ? { organizations: [org] } : org);
+  });
+  render(<OrganizationsPage t={await translator("organizations", "en")} locale="en" />);
+  await screen.findByRole("button", { name: "Rename" });
+  expect(screen.queryByText(/billing|Plus|upgrade/i)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
+  await screen.findByRole("menuitem", { name: "Delete account" });
+  expect(screen.queryByRole("menuitem", { name: /billing|upgrade/i })).toBeNull();
+});
 
 describe("management loading feedback", () => {
   function deferredResponse() {

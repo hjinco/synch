@@ -86,6 +86,7 @@ describe("vault storage usage listing", () => {
 
 		const app = new Hono();
 		registerVaultRoutes(app, {
+			readStorageStatus: async () => { throw new Error("Listing must use stored summaries"); },
 			vaultService: {
 				listVaults: queries.listVaultsForUser.bind(queries),
 			} as unknown as VaultService,

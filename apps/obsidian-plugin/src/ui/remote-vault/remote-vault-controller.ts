@@ -1,3 +1,5 @@
+import { buildBillingWebPageUrl } from "../../app/billing-web-url";
+import { getServerDeployment } from "../../config";
 import type { Plugin } from "obsidian";
 
 import { getSynchLocale, t, type SynchErrorContextKey } from "../../i18n";
@@ -64,9 +66,13 @@ export class SynchRemoteVaultController {
 
         if (creatableOrganizations.length === 0) {
           const primaryOrg = organizations.find((org) => Boolean(org.billingUrl)) ?? organizations[0];
-          const billingUrl = primaryOrg?.billingUrl
-            ? localizeBillingUrl(primaryOrg.billingUrl, getSynchLocale())
-            : null;
+          const apiBaseUrl = this.deps.getApiBaseUrl();
+          let billingUrl: string | null = null;
+          if (primaryOrg?.billingUrl && getServerDeployment(apiBaseUrl) === "official_cloud") {
+            const target = new URL(buildBillingWebPageUrl(apiBaseUrl, "billing", getSynchLocale()));
+            target.searchParams.set("organizationId", primaryOrg.id);
+            billingUrl = target.toString();
+          }
           const message =
             organizations.length === 1 && primaryOrg?.plan
               ? t("vault.limitReachedDesc", {
@@ -162,12 +168,4 @@ export class SynchRemoteVaultController {
       await this.deps.resetSyncConnection();
     }
   }
-}
-
-function localizeBillingUrl(billingUrl: string, locale: string): string {
-  const url = new URL(billingUrl);
-  if (locale !== "en") {
-    url.pathname = `/${locale}/billing`;
-  }
-  return url.toString();
 }

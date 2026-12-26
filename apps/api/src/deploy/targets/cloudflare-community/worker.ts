@@ -17,7 +17,7 @@ export function createCommunityApp(env: CommunityEnv, request: Request) {
 	return createApiApplication({
 		...deps,
 		policyReader,
-	}, { ...config, billingBaseUrl: config.corsOrigin }).app;
+	}, config).app;
 }
 
 export default {

@@ -206,13 +206,14 @@ export function populateStorageStatusSetting(
     const showResumeSync =
       storageDisplayState === "needs_more_storage" ||
       (showActions && !controller.isSyncEnabled());
-    const isOverLimit = storageStatus !== null && isStorageFullStatus(storageStatus);
+    const cannotResume = !storageStatus || isStorageFullStatus(storageStatus);
+    const showRefresh = storageDisplayState === "needs_more_storage" && !controller.isSyncEnabled();
 
     if (canManageBilling && subscription.state === "idle") {
       void controller.ensureSubscriptionStatusCheck();
     }
 
-    const nextSignature = `${billingAction}:${showDeletedFiles}:${showResumeSync}`;
+    const nextSignature = `${billingAction}:${showDeletedFiles}:${showResumeSync}:${showRefresh}`;
     if (nextSignature !== actionSignature) {
       for (const button of actionButtons) {
         button.buttonEl.remove();
@@ -253,11 +254,25 @@ export function populateStorageStatusSetting(
         });
       }
 
+      if (showRefresh) {
+        storageSetting.addButton((button) => {
+          button.setButtonText(t("refresh")).onClick(async () => {
+            button.setDisabled(true);
+            try {
+              await controller.refreshPausedStorage();
+            } finally {
+              button.setDisabled(false);
+            }
+          });
+          actionButtons.push(button);
+        });
+      }
+
       if (showResumeSync) {
         storageSetting.addButton((button) => {
           button
             .setButtonText(t("storage.resumeSync"))
-            .setDisabled(isOverLimit)
+            .setDisabled(cannotResume)
             .onClick(async () => {
               try {
                 if (controller.isSyncEnabled()) {
@@ -276,7 +291,7 @@ export function populateStorageStatusSetting(
       return;
     }
 
-    resumeButton?.setDisabled(isOverLimit);
+    resumeButton?.setDisabled(cannotResume);
   };
 
   const storageStatus = controller.getStorageStatus();

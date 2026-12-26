@@ -228,7 +228,6 @@ export const ja = {
     "subscription.freePlan": "Sync Free",
     "subscription.label": "サブスクリプション",
     "subscription.manage": "サブスクリプション管理",
-    "subscription.planWithLimit": ({ plan, limit }: { plan: string; limit: string }) => `${plan} (${limit})`,
     "subscription.plusPlan": "Sync Plus",
     "subscription.starterPlan": "Sync Starter",
     "subscription.upgrade": "アップグレード",

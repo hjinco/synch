@@ -222,7 +222,6 @@ export const ko = {
     "subscription.freePlan": "Sync Free",
     "subscription.label": "구독",
     "subscription.manage": "구독 관리",
-    "subscription.planWithLimit": ({ plan, limit }: { plan: string; limit: string }) => `${plan} (${limit})`,
     "subscription.plusPlan": "Sync Plus",
     "subscription.starterPlan": "Sync Starter",
     "subscription.upgrade": "업그레이드",

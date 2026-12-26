@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { VaultsPage } from "./vaults";
 import { CreateVaultDialog, DeleteVaultDialog } from "../components/vault-dialogs";
 import { translator } from "../lib/i18n";
-import { session, organization, json, useFlowFetch } from "./flow-fixtures";
+import { session, organization, selfHostedOrganization, json, useFlowFetch } from "./flow-fixtures";
 
 const fetchMock = useFlowFetch();
 
@@ -273,6 +273,7 @@ describe("vault safety", () => {
   it("links CreateVaultDialog field errors to their inputs and clears invalid state on edit", async () => {
     render(
       <CreateVaultDialog
+        locale="ko"
         organizationId="org-1"
         t={await translator("vaults", "en")}
         onClose={() => {}}
@@ -346,11 +347,11 @@ describe("vault safety", () => {
       envelope: { version: 1 },
       remoteVaultKey: new Uint8Array([1, 2, 3]),
     });
-    fetchMock.mockResolvedValueOnce(json({ message: "Vault limit reached" }, 400));
+    fetchMock.mockResolvedValueOnce(json({ code: "vault_limit_exceeded", message: "Vault limit reached" }, 403));
     await user.click(screen.getByRole("button", { name: "Create vault" }));
     const formError = await screen.findByRole("alert");
     expect(formError.id).toBe("create-error");
-    expect(formError.textContent).toContain("Vault limit reached");
+    expect(formError.textContent).toContain("현재 요금제의 원격 vault 한도");
     expect(nameInput.getAttribute("aria-invalid")).toBeNull();
     expect(passwordInput.getAttribute("aria-invalid")).toBeNull();
     expect(confirmInput.getAttribute("aria-invalid")).toBeNull();
@@ -448,6 +449,25 @@ describe("vault safety", () => {
     await screen.findByText("First vault");
   });
 
+  it("keeps the storage cap per vault when a Plus organization has two vaults", async () => {
+    const plan = { id: "plus", name: "Plus", limits: { syncedVaults: 3, storageLimitBytes: 5_000_000_000 } };
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [{ ...organization, plan }] });
+      return json({ vaults: ["A", "B"].map(name => ({
+        id: name, name, organizationId: organization.id, createdAt: "2026-01-01",
+        storageUsedBytes: 3_000_000_000,
+      })) });
+    });
+    render(<VaultsPage organizationId={organization.id} openOrganization={vi.fn()}
+      t={await translator("vaults", "en")} locale="en" />);
+    const quota = await screen.findByRole("region", { name: "Plan quota summary" });
+    expect(within(quota).getByText("6 GB used")).toBeTruthy();
+    expect(within(quota).queryByRole("progressbar")).toBeNull();
+    expect(screen.getAllByText(/3 GB \/ 5 GB/)).toHaveLength(2);
+  });
+
   it("shows quota summary bar, per-vault storage, Upgrade links, and blocks vault creation at limit", async () => {
     const freeOrg = {
       ...organization,
@@ -508,8 +528,33 @@ describe("vault safety", () => {
     expect(await screen.findByRole("menuitem", { name: "Upgrade" })).toBeTruthy();
   });
 
-  it("excludes deleting vaults from active vault count and hides billing links on self-hosted", async () => {
-    const selfHostedOrg = {
+  it.each([null, selfHostedOrganization.billingUrl])("only shows actual storage on community servers (billing URL %s)", async billingUrl => {
+    const org = { ...selfHostedOrganization, billingUrl };
+    fetchMock.mockImplementation(async input => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [org] });
+      return json({ vaults: [20, 30].map(size => ({
+        id: String(size), name: `Notes ${size}`, organizationId: org.id, createdAt: "2026-01-01",
+        storageUsedBytes: size * 1_000_000, storageLimitBytes: 1_000_000_000,
+      })) });
+    });
+    render(<VaultsPage organizationId={org.id} openOrganization={vi.fn()}
+      t={await translator("vaults", "en")} locale="en" />);
+    await screen.findByText("50 MB used");
+    expect(screen.getByText(/· 20 MB$/)).toBeTruthy();
+    expect(screen.getByText(/· 30 MB$/)).toBeTruthy();
+    expect(screen.queryByText(/Self Hosted|1 GB|2 vaults/i)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Plan quota summary" })).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByRole("link", { name: /billing|upgrade/i })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Account menu for Owner" }));
+    await screen.findByRole("menuitem", { name: "Delete account" });
+    expect(screen.queryByRole("menuitem", { name: /billing|upgrade/i })).toBeNull();
+  });
+
+  it("excludes deleting vaults from the Starter count when billing is unavailable", async () => {
+    const starterOrg = {
       ...organization,
       billingUrl: null,
       plan: {
@@ -521,7 +566,7 @@ describe("vault safety", () => {
     fetchMock.mockImplementation(async (input) => {
       const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations") return json({ organizations: [selfHostedOrg] });
+      if (url === "/v1/organizations") return json({ organizations: [starterOrg] });
       return json({
         vaults: [
           {

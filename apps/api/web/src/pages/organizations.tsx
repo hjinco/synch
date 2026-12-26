@@ -58,7 +58,8 @@ import {
   organizationVaultsPath,
   rememberOrganization,
   preferredOrganization,
-  safeLocalizedBillingUrl,
+  isSelfHosted,
+  organizationBillingUrl,
   type Invitation,
   type Member,
   type Organization,
@@ -283,7 +284,7 @@ export function OrganizationsPage({
       }
     : null;
 
-  const billingUrl = safeLocalizedBillingUrl(organization?.billingUrl, locale);
+  const billingUrl = organizationBillingUrl(organization, locale);
 
   const showDetail = organization && pendingAction !== "switch";
 
@@ -371,7 +372,7 @@ export function OrganizationsPage({
           )}
           {showDetail && props && (
             <>
-              {!organization.sharing.enabled && (
+              {!organization.sharing.enabled && !isSelfHosted(organization) && (
                 <SharingNotice
                   organization={organization}
                   billingUrl={billingUrl}

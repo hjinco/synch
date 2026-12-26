@@ -1,4 +1,5 @@
 import type {
+	StorageStatusSnapshot,
 	SyncPauseState,
 	SyncRepairResult,
 	VaultAccessDecision,
@@ -105,6 +106,12 @@ export class CoordinatorClient {
 				body?.message ?? "Vault access could not be verified",
 			);
 		}
+	}
+
+	async readStorageStatus(vaultId: string): Promise<StorageStatusSnapshot> {
+		const response = await this.request(vaultId, "storage");
+		if (!response.ok) throw new Error(`failed to read storage status: ${response.status}`);
+		return response.json<StorageStatusSnapshot>();
 	}
 
 	async readSyncPause(vaultId: string): Promise<SyncPauseState | null> {

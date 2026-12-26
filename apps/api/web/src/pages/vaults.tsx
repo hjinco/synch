@@ -22,7 +22,7 @@ import {
   DeleteVaultDialog,
   loadVaultCrypto,
 } from "../components/vault-dialogs";
-import { ApiError, getSession, request, type User } from "../lib/api";
+import { ApiError, errorMessage, getSession, request, type User } from "../lib/api";
 import { localUrl, signIn } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
@@ -31,7 +31,8 @@ import {
   canManage,
   formatBytes,
   isUpgradeablePlan,
-  localizedBillingUrl,
+  isSelfHosted,
+  organizationBillingUrl,
   preferredOrganization,
   rememberOrganization,
   type OrganizationPlan,
@@ -73,29 +74,48 @@ function planLabel(plan: OrganizationPlan, t: PageProps<"vaults">["t"]): string 
       return t("planStarter");
     case "plus":
       return t("planPlus");
-    case "self_hosted":
-      return t("planSelfHosted");
     default:
       return plan.name;
   }
 }
 
+function vaultStorageLimit(vault: Vault, plan?: OrganizationPlan): number {
+  return vault.storageLimitBytes && vault.storageLimitBytes > 0
+    ? vault.storageLimitBytes
+    : (plan?.limits.storageLimitBytes ?? 0);
+}
+
 function QuotaSummaryBar({
   plan,
-  activeVaultCount,
-  totalStorageUsedBytes,
+  activeVaults,
   billingUrl,
   t,
 }: {
   plan: OrganizationPlan;
-  activeVaultCount: number;
-  totalStorageUsedBytes: number;
+  activeVaults: Vault[];
   billingUrl: string | null;
   t: PageProps<"vaults">["t"];
 }) {
+  const totalStorageUsedBytes = activeVaults.reduce(
+    (sum, vault) => sum + (vault.storageUsedBytes ?? 0),
+    0,
+  );
+  if (plan.id === "self_hosted") {
+    if (!activeVaults.length || activeVaults.some(vault => vault.storageUsedBytes === undefined)) return null;
+    return (
+      <p className={cn(typeClass("caption", "compact"), "mb-4 text-muted-foreground tabular-nums")}>
+        {t("storageUsed", { used: formatBytes(totalStorageUsedBytes) })}
+      </p>
+    );
+  }
+
   const label = planLabel(plan, t);
   const vaultLimit = plan.limits.syncedVaults;
-  const storageLimitBytes = plan.limits.storageLimitBytes;
+  const activeVaultCount = activeVaults.length;
+  // Storage is capped per vault. A combined total has no shared quota.
+  const storageLimitBytes = activeVaultCount === 1
+    ? vaultStorageLimit(activeVaults[0], plan)
+    : 0;
   const vaultSummary = vaultLimit > 0
     ? t(vaultLimit === 1 ? "vaultCount" : "vaultCountPlural", {
         used: activeVaultCount,
@@ -413,7 +433,7 @@ export function VaultsPage({
             message: feedback
               ? `${feedback.message} ${t("refreshFailed")}`
               : error instanceof ApiError
-                ? error.message
+                ? errorMessage(error, t("apiUnavailable"), locale)
                 : t("apiUnavailable"),
             tone: "error",
           });
@@ -422,7 +442,7 @@ export function VaultsPage({
         if (!controller.signal.aborted) setLoading(false);
       }
     },
-    [t, organizationId, openOrganization],
+    [t, locale, organizationId, openOrganization],
   );
 
   useEffect(() => {
@@ -473,15 +493,10 @@ export function VaultsPage({
   const showSkeleton = loading && !loaded;
   const activeVaults = vaults.filter((vault) => !isDeleting(vault));
   const activeVaultCount = activeVaults.length;
-  const vaultLimit = organization?.plan?.limits.syncedVaults ?? 0;
+  const selfHosted = isSelfHosted(organization);
+  const vaultLimit = selfHosted ? 0 : (organization?.plan?.limits.syncedVaults ?? 0);
   const atVaultLimit = Boolean(vaultLimit > 0 && activeVaultCount >= vaultLimit);
-  const billingUrl = organization?.billingUrl
-    ? localizedBillingUrl(organization.billingUrl, locale)
-    : null;
-  const totalStorageUsedBytes = activeVaults.reduce(
-    (sum, vault) => sum + (vault.storageUsedBytes ?? 0),
-    0,
-  );
+  const billingUrl = organizationBillingUrl(organization, locale);
 
   function createdDate(vault: Vault) {
     const date = new Date(vault.createdAt);
@@ -496,12 +511,10 @@ export function VaultsPage({
   }
 
   function vaultStorageLabel(vault: Vault): string | null {
+    if (selfHosted) return vault.storageUsedBytes === undefined ? null : formatBytes(vault.storageUsedBytes);
     if (vault.storageUsedBytes === undefined && !organization?.plan) return null;
     const used = vault.storageUsedBytes ?? 0;
-    const limit =
-      vault.storageLimitBytes && vault.storageLimitBytes > 0
-        ? vault.storageLimitBytes
-        : (organization?.plan?.limits.storageLimitBytes ?? 0);
+    const limit = vaultStorageLimit(vault, organization?.plan);
     return limit > 0 ? `${formatBytes(used)} / ${formatBytes(limit)}` : formatBytes(used);
   }
 
@@ -591,8 +604,7 @@ export function VaultsPage({
         {!firstVault && organization && loaded && organization.plan && (
           <QuotaSummaryBar
             plan={organization.plan}
-            activeVaultCount={activeVaultCount}
-            totalStorageUsedBytes={totalStorageUsedBytes}
+            activeVaults={activeVaults}
             billingUrl={billingUrl}
             t={t}
           />
@@ -653,6 +665,7 @@ export function VaultsPage({
 
       {creating && user && (
         <CreateVaultDialog
+          locale={locale}
           t={t}
           organizationId={creating.id}
           onClose={() => setCreating(null)}
@@ -700,6 +713,7 @@ export function VaultsPage({
 
       {deleting && user && (
         <DeleteVaultDialog
+          locale={locale}
           t={t}
           vault={deleting}
           onClose={() => setDeleting(null)}

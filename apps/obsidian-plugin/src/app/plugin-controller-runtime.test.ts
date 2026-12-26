@@ -18,6 +18,7 @@ async function openVault(options: {
   note?: string;
   notePath?: string;
   failPauseSave?: boolean;
+  storage?: () => Promise<{ storageUsedBytes: number; storageLimitBytes: number }>;
   tokenFailure?: { status: number; json: { error: string } };
   upload?: () => { status: number; json?: { error: string } };
 } = {}) {
@@ -50,6 +51,9 @@ async function openVault(options: {
     switch (path) {
       case "/v1/auth/get-session": return sessionResponse();
       case "/v1/sync/token": return tokenRequests();
+      case "/v1/vaults/vault-1/storage":
+        if (options.storage) return { status: 200, json: await options.storage() };
+        return { status: 404, json: {} };
     }
     if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
     throw new Error(`Unexpected request ${method} ${path}`);
@@ -230,6 +234,47 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
   } finally { await controller.stop(); }
+});
+
+it("checks live storage after a paused purge and ignores an older response", async () => {
+  const stale = Promise.withResolvers<{ storageUsedBytes: number; storageLimitBytes: number }>();
+  const storage = vi.fn(async () => ({ storageUsedBytes: 60, storageLimitBytes: 100 }))
+    .mockImplementationOnce(() => stale.promise)
+    .mockResolvedValueOnce({ storageUsedBytes: 100, storageLimitBytes: 100 });
+  const { controller, peer } = await openVault({
+    note: "offline edit", storage, upload: () => ({ status: 413, json: { error: "quota_exceeded" } }),
+  });
+  peer.hello.resolve();
+  peer.page.resolve();
+  try {
+    await controller.ensureAutoSyncState();
+    expect(storage).toHaveBeenCalledOnce();
+    const purge = controller.purgeDeletedFiles([{ entryId: "entry-1", revision: 2, path: "old.md", deletedAt: 1 }]);
+    await expect.poll(() => peer.sockets.at(-1)?.sent.length).toBe(2);
+    const socket = peer.sockets.at(-1)!;
+    const frame = socket.sentMessageAt(1);
+    expect(frame.type).toBe("purge_deleted_entries");
+    vi.useFakeTimers();
+    socket.emitMessage({
+      type: "deleted_entries_purged", requestId: frame.requestId,
+      results: [{ entryId: "entry-1", status: "accepted" }],
+    });
+    expect((await purge).purged).toBe(1);
+    expect(storage).toHaveBeenCalledTimes(2);
+    stale.resolve({ storageUsedBytes: 80, storageLimitBytes: 100 });
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(controller.getStorageStatus()?.storageUsedBytes).toBe(100);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(storage).toHaveBeenCalledTimes(3);
+    expect(controller.getStorageStatus()).toEqual({ storageUsedBytes: 60, storageLimitBytes: 100 });
+    expect(controller.isSyncEnabled()).toBe(false);
+    storage.mockRejectedValueOnce(new Error("offline"));
+    await controller.refreshPausedStorage();
+    expect(controller.getStorageStatus()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    await controller.stop();
+  }
 });
 
 it("includes an Upgrade button in the over-quota notice for official cloud billing managers", async () => {

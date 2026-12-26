@@ -206,7 +206,6 @@
     "planFree": "Free",
     "planStarter": "Starter",
     "planPlus": "Plus",
-    "planSelfHosted": "Self Hosted",
     "quotaSummaryLabel": "方案配額概覽",
     "vaultCount": "已使用 {used} / {limit} 個 vault",
     "vaultCountPlural": "已使用 {used} / {limit} 個 vault",

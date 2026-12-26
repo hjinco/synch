@@ -86,20 +86,11 @@ function formatSubscriptionDescription(
 function formatSubscriptionPlanName(planId: string): string {
   switch (planId) {
     case "plus":
-      return t("subscription.planWithLimit", {
-        plan: t("subscription.plusPlan"),
-        limit: "5 GB",
-      });
+      return t("subscription.plusPlan");
     case "starter":
-      return t("subscription.planWithLimit", {
-        plan: t("subscription.starterPlan"),
-        limit: "1 GB",
-      });
+      return t("subscription.starterPlan");
     default:
-      return t("subscription.planWithLimit", {
-        plan: t("subscription.freePlan"),
-        limit: "30 MB",
-      });
+      return t("subscription.freePlan");
   }
 }
 

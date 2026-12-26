@@ -206,7 +206,6 @@
     "planFree": "Free",
     "planStarter": "Starter",
     "planPlus": "Plus",
-    "planSelfHosted": "Self Hosted",
     "quotaSummaryLabel": "Tarif-Kontingentübersicht",
     "vaultCount": "{used} von {limit} Vault verwendet",
     "vaultCountPlural": "{used} von {limit} Vaults verwendet",

@@ -26,6 +26,18 @@ export class RemoteVaultClient {
     });
   }
 
+  async readStorageStatus(apiBaseUrl: string, sessionToken: string, vaultId: string) {
+    const status = await requestAuthenticatedJson<{ storageUsedBytes: number; storageLimitBytes: number }>(this.httpClient, {
+      url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults/${encodeURIComponent(vaultId)}/storage`,
+      token: sessionToken,
+      failureMessage: vaultRequestFailure,
+    });
+    if (![status.storageUsedBytes, status.storageLimitBytes].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw new Error("Invalid vault storage status");
+    }
+    return status;
+  }
+
   async listOrganizations(apiBaseUrl: string, sessionToken: string): Promise<SharingOrganizationSummary[]> {
     return new SharingClient(this.httpClient, apiBaseUrl, sessionToken).organizationSummaries();
   }

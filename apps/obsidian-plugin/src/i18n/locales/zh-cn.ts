@@ -228,7 +228,6 @@ export const zhCn = {
     "subscription.freePlan": "Sync Free",
     "subscription.label": "订阅",
     "subscription.manage": "管理订阅",
-    "subscription.planWithLimit": ({ plan, limit }: { plan: string; limit: string }) => `${plan} (${limit})`,
     "subscription.plusPlan": "Sync Plus",
     "subscription.starterPlan": "Sync Starter",
     "subscription.upgrade": "升级",

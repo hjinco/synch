@@ -607,7 +607,7 @@ describe("SynchSettingTab sync status", () => {
     await nextTask();
 
     expect(purgeDeletedFiles).toHaveBeenCalledWith([deletedFile]);
-    expect(watchStorageStatus).toHaveBeenCalledTimes(1);
+    expect(watchStorageStatus).not.toHaveBeenCalled();
     expect(getSettingDescriptions()).toContain(
       t("storage.needsMoreWithUsage", { usage: "24 MB / 30 MB (80%)" }),
     );
@@ -754,12 +754,18 @@ describe("SynchSettingTab sync status", () => {
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
   });
 
-  it("shows that more storage is needed when quota state has no live usage snapshot", () => {
+  it("allows a fresh usage check before resuming with no quota snapshot", async () => {
+    const refreshPausedStorage = vi.fn(async () => {});
     openConnectedSettingsTab({
+      refreshPausedStorage,
+      isSyncEnabled: () => false,
       getStorageStatus: () => null,
       getStorageDisplayState: () => "needs_more_storage",
     });
 
+    expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
+    await findButton(t("refresh"))?.click();
+    expect(refreshPausedStorage).toHaveBeenCalledOnce();
     expect(getSettingDescriptions()[1]).toBe(t("storage.needsMore"));
     expect(getProgressBarComponents()[0]?.value).toBe(0);
     expect(getSettingClasses()[1]).toContain("synch-storage-needs-more");

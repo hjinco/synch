@@ -21,6 +21,7 @@ const browser = new Hono();
 const sessionReader = { readSession };
 const guards = { sessionReader, requireTrustedWriteOrigin: createRequireTrustedWriteOrigin([origin]) };
 registerVaultRoutes(browser, {
+	readStorageStatus: service,
 	...guards,
 	vaultService: {
 		createVault: service, deleteVault: service, getAccessibleVault: service,

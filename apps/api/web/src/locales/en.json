@@ -206,7 +206,6 @@
     "planFree": "Free",
     "planStarter": "Starter",
     "planPlus": "Plus",
-    "planSelfHosted": "Self Hosted",
     "quotaSummaryLabel": "Plan quota summary",
     "vaultCount": "{used} of {limit} vault used",
     "vaultCountPlural": "{used} of {limit} vaults used",

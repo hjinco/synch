@@ -85,9 +85,6 @@ export function openDeletedFilesModal(
     },
     purgeDeletedFiles: async (files) => {
       const result = await controller.purgeDeletedFiles(files);
-      if (result.purged > 0) {
-        controller.watchStorageStatus();
-      }
       refresh();
       return result;
     },

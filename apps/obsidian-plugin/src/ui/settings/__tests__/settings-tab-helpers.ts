@@ -125,6 +125,7 @@ export function createSettingsTab(
     openUpgradePage: vi.fn(() => {}),
     getStorageStatus: () => null,
     getStorageDisplayState: () => resolveStorageDisplayState(overrides.getStorageStatus?.() ?? null, false),
+    refreshPausedStorage: vi.fn(async () => {}),
     watchStorageStatus: vi.fn(),
     unwatchStorageStatus: vi.fn(),
     getRemoteVaultStatusLabel: () => "No vault connected.",

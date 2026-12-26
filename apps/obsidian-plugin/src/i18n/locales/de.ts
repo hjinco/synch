@@ -237,7 +237,6 @@ export const de = {
     "subscription.freePlan": "Sync Free",
     "subscription.label": "Abonnement",
     "subscription.manage": "Abonnement verwalten",
-    "subscription.planWithLimit": ({ plan, limit }: { plan: string; limit: string }) => `${plan} (${limit})`,
     "subscription.plusPlan": "Sync Plus",
     "subscription.starterPlan": "Sync Starter",
     "subscription.upgrade": "Upgrade",

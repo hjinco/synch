@@ -5,7 +5,7 @@ import { AccountMenu } from "./account-menu";
 import { DeleteAccountDialog } from "./delete-account-dialog";
 import { translator } from "../lib/i18n";
 import { consumeDeletionNotice, resumeDeletion } from "../lib/account-deletion";
-import { session, json, useFlowFetch } from "../pages/flow-fixtures";
+import { session, selfHostedOrganization, json, useFlowFetch } from "../pages/flow-fixtures";
 import { AuthPage } from "../pages/auth";
 import { VaultsPage } from "../pages/vaults";
 
@@ -24,9 +24,9 @@ const blocked = {
 
 afterEach(() => sessionStorage.clear());
 
-async function menu(page: "organizations" | "vaults") {
+async function menu(page: "organizations" | "vaults", organizations = [] as typeof selfHostedOrganization[]) {
   render(<AccountMenu t={await translator(page, "en")} locale="en" user={user}
-    organizations={[]} selectedId={null} onSelect={vi.fn()} />);
+    organizations={organizations} selectedId={null} onSelect={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: `Account menu for ${user.name}` }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete account" }));
   return within(await screen.findByRole("dialog", { name: "Delete account" }));
@@ -41,6 +41,15 @@ function submit() {
 }
 
 describe("account deletion", () => {
+  it("keeps deletion safeguards without showing subscription details on community servers", async () => {
+    fetchMock.mockResolvedValueOnce(json(blocked));
+    const modal = await menu("vaults", [selfHostedOrganization]);
+    await modal.findByText("My studio");
+    expect(modal.getByText(/2 remaining/)).toBeTruthy();
+    expect(modal.queryByText(/subscription|billing|2099/i)).toBeNull();
+    expect(submit().disabled).toBe(true);
+  });
+
   it.each(["vaults", "organizations"] as const)("shows deletion requirements from the %s menu and rechecks them", async (page) => {
     fetchMock.mockResolvedValueOnce(json(blocked)).mockResolvedValueOnce(json(eligible));
     const modal = await menu(page);

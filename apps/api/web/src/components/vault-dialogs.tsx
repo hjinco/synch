@@ -5,7 +5,7 @@ import { Input, type InputProps } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useState, type SubmitEvent } from "react";
 import { BusyButton, Modal } from "./common";
-import { ApiError, request } from "../lib/api";
+import { ApiError, errorMessage, request } from "../lib/api";
 import { icons } from "@/lib/icons";
 import { nestedRadius, useShape } from "@/lib/shape-context";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,7 @@ const passwordErrors = {
 } as const;
 
 interface DialogProps {
+  locale?: string;
   t: Translator<"vaults">;
   onClose: () => void;
   onSuccess: (name: string) => void;
@@ -89,6 +90,7 @@ function PasswordInput({
 }
 
 export function CreateVaultDialog({
+  locale,
   t,
   organizationId,
   onClose,
@@ -155,7 +157,7 @@ export function CreateVaultDialog({
     } catch (error) {
       setError({
         target: "form",
-        message: error instanceof ApiError ? error.message : t("apiUnavailable"),
+        message: error instanceof ApiError ? errorMessage(error, t("apiUnavailable"), locale) : t("apiUnavailable"),
       });
     } finally {
       setBusy(false);
@@ -274,6 +276,7 @@ export function CreateVaultDialog({
 }
 
 export function DeleteVaultDialog({
+  locale,
   t,
   vault,
   onClose,
@@ -298,7 +301,7 @@ export function DeleteVaultDialog({
       });
       onSuccess(vault.name, result.vault.deletionStatus);
     } catch (error) {
-      setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
+      setError(error instanceof ApiError ? errorMessage(error, t("apiUnavailable"), locale) : t("apiUnavailable"));
     } finally {
       setBusy(false);
     }
