@@ -14,13 +14,15 @@ const builds = {
   "--fixtures": ["fixtures"],
   "--vault": ["vault"],
   "--adaptive-e2e": ["fixtures", "vault"],
+  "--adaptive-runtime": ["fixtures"],
+  "--adaptive-vault": ["vault"],
 };
 assert(Object.hasOwn(builds, mode) && !extra.length, `Expected one of ${Object.keys(builds).join(", ")}`);
 const selected = builds[mode];
 
 // Keep Cargo outputs separate as well as bindings. Concurrent builds must never
 // publish a test-enabled binary to the plugin.
-const adaptiveTest = mode === "--adaptive-e2e";
+const adaptiveTest = mode.startsWith("--adaptive-");
 const target = join(root, "target", adaptiveTest ? "adaptive-e2e" : "");
 // Adaptive CLI and Wasm builds can run together without sharing Cargo's release lock.
 const testTarget = join(target, "test-wasm");

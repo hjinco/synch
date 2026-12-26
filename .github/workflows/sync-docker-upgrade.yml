@@ -5,6 +5,9 @@ on:
     inputs:
       ref:
         type: string
+      typecheck:
+        type: boolean
+        default: true
       shared:
         type: boolean
         default: false
@@ -67,17 +70,16 @@ jobs:
 
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
-      # Start both native Docker builds immediately. Only the x64 runner
-      # shares a host toolchain with the bindings producer.
+      # Both native images consume the same portable JS and declaration files.
       - name: Wait for this revision's bindings
         id: bindings
-        if: inputs.shared && matrix.arch == 'amd64'
+        if: inputs.shared
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
         run: |
           url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT"
-          while (( SECONDS < 180 )); do
+          while (( SECONDS < 300 )); do
             count=$(gh api "$url" --jq '.total_count') || break
             if (( count > 0 )); then
               echo 'ready=true' >> "$GITHUB_OUTPUT"
@@ -95,6 +97,8 @@ jobs:
         if: steps.bindings.outputs.ready != 'true'
         with:
           build: build:wasm
+      - run: pnpm -C tests typecheck
+        if: matrix.arch == 'amd64' && (inputs.typecheck || github.event_name == 'workflow_dispatch' && !inputs.ref)
       - name: Verify encrypted sync across Docker upgrades and crash recovery
         env:
           SYNC_UPGRADE_MATRIX: "1"
@@ -104,5 +108,4 @@ jobs:
           jq -r '.node[], .seaweedfs' tests/integration/upgrade/images.json | while read -r image; do
             docker pull "$image"
           done
-          pnpm -C tests typecheck
           pnpm -C tests integration:upgrade

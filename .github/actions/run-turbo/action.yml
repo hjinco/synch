@@ -1,0 +1,89 @@
+name: Run Turbo with signed caching
+description: Run a root Turbo build script or a set of verification tasks. Only CI supplies a signing key.
+inputs:
+  signing-key:
+    description: Shared signing key for trusted builds
+    default: ""
+  build:
+    description: Root script for a Cargo-backed Turbo build
+    default: ""
+  tasks:
+    description: Space-separated verification tasks
+    default: ""
+  packages:
+    description: JSON list of workspace packages to check
+    default: "[]"
+  fresh:
+    description: Bypass all build caches for release verification
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Exchange GitHub OIDC identity for a short-lived cache token
+      id: auth
+      if: >-
+        inputs.fresh != 'true' && inputs.signing-key != '' && vars.TURBO_TEAM != '' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'))
+      continue-on-error: true
+      uses: vercel/setup-turborepo-remote-cache-action@49d7b1b46ba4c9251e1977986bfe18336feabc8f # v1.1.0
+      with:
+        team: ${{ vars.TURBO_TEAM }}
+
+    - name: Select cache and check for missing Rust outputs
+      id: plan
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        CARGO_INCREMENTAL: "0"
+        SYNCH_BUILD_HOST: ${{ runner.os }}-${{ runner.arch }}
+        TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ steps.auth.outcome == 'success' && inputs.signing-key || '' }}
+        TURBO_CACHE: ${{ inputs.fresh == 'true' && 'local:,remote:' || steps.auth.outcome == 'success' && 'local:rw,remote:rw' || 'local:rw' }}
+      run: |
+        echo "cache=$TURBO_CACHE" >> "$GITHUB_OUTPUT"
+        echo "Turbo cache: $TURBO_CACHE" >> "$GITHUB_STEP_SUMMARY"
+        if [[ -n "$BUILD" && "$TURBO_CACHE" == *remote:rw ]]; then
+          pnpm -s run "$BUILD" --dry=json |
+            jq -er '"hit=\(.tasks | length > 0 and all(.cache.status == "HIT"))"' >> "$GITHUB_OUTPUT"
+        fi
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.build != '' && inputs.fresh != 'true' && steps.plan.outputs.hit != 'true'
+      with:
+        shared-key: ${{ inputs.build }}
+        cache-bin: false
+        workspaces: ${{ startsWith(inputs.build, 'build:adaptive') && '. -> target/adaptive-e2e' || '. -> target' }}
+
+    - name: Run selected tasks
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        TASKS: ${{ inputs.tasks }}
+        PACKAGES: ${{ inputs.packages }}
+        CARGO_INCREMENTAL: "0"
+        SYNCH_BUILD_HOST: ${{ runner.os }}-${{ runner.arch }}
+        TURBO_CACHE: ${{ steps.plan.outputs.cache }}
+        TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ steps.auth.outcome == 'success' && inputs.signing-key || '' }}
+      run: |
+        if [[ -n "$BUILD" ]]; then
+          pnpm run "$BUILD" --concurrency=2 --summarize
+        else
+          # The API test selection globs omit runtime assets built from other
+          # directories. Hash their source tree without broadening CI routing.
+          if [[ "$TASKS" == *"@synch/api#"* ]]; then
+            SYNCH_API_TREE=$(git rev-parse HEAD:apps/api)
+            export SYNCH_API_TREE
+          fi
+          read -ra tasks <<< "$TASKS"
+          mapfile -t filters < <(jq -r '.[] | "--filter=" + .' <<< "$PACKAGES")
+          pnpm exec turbo run "${tasks[@]}" "${filters[@]}" --concurrency=4 --output-logs=new-only --summarize
+        fi
+        summaries=(.turbo/runs/*.json)
+        summary=${summaries[-1]}
+        jq -r '.tasks[] | "- `\(.taskId)` · \(.cache.status)\(if .cache.remote then " (remote)" else "" end)"' "$summary" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Remove the cache token from subsequent steps
+      if: always() && steps.auth.outcome == 'success'
+      shell: bash
+      run: echo 'TURBO_TOKEN=' >> "$GITHUB_ENV"

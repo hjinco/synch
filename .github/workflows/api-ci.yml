@@ -2,6 +2,9 @@ name: API CI
 
 on:
   workflow_call:
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+        required: false
     inputs:
       ref:
         type: string
@@ -10,33 +13,36 @@ on:
         type: string
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Inherit the caller's permissions. Only CI grants id-token and passes the cache key.
 
 jobs:
   checks:
+    if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.verify || fromJSON(inputs.targets).apiChecks.lockfile"
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
 
       - run: bun --no-env-file test ./.github/scripts ./scripts/api-lockfile
-        if: "!inputs.targets || !fromJSON(inputs.targets).automation"
+        if: "!inputs.targets"
 
       - run: pnpm check:api-lockfile
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.lockfile"
 
-      - run: pnpm -C apps/api typecheck
-
-      - run: pnpm -C apps/api test:web
-        if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:web')"
-
-      - run: pnpm -C apps/api test:unit
-        if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:unit')"
+      - uses: ./.github/actions/run-turbo
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.verify"
+        with:
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+          tasks: >-
+            ${{ (!inputs.targets || fromJSON(inputs.targets).apiChecks.typecheck) && '@synch/api#typecheck' || '' }}
+            ${{ (!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:web')) && '@synch/api#test:web' || '' }}
+            ${{ (!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:unit')) && '@synch/api#test:unit' || '' }}
 
   bun-e2e:
     if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:e2e:bun')"
@@ -46,6 +52,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
@@ -53,10 +60,14 @@ jobs:
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: build:wasm:vault
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       - run: pnpm -C apps/api check:vault-crypto
+        if: "!inputs.targets || fromJSON(inputs.targets).vault"
       - run: pnpm -C apps/api test:e2e:bun
 
   cloudflare-integration:
+    permissions:
+      contents: read
     if: "!inputs.targets || contains(fromJSON(inputs.targets).apiTests, 'test:integration:cloudflare')"
     runs-on: ubuntu-latest
 
@@ -64,6 +75,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-js
         with:
@@ -88,20 +100,27 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-js
         with:
-          cache-scope: api
+          cache-scope: root-api
 
-      - run: pnpm install --frozen-lockfile --filter @synch/api...
+      - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
 
       - name: Build Bun artifact
-        run: pnpm -C apps/api build:bun
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.bun"
+        uses: ./.github/actions/run-turbo
+        with:
+          tasks: "@synch/api#build:bun"
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
 
       - name: Build Cloudflare community artifact
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.community"
         run: pnpm -C apps/api build:cloudflare:community
 
       - name: Verify standalone Cloudflare template
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.template"
         run: |
           template_dir="$(mktemp -d)"
           trap 'rm -rf "$template_dir"' EXIT
@@ -115,6 +134,7 @@ jobs:
           pnpm --dir "$template_dir" run build:cloudflare:community
 
       - name: Build Cloudflare managed artifact
+        if: "!inputs.targets || fromJSON(inputs.targets).apiChecks.managed"
         run: pnpm -C apps/api build:cloudflare:managed
 
   # CI and deployments start Docker checks alongside these jobs.

@@ -2,6 +2,9 @@ name: Sync integration and CLI E2E
 
 on:
   workflow_call:
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+        required: false
     inputs:
       ref:
         type: string
@@ -12,34 +15,64 @@ on:
         type: boolean
         default: false
       runners:
-        description: JSON list of build variants.
+        description: JSON matrix of build variants with optional test selections.
         type: string
-        default: '["wasm","adaptive"]'
-      tests:
-        description: JSON list of affected test scripts. Omit to run every test.
-        type: string
+        default: '[{"variant":"wasm"},{"variant":"adaptive"}]'
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Inherit the caller's permissions. Only CI grants id-token and passes the cache key.
 
 jobs:
-  sync-tests:
-    name: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(inputs.runners || '["wasm","adaptive"]') }}
+  adaptive-build:
+    if: >-
+      inputs.runners && fromJSON(inputs.runners)[0].variant == 'adaptive' &&
+      fromJSON(inputs.runners)[1].variant == 'adaptive'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      SHARED: ${{ inputs.shared && !inputs.fresh && matrix.runner == 'wasm' }}
-      CLI: ${{ matrix.runner == 'wasm' && (!inputs.tests || contains(fromJSON(inputs.tests), 'e2e:cli')) }}
-      SUITE: ${{ matrix.runner == 'wasm' && 'wasm' || 'obsidian' }}
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+        with:
+          cache-scope: root
+      - run: pnpm install --frozen-lockfile --filter .
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: build:adaptive
+          fresh: ${{ inputs.fresh }}
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      # Tar preserves the native CLI executable bit.
+      - run: tar -cf adaptive.tar -C target/adaptive-e2e bindings.js vault-bindings.js release/synch
+      - uses: actions/upload-artifact@v7
+        with:
+          name: adaptive-${{ github.run_attempt }}
+          path: adaptive.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  sync-tests:
+    needs: adaptive-build
+    if: "!cancelled() && needs.adaptive-build.result != 'failure'"
+    name: ${{ matrix.name || matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.runners || '[{"variant":"wasm"},{"variant":"adaptive"}]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SHARED: ${{ inputs.shared && !inputs.fresh && matrix.variant == 'wasm' }}
+      ADAPTIVE: ${{ needs.adaptive-build.outputs.attempt == github.run_attempt }}
+      CLI: ${{ matrix.variant == 'wasm' && (!matrix.tests || contains(matrix.tests, 'e2e:cli')) }}
+      SUITE: ${{ matrix.variant == 'wasm' && 'wasm' || 'obsidian' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - uses: ./.github/actions/setup-js
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v8
@@ -47,23 +80,30 @@ jobs:
         with:
           name: sync-bindings-${{ inputs.ref || github.sha }}-${{ github.run_attempt }}
           path: packages
-      # Only this runner needs the debug CLI. Its build must not block plugin checks.
+      - uses: actions/download-artifact@v8
+        if: env.ADAPTIVE == 'true'
+        with:
+          name: adaptive-${{ github.run_attempt }}
+      - id: unpack
+        if: env.ADAPTIVE == 'true'
+        run: mkdir -p target/adaptive-e2e && tar -xf adaptive.tar -C target/adaptive-e2e
+      # On a partial rerun the producer can belong to an earlier attempt.
       - uses: ./.github/actions/setup-sync-wasm
         id: build
-        if: env.SHARED != 'true' || env.CLI == 'true'
+        if: env.ADAPTIVE != 'true' && (env.SHARED != 'true' || env.CLI == 'true')
         with:
           build: >-
-            ${{ matrix.runner == 'adaptive' && 'build:adaptive' ||
+            ${{ matrix.build ||
+            matrix.variant == 'adaptive' && 'build:adaptive' ||
             env.SHARED == 'true' && 'build:cli:debug' ||
             env.CLI == 'true' && 'build:e2e' || 'build:wasm' }}
           fresh: ${{ inputs.fresh }}
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       - run: pnpm -C tests typecheck
-        if: >-
-          matrix.runner == 'wasm' || (inputs.tests &&
-          !contains(fromJSON(inputs.tests), 'integration:wasm') && !contains(fromJSON(inputs.tests), 'e2e:cli'))
+        if: matrix.typecheck || (!matrix.tests && matrix.variant == 'wasm')
       - name: Run ${{ env.SUITE }} integration tests
         id: integration
-        if: "!inputs.tests || contains(fromJSON(inputs.tests), format('integration:{0}', env.SUITE))"
+        if: "!matrix.tests || contains(matrix.tests, format('integration:{0}', env.SUITE))"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
         run: pnpm -C tests "integration:$SUITE"
@@ -75,8 +115,9 @@ jobs:
       - name: Run cross-client integration tests
         id: interop
         if: >-
-          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
-          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:interop'))
+          !cancelled() && matrix.variant == 'adaptive' &&
+          (steps.build.outcome == 'success' || steps.unpack.outcome == 'success') &&
+          (!matrix.tests || contains(matrix.tests, 'integration:interop'))
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/interop.jsonl
         run: pnpm -C tests integration:interop
@@ -87,14 +128,16 @@ jobs:
         run: pnpm ci:sync-coverage interop
       - name: Run transfer integration tests
         if: >-
-          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
-          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:transfer'))
+          !cancelled() && matrix.variant == 'adaptive' &&
+          (steps.build.outcome == 'success' || steps.unpack.outcome == 'success') &&
+          (!matrix.tests || contains(matrix.tests, 'integration:transfer'))
         run: pnpm -C tests integration:transfer
       - name: Run CLI integration against both API servers
         id: cli
         if: >-
-          !cancelled() && matrix.runner == 'adaptive' && steps.build.outcome == 'success' &&
-          (!inputs.tests || contains(fromJSON(inputs.tests), 'integration:cli'))
+          !cancelled() && matrix.variant == 'adaptive' &&
+          (steps.build.outcome == 'success' || steps.unpack.outcome == 'success') &&
+          (!matrix.tests || contains(matrix.tests, 'integration:cli'))
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/cli.jsonl
         run: pnpm -C tests integration:cli

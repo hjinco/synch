@@ -42,6 +42,11 @@ jobs:
   lint:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).lint
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/lint.yml
 
   automation:
@@ -115,6 +120,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/api-ci.yml
     with:
       ref: ${{ needs.vault.outputs.sha || github.sha }}
@@ -131,6 +139,7 @@ jobs:
     uses: ./.github/workflows/sync-docker-upgrade.yml
     with:
       ref: ${{ needs.vault.outputs.sha || github.sha }}
+      typecheck: ${{ fromJSON(needs.plan.outputs.targets).clientChecks.dockerTypes }}
       # Docker starts in parallel. Only wait when this attempt scheduled the producer.
       shared: >-
         ${{ needs.plan.outputs.attempt == github.run_attempt && fromJSON(needs.plan.outputs.targets).bindings &&
@@ -139,6 +148,11 @@ jobs:
   cli:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).cli
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/cli-ci.yml
     with:
       workspace-tests: ${{ fromJSON(needs.plan.outputs.targets).rust }}
@@ -151,6 +165,11 @@ jobs:
   bindings:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).bindings
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/sync-bindings.yml
 
   plugin:
@@ -158,33 +177,51 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).plugin &&
       (!fromJSON(needs.plan.outputs.targets).bindings || needs.bindings.result == 'success')
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/obsidian-plugin-ci.yml
     with:
       shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
-      packages: ${{ toJSON(fromJSON(needs.plan.outputs.targets).packages) }}
+      checks: ${{ toJSON(fromJSON(needs.plan.outputs.targets).clientChecks) }}
 
   wasm:
     needs: [plan, bindings]
     if: >-
       !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.targets).wasm &&
       (!fromJSON(needs.plan.outputs.targets).bindings || needs.bindings.result == 'success')
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/sync-tests.yml
     with:
       shared: ${{ needs.bindings.outputs.attempt == github.run_attempt }}
-      runners: '["wasm"]'
-      tests: ${{ toJSON(fromJSON(needs.plan.outputs.targets).tests) }}
+      runners: ${{ toJSON(fromJSON(needs.plan.outputs.targets).wasmRunners) }}
 
   adaptive:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).adaptive
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/sync-tests.yml
     with:
-      runners: '["adaptive"]'
-      tests: ${{ toJSON(fromJSON(needs.plan.outputs.targets).tests) }}
+      runners: ${{ toJSON(fromJSON(needs.plan.outputs.targets).adaptiveRunners) }}
 
   simulation:
     needs: plan
     if: fromJSON(needs.plan.outputs.targets).simulation
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
     uses: ./.github/workflows/sync-simulation.yml
 
   success:

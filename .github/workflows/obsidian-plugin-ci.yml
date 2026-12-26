@@ -2,22 +2,27 @@ name: Obsidian Plugin CI
 
 on:
   workflow_call:
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+        required: false
     inputs:
       shared:
         type: boolean
         default: false
-      packages:
-        description: JSON list of affected packages. An empty list runs all client checks.
+      checks:
+        description: Selected package checks, plugin lint and bundle. Manual runs check everything.
         type: string
-        default: "[]"
   workflow_dispatch:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
-  obsidian-plugin:
+  clients:
     runs-on: ubuntu-latest
+    env:
+      WASM_BUILD: ${{ !inputs.checks && 'build:wasm' || fromJSON(inputs.checks).wasm }}
 
     steps:
       - uses: actions/checkout@v6
@@ -25,35 +30,47 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Lint plugin sources before generating Wasm bindings
+        if: "!inputs.checks || fromJSON(inputs.checks).lint"
         run: pnpm lint:obsidian
 
       - uses: actions/download-artifact@v8
-        if: inputs.shared
+        if: inputs.shared && env.WASM_BUILD != ''
         with:
           name: sync-bindings-${{ github.sha }}-${{ github.run_attempt }}
           path: packages
       - uses: ./.github/actions/setup-sync-wasm
-        if: ${{ !inputs.shared }}
+        if: "!inputs.shared && env.WASM_BUILD != ''"
         with:
-          build: build:wasm
+          build: ${{ env.WASM_BUILD }}
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
 
       - name: Verify checked-in Wasm declarations and rule defaults
+        if: env.WASM_BUILD != ''
         shell: bash
         run: |
-          declarations=$(bash .github/scripts/wasm-outputs.sh | grep '\.ts$')
+          declarations=$(bash .github/scripts/wasm-outputs.sh "$WASM_BUILD" | grep '\.ts$')
           mapfile -t files <<< "$declarations"
           git ls-files --error-unmatch -- "${files[@]}"
           git diff --exit-code -- "${files[@]}"
 
+          echo "SYNCH_BINDINGS_HASH=$(bash .github/scripts/wasm-outputs.sh "$WASM_BUILD" | xargs sha256sum | sha256sum | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
       - name: Typecheck and test affected packages
-        env:
-          PACKAGES: ${{ inputs.packages || '[]' }}
-        run: |
-          mapfile -t filters < <(jq -r '.[] | "--filter=" + .' <<< "$PACKAGES")
-          pnpm -r --if-present "${filters[@]}" --filter '!@synch/api' run typecheck
-          pnpm -r --parallel --if-present "${filters[@]}" --filter '!@synch/api' run test
+        if: "!inputs.checks || fromJSON(inputs.checks).all || fromJSON(inputs.checks).packages[0]"
+        uses: ./.github/actions/run-turbo
+        with:
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+          packages: ${{ inputs.checks && toJSON(fromJSON(inputs.checks).packages) || '[]' }}
+          tasks: >-
+            typecheck test --filter=!@synch/api
+            ${{ (!inputs.checks || fromJSON(inputs.checks).all) && '--filter=@synch/*' || '' }}
+            ${{ inputs.checks && fromJSON(inputs.checks).all && !fromJSON(inputs.checks).separateTypes && '--filter=!@synch/sync-tests' || '' }}
 
       - name: Build without local environment configuration
-        run: |
-          pnpm -C apps/obsidian-plugin build:bundle
-          bun --no-env-file scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js
+        if: "!inputs.checks || fromJSON(inputs.checks).bundle"
+        uses: ./.github/actions/run-turbo
+        with:
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+          tasks: "@synch/obsidian-plugin#build:ci"
+      - run: bun --no-env-file scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js
+        if: "!inputs.checks || fromJSON(inputs.checks).bundle"

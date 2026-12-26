@@ -2,6 +2,9 @@ name: V3 sync simulation
 
 on:
   workflow_call:
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+        required: false
   schedule:
     # 00:17/01:17 New York and 05:17/06:17 London.
     - cron: "17 5 * * *"
@@ -24,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   simulate:
@@ -41,29 +45,41 @@ jobs:
         run: bash .github/scripts/test-sync-simulation.sh
       - uses: ./.github/actions/setup-js
         with:
-          cache-scope: api
-      - run: pnpm install --frozen-lockfile --filter @synch/api...
+          cache-scope: root-api
+      - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
         id: dependencies
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           cache-bin: false
       - uses: taiki-e/install-action@v2
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           tool: nextest@0.9.152
+      - uses: ./.github/actions/run-turbo
+        id: archive
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          build: build:simulation
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # The reporting step below runs the shared cases once, even on failure.
       - name: Test the simulation host, regressions and replay tools
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         run: >-
-          cargo nextest run --locked -p sync-simulation -p sync-simulation-host -p sync-simulation-harness -p sync-regressions -p sync-contracts -p sync-simulation-explorer
-          --cargo-profile simulation -E 'not test(=tests::shared_sync_scenarios)'
+          cargo nextest run --archive-file target/ci-simulation.tar.zst -E 'not test(=tests::shared_sync_scenarios)'
       # A failing nextest case must not suppress the per-scenario report.
       - name: Run shared Rust integration cases
         id: shared
         if: "!cancelled() && matrix.shard == 0 && steps.dependencies.outcome == 'success'"
         env:
           SYNCH_CASE_REPORT: ${{ runner.temp }}/shared.jsonl
-        run: pnpm test:contracts:rust
+          ARCHIVE: ${{ steps.archive.outcome }}
+        run: |
+          if [[ "$ARCHIVE" == success ]]; then
+            cargo nextest run --archive-file target/ci-simulation.tar.zst -E 'test(=tests::shared_sync_scenarios)'
+          else
+            pnpm test:contracts:rust
+          fi
       - name: Require all shared scenarios on Rust
         if: "!cancelled() && (steps.shared.outcome == 'success' || steps.shared.outcome == 'failure')"
         env:

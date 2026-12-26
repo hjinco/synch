@@ -2,6 +2,9 @@ name: CLI CI
 
 on:
   workflow_call:
+    secrets:
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+        required: false
     inputs:
       workspace-tests:
         description: The Rust job runs the full workspace suite.
@@ -11,15 +14,21 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   cli:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-js
         with:
-          cache-bin: false
+          cache-scope: root
+      - run: pnpm install --frozen-lockfile --filter .
+      - uses: ./.github/actions/run-turbo
+        with:
+          build: build:cli:ci
+          signing-key: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       - uses: taiki-e/install-action@v2
         if: ${{ !inputs.workspace-tests }}
         with:
@@ -27,7 +36,6 @@ jobs:
       - name: Test CLI and native crates independently
         if: ${{ !inputs.workspace-tests }}
         run: cargo nextest run --locked -p synch-cli -p sync-native
-      - run: cargo build --locked --release -p synch-cli
       - run: target/release/synch --help
       - uses: actions/upload-artifact@v7
         with:

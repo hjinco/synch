@@ -4,6 +4,30 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, describe, test } from "bun:test";
+import { testRunners } from "./ci-plan.mjs";
+
+test("every affected suite runs once and one runner checks test types", () => {
+  const suites = ["integration:wasm", "e2e:cli", "integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
+  for (const bindings of [true, false]) {
+    for (let mask = 0; mask < 2 ** suites.length; mask++) {
+      const selected = suites.filter((_, i) => mask & (1 << i));
+      const { wasmRunners, adaptiveRunners } = testRunners(selected, bindings);
+      const runners = [...wasmRunners, ...adaptiveRunners];
+      assert.deepEqual(runners.flatMap(runner => runner.tests), selected);
+      assert.equal(runners.filter(runner => runner.typecheck).length, selected.length ? 1 : 0);
+      assert(wasmRunners.every(runner => runner.variant === "wasm"));
+      assert(adaptiveRunners.every(runner => runner.variant === "adaptive"));
+      assert(wasmRunners.length <= (bindings ? 2 : 1));
+      assert(adaptiveRunners.length <= 3);
+    }
+  }
+  const full = testRunners(suites, true);
+  assert.equal(full.wasmRunners.length, 2);
+  assert.equal(full.adaptiveRunners.length, 3);
+  assert.deepEqual(full.adaptiveRunners.map(runner => runner.build), ["build:adaptive:wasm", undefined, "build:adaptive:cli"]);
+  const noTypes = testRunners(suites, false, false);
+  assert(![...noTypes.wasmRunners, ...noTypes.adaptiveRunners].some(runner => runner.typecheck));
+});
 
 test("CI Success checks every job, including newly added ones", () => {
   const { success, ...jobs } = Bun.YAML.parse(readFileSync(".github/workflows/ci.yml", "utf8")).jobs;
@@ -48,12 +72,19 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
   const api = ["api", "build", "docker"];
   const apiTests = ["test:web", "test:unit", "test:e2e:bun", "test:integration:cloudflare"];
   const serverTests = apiTests.slice(1);
-  const rust = ["rust", "automation"];
+  const rust = ["rust"];
   const hosts = ["wasm", "adaptive"];
   const shared = [...hosts, "docker", "bindings"];
-  const all = [...api, ...rust, ...hosts, "bindings", "cli", "lint", "plugin", "simulation", "vault"];
+  const all = [...api, ...rust, ...hosts, "bindings", "cli", "lint", "plugin", "simulation", "vault", "automation"];
   const suites = result => new Set(Object.keys(result).filter(key => result[key] === true));
   const allTests = ["integration:wasm", "e2e:cli", "integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"];
+
+  const pluginTests = ["integration:obsidian", "integration:interop"];
+  const scenarioTests = ["integration:wasm", ...pluginTests, "integration:cli"];
+  const cloudflareHosts = ["integration:wasm", "e2e:cli", "integration:cli"];
+  const deviceTests = allTests.slice(0, -1);
+  const nativeTests = ["e2e:cli", "integration:interop", "integration:transfer", "integration:cli"];
+  const community = ["api", "build", ...hosts];
 
   test("missing and unchanged bases", () => {
     const fallback = plan("0".repeat(40));
@@ -73,56 +104,87 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/src/server/new.test.ts", ["api", "lint"], [], ["test:unit"]],
     ["apps/api/test/integration/new.test.ts", ["api", "lint"], [], ["test:integration:cloudflare"]],
     ["apps/api/test/self-host/new.test.ts", ["api", "lint"], [], ["test:e2e:bun"]],
-    ["apps/api/test/helpers/shared.ts", ["api", "simulation", "lint"], [], serverTests],
+    ["apps/api/test/helpers/shared.ts", ["api", "lint"], [], serverTests],
     ["apps/obsidian-plugin/src/main.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/app/sync-application.ts", ["adaptive", "lint", "plugin"], ["integration:obsidian", "integration:interop"]],
     ["apps/obsidian-plugin/src/app/sync-controller.test.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/adapters/http.test.ts", ["lint", "plugin"]],
     ["apps/obsidian-plugin/src/adapters/replacements/files.test.ts", ["lint", "plugin"]],
-    ["apps/obsidian-plugin/src/adapters/replacements/files.ts", [...shared, "lint", "plugin"]],
-    ["apps/obsidian-plugin/src/test-support/deployment-store.ts", [...shared, "lint", "plugin"]],
-    ["tests/harness/device.ts", [...shared, "lint"]],
-    ["tests/harness/controls.ts", [...shared, "lint"]],
-    ["tests/integration/shared/new.ts", [...shared, "lint"]],
-    ["tests/harness/new/helper.ts", [...shared, "lint"]],
+    ["apps/obsidian-plugin/src/adapters/replacements/files.ts", [...hosts, "bindings", "lint", "plugin"], ["integration:wasm", ...pluginTests, "integration:transfer"]],
+    ["apps/obsidian-plugin/src/test-support/deployment-store.ts", [...shared, "lint", "plugin"], deviceTests],
+    ["tests/harness/device.ts", [...shared, "lint"], deviceTests],
+    ["tests/harness/controls.ts", [...shared, "lint"], deviceTests],
+    ["tests/integration/shared/new.ts", [...hosts, "lint"]],
+    ["tests/harness/new/helper.ts", [...hosts, "lint"]],
     ["tests/integration/clients/wasm/sync.test.ts", ["wasm", "lint"], ["integration:wasm"]],
     ["tests/e2e/cli/native-cli.test.ts", ["wasm", "lint"], ["e2e:cli"]],
-    ["tests/e2e/obsidian/desktop.e2e.ts", ["lint"], []],
+    ["tests/e2e/obsidian/desktop.e2e.ts", ["lint", "plugin"], []],
     ["tests/integration/clients/cli/shared.test.ts", ["adaptive", "lint"], ["integration:cli"]],
     ["tests/integration/interop/cli-plugin.test.ts", ["adaptive", "lint"], ["integration:interop"]],
     ["tests/integration/transfer/batches.test.ts", ["adaptive", "lint"], ["integration:transfer"]],
     ["tests/integration/clients/obsidian/platform.test.ts", ["adaptive", "lint"], ["integration:obsidian"]],
-    ["tests/harness/clients/new-helper.ts", ["adaptive", "lint"], ["integration:obsidian", "integration:interop", "integration:transfer", "integration:cli"]],
+    ["tests/harness/clients/new-helper.ts", ["lint", "plugin"], []],
+    ["tests/harness/clients/plugin-peer.ts", ["adaptive", "lint"], pluginTests],
+    ["tests/harness/clients/cli.ts", ["adaptive", "lint"], nativeTests.slice(1)],
+    ["tests/harness/clients/native-device.ts", ["adaptive", "lint"], ["integration:interop", "integration:cli"]],
+    ["tests/harness/world.ts", [...hosts, "lint"], ["integration:wasm", "integration:obsidian"]],
+    ["tests/harness/clients/build-cli.mjs", ["adaptive", "lint"], nativeTests.slice(1)],
     ["tests/integration/upgrade/images.json", ["docker"]],
     ["tests/integration/upgrade/new.test.ts", ["docker", "lint"]],
     ["tests/package.json", [...shared, "lint"]],
     ["packages/sync-testkit/src/account.ts", [...shared, "lint", "plugin"]],
-    ["packages/sync-runtime/src/host/new.ts", [...shared, "lint", "plugin"]],
-    ["apps/api/metadata.json", [...api, ...hosts, "bindings"]],
-    ["packages/sync-client/src/remote.ts", ["api", ...shared, "lint", "plugin"], allTests, ["test:e2e:bun"]],
-    ["apps/api/test/fixtures/replication.json", ["api", ...shared, "plugin", ...rust], allTests, serverTests],
-    ["apps/api/src/server/engine/index.ts", [...api, ...hosts, "bindings", "lint", "simulation"]],
-    ["apps/api/wrangler.jsonc", [...api, ...hosts, "bindings"]],
-    ["apps/api/src/deploy/targets/cloudflare-community/worker.ts", [...api, ...hosts, "bindings", "lint"]],
-    ["apps/api/src/deploy/targets/cloudflare-managed/queue.ts", [...api, "lint"]],
-    ["apps/api/scripts/self-host-update.mjs", [...api, "lint"]],
-    ["apps/api/scripts/build-public.mjs", [...api, ...hosts, "bindings", "lint"]],
-    ["apps/api/drizzle/0001.sql", [...api, ...hosts, "bindings"]],
-    ["apps/api/drizzle-do/0001.sql", [...api, ...hosts, "bindings", "simulation"]],
-    ["crates/sync-native/src/lib.rs", ["cli", ...hosts, ...rust, "simulation"], allTests.slice(1)],
+    ["packages/sync-runtime/src/host/new.ts", [...shared, "lint", "plugin"], deviceTests],
+    ["apps/api/metadata.json", [...api, ...hosts, "bindings"], allTests, serverTests],
+    ["packages/sync-client/src/remote.ts", ["api", "adaptive", "lint", "plugin"], pluginTests, ["test:e2e:bun"]],
+    ["packages/sync-client/src/remote-vault/manager.ts", ["api", "adaptive", "lint", "plugin"], pluginTests, ["test:e2e:bun"]],
+    ["packages/sync-client/src/billing.ts", ["lint", "plugin"]],
+    ["packages/vault-crypto/fixtures/legacy-envelopes.json", ["plugin", "rust"]],
+    ["packages/sync-runtime/tests/fixtures/README.md", []],
+    ["apps/obsidian-plugin/src/app/subscription-service.ts", ["lint", "plugin"]],
+    ["apps/obsidian-plugin/styles.css", ["plugin"]],
+    ["apps/api/web/stories/mocks.ts", ["lint"]],
+    ["packages/sync-client/src/auth/manager.ts", ["adaptive", "lint", "plugin"], pluginTests],
+    ["packages/sync-client/src/remote-vault/manager.create.test.ts", ["lint", "plugin"]],
+    ["packages/sync-testkit/src/architecture.test.ts", ["lint", "plugin"]],
+    ["packages/sync-runtime/tests/wasm/admission.test.ts", ["lint", "plugin"]],
+    ["apps/obsidian-plugin/src/ui/sharing/sharing-modal.ts", ["lint", "plugin"]],
+    ["apps/api/pnpm-lock.yaml", ["api", "build"], [], []],
+    ["eslint.config.mjs", ["lint", "plugin"]],
+    ["apps/api/Dockerfile", ["docker"]],
+    [".dockerignore", ["docker"]],
+    ["apps/api/scripts/build-docker.mjs", ["docker", "api", "lint"], [], []],
+    ["apps/api/scripts/build-bun.mjs", [...api, "lint"], [], []],
+    ["apps/api/src/deploy/targets/bun-community/main.ts", [...api, ...hosts, "bindings", "lint"], allTests, ["test:unit", "test:e2e:bun"]],
+    ["apps/api/test/simulation/server.ts", ["api", "simulation", "lint"]],
+    ["apps/api/test/helpers/sqlite-coordinator.ts", ["api", "simulation", "lint"], [], serverTests],
+    ["apps/api/test/fixtures/replication.json", ["api", ...shared, "plugin", ...rust], deviceTests, ["test:unit"]],
+    ["apps/api/src/server/engine/index.ts", [...api, ...hosts, "bindings", "lint", "simulation"], allTests, serverTests],
+    ["apps/api/wrangler.jsonc", community, cloudflareHosts, ["test:unit"]],
+    ["apps/api/src/deploy/targets/cloudflare-community/worker.ts", [...community, "lint"], cloudflareHosts, ["test:unit"]],
+    ["apps/api/src/deploy/targets/cloudflare-managed/queue.ts", ["api", "build", "lint"], [], ["test:unit", "test:integration:cloudflare"]],
+    ["apps/api/scripts/self-host-update.mjs", ["api", "lint"], [], ["test:unit"]],
+    ["apps/api/scripts/build-public.mjs", [...api, ...hosts, "bindings", "lint"], cloudflareHosts, serverTests],
+    ["apps/api/drizzle/0001.sql", [...api, ...hosts, "bindings"], allTests, serverTests],
+    ["apps/api/drizzle-do/0001.sql", [...api, ...hosts, "bindings", "simulation"], allTests, serverTests],
+    ["crates/sync-core/tests/architecture.rs", rust],
+    ["apps/cli/tests/status.rs", rust],
+    ["apps/cli/src/main.rs", ["cli", ...hosts, ...rust], nativeTests],
+    ["crates/sync-runtime-wasm/src/lib.rs", [...shared, ...rust, "plugin"], deviceTests],
+    ["crates/sync-native/src/lib.rs", ["cli", ...hosts, ...rust], nativeTests],
     ["crates/sync-runtime/src/lib.rs", ["cli", ...shared, ...rust, "plugin", "simulation"]],
     ["crates/sync-scheduler/src/lib.rs", ["cli", ...shared, ...rust, "plugin", "simulation"]],
     ["simulation/host/src/clock.rs", [...rust, "simulation"]],
     ["tests/simulation/harness/src/lib.rs", [...rust, "simulation"]],
     ["simulation/scenarios/catalog.json", [...rust, "simulation", "plugin"]],
-    ["simulation/environments/mobile.json", ["simulation", "plugin"]],
-    ["simulation/config/environment.ts", ["simulation", "plugin", "lint"]],
-    ["tests/simulation/explore.ts", ["simulation", "plugin", "lint"]],
+    ["simulation/environments/mobile.json", ["plugin"]],
+    ["simulation/config/environment.ts", ["plugin", "lint"]],
+    ["tests/simulation/explore.ts", ["plugin", "lint"]],
     ["benchmarks/sync/src/runners/runner.ts", ["plugin", "lint"]],
     ["tests/simulation/regressions/cases/moves.rs", [...rust, "simulation"]],
-    ["tests/contracts/rust/src/actions.rs", [...hosts, ...rust, "simulation"]],
-    ["tests/contracts/schema/scenario-contract.json", [...hosts, ...rust, "simulation"]],
-    ["tests/contracts/scenarios/moves.json", [...hosts, ...rust, "simulation"]],
+    ["tests/contracts/rust/src/actions.rs", ["wasm", ...rust, "simulation"], ["integration:wasm"]],
+    ["tests/contracts/typescript/generate-actions.ts", ["wasm", "lint"], ["integration:wasm"]],
+    ["tests/contracts/schema/scenario-contract.json", [...hosts, ...rust, "simulation"], scenarioTests],
+    ["tests/contracts/scenarios/moves.json", [...hosts, ...rust, "simulation", "automation"], scenarioTests],
     [".github/workflows/sync-tests.yml", ["automation", ...hosts]],
     [".github/workflows/new.yml", ["automation"]],
     [".github/scripts/new.sh", ["automation"]],
@@ -132,7 +194,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["scripts/obsidian-release/build.mjs", ["lint", "automation"]],
     ["scripts/new/tool.test.mjs", ["lint", "automation"]],
     ["scripts/ci-plan.test.mjs", ["lint", "automation"]],
-    ["scripts/ci-sync-coverage.mjs", all],
+    ["scripts/ci-sync-coverage.mjs", [...hosts, "lint", "automation", "simulation"], scenarioTests],
     ["crates/vault-crypto/src/lib.rs", [...api, "cli", ...hosts, "bindings", "plugin", ...rust, "vault"]],
     [".github/workflows/ci.yml", all],
     [".github/actions/setup-js/action.yml", all],
@@ -153,11 +215,52 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
         assert.doesNotMatch(output, /pnpm test:integration:cli/);
         assert.match(output, /SYNC_UPGRADE_MATRIX=1 pnpm test:integration:upgrade/);
       }
-      if (file === "apps/api/metadata.json") assert.deepEqual(result.packages, ["@synch/sync-tests"]);
+      if (file === "apps/obsidian-plugin/styles.css") {
+        assert(result.clientChecks.bundle && !result.clientChecks.lint);
+        assert.equal(result.clientChecks.wasm, "build:wasm:production");
+        assert.deepEqual(result.clientChecks.packages, []);
+      }
+      if (file === "apps/api/pnpm-lock.yaml") {
+        assert(result.apiChecks.lockfile && result.apiChecks.template);
+        assert(!result.apiChecks.verify && !result.apiChecks.bun && !result.apiChecks.managed);
+      }
+      if (file === "eslint.config.mjs") {
+        assert(result.clientChecks.lint && !result.clientChecks.bundle && !result.clientChecks.wasm);
+        assert(!result.clientChecks.all && !result.clientChecks.packages.length);
+      }
+      if (file === "apps/api/metadata.json") assert.deepEqual(result.packages, []);
+      if (file === "apps/api/wrangler.jsonc") {
+        assert(result.apiChecks.community && result.apiChecks.template);
+        assert(!result.apiChecks.bun && !result.apiChecks.managed);
+      }
+      if (file === "apps/api/src/deploy/targets/cloudflare-managed/queue.ts") {
+        assert(result.apiChecks.managed);
+        assert(!result.apiChecks.bun && !result.apiChecks.community && !result.apiChecks.template);
+      }
+      if (file === "apps/api/src/deploy/targets/bun-community/main.ts") {
+        assert(result.apiChecks.bun);
+        assert(!result.apiChecks.managed && !result.apiChecks.community);
+      }
+      if (file === "benchmarks/sync/src/runners/runner.ts") {
+        assert.deepEqual(result.clientChecks.packages, ["@synch/sync-benchmarks"]);
+        assert(!result.clientChecks.lint && !result.clientChecks.bundle);
+      }
+      if (file === "packages/sync-testkit/src/architecture.test.ts") {
+        assert.equal(result.clientChecks.wasm, "build:wasm:runtime");
+        assert(!result.clientChecks.bundle);
+      }
+      if (file === "packages/sync-client/src/remote-vault/manager.create.test.ts") {
+        assert.equal(result.clientChecks.wasm, "build:wasm:vault");
+      }
+      if (file === "tests/integration/upgrade/new.test.ts") assert(result.clientChecks.dockerTypes);
+      if (file === "tests/harness/device.ts") assert(!result.clientChecks.dockerTypes);
+      if (file.endsWith(".test.ts")) assert(!result.clientChecks.bundle);
       if (file === "apps/obsidian-plugin/src/test-support/deployment-store.ts") {
         assert.deepEqual(result.packages, ["@synch/obsidian-plugin", "@synch/sync-tests"]);
       }
       if (file === "packages/sync-client/src/remote.ts") {
+        assert(result.clientChecks.lint && result.clientChecks.bundle);
+        assert(!result.clientChecks.packages.includes("@synch/sync-tests"));
         assert(result.packages.includes("@synch/obsidian-plugin"));
         assert(result.packages.includes("@synch/sync-client"));
         assert(!result.packages.includes("@synch/sync-runtime"));

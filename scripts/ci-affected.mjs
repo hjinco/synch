@@ -3,7 +3,7 @@ import { ciPlan } from "./ci-plan.mjs";
 
 const [task, ...args] = process.argv.slice(2);
 const plan = ciPlan();
-const allClients = plan.plugin && !plan.packages.length;
+const allClients = plan.clientChecks.all;
 const filters = plan.packages.map(name => "--filter=" + name);
 
 if (task === "test") {
@@ -20,8 +20,8 @@ if (task === "test") {
 }
 
 if (allClients) {
-  if (!plan.api || task === "test") filters.push("--filter=!@synch/api");
-} else if (task === "typecheck" && plan.api) {
+  if (!plan.apiChecks.typecheck || task === "test") filters.push("--filter=!@synch/api");
+} else if (task === "typecheck" && plan.apiChecks.typecheck) {
   filters.push("--filter=@synch/api");
 } else if (!filters.length || (task === "test" && !plan.plugin)) {
   console.log("No affected packages with a " + task + " script.");
