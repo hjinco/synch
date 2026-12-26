@@ -128,6 +128,12 @@ impl Events for Local {
 impl Observer for Local {
     type Reservation = (u64, ContentReservation<Vec<u8>, Error>);
     #[cfg(feature = "correctness")]
+    fn before_record(&self) {
+        if let Some(edit) = &self.expected {
+            edit.capture_locked_owner(&self.device);
+        }
+    }
+    #[cfg(feature = "correctness")]
     fn scan_pending(&self) -> bool {
         self.device.session.engine.scan_pending()
     }
@@ -142,10 +148,6 @@ impl Observer for Local {
         Ok((limit, self.device.budget.request_bounded(limit).await?))
     }
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead> {
-        #[cfg(feature = "correctness")]
-        if let Some(edit) = &self.expected {
-            edit.capture_locked_owner(&self.device);
-        }
         let vault = &self.device.vault;
         let Some(stat) = vault.stat(&self.path).await else {
             return Err(self.device.store.stale());
@@ -405,7 +407,7 @@ impl EventHost for Device {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Outcome> {
         #[cfg(feature = "correctness")]
-        let expected = Rc::new(verification::Edit::capture(self, &path, &change));
+        let expected = Rc::new(verification::Edit::new(&path, &change));
         let local = Local {
             device: self.clone(),
             path: path.clone(),

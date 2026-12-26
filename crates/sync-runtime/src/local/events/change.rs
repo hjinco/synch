@@ -38,6 +38,9 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    /// Inspect the pre-record state under the final path guard, after any grow retries.
+    #[cfg(feature = "test-support")]
+    fn before_record(&self) {}
     /// A file moved while the vault was closed may have no pending edit.
     fn scan_pending(&self) -> bool {
         false
@@ -287,6 +290,8 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             return Ok(p.finish(Decision::Suppressed));
         }
         check()?;
+        #[cfg(feature = "test-support")]
+        io.before_record();
         let decision = record(&io, &p.path, event, &state, check).await?;
         Ok(p.finish(decision))
     }

@@ -1,17 +1,17 @@
 //! Inspect the simulated disk and store before releasing the local queue.
 //! Verification must not schedule a scan or transfer.
 use super::{Change, Decision, Device, Result};
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use sync_runtime::Operation;
 
 pub(super) struct Edit {
     path: String,
     removal: bool,
-    owner: RefCell<Option<String>>,
+    owner: OnceCell<Option<String>>,
 }
 
 impl Edit {
-    pub(super) fn capture(device: &Device, path: &str, change: &Change) -> Self {
+    pub(super) fn new(path: &str, change: &Change) -> Self {
         let (path, removal) = match change {
             Change::Rename {
                 old_path,
@@ -24,15 +24,23 @@ impl Edit {
         Self {
             path: path.to_owned(),
             removal,
-            owner: RefCell::new(device.store.local_owner(path)),
+            owner: OnceCell::new(),
         }
     }
 
-    // A pull can install an owner while the watcher is waiting for bytes or
-    // the path lock. Snapshot the independent index under the lock, before
-    // the watcher can write anything. A grow retry acquires a new guard.
+    // A pull may change the owner while the watcher waits for admission.
+    // Keep an absent owner distinct from a missing observation.
     pub(super) fn capture_locked_owner(&self, device: &Device) {
-        self.owner.replace(device.store.local_owner(&self.path));
+        self.owner
+            .set(device.store.local_owner(&self.path))
+            .expect("one snapshot per watcher decision");
+    }
+
+    fn previous_owner(&self) -> Result<Option<&String>> {
+        self.owner
+            .get()
+            .map(Option::as_ref)
+            .ok_or_else(|| format!("missing locked observation for {}", self.path).into())
     }
 
     pub(super) fn verify(&self, device: &Device, decision: Decision) -> Result<()> {
@@ -89,7 +97,7 @@ impl Edit {
         if device.store.tracked(path) || device.vault.files.borrow().contains_key(path) {
             return Err(format!("{decision:?} left a live file at {path}").into());
         }
-        if let Some(id) = self.owner.borrow().as_ref() {
+        if let Some(id) = self.previous_owner()? {
             let expected = match decision {
                 Decision::DraftRemoved => !device.store.contains_entry(id),
                 Decision::Queued => device.store.has_pending_edit(id, Operation::Delete),
@@ -108,7 +116,7 @@ impl Edit {
         let path = self.path.as_str();
         let queued = decision != Decision::AlreadyRecorded;
         let file = device.vault.file(path)?;
-        let owner = self.owner.borrow();
+        let owner = self.previous_owner()?;
         if !queued && owner.is_none() {
             return Err(format!("no previous owner for {path}").into());
         }
@@ -118,7 +126,7 @@ impl Edit {
             .ok_or_else(|| format!("{decision:?} without an owner at {path}"))?;
         let hash = crate::digest(&file.bytes);
         let stat = file.stat();
-        let recorded = (queued || owner.as_ref() == Some(&state.entry_id))
+        let recorded = (queued || owner == Some(&state.entry_id))
             && state.local.as_ref().is_some_and(|row| {
                 !row.deleted
                     && row.path.as_deref() == Some(path)
@@ -154,9 +162,8 @@ mod tests {
     use super::*;
     use crate::{Config, Environment, Link, RemoteKind, Simulation};
 
-    #[test]
-    fn watcher_decisions_need_independent_disk_and_journal_evidence() -> Result<()> {
-        let simulation = Simulation::new(
+    fn simulation() -> Result<Simulation> {
+        Simulation::new(
             Config {
                 environment: Environment {
                     links: vec![Link {
@@ -174,21 +181,70 @@ mod tests {
                 file_rules: Default::default(),
             },
             RemoteKind::Memory,
-        )?;
+        )
+    }
+
+    #[test]
+    fn waiting_watcher_sees_the_owner_after_path_admission() -> Result<()> {
+        use super::super::{EventHost, LocalHost};
+        use crate::control::Boundary;
+        use std::pin::pin;
+
+        let simulation = simulation()?;
+        let clock = simulation.controlled_clock(|ready| ready[0]);
+        let d = simulation.join()?;
+        let path = "note.md";
+        let attachment = d.attachment().unwrap();
+        // Enter below the serial watcher queue to model a competing writer
+        // holding the same path, as a pull does during installation.
+        let watch =
+            |change| EventHost::observe(&d, &attachment, path.into(), change, None, &|| Ok(()));
+        clock.run(async {
+            d.vault.put(path, b"first".to_vec());
+            let mut create = pin!(watch(Change::Create));
+            d.until(Boundary::BeforeLocalCommit, create.as_mut())
+                .await?;
+            let mut modify = pin!(watch(Change::Modify));
+            assert!(futures_util::poll!(&mut modify).is_pending());
+            assert_eq!(create.await?.decision, Decision::Queued);
+            let owner = d.store.local_owner(path).unwrap();
+            assert_eq!(modify.await?.decision, Decision::AlreadyRecorded);
+            assert_eq!(d.store.local_owner(path), Some(owner.clone()));
+
+            d.vault.files.borrow_mut().remove(path);
+            let mut delete = pin!(watch(Change::Delete));
+            d.until(Boundary::BeforeLocalCommit, delete.as_mut())
+                .await?;
+            let mut duplicate = pin!(watch(Change::Delete));
+            assert!(futures_util::poll!(&mut duplicate).is_pending());
+            assert_eq!(delete.await?.decision, Decision::DraftRemoved);
+            assert_eq!(duplicate.await?.decision, Decision::UntrackedDelete);
+            assert!(!d.store.contains_entry(&owner));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn watcher_decisions_need_independent_disk_and_journal_evidence() -> Result<()> {
+        let simulation = simulation()?;
         let clock = simulation.controlled_clock(|ready| ready[0]);
         let d = simulation.join()?;
         let path = "note.md";
         let observe = |change| clock.run(d.observe_decision(path, change));
-        let verify = |decision| Edit::capture(&d, path, &Change::Modify).verify(&d, decision);
+        let verify = |decision| {
+            let edit = Edit::new(path, &Change::Modify);
+            edit.capture_locked_owner(&d);
+            edit.verify(&d, decision)
+        };
         d.vault.put(path, b"first".to_vec());
         assert!(verify(Decision::AlreadyRecorded).is_err());
         assert!(verify(Decision::Rescan).is_err());
-        let delayed = Edit::capture(&d, path, &Change::Modify);
+        let delayed = Edit::new(path, &Change::Modify);
+        delayed.capture_locked_owner(&d);
         assert_eq!(observe(Change::Create)?, Decision::Queued);
         // The final state alone cannot prove that the watcher found a file.
         assert!(delayed.verify(&d, Decision::AlreadyRecorded).is_err());
-        delayed.capture_locked_owner(&d);
-        delayed.verify(&d, Decision::AlreadyRecorded)?;
+        verify(Decision::AlreadyRecorded)?;
         assert!(verify(Decision::UploadSave).is_err());
         assert!(verify(Decision::Pending).is_err());
         d.vault.put(path, b"first".to_vec());
@@ -199,7 +255,8 @@ mod tests {
         assert!(verify(Decision::Queued).is_err());
         assert_eq!(observe(Change::Modify)?, Decision::Queued);
         d.vault.files.borrow_mut().remove(path);
-        let delete = Edit::capture(&d, path, &Change::Delete);
+        let delete = Edit::new(path, &Change::Delete);
+        delete.capture_locked_owner(&d);
         assert!(delete.verify(&d, Decision::UntrackedDelete).is_err());
         assert_eq!(observe(Change::Delete)?, Decision::DraftRemoved);
         assert_eq!(observe(Change::Delete)?, Decision::UntrackedDelete);
