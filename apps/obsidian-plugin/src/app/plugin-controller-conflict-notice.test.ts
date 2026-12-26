@@ -55,7 +55,7 @@ describe("SynchPluginController actionable conflict notices", () => {
     expect(getNotices()).toHaveLength(0);
   });
 
-  it("formats path collision and remote-kept notices as actionable fragments", () => {
+  it("only offers the conflict view when a conflict copy exists", () => {
     const controller = new SynchPluginController({
       plugin: createTestPlugin(),
       refreshUi: vi.fn(),
@@ -74,18 +74,19 @@ describe("SynchPluginController actionable conflict notices", () => {
       conflictPath: null,
     });
 
+    notify.notifySyncConflict({
+      op: "upsert",
+      originalPath: "Edited.md",
+      conflictPath: null,
+    });
+
     const notices = getNotices();
-    expect(notices).toHaveLength(2);
-    const [firstNotice, secondNotice] = notices;
-    expect(firstNotice?.timeout).toBe(10_000);
-    expect(secondNotice?.timeout).toBe(10_000);
-    expect(firstNotice?.message).toBeInstanceOf(DocumentFragment);
-    expect(secondNotice?.message).toBeInstanceOf(DocumentFragment);
-    expect((firstNotice!.message as DocumentFragment).textContent).toContain(
-      t("sync.pathCollision", { path: "Note.sync-conflict-1.md" }),
-    );
-    expect((secondNotice!.message as DocumentFragment).textContent).toContain(
-      t("sync.conflictRemoteKept", { path: "Deleted.md" }),
-    );
+    expect(notices).toHaveLength(3);
+    for (const notice of notices) expect(notice.timeout).toBe(10_000);
+    const collision = notices[0]!.message as DocumentFragment;
+    expect(collision.textContent).toContain(t("sync.pathCollision", { path: "Note.sync-conflict-1.md" }));
+    expect(collision.querySelector("button")?.textContent).toBe(t("conflict.openPane"));
+    expect(notices[1]?.message).toBe(t("sync.conflictRemoteKept", { path: "Deleted.md" }));
+    expect(notices[2]?.message).toBe(t("sync.conflictRemoteKept", { path: "Edited.md" }));
   });
 });

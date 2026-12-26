@@ -127,12 +127,14 @@ export class SynchPluginController implements SynchSettingsController {
         this.notifyError(error, getErrorContextKeyForPhase(phase));
       },
       formatSyncConflictNotice: (event, hideNotice) => {
+        if (!event.conflictPath) {
+          return t("sync.conflictRemoteKept", { path: event.originalPath });
+        }
+
         this.conflictController.queueCountRefresh();
-        const text = event.reason === "remote_path_collision" && event.conflictPath
+        const text = event.reason === "remote_path_collision"
           ? t("sync.pathCollision", { path: event.conflictPath })
-          : event.op === "upsert" && event.conflictPath
-            ? t("sync.conflictLocalSaved", { path: event.conflictPath })
-            : t("sync.conflictRemoteKept", { path: event.originalPath });
+          : t("sync.conflictLocalSaved", { path: event.conflictPath });
         return this.buildSyncConflictNoticeFragment(text, hideNotice);
       },
       formatRollbackDetectedNotice: (event) =>
