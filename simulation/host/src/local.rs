@@ -5,22 +5,22 @@ use crate::replay::events::{Status, Work};
 use crate::{Device, Error, Result, device::vault_id, store::Store};
 use std::rc::Rc;
 use sync_content::v3::{Metadata, Revision};
+use sync_protocol::realtime::SyncProtocol;
+use sync_resources::memory::ContentReservation;
 use sync_runtime::{
     VAULT_KEY_VERSION,
-    coordinator::Store as _,
+    execution::{coordinator::Store as _, mutation::Writer},
     local::{
         Paths,
-        events::{self, Change, Content, Decision, Events, FileRead, Observer, Outcome},
+        events::{
+            self, Change, Content, Decision, Events, FileRead, Observer, Outcome,
+            dispatch::{Inspection, Kind, Rename, Source},
+        },
+        reconcile::{FileSource, Listed, Options, Scan},
     },
-    memory::ContentReservation,
-    mutation::{self, Writer},
-    realtime::SyncProtocol,
-    reconcile::{FileSource, Listed, Options, Scan},
-};
-use sync_runtime::{
-    application::{SessionFiles, activity},
-    local::events::dispatch::{Inspection, Kind, Rename, Source},
-    operations::{
+    ports::SessionFiles,
+    runtime::activity,
+    session::{
         self, Attachment, FileSelection, LocalHost, ScanResult,
         events::{EventHost, QueuedEvent},
     },
@@ -60,12 +60,12 @@ impl Writer for Local {
         &self,
         path: &str,
         hash: Option<&str>,
-        context: mutation::Context<'_>,
+        context: sync_content::Context<'_>,
     ) -> Result<String> {
         self.device
             .cipher
             .encrypt_metadata(
-                &mutation::Metadata {
+                &sync_content::Metadata {
                     path: path.into(),
                     hash: hash.map(str::to_owned),
                 },
@@ -216,7 +216,7 @@ impl Device {
     async fn run_scan(self) -> Result<ScanResult> {
         #[cfg(feature = "correctness")]
         let op = self.clock.started(Work::Scan);
-        let result = match operations::queue_scan(self) {
+        let result = match session::queue_scan(self) {
             Ok(scan) => scan.await,
             Err(e) => Err(e),
         };
@@ -287,13 +287,13 @@ impl Device {
             #[cfg(feature = "correctness")]
             received: (&self.clock, self.clock.now()),
         };
-        Ok(operations::events::submit_detailed(self.clone(), event)?
+        Ok(session::events::submit_detailed(self.clone(), event)?
             .await?
             .map_or(Decision::NotApplicable, |outcome| outcome.decision))
     }
 }
 
-impl operations::Runtime for Device {
+impl session::RulesHost for Device {
     type Error = Error;
     fn current_rules(&self) -> Result<Rc<FileSelection>> {
         Ok(self.session.selection.clone())
@@ -345,7 +345,7 @@ impl LocalHost for Device {
     }
 }
 
-impl operations::ScanHost for Device {
+impl session::ScanHost for Device {
     type Listing = Listing;
     fn prepare_listing(&self, _: Store) -> Result<(Options, impl AsyncFn() -> Result<Listing>)> {
         Ok((

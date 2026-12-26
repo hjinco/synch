@@ -6,10 +6,10 @@ use sync_content::{
     stream::{RangeSource, SequentialSource, read_chunks},
     v3::{Id, MAX_BLOCK},
 };
+use sync_protocol::realtime::{NegotiatedSession, V3Mutation};
 use sync_runtime::{
-    application::blocks,
-    push::commit::{BatchReply, ServerRejection},
-    realtime::{NegotiatedSession, V3Mutation},
+    execution::publication::{BatchReply, ServerRejection},
+    transfer::v3::{self as blocks, FileTarget, Worker},
 };
 
 #[derive(Clone)]
@@ -47,114 +47,18 @@ impl blocks::Session for Run {
     }
 }
 
-impl blocks::Host for Direct {
-    fn journal_full(error: &Error) -> bool {
-        matches!(error, Error::JournalFull)
-    }
-    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
-        Self {
-            grant: Some(grant.clone()),
-            ..self.clone()
-        }
-    }
+impl blocks::Platform for Direct {
     type Error = Error;
-    type Crypto = Crypto;
     type Bytes = Vec<u8>;
-    type Writer = Vault;
-    type Http = Access;
-
+    type Crypto = Crypto;
     fn invalid(message: &str) -> Error {
         invalid(message)
-    }
-    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
-        Ok(serde_json::from_value(
-            self.socket
-                .request(
-                    sync_runtime::realtime::Request::States,
-                    serde_json::to_value(request)?,
-                )
-                .await?,
-        )?)
-    }
-    async fn versions(
-        &self,
-        request: &serde_json::Value,
-    ) -> Result<Option<sync_runtime::history::Page>> {
-        Ok(Some(serde_json::from_value(
-            self.socket
-                .request(sync_runtime::realtime::Request::Versions, request.clone())
-                .await?,
-        )?))
-    }
-    fn http_congested(error: &Error) -> bool {
-        error.congested()
-    }
-    fn server_code(error: &Error) -> Option<String> {
-        match error {
-            Error::Remote { code, .. } => Some(code.clone()),
-            _ => None,
-        }
-    }
-    fn transfer_missing(error: &Self::Error) -> bool {
-        matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
-    }
-    fn transfer_forbidden(error: &Self::Error) -> bool {
-        matches!(error, Error::Remote{status:Some(403),code,realtime:false,..} if code=="upload_forbidden")
-    }
-    fn transfer_closed(error: &Self::Error) -> bool {
-        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
-    }
-    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
-        self.policy.host.live.retry_cache()
-    }
-    async fn batch_turn(&self) -> Result<()> {
-        tokio::task::yield_now().await;
-        self.budget().check()
-    }
-    fn batch_error(code: String) -> Error {
-        Error::Remote {
-            message: format!("Block transfer failed ({code})"),
-            code,
-            realtime: false,
-            status: None,
-        }
-    }
-    fn rejected(&self, error: ServerRejection) -> Error {
-        Error::Remote {
-            code: error.code,
-            message: error.message,
-            realtime: true,
-            status: None,
-        }
     }
     fn uuid(&self) -> Result<Id> {
         Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(invalid)
     }
-    fn file_completed(&self, _: bool, path: &str, _: sync_runtime::Operation, revision: u64) {
-        if let Some(observer) = &self.policy.host.observer {
-            observer.file(
-                path,
-                sync_runtime::FileStatus::FileSyncCompleted { revision },
-            );
-        }
-    }
     fn now(&self) -> f64 {
         local::now()
-    }
-    fn http(&self) -> &Access {
-        &self.policy.host.access
-    }
-    fn writer(&self) -> &Vault {
-        &self.policy.host.vault
-    }
-    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
-        self.policy.host.tasks.spawn(task)
-    }
-    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
-        self.policy.host.live.stages.as_deref()
-    }
-    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
-        &self.policy.host.live.budget
     }
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.policy.host.cipher
@@ -167,20 +71,148 @@ impl blocks::Host for Direct {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
     }
-    fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
+    fn file_completed(&self, _: bool, path: &str, _: sync_content::Operation, revision: u64) {
+        if let Some(observer) = &self.policy.host.observer {
+            observer.file(
+                path,
+                sync_diagnostics::files::FileStatus::FileSyncCompleted { revision },
+            );
+        }
+    }
+}
+
+impl blocks::Worker for Direct {
+    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
+        self.policy.host.live.retry_cache()
+    }
+    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
+        &self.policy.host.live.budget
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.policy.host.live.stages.as_deref()
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        self.policy.host.tasks.spawn(task)
+    }
+    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
+    }
+    async fn batch_turn(&self) -> Result<()> {
+        tokio::task::yield_now().await;
+        self.budget().check()
+    }
+}
+
+impl blocks::Network for Direct {
+    type Http = Access;
+
+    async fn list(
+        &self,
+        request: &sync_runtime::execution::listing::Request,
+    ) -> Result<blocks::Page> {
+        Ok(serde_json::from_value(
+            self.socket
+                .request(
+                    sync_protocol::realtime::Request::States,
+                    serde_json::to_value(request)?,
+                )
+                .await?,
+        )?)
+    }
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        Ok(Some(serde_json::from_value(
+            self.socket
+                .request(sync_protocol::realtime::Request::Versions, request.clone())
+                .await?,
+        )?))
+    }
+    fn server_code(error: &Error) -> Option<String> {
+        match error {
+            Error::Remote { code, .. } => Some(code.clone()),
+            _ => None,
+        }
+    }
+    fn http_congested(error: &Error) -> bool {
+        error.congested()
+    }
+    fn transfer_missing(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
+    }
+    fn transfer_closed(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
+    }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(403),code,realtime:false,..} if code=="upload_forbidden")
+    }
+    fn rejected(&self, error: ServerRejection) -> Error {
+        Error::Remote {
+            code: error.code,
+            message: error.message,
+            realtime: true,
+            status: None,
+        }
+    }
+    fn batch_error(code: String) -> Error {
+        Error::Remote {
+            message: format!("Block transfer failed ({code})"),
+            code,
+            realtime: false,
+            status: None,
+        }
+    }
+    fn http(&self) -> &Access {
+        &self.policy.host.access
+    }
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        let batch: BatchReply = serde_json::from_value(self.socket.commit_v3(mutations).await?)?;
+        self.policy.host.observe_commits(&batch.results);
+        Ok(batch)
+    }
+}
+
+impl blocks::FileSource for Direct {
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
+    }
+    fn config_path(&self, path: &str) -> Result<sync_rules::ConfigPath> {
         self.policy.config_path(path)
     }
-    async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
+    async fn exclusion(&self, path: &str) -> Result<sync_rules::Exclusion> {
         let decision = self.policy.excluded(path).await?;
         if !decision.excluded() && self.writer().excluded(path)? {
-            return Ok(sync_runtime::rules::Exclusion::Storage(true));
+            return Ok(sync_rules::Exclusion::Storage(true));
         }
         Ok(decision)
+    }
+    fn reader(&self) -> Option<blocks::manifest::Reader> {
+        Some(blocks::manifest::Reader::Ranges)
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
         self.replacement_source(path, MAX_BLOCK as u64)
             .await?
             .ok_or_else(|| invalid("Manifest required"))
+    }
+    async fn local_range(&self, path: &str, offset: u64, length: u32) -> Result<Option<Vec<u8>>> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
+            check()?;
+            let mut source = vault.source(&path, None)?;
+            if offset.saturating_add(u64::from(length)) > source.length() {
+                return Ok(None);
+            }
+            let mut bytes = vec![0; length as usize];
+            source.read_range(offset, &mut bytes)?;
+            check()?;
+            Ok(Some(bytes))
+        })
+        .await
     }
     async fn replacement_source(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let vault = self.writer().clone();
@@ -200,25 +232,6 @@ impl blocks::Host for Direct {
         })
         .await
     }
-    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
-        Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
-    }
-    async fn local_range(&self, path: &str, offset: u64, length: u32) -> Result<Option<Vec<u8>>> {
-        let vault = self.writer().clone();
-        let path = path.to_owned();
-        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
-            check()?;
-            let mut source = vault.source(&path, None)?;
-            if offset.saturating_add(u64::from(length)) > source.length() {
-                return Ok(None);
-            }
-            let mut bytes = vec![0; length as usize];
-            source.read_range(offset, &mut bytes)?;
-            check()?;
-            Ok(Some(bytes))
-        })
-        .await
-    }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();
         let path = path.to_owned();
@@ -227,8 +240,12 @@ impl blocks::Host for Direct {
         })
         .await
     }
-    fn reader(&self) -> Option<blocks::manifest::Reader> {
-        Some(blocks::manifest::Reader::Ranges)
+}
+
+impl blocks::FileTarget for Direct {
+    type Writer = Vault;
+    fn writer(&self) -> &Vault {
+        &self.policy.host.vault
     }
     fn writes(&self, path: &str) -> blocks::manifest::Writes {
         let replace = self.writer().can_replace(path);
@@ -243,6 +260,9 @@ impl blocks::Host for Direct {
             rename: true,
             remove: true,
         }
+    }
+    fn journal_full(error: &Error) -> bool {
+        matches!(error, Error::JournalFull)
     }
     fn supports_capture_restore(&self) -> bool {
         true
@@ -278,19 +298,22 @@ impl blocks::Host for Direct {
         eprintln!("Download deferred: {message}.");
         Ok(())
     }
-    fn can_read_whole(&self, _: sync_runtime::transport::v3::Whole) -> bool {
+}
+
+impl blocks::Host for Direct {
+    fn can_read_whole(&self, _: sync_protocol::transport::v3::Whole) -> bool {
         true
     }
     async fn read_whole(
         &self,
-        object: sync_runtime::transport::v3::Whole,
+        object: sync_protocol::transport::v3::Whole,
         path: &str,
         usage: blocks::WholeUse,
         work: &impl blocks::WholeWork<Self>,
         admit: impl Fn() -> Result<NegotiatedSession> + 'static,
     ) -> Result<(impl blocks::WholeStage<Self>, sync_content::v3::FileDigest)> {
         download::legacy::read(self, object, path, usage, work, move || {
-            if admit()?.protocol != sync_runtime::realtime::SyncProtocol::V3 {
+            if admit()?.protocol != sync_protocol::realtime::SyncProtocol::V3 {
                 return Err(invalid("Legacy read requires a v3 session"));
             }
             Ok(())
@@ -333,10 +356,5 @@ impl blocks::Host for Direct {
             self.budget().planning_reads(),
         )
         .await
-    }
-    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        let batch: BatchReply = serde_json::from_value(self.socket.commit_v3(mutations).await?)?;
-        self.policy.host.observe_commits(&batch.results);
-        Ok(batch)
     }
 }

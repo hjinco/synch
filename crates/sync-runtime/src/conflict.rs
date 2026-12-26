@@ -1,6 +1,8 @@
-use crate::{Operation, rules};
+//! Conflict policy and merge eligibility shared by both transfer protocols.
 use serde::{Deserialize, Serialize};
+use sync_content::Operation;
 use sync_merge::MergeStrategy;
+use sync_rules as rules;
 
 /// Both sync protocols currently install clean merges through a text writer.
 pub(crate) fn merge_for_text_writer(path: &str) -> Option<MergeStrategy> {

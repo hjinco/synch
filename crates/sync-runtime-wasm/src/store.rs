@@ -6,7 +6,6 @@ use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
 use std::{cell::Cell, rc::Rc};
-use sync_vault_store::connection::{self, Connection};
 use sync_vault_store::{self as store, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -85,7 +84,9 @@ thread_local! {
 }
 
 mod scan;
+mod session;
 pub(crate) use scan::{IndexCache, ScanCache};
+pub(crate) use session::Store;
 
 impl store::Tables for Tables {
     type Error = Failure;
@@ -307,136 +308,7 @@ pub fn count_entry_progress(
     )
 }
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(typescript_type = "{ signal?: AbortSignal; reconciled?: boolean }")]
-    pub type AttachOptions;
-    #[wasm_bindgen(method, getter)]
-    fn signal(this: &AttachOptions) -> Option<AbortSignal>;
-    #[wasm_bindgen(method, getter)]
-    fn reconciled(this: &AttachOptions) -> Option<bool>;
-    #[wasm_bindgen(typescript_type = "AbortSignal")]
-    pub type AbortSignal;
-    #[wasm_bindgen(method, getter)]
-    fn aborted(this: &AbortSignal) -> bool;
-    #[wasm_bindgen(method, catch, js_name = readSyncConnection)]
-    async fn read_connection(this: &Store) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = readLocalVaultId)]
-    async fn read_id(this: &Store) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = writeSyncConnection)]
-    async fn write_connection(this: &Store, connection: JsValue) -> Result<JsValue, JsValue>;
-}
-
-impl connection::Store for Store {
-    type Error = JsValue;
-    fn invalid(message: &str) -> JsValue {
-        js_sys::Error::new(message).into()
-    }
-    async fn read(&self) -> Result<Option<Connection>, JsValue> {
-        decode(self.read_connection().await?)
-    }
-    async fn local_id(&self) -> Result<String, JsValue> {
-        decode(self.read_id().await?)
-    }
-    async fn close(&self) -> Result<(), JsValue> {
-        Store::close(self).await
-    }
-    async fn write(&self, connection: &Connection) -> Result<(), JsValue> {
-        self.write_connection(encode(connection)?).await.map(drop)
-    }
-}
-
-use crate::operations::{Store, SyncRuntime};
-#[wasm_bindgen]
-impl SyncRuntime {
-    #[wasm_bindgen(js_name=attachVault, unchecked_return_type="Promise<string>")]
-    pub fn attach_vault(
-        &self,
-        store: Store,
-        remote: js_sys::JsString,
-        options: Option<AttachOptions>,
-    ) -> Promise {
-        let engine = self.engine.clone();
-        let run = self.run();
-        let coordinator = crate::coordinator::for_store(&store);
-        let signal = options.as_ref().and_then(AttachOptions::signal);
-        let reconciled = options
-            .as_ref()
-            .and_then(AttachOptions::reconciled)
-            .unwrap_or(false);
-        let remote = if remote.is_valid_utf16() {
-            Ok(String::from(remote))
-        } else {
-            Err(js_sys::Error::new("Invalid Unicode in remote vault ID").into())
-        };
-        // Poll immediately to reserve the binding in caller order.
-        crate::connection::start(async move {
-            let run = match run {
-                Ok(run) => run,
-                Err(error) => {
-                    if !engine
-                        .store()
-                        .is_some_and(|current| js_sys::Object::is(&current, &store))
-                    {
-                        let _ = store.close().await;
-                    }
-                    return Err(error);
-                }
-            };
-            run.scans.reset();
-            engine
-                .attach_vault(store, coordinator, remote, &run.app, reconciled, || {
-                    signal.as_ref().is_some_and(AbortSignal::aborted)
-                })
-                .await
-                .map(Into::into)
-        })
-    }
-
-    #[wasm_bindgen(js_name=readLocalVaultId)]
-    pub async fn read_local_vault_id(&self) -> Result<String, JsValue> {
-        self.engine
-            .read_attached(async |store| {
-                let connection = connection::Store::read(&store).await?;
-                Ok(connection.map(|c| c.local_vault_id).unwrap_or_default())
-            })
-            .await?
-            .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized.").into())
-    }
-
-    #[cfg(feature = "test-support")]
-    #[wasm_bindgen(js_name=getEntryIdForPath, unchecked_return_type="string | null")]
-    pub async fn entry_id_for_path(&self, path: &js_sys::JsString) -> Result<JsValue, JsValue> {
-        if self.store().is_none() {
-            return Ok(JsValue::NULL);
-        }
-        Ok(self
-            .engine
-            .entry_id_for_path(crate::rules::path(path)?)
-            .await?
-            .map(JsValue::from)
-            .unwrap_or(JsValue::NULL))
-    }
-
-    #[cfg(feature = "test-support")]
-    #[wasm_bindgen(js_name=getPathForEntryId, unchecked_return_type="string | null")]
-    pub async fn path_for_entry(&self, id: String) -> Result<JsValue, JsValue> {
-        Ok(self
-            .engine
-            .path_for_entry(id)
-            .await?
-            .map(JsValue::from)
-            .unwrap_or(JsValue::NULL))
-    }
-
-    #[cfg(feature = "test-support")]
-    #[wasm_bindgen(js_name=hasPendingMutations)]
-    pub async fn pending(&self) -> Result<bool, JsValue> {
-        self.engine.has_pending_mutations().await
-    }
-}
-
-use sync_runtime::pull::Marker;
+use sync_runtime::execution::selection::Marker;
 
 #[wasm_bindgen]
 extern "C" {
@@ -466,7 +338,7 @@ impl Store {
             .await?
             .as_f64()
             .filter(|n| {
-                n.fract() == 0.0 && (0.0..=sync_runtime::MAX_SAFE_INTEGER as f64).contains(n)
+                n.fract() == 0.0 && (0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(n)
             })
             .map(|n| n as u64)
             .ok_or_else(|| js_sys::Error::new("Invalid unsigned integer from the host").into())
@@ -486,7 +358,7 @@ impl Store {
         }
     }
 }
-impl sync_runtime::application::pull::PullStore for Store {
+impl sync_runtime::execution::selection::PullStore for Store {
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
         self.lookup_markers(ids).await
     }

@@ -3,9 +3,10 @@
 use super::service::Io;
 use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
-use sync_runtime::{
-    crypto::Cipher,
-    push::v2::payload::{ContentHost, Host, Uploaded},
+use sync_content::{crypto::Cipher, transfer::Uploaded, upload::Host as ContentHost};
+use sync_runtime::transfer::v2::{
+    UploadContent,
+    push::payload::{Host, SourceInfo},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -35,8 +36,8 @@ extern "C" {
 
 #[derive(Clone)]
 pub(super) struct Uploads {
-    pub content: sync_runtime::application::UploadContent<crate::transfer::Browser, JsBytes>,
-    pub run: crate::scheduler::Run,
+    pub content: UploadContent<crate::transfer::Browser, JsBytes>,
+    pub run: crate::session::Run,
 }
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
@@ -82,7 +83,7 @@ impl Host for JsUploads {
     async fn read_source(
         &self,
         path: &str,
-        source: sync_runtime::push::v2::payload::SourceInfo,
+        source: SourceInfo,
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {

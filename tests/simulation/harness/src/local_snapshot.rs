@@ -2,7 +2,7 @@
 //! releasing its ticket and a queued watcher running. No transfer or rescan.
 use super::*;
 use std::collections::BTreeSet;
-use sync_runtime::Operation;
+use sync_content::Operation;
 use sync_simulation_host::digest;
 use sync_vault_store::{Record, Status};
 

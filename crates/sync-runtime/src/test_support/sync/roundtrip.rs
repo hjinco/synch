@@ -18,20 +18,24 @@ mod upload;
 mod watcher;
 use super::*;
 use crate::{
-    SyncRuntime, coordinator,
-    crypto::Cipher,
-    operations::{self, PullMode, Runtime},
-    push::{self, adapter, workspace},
-    reconcile,
+    SyncRuntime,
+    execution::coordinator,
+    local::reconcile,
+    session::{self, RulesHost},
     test_support::TestCrypto,
+    transfer::{
+        PullMode,
+        v2::push::{self, adapter},
+    },
 };
 use std::rc::Rc;
+use sync_content::crypto::Cipher;
 use sync_vault_store::{Op, Stat};
 use zeroize::Zeroizing;
 
 pub(super) struct Identity {
     modified: Cell<u32>,
-    rules: RefCell<Rc<operations::FileSelection>>,
+    rules: RefCell<Rc<session::FileSelection>>,
     pub name: &'static str,
     pub cipher: Cipher<TestCrypto>,
 }
@@ -178,7 +182,7 @@ impl Remote {
     }
 }
 
-impl crate::application::pull::PullStore for Rc<Vault> {
+impl crate::execution::selection::PullStore for Rc<Vault> {
     async fn markers(&self) -> Result<Vec<Marker>> {
         self.as_ref().markers().await
     }
@@ -210,7 +214,7 @@ impl crate::SessionStore for Rc<Vault> {
     }
     type Error = String;
     fn changed() -> String {
-        crate::scheduler::SESSION_STORE_CHANGED.into()
+        crate::driver::SESSION_STORE_CHANGED.into()
     }
     fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<String>> {
         self.disk.tables()
@@ -227,7 +231,7 @@ impl crate::SessionStore for Rc<Vault> {
 }
 const VAULT_ID: &str = "vault";
 
-type Live = crate::application::LiveSession<
+type Live = crate::session::LiveSession<
     Rc<replica::Server>,
     replica::NoAbort,
     sync_native::LocalTasks<String>,
@@ -239,7 +243,7 @@ pub(crate) struct Device {
     session: Rc<Live>,
     key: Zeroizing<[u8; 32]>,
     limit: Option<f64>,
-    retry_cache: Rc<crate::memory::RetryCache<Vec<u8>, String>>,
+    retry_cache: Rc<sync_resources::memory::CiphertextCache<Vec<u8>, String>>,
     live: live::Network,
     interrupted: Cell<bool>,
     upload_reads: Cell<usize>,
@@ -257,7 +261,7 @@ fn invalidate(device: &Device, reattach: bool) -> &'static str {
         device.engine.set_store(store, Default::default());
         "store changed"
     } else {
-        device.engine.core.invalidate();
+        device.engine.session.invalidate();
         "rules changed"
     }
 }
@@ -281,7 +285,7 @@ impl Device {
         if let Some(bytes) = limit {
             vault.disk.limit(bytes);
         }
-        vault.disk.schedule = Some(engine.core.scheduler.schedule.clone());
+        vault.disk.schedule = Some(engine.session.scheduler.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
             rules: RefCell::new(selection::DeviceRules::RegularFiles.build()),
@@ -337,7 +341,7 @@ impl Device {
         Rc::get_mut(&mut self.vault)
             .expect("no active operations")
             .disk
-            .schedule = Some(self.engine.core.scheduler.schedule.clone());
+            .schedule = Some(self.engine.session.scheduler.schedule.clone());
         self.engine
             .set_store(self.vault.clone(), Default::default());
     }
@@ -360,47 +364,49 @@ impl Device {
         self.scan().await.unwrap()
     }
     pub(crate) async fn push(&self) -> Result<push::service::PushResult> {
-        self.engine
-            .push_v2(
-                &self,
-                self.engine.attachment()?,
-                adapter::Batch {
-                    report: &|progress| {
-                        if let Some(log) = &self.upload_log {
-                            log.progress.borrow_mut().push(progress);
-                        }
-                        Ok(())
-                    },
-                    priority: vec![],
-                    workers: None,
-                    generation: None,
+        crate::transfer::v2::run::push(
+            &self,
+            self.engine.attachment()?,
+            adapter::Batch {
+                report: &|progress| {
+                    if let Some(log) = &self.upload_log {
+                        log.progress.borrow_mut().push(progress);
+                    }
+                    Ok(())
                 },
-                async || {
-                    self.vault.gates.authorizing.wait().await;
-                    Ok(VAULT_ID.into())
-                },
-                |_, _, _| {
-                    Ok(upload::Session {
-                        device: self,
-                        live: None,
-                        writer: self.disk(),
-                    })
-                },
-            )
-            .await
+                priority: vec![],
+                workers: None,
+                generation: None,
+            },
+            async || {
+                self.vault.gates.authorizing.wait().await;
+                Ok(VAULT_ID.into())
+            },
+            |_, _, _| {
+                Ok(upload::Session {
+                    device: self,
+                    live: None,
+                    writer: self.disk(),
+                })
+            },
+        )
+        .await
     }
     fn refresh_selection(&self, store: &Vault) {
-        store.selection.check.replace(Some(
-            operations::FileOperation::new(&self, true).selection(),
-        ));
+        store
+            .selection
+            .check
+            .replace(Some(session::FileOperation::new(&self, true).selection()));
     }
     pub(crate) async fn pull(&self, mode: PullMode) -> Result<()> {
         self.pull_with(mode, options()).await
     }
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
-        self.engine
-            .core
-            .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
+        crate::transfer::v2::run::pull::<_, Vault, _>(
+            &self,
+            self.engine.attachment()?,
+            mode,
+            |store, policy| {
                 store.selection.check.replace(Some(policy.selection()));
                 Ok((
                     store,
@@ -410,8 +416,9 @@ impl Device {
                         ..options
                     },
                 ))
-            })
-            .await
+            },
+        )
+        .await
     }
 }
 const PATH: &str = "private-note.bin";
@@ -420,7 +427,7 @@ pub(crate) fn pair() -> (Device, Device) {
     (Device::new("a", &remote), Device::new("b", &remote))
 }
 impl Disk {
-    pub(super) fn selection(&self, path: &str, deleted: bool) -> Option<crate::rules::Selection> {
+    pub(super) fn selection(&self, path: &str, deleted: bool) -> Option<sync_rules::Selection> {
         self.identity
             .as_ref()
             .map(|i| i.rules.borrow().rules.select(path, deleted))

@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+sync-content = { path = "../../../crates/sync-content" }
+sync-rules = { path = "../../../crates/sync-rules" }
 sync-simulation-host = { path = "../../../simulation/host", features = ["correctness"] }
 sync-runtime = { path = "../../../crates/sync-runtime", features = ["test-support"] }
 sync-vault-io = { path = "../../../crates/sync-vault-io" }
@@ -13,5 +15,5 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc",
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-sync-content = { path = "../../../crates/sync-content" }
+sync-protocol = { path = "../../../crates/sync-protocol" }
 serde_json = "1"

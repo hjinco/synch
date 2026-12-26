@@ -1,7 +1,7 @@
 //! The wire allowlist and confirmation rules for the two v2 restore requests.
 //! A transport failure and an unconfirmed write require different recovery.
 use super::*;
-use crate::realtime::V2Request;
+use sync_protocol::realtime::V2Request;
 
 const RESTORE: &str = "Restore results do not match the submitted entries.";
 const CONFIRM: &str = "Restore confirmation does not match the requested version.";

@@ -1,6 +1,7 @@
 use crate::Result;
 use rusqlite::{Connection, Row, params};
-use sync_runtime::{Operation, reconcile::Entry};
+use sync_content::Operation;
+use sync_runtime::local::reconcile::Entry;
 use sync_vault_store::{Lookup, Record, RevisionInfo, Status};
 
 // Both queries select this prefix in the order consumed by read_scan_fields.

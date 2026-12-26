@@ -1,12 +1,12 @@
 use super::*;
+use crate::driver::StoreWatch;
 use crate::test_support::run_immediate as run;
-use crate::{blob::Fetch, crypto::Cipher};
-use crate::{realtime::ReadSource, scheduler::StoreWatch};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sync_content::ports;
-use sync_content::ports::Hash as _;
+use sync_content::ports::{self, Hash as _};
+use sync_content::{blob::Fetch, crypto::Cipher};
 use sync_native::{MappedCrypto, NativeCrypto};
+use sync_protocol::realtime::ReadSource;
 use zeroize::Zeroizing;
 
 type Vault = Cipher<NativeCrypto>;
@@ -62,7 +62,7 @@ fn trash_skips_only_well_formed_unsupported_v3_selectors() {
         encrypted_metadata: wire,
     };
     let legacy = run(vault.encrypt_metadata(
-        &crate::mutation::Metadata {
+        &sync_content::Metadata {
             path: "keep.md".into(),
             hash: None,
         },
@@ -105,7 +105,7 @@ fn sealed(vault: &Vault, id: &str) -> Version {
 fn sealed_with_hash(vault: &Vault, id: &str, hash: &str) -> Version {
     let mut v = version();
     v.encrypted_metadata = run(vault.encrypt_metadata(
-        &crate::mutation::Metadata {
+        &sync_content::Metadata {
             path: "기록/note.md".into(),
             hash: Some(hash.into()),
         },
@@ -223,7 +223,7 @@ impl PreviewHost for PreviewVault {
         _: StoreWatch,
         _: ReadSource,
         _: Option<u64>,
-    ) -> Result<(Remote, crate::memory::Hold), String> {
+    ) -> Result<(Remote, sync_resources::memory::Hold), String> {
         let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![9; 32]));
         let blob = run(cipher.encrypt_blob(&self.body.to_vec(), "blob"))
             .map_err(|e| e.into_host(str::to_owned))?;
@@ -411,7 +411,7 @@ fn missing_content_and_rejected_restores_never_trigger_a_pull() {
 
 #[test]
 fn reattachment_during_an_encrypted_download_discards_the_preview() {
-    let ops = crate::operations::Operations::default();
+    let ops = crate::session::SessionState::default();
     let history = History::new(ops.scheduler.watch_store(), Host::invalid);
     let local = Host::default();
     let io = PreviewVault {
@@ -427,7 +427,7 @@ fn reattachment_during_an_encrypted_download_discards_the_preview() {
     io.download_gate.open();
     assert_eq!(
         run(preview).err().as_deref(),
-        Some(crate::scheduler::SESSION_STORE_CHANGED)
+        Some(crate::driver::SESSION_STORE_CHANGED)
     );
     let fresh = History::new(ops.scheduler.watch_store(), Host::invalid);
     let result = run(fresh.preview_version(&local, &io, "a".into(), io.version())).unwrap();

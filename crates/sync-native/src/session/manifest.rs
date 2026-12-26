@@ -14,7 +14,7 @@ use sync_content::{
     },
 };
 use sync_resources::memory::Hold;
-use sync_runtime::application::blocks::manifest::{PagePlan, Source};
+use sync_runtime::transfer::v3::manifest::{PagePlan, Source};
 
 // Small edits usually have no pages. Create the page database only when
 // a previous or newly planned manifest actually needs it.

@@ -167,9 +167,11 @@ async fn stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Re
 async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Result<()> {
     use sync_resources::memory::LocalStages;
     use sync_runtime::{
-        local::events::{FileRead, Observer},
-        operations::ScanHost,
-        reconcile::{FileSource, Scan},
+        local::{
+            events::{FileRead, Observer},
+            reconcile::{FileSource, Scan},
+        },
+        session::ScanHost,
     };
     let root = tempfile::tempdir()?;
     let executor = Executor::default();

@@ -7,7 +7,7 @@ pub use sync_platform::native_crypto::{CryptoError, MappedCrypto, NativeCrypto};
 
 mod executor;
 pub use executor::{Executor, LocalTasks};
-pub use sync_runtime::application::{CommandHost, sync_once};
+pub use sync_runtime::command::{CommandHost, sync_once};
 mod error;
 pub mod store;
 pub mod vault;

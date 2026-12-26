@@ -74,7 +74,7 @@ pub(crate) struct Disk {
     budget: std::cell::OnceCell<encrypted::Budget>,
     pub tables: Rc<Memory>,
     pub(super) identity: Option<roundtrip::Identity>,
-    pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
+    pub schedule: Option<Rc<RefCell<crate::driver::Schedule>>>,
     pub next: Rc<Cell<usize>>,
     pub atomic_create: Cell<bool>,
     // A staged conflict file survives restart. In-memory pull staging does not.
@@ -304,8 +304,12 @@ impl Apply for Disk {
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
     }
-    fn event(&self, file: &FileEvent, status: crate::FileStatus<'_>) -> Result<()> {
-        use crate::FileStatus::*;
+    fn event(
+        &self,
+        file: &FileEvent,
+        status: sync_diagnostics::files::FileStatus<'_>,
+    ) -> Result<()> {
+        use sync_diagnostics::files::FileStatus::*;
         match status {
             FileSyncStarted => {
                 if let Some(body) = self.edits.save_on_start.take() {
@@ -354,7 +358,7 @@ impl Apply for Disk {
         if let Some(schedule) = &self.schedule {
             let mut schedule = schedule.borrow_mut();
             if schedule.active() {
-                schedule.queue(crate::scheduler::Work::Push);
+                schedule.queue(crate::driver::Work::Push);
             }
         }
         Ok(())
@@ -362,7 +366,7 @@ impl Apply for Disk {
 }
 
 // Scripted listings use paths as metadata. Paired devices seal actual metadata.
-impl crate::mutation::Writer for &Disk {
+impl crate::execution::mutation::Writer for &Disk {
     type Error = String;
     fn invalid(message: &str) -> String {
         message.into()
@@ -379,7 +383,7 @@ impl crate::mutation::Writer for &Disk {
         &self,
         path: &str,
         hash: Option<&str>,
-        context: crate::mutation::Context<'_>,
+        context: sync_content::Context<'_>,
     ) -> Result<String> {
         if let Some(i) = &self.identity {
             return i

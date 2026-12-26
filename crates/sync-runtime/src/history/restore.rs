@@ -102,7 +102,7 @@ pub trait Recovery: Errors {
 }
 
 async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<Prepared, I::Error> {
-    if entry.revision >= crate::MAX_SAFE_INTEGER {
+    if entry.revision >= sync_platform::MAX_SAFE_INTEGER {
         return Err(I::invalid(
             "The restored revision exceeds the supported range.",
         ));

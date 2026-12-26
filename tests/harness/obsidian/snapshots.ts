@@ -190,7 +190,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await vault.save(path, encode("waiting"));
     await vault.save("other.md", encode("ready"));
     const restore = varyListingMtime(vault, path);
-    await runtime.startScheduledSync();
+    await runtime.startAutoSync();
     await runtime.drain();
     expect(await sender.store.getCursor()).toBe(1);
     expect(device.diagnostics.getSnapshot().text).toContain('stage="scan" check="listing"');
@@ -209,7 +209,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
   it("recovers a deferred watcher read even when the editor sends no more events", async () => {
     const { vault, runtime, device, remote } = await setup();
     await vault.save(path, encode("draft"));
-    await runtime.startScheduledSync();
+    await runtime.startAutoSync();
     await runtime.drain();
     await runtime.reconcileOnce();
     // The editor replaces five bytes without advancing the indexed mtime.
@@ -236,7 +236,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
       await vault.save(name, encode("draft"));
       const currentStat = () => vault.adapter.statFile(name);
       await device.network.controls.during("upload", async () => {
-        await runtime.startScheduledSync();
+        await runtime.startAutoSync();
         await runtime.drain();
       }, async () => {
         // The adapter can replace the contents without changing size or mtime.
@@ -261,7 +261,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await vault.save(path, encode("kept"));
     await runtime.reconcileOnce();
     const restore = varyReadMtime(vault, path, encode("edit"));
-    await runtime.startScheduledSync();
+    await runtime.startAutoSync();
     await runtime.drain();
     expect(await store.getCursor()).toBe(0);
     expect(device.diagnostics.getSnapshot().text).toContain('stage="upload" check="content"');
@@ -291,7 +291,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
   it("retries a deferred download without a new remote revision", async () => {
     const { peer, name } = await pendingNoteDownload();
     const restore = varyReadMtime(peer.vault, name, encode("other"));
-    await peer.runtime.startScheduledSync();
+    await peer.runtime.startAutoSync();
     await peer.runtime.drain();
     expect(await peer.store.getCursor()).toBe(1);
     expect(peer.device.diagnostics.getSnapshot().text).toContain('stage="verify" check="content"');
@@ -346,7 +346,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await sender.vault.save(path, encode("new attachment"));
     expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
     const next = await setup(undefined, peer);
-    await next.runtime.startScheduledSync();
+    await next.runtime.startAutoSync();
     await next.runtime.drain();
     expect(await next.vault.adapter.readBytes("note.md")).toEqual(encode("updated"));
     expect(await next.vault.adapter.readBytes(path)).toEqual(encode("new attachment"));
@@ -599,7 +599,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     let waiting: Promise<unknown> | undefined;
     try {
       await Promise.race([started.promise, scan]);
-      runtime.stopAutoSync();
+      runtime.stopTransfers();
       await expect(scan).rejects.toThrow(/cancelled/i);
       const waits = runtime.admissionMetrics()!.admissionWaits;
       waiting = content.hashFile(budget.limit!, async () => {

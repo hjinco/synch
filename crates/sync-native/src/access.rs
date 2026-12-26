@@ -6,8 +6,8 @@ use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
+use sync_protocol::transport::{self, v3};
 use sync_resources::memory::Hold;
-use sync_runtime::transport::{self, v3};
 use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
@@ -145,7 +145,7 @@ impl Access {
                 ..
             } = &error
                 && !matches!(code.as_str(), "sharing_suspended" | "access_unavailable")
-                && !sync_runtime::scheduler::errors::server_pause(Some(code), Some(message))
+                && !sync_runtime::driver::errors::server_pause(Some(code), Some(message))
                 && (matches!(status, Some(403 | 404))
                     || matches!(code.as_str(), "forbidden" | "not_found"))
             {
@@ -268,8 +268,8 @@ impl Access {
         bytes: Vec<u8>,
         hold: Hold,
         check: &dyn Fn() -> Result<()>,
-    ) -> std::result::Result<(), sync_runtime::transfer::UploadFailure<Error>> {
-        use sync_runtime::transfer::UploadFailure;
+    ) -> std::result::Result<(), sync_content::transfer::UploadFailure<Error>> {
+        use sync_content::transfer::UploadFailure;
         #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.probe {
             probe.upload();

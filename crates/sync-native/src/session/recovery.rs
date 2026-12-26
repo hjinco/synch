@@ -3,9 +3,8 @@ use chrono::Local;
 use content::Io;
 use sync_content::blob::VerifiedContent;
 use sync_runtime::{
-    coordinator,
+    execution::coordinator::{self, Check},
     local::events::Events,
-    pull::Check,
     recovery::{PathKind, host::*},
 };
 use sync_vault_io::{Expected, staging::StagedWrite};
@@ -17,7 +16,7 @@ pub struct Guard<'a> {
 }
 pub type Recovery<'a> = Io<Guard<'a>>;
 pub struct RecoverySource;
-impl application::JournalSource<Run> for RecoverySource {
+impl session::JournalSource<Run> for RecoverySource {
     type Store = Store;
     fn owners(_: &Run, store: &Store) -> impl coordinator::Store<Error = Error> {
         store.clone()
@@ -73,7 +72,7 @@ impl FileIo for Recovery<'_> {
     fn is_changed(&self, e: &Error) -> bool {
         matches!(e, Error::FilesChanged(_))
     }
-    fn local_time(&self, ms: f64) -> Result<sync_runtime::rules::LocalTime> {
+    fn local_time(&self, ms: f64) -> Result<sync_rules::LocalTime> {
         let t = chrono::DateTime::from_timestamp_millis(ms as i64)
             .ok_or_else(|| invalid("Invalid journal time"))?
             .with_timezone(&Local);

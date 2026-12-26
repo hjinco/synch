@@ -5,7 +5,7 @@ use sync_vault_io::staging::{BufferedWrite, StagedWrite};
 pub trait WriteGuard<E> {
     /// Revalidate the attachment and rules immediately before each mutation.
     /// A failed replay leaves the journal available to the next attachment.
-    fn write_check(&self) -> crate::coordinator::Check<'_, E>;
+    fn write_check(&self) -> crate::execution::coordinator::Check<'_, E>;
     fn for_write(&self) -> Result<&Self, E> {
         self.write_check()("recovery")?;
         Ok(self)

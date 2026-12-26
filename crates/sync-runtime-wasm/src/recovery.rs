@@ -3,16 +3,17 @@
 
 use crate::platform::*;
 use js_sys::{Error, Promise};
+use sync_content::crypto::Cipher;
 use sync_resources::memory::Hold;
+use sync_rules::LocalTime;
 use sync_runtime::{
-    crypto::Cipher,
+    execution::coordinator::Check,
     recovery::{
         PathKind,
         host::{
             BlobIo, Conflict, EntryWrites, FileIo, Host, Intent, JournalIo, Stored, WriteGuard,
         },
     },
-    rules::LocalTime,
 };
 use sync_vault_store::{Op, read};
 use wasm_bindgen::prelude::*;
@@ -20,7 +21,7 @@ use wasm_bindgen::prelude::*;
 use crate::{
     crypto::{self, JsBytes},
     local::{decode, encode},
-    operations::Store,
+    store::Store,
 };
 
 #[wasm_bindgen]
@@ -106,7 +107,7 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
 /// One recovery host with its cipher and tables resolved.
 pub struct RecoveryContext<'a> {
     policy: &'a crate::rules::Policy,
-    check: sync_runtime::pull::Check<'a, JsValue>,
+    check: Check<'a, JsValue>,
     tables: &'a Store,
 }
 pub type JsRecovery<'a> = Platform<RecoveryHost, RecoveryContext<'a>>;
@@ -116,7 +117,7 @@ impl<'a> JsRecovery<'a> {
         js: RecoveryHost,
         store: &'a Store,
         policy: &'a crate::rules::Policy,
-        check: sync_runtime::pull::Check<'a, JsValue>,
+        check: Check<'a, JsValue>,
     ) -> Result<Self, JsValue> {
         Ok(Self {
             cipher: crate::crypto::open_cipher(&js)?,
@@ -131,7 +132,7 @@ impl<'a> JsRecovery<'a> {
 }
 
 impl WriteGuard<JsValue> for JsRecovery<'_> {
-    fn write_check(&self) -> sync_runtime::pull::Check<'_, JsValue> {
+    fn write_check(&self) -> Check<'_, JsValue> {
         self.context.check
     }
 
@@ -222,7 +223,7 @@ impl FileIo for JsRecovery<'_> {
         path: &str,
         expected: &str,
         target: &str,
-        content: &sync_runtime::blob::VerifiedContent<JsBytes>,
+        content: &sync_content::blob::VerifiedContent<JsBytes>,
         reservation: &Self::Reservation,
     ) -> Result<bool, JsValue> {
         // Capture and publication run inside this grant. A queued edit can
@@ -362,19 +363,19 @@ impl Host for JsRecovery<'_> {
     }
 }
 
-impl sync_runtime::application::JournalSource<crate::scheduler::Run> for RecoveryHost {
+impl sync_runtime::session::JournalSource<crate::session::Run> for RecoveryHost {
     type Store = Store;
     fn owners(
-        host: &crate::scheduler::Run,
+        host: &crate::session::Run,
         store: &Store,
-    ) -> impl sync_runtime::coordinator::Store<Error = JsValue> {
+    ) -> impl sync_runtime::execution::coordinator::Store<Error = JsValue> {
         host.io.owners(store)
     }
     fn open<'a>(
         self,
         store: &'a Store,
         policy: &'a crate::rules::Policy,
-        check: sync_runtime::pull::Check<'a, JsValue>,
+        check: Check<'a, JsValue>,
     ) -> Result<impl Host<Error = JsValue> + 'a, JsValue> {
         JsRecovery::new(self, store, policy, check)
     }

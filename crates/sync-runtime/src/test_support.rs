@@ -39,7 +39,7 @@ impl Gate {
     }
 }
 
-use crate::rules::{ConfigRules, FileRules, PathRules};
+use sync_rules::{ConfigRules, FileRules, PathRules};
 pub(crate) fn rules(enabled: bool) -> PathRules {
     PathRules {
         config_dir: ".obsidian".into(),
@@ -96,3 +96,6 @@ pub(crate) fn run_ready<T>(work: impl Future<Output = T>) -> T {
         assert!(ready.0.swap(false, Ordering::Relaxed), "no runnable tasks");
     }
 }
+
+pub(crate) const DECISIONS: &str =
+    include_str!("../../../packages/sync-runtime/tests/fixtures/decisions.json");

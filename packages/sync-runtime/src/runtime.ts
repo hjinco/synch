@@ -35,12 +35,12 @@ export class SyncRuntime {
   listBlockedSyncFiles() { return this.engine.listBlockedSyncFiles(); }
 
   dispose({ drain = false } = {}) { return this.engine.disposeSession(drain); }
-  hasInFlightSync() { return this.engine.hasInFlightSyncWork(); }
+  hasInFlightSync() { return this.engine.hasInFlightSync(); }
   drain() { return this.engine.drain(); }
 
-  startAutoSync() { return this.engine.startScheduledSync(); }
-  resumeAutoSync() { return this.engine.resumeScheduledSync(); }
-  syncNow() { return this.engine.syncFiles(); }
+  startAutoSync() { return this.engine.startAutoSync(); }
+  resumeAutoSync() { return this.engine.resumeAutoSync(); }
+  syncNow() { return this.engine.syncNow(); }
 
   updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>) {
     return this.engine.updateDeviceFileRules(save);
@@ -49,6 +49,6 @@ export class SyncRuntime {
   reconcileAfterFileRuleChange() { return this.engine.reconcileAfterFileRuleChange(); }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.engine.stopSession(scope);
+    this.engine.stopAutoSync(scope);
   }
 }

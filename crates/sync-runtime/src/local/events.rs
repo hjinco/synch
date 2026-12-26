@@ -3,9 +3,10 @@ mod gate;
 pub(crate) mod journal;
 mod rename;
 use super::*;
-use crate::mutation::{Edit, LocalFormat};
-use crate::{Operation, coordinator::Coordinator};
+use crate::execution::coordinator::Coordinator;
+use crate::execution::mutation::{Edit, LocalFormat};
 pub use gate::EventGate;
+use sync_content::Operation;
 use sync_content::v3::Id;
 use sync_core::publication::Save;
 use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, UploadPhase, read};
@@ -290,7 +291,7 @@ async fn save_during_upload<E: Events>(
     let Some(vault) = io.upload_vault().await? else {
         return Ok(None);
     };
-    let Ok(work) = crate::engine::outgoing(state, vault) else {
+    let Ok(work) = crate::execution::observation::outgoing(state, vault) else {
         return Ok(None);
     };
     Ok(match work.saved(original != hash) {

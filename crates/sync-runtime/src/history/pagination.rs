@@ -50,7 +50,7 @@ impl<E> History<E> {
             .request(io, Request::Versions, &payload, I::decode)
             .await?;
         for version in &mut page.versions {
-            if io.protocol()? == crate::realtime::SyncProtocol::V2 {
+            if io.protocol()? == sync_protocol::realtime::SyncProtocol::V2 {
                 // A v2 server may also project a whole root. Keep its v2 route.
                 version.content_ref = None;
             } else if version.op == Operation::Upsert && version.content_ref.is_none() {

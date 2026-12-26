@@ -1,12 +1,15 @@
 use js_sys::{Array, JsString, Object};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::operations::FileSelection;
-use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
+use sync_rules as core;
+use sync_runtime::{
+    ports::SessionFiles,
+    session::{FileOperation, FileSelection},
+};
 use wasm_bindgen::prelude::*;
 
 use crate::{
     local::{decode, encode},
-    scheduler::Run,
+    session::Run,
 };
 pub(crate) type Policy = FileOperation<Run>;
 

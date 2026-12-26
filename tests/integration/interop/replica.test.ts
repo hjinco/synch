@@ -157,7 +157,7 @@ it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the 
         // Disposal waits for the very request we are completing.
         disposing = device.runtime.dispose();
       } else {
-        device.runtime.stopSession("auto-sync");
+        device.runtime.stopAutoSync("auto-sync");
       }
       interrupted = true;
     }

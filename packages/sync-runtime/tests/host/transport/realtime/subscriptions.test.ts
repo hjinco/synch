@@ -47,7 +47,7 @@ describe("Realtime subscriptions", () => {
     expect(socket.sentMessageAt(2)).toMatchObject({ type: "watch_presence", entryIds: ["a", "b"] });
     expect(socket.sentMessageAt(3)).toMatchObject({ type: "unwatch_presence" });
     expect(socket.sentMessageAt(4)).toMatchObject({ type: "watch_presence", entryIds: [] });
-    session.stopAutoSync();
+    session.stopTransfers();
   });
 
   it("forwards presence updates", async () => {

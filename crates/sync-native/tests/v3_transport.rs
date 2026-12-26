@@ -6,7 +6,7 @@ use std::{
 };
 use sync_content::ContentRef;
 use sync_native::{Error, access::Access};
-use sync_runtime::{
+use sync_protocol::{
     realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol},
     transport::v3::{Reply, Root, Upload, direct},
 };

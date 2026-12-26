@@ -97,7 +97,7 @@ export function legacyRecovery({ setup, baseUrl }: Context) {
       const a = await setup(undefined, old);
       if (kind === "edit") {
         expect(await a.runtime.listBlockedSyncFiles()).toEqual([]);
-        await a.runtime.startScheduledSync();
+        await a.runtime.startAutoSync();
         await expect.poll(() => a.store.getCursor(), { timeout: 5000 }).toBe(2);
         await a.device.disconnect();
       }

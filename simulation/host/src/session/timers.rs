@@ -1,6 +1,6 @@
 //! Host registrations carry absolute deadlines. Only SyncRuntime can decide
 //! whether a delivered tick still belongs to the active session.
-use super::{Device, Result, Tick, Timer, scheduler};
+use super::{Device, Result, Tick, Timer, driver};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -18,7 +18,7 @@ struct Registration {
 pub(crate) struct Timers(Rc<RefCell<BTreeMap<Timer, Rc<Registration>>>>);
 
 impl Timers {
-    fn schedule(&self, clock: &crate::clock::Clock, tick: Tick) -> scheduler::CancelTimer {
+    fn schedule(&self, clock: &crate::clock::Clock, tick: Tick) -> driver::CancelTimer {
         let kind = tick.kind();
         let registration = Rc::new(Registration {
             deadline: Cell::new(clock.now() + tick.delay()),
@@ -57,8 +57,8 @@ impl Timers {
     }
 }
 
-impl scheduler::Clock for Device {
-    fn schedule(&self, tick: Tick) -> scheduler::CancelTimer {
+impl driver::Clock for Device {
+    fn schedule(&self, tick: Tick) -> driver::CancelTimer {
         self.session.timers.schedule(&self.clock, tick)
     }
 }

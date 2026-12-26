@@ -1,6 +1,6 @@
-use crate::rules::{LocalTime, available_conflict_copy};
 use serde::Deserialize;
 use std::cell::Cell;
+use sync_rules::{LocalTime, available_conflict_copy};
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]

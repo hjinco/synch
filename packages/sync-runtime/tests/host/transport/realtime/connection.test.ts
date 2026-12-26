@@ -54,7 +54,7 @@ describe("SyncRealtimeClient connection health", () => {
     const store = createTestSyncStore();
     const onSyncTerminalStop = vi.fn();
     const { runtime, sockets } = await wireRuntime(store, { onSyncTerminalStop });
-    await runtime.startAutoSync();
+    await runtime.startTransfers();
     sockets[0]!.emit("close", { code: 4406, reason: "" });
     await vi.advanceTimersByTimeAsync(120_000);
     expect(onSyncTerminalStop).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -75,7 +75,7 @@ describe("SyncRealtimeClient connection health", () => {
     expect(socket.closed).toBe(false);
     session.setPresenceWatch(["entry-1"]);
     expect(socket.sentMessageAt(3)).toMatchObject({ type: "watch_presence", entryIds: ["entry-1"] });
-    session.stopAutoSync();
+    session.stopTransfers();
   });
 
   it("renews in place while a request and presence subscription are active", async () => {
@@ -105,7 +105,7 @@ describe("SyncRealtimeClient connection health", () => {
     expect(socket.closed).toBe(false);
     expect(states).toEqual(initialStates);
     expect(errors).toEqual([]);
-    session.stopAutoSync();
+    session.stopTransfers();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -122,7 +122,7 @@ describe("SyncRealtimeClient connection health", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(getSyncToken).toHaveBeenCalledTimes(4);
     expect(socket.closed).toBe(false);
-    session.stopAutoSync();
+    session.stopTransfers();
     release(token);
     await vi.advanceTimersByTimeAsync(5000);
     expect(socket.sent).toHaveLength(1);
@@ -148,7 +148,7 @@ describe("SyncRealtimeClient connection health", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(socket.sent).toHaveLength(2);
     expect(socket.closed).toBe(false);
-    session.stopAutoSync();
+    session.stopTransfers();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -167,14 +167,14 @@ describe("SyncRealtimeClient connection health", () => {
       getSyncToken: async () => ({ vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" }),
     }));
     await runtime.attachVault(store, "vault-1");
-    const opening = runtime.startAutoSync();
+    const opening = runtime.startTransfers();
     await created.promise;
     expect(create).toHaveBeenCalledOnce();
     expect(create).toHaveBeenCalledWith(frames.url, frames.protocols);
     socket.emit("open", undefined);
     await waitForSentMessage(socket, 0);
     expect(socket.sentMessageAt(0)).toEqual(frames.hello);
-    runtime.stopAutoSync();
+    runtime.stopTransfers();
     await opening;
     expect(socket.closed).toBe(true);
     await runtime.dispose();
@@ -192,20 +192,20 @@ describe("SyncRealtimeClient connection health", () => {
     await expect(session.detachLocalVaultFromServer()).resolves.toBeUndefined();
     expect(socket.sentMessageAt(1)).toMatchObject({ type: "detach_local_vault" });
     expect(vi.getTimerCount()).toBe(0);
-    session.stopAutoSync();
+    session.stopTransfers();
   });
 
   it("allows a push callback to close the session while a request is being sent", async () => {
     vi.useFakeTimers();
     const { socket, session } = await openRealtimeSession({
       clientOptions: { heartbeatIntervalMs: 10 },
-      callbacks: { onPresenceCleared: () => session.stopAutoSync() },
+      callbacks: { onPresenceCleared: () => session.stopTransfers() },
     });
     socket.send = () => socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
     await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
     expect(vi.getTimerCount()).toBe(0);
     session.notifyLocalChange();
-    expect(session.hasInFlightSyncWork()).toBe(false);
+    expect(session.hasInFlightSync()).toBe(false);
   });
 
   it.each(["connecting", "open"] as const)("preserves a replacement close before hello while %s", async phase => {
@@ -232,7 +232,7 @@ describe("SyncRealtimeClient connection health", () => {
     await expect(pending).rejects.toMatchObject({ code: "local_vault_replaced" });
     socket.emit("close", { code: 4409, reason: "replaced" });
     expect(onError).toHaveBeenCalledOnce();
-    session.stopAutoSync();
+    session.stopTransfers();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -240,14 +240,14 @@ describe("SyncRealtimeClient connection health", () => {
     const onError = vi.fn();
     const store = createTestSyncStore();
     const { runtime, sockets } = await wireRuntime(store, { onSyncError: onError });
-    await runtime.startAutoSync();
+    await runtime.startTransfers();
     const socket = sockets[0]!;
     socket.emit("message", { data: new Uint8Array([1]) });
     expect(onError).toHaveBeenCalledOnce();
     socket.emitMessage(frames.push);
     await waitForSentMessage(socket, 1);
     expect(socket.sentMessageAt(1).type).toBe("list_entry_states");
-    runtime.stopAutoSync();
+    runtime.stopTransfers();
     socket.emitMessage(frames.push);
     socket.emit("message", { data: new Uint8Array([1]) });
     expect(onError).toHaveBeenCalledOnce();
@@ -314,7 +314,7 @@ describe("SyncRealtimeClient connection health", () => {
     }));
     try {
       await runtime.attachVault(store, "vault-1");
-      await runtime.startAutoSync();
+      await runtime.startTransfers();
       expect(errors).toHaveBeenCalledOnce();
       expect(errors.mock.calls[0]![0]).toMatchObject({ code: "hello_failed" });
       await vi.advanceTimersByTimeAsync(3200);
@@ -380,6 +380,6 @@ describe("SyncRealtimeClient connection health", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(socket.closed).toBe(true);
     expect(errors).toEqual([]);
-    session.stopAutoSync();
+    session.stopTransfers();
   });
 });

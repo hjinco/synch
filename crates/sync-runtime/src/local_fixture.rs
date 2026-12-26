@@ -1,10 +1,7 @@
-use crate::{
-    Operation,
-    local::Paths,
-    mutation::{Context, Writer},
-};
+use crate::{execution::mutation::Writer, local::Paths};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use sync_content::{Context, Operation};
 use sync_vault_store::{Pending, Row, Update};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -107,7 +104,7 @@ impl<T: Logged> Paths for T {
 }
 
 pub struct EmptyOwners;
-impl crate::coordinator::Store for EmptyOwners {
+impl crate::execution::coordinator::Store for EmptyOwners {
     type Error = &'static str;
     async fn owner(&self, _: &str) -> Result<Option<String>> {
         Ok(None)

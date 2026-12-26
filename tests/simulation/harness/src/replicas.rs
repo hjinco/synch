@@ -15,7 +15,7 @@ impl World {
         Self::with_rules(
             2,
             |ready| ready[0],
-            sync_runtime::rules::FileRules {
+            sync_rules::FileRules {
                 include_other_files: true,
                 ..Default::default()
             },

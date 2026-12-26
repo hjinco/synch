@@ -1,7 +1,9 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
 use std::rc::Rc;
-use sync_runtime::{blob::Verified, operations::config::Vault, rules::PathRules};
+use sync_content::blob::Verified;
+use sync_rules::PathRules;
+use sync_runtime::session::config::Vault;
 use sync_vault_store::{EntryRow, read};
 use wasm_bindgen::prelude::*;
 
@@ -18,11 +20,11 @@ extern "C" {
 }
 
 struct Adapter {
-    runtime: crate::scheduler::Run,
+    runtime: crate::session::Run,
 
-    store: crate::operations::Store,
-    watch: sync_runtime::scheduler::StoreWatch,
-    source: sync_runtime::realtime::ReadSource,
+    store: crate::store::Store,
+    watch: sync_runtime::driver::StoreWatch,
+    source: sync_protocol::realtime::ReadSource,
     fetch: std::cell::OnceCell<crate::blob::JsFetch>,
     io: Io,
     owners: Owners,
@@ -35,7 +37,7 @@ impl Vault for Adapter {
     }
     fn rules(&self) -> Result<Rc<PathRules>, JsValue> {
         Ok(
-            sync_runtime::operations::Runtime::current_rules(&self.runtime)?
+            sync_runtime::session::RulesHost::current_rules(&self.runtime)?
                 .rules
                 .clone(),
         )
@@ -67,7 +69,7 @@ impl Vault for Adapter {
                 self.fetch.get_or_init(|| fetch)
             }
         };
-        sync_runtime::blob::download(fetch, blob, row.hash.as_deref(), &mismatch, true).await
+        sync_content::blob::download(fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
     fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
         Ok(self.runtime.engine.event_gate())
@@ -96,10 +98,10 @@ impl Vault for Adapter {
 }
 
 pub(crate) async fn restore(
-    runtime: &crate::scheduler::Run,
+    runtime: &crate::session::Run,
     io: Io,
     ids: Option<Vec<String>>,
-    source: sync_runtime::realtime::ReadSource,
+    source: sync_protocol::realtime::ReadSource,
 ) -> Result<usize, JsValue> {
     runtime
         .engine

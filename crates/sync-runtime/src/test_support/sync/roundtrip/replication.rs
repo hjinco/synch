@@ -559,7 +559,7 @@ fn remote_creation_at_a_renamed_path_does_not_cancel_unrelated_pending_delete() 
         assert_eq!(pending.len(), 1);
         let delete = &pending[0];
         assert_eq!(delete.entry_id, original);
-        assert_eq!(delete.op, crate::Operation::Delete);
+        assert_eq!(delete.op, sync_content::Operation::Delete);
         assert_eq!(
             b.vault.pending_metadata(delete).await.unwrap().path,
             "new.md"

@@ -2,8 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sync_core::cursor as checkpoint;
 
-const VECTORS: &str =
-    include_str!("../../../../packages/sync-runtime/tests/fixtures/decisions.json");
+use super::DECISIONS;
 
 #[derive(Deserialize)]
 struct Cursor {
@@ -19,7 +18,7 @@ struct Cases {
 
 #[test]
 fn shared_checkpoint_vectors() {
-    let cases: Cases = serde_json::from_str(VECTORS).unwrap();
+    let cases: Cases = serde_json::from_str(DECISIONS).unwrap();
     for case in cases.cursors {
         let mut checkpoint = checkpoint::PushCheckpoint::new(case.current);
         for seq in case.accepted {
@@ -34,7 +33,7 @@ fn shared_checkpoint_vectors() {
 fn every_short_ack_trace_advances_only_over_a_contiguous_prefix() {
     // All length-six sequences over an old ACK, the initial cursor and four
     // future ACKs. Check every prefix, including duplicates and unfilled gaps.
-    for base in [1, crate::MAX_SAFE_INTEGER - 4, u64::MAX - 4] {
+    for base in [1, sync_platform::MAX_SAFE_INTEGER - 4, u64::MAX - 4] {
         for trace in 0..6u32.pow(6) {
             let mut digits = trace;
             let mut seen = [false; 4];

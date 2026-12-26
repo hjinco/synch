@@ -1,15 +1,13 @@
 use super::{Paths, Stat, events::*};
 use crate::{
-    Operation,
-    crypto::Cipher,
+    execution::mutation::Writer,
     local_fixture::{EmptyOwners, Result},
-    mutation::Metadata,
-    mutation::{Context, Writer},
     test_support::Memory,
 };
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use sync_content::{Context, Metadata, Operation, crypto::Cipher};
 use sync_native::NativeCrypto;
 use sync_vault_store::{
     self as store, Op, Pending,
@@ -182,7 +180,7 @@ fn run(s: &Store, path: &str, event: Event) -> Result<Decision> {
         s,
         path,
         event,
-        &crate::coordinator::Coordinator::default(),
+        &crate::execution::coordinator::Coordinator::default(),
         &|| Ok(()),
     )
     .now_or_never()
@@ -201,7 +199,7 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
         &s,
         "a.md",
         delete(),
-        &crate::coordinator::Coordinator::default(),
+        &crate::execution::coordinator::Coordinator::default(),
         &|| {
             s.offline.set(true);
             Ok(())
@@ -451,7 +449,7 @@ impl Observer for Store {
 
 #[test]
 fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer() {
-    use crate::coordinator::{Coordinator, Resources};
+    use crate::execution::coordinator::{Coordinator, Resources};
     use std::cell::Cell;
 
     let state = Coordinator::default();
@@ -489,7 +487,7 @@ fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer(
 
 #[test]
 fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
-    use crate::coordinator::{Coordinator, Resources};
+    use crate::execution::coordinator::{Coordinator, Resources};
     let state = Coordinator::default();
     let watch = state.watch();
     let keys = Resources {

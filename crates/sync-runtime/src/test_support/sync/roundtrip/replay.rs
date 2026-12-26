@@ -1,16 +1,13 @@
 //! Exercise the same deferred journal opening as the native and Wasm hosts.
 use super::*;
-use crate::{
-    application::JournalSource,
-    operations::{FileHost, FileOperation},
-};
+use crate::session::{FileHost, FileOperation, JournalSource};
 
 #[derive(Clone)]
 pub(super) struct Host(pub(super) Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>);
 
-impl Runtime for Host {
+impl RulesHost for Host {
     type Error = String;
-    fn current_rules(&self) -> Result<Rc<operations::FileSelection>> {
+    fn current_rules(&self) -> Result<Rc<session::FileSelection>> {
         Ok(selection::DeviceRules::RegularFiles.build())
     }
     fn changed(&self) -> String {
@@ -25,8 +22,8 @@ impl Runtime for Host {
 }
 impl FileHost for Host {
     type Resolver = ();
-    fn operations(&self) -> &operations::Operations {
-        &self.0.core
+    fn session_state(&self) -> &session::SessionState {
+        &self.0.session
     }
     fn resolver(&self) -> Option<()> {
         None
@@ -81,7 +78,7 @@ fn replay_opens_only_for_admitted_work_and_retries_after_failure() {
     device.session.invalidate_replay(&operation);
     device.executor.run(replay()).unwrap();
     assert_eq!(opens.get(), 3);
-    host.0.core.invalidate();
+    host.0.session.invalidate();
     assert_eq!(device.executor.run(replay()), Err("rules changed".into()));
     assert_eq!(opens.get(), 3);
 }
@@ -94,7 +91,7 @@ fn invalidation_while_opening_the_journal_stops_before_restoring_files() {
     let engine = device.engine.clone();
     let replay = device.session.replay_writes(
         &operation,
-        Journal(move || engine.core.invalidate()),
+        Journal(move || engine.session.invalidate()),
         device.vault.clone(),
         device.engine.coordinator().unwrap(),
     );

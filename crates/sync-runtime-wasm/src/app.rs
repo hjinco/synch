@@ -1,7 +1,7 @@
 //! Direct callbacks on the application object supplied by Obsidian or the CLI.
-use crate::{connection::Io, diagnostics::Sink, scheduler::Run};
+use crate::{connection::Io, diagnostics::Sink, session::Run};
 use js_sys::{Function, Promise};
-use sync_runtime::scheduler::status::Notice;
+use sync_runtime::driver::status::Notice;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 

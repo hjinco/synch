@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SessionHost, scheduler::connection::Host};
+use crate::{driver::connection::Host, runtime::SessionHost};
 
 type Socket = Rc<replica::Server>;
 impl Device {
@@ -13,19 +13,19 @@ impl Device {
     // JavaScript also tests reentrant callbacks while the handshake still owns the socket.
     pub(super) async fn finish_connection(&self) -> Result<()> {
         if self.live.ready.take() {
-            self.engine.core.scheduler.connected(self).await?;
+            self.engine.session.scheduler.connected(self).await?;
         }
         Ok(())
     }
     pub(super) async fn fire_reconnect(&self) {
         assert_eq!(
-            self.engine.core.scheduler.timers.delay(Timer::Reconnect),
+            self.engine.session.scheduler.timers.delay(Timer::Reconnect),
             Some(500.)
         );
         self.engine
             .tick(
                 self,
-                self.engine.core.scheduler.timers.tick(Timer::Reconnect),
+                self.engine.session.scheduler.timers.tick(Timer::Reconnect),
             )
             .await
             .unwrap();
@@ -34,7 +34,7 @@ impl Device {
 }
 impl SessionHost<Socket> for Device {
     type Abort = replica::NoAbort;
-    fn lifetimes(&self) -> &scheduler::connection::Lifetimes<Socket, Self::Abort> {
+    fn lifetimes(&self) -> &driver::connection::Lifetimes<Socket, Self::Abort> {
         &self.session.connections
     }
 }
@@ -94,7 +94,7 @@ impl Host for Device {
     async fn newly_included(&self) -> Result<bool> {
         self.live.initializing.wait().await;
         self.engine
-            .core
+            .session
             .newly_included(&self, async || {
                 self.refresh_selection(&self.vault);
                 has_newly_included_files(self.vault.as_ref()).await
@@ -102,7 +102,7 @@ impl Host for Device {
             .await
     }
     fn scheduled(&self) -> Result<()> {
-        self.engine.core.scheduler.scheduled(self)
+        self.engine.session.scheduler.scheduled(self)
     }
     fn ready(&self) -> Result<()> {
         self.live.ready.set(true);

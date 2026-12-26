@@ -50,7 +50,7 @@ pub struct Config {
     #[serde(rename = "memoryMiB")]
     pub memory_mib: u64,
     #[serde(skip)]
-    pub file_rules: sync_runtime::rules::FileRules,
+    pub file_rules: sync_rules::FileRules,
 }
 
 impl Config {

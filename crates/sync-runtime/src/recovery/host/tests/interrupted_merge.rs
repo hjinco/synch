@@ -119,7 +119,7 @@ fn edit_before_install_confirmation_keeps_the_merge_as_a_copy_across_cleanup_ret
     let rebased = pending();
     assert_eq!(
         rebased.queued_v2(),
-        crate::realtime::SyncProtocol::in_grace()
+        sync_protocol::realtime::SyncProtocol::in_grace()
     );
     replay(&host).unwrap();
     assert_eq!(pending(), rebased);

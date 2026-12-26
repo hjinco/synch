@@ -10,7 +10,7 @@ fn manual_sync_joins_initialization_and_waits_for_the_pending_upload() {
         a.live.initializing.close();
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
-        let mut sync = Box::pin(a.engine.core.scheduler.sync_now(&a));
+        let mut sync = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(sync.as_mut().now_or_never().is_none());
         assert_eq!(*a.live.events.borrow(), ["connecting"]);
         a.live.initializing.open();
@@ -35,16 +35,16 @@ fn manual_sync_and_resume_cancel_reconnect_backoff() {
             a.finish_connection().await.unwrap();
             a.engine
                 .links
-                .disconnected(&a.engine.core.scheduler, &a)
+                .disconnected(&a.engine.session.scheduler, &a)
                 .unwrap();
-            assert!(a.engine.core.scheduler.timers.armed(Timer::Reconnect));
+            assert!(a.engine.session.scheduler.timers.armed(Timer::Reconnect));
             if manual {
-                assert!(a.engine.core.scheduler.sync_now(&a).await.unwrap());
+                assert!(a.engine.session.scheduler.sync_now(&a).await.unwrap());
             } else {
                 a.engine.resume(&a).await.unwrap();
             }
             assert_eq!(a.live.opens.get(), 2);
-            assert!(!a.engine.core.scheduler.timers.armed(Timer::Reconnect));
+            assert!(!a.engine.session.scheduler.timers.armed(Timer::Reconnect));
             assert!(a.engine.links.session().is_some());
         }
         .now_or_never()
@@ -60,11 +60,11 @@ fn restart_waits_for_the_previous_pull_then_uses_the_new_socket() {
         b.push().await.unwrap();
         a.engine.start(&a).await.unwrap();
         a.download().close();
-        let mut old = Box::pin(a.engine.core.scheduler.sync_now(&a));
+        let mut old = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
         a.engine.stop(&a, false).unwrap();
         a.engine.start(&a).await.unwrap();
-        let mut new = Box::pin(a.engine.core.scheduler.sync_now(&a));
+        let mut new = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(new.as_mut().now_or_never().is_none());
         a.download().open();
         assert!(!old.await.unwrap());
@@ -91,7 +91,7 @@ fn manual_sync_reports_live_before_work_and_idle_after_both_directions() {
         a.live.initializing.close();
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
-        let mut sync = Box::pin(a.engine.core.scheduler.sync_now(&a));
+        let mut sync = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(sync.as_mut().now_or_never().is_none());
         a.live.initializing.open();
         start.await.unwrap();
@@ -120,7 +120,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             }
             let mut pull = Box::pin(a.engine.pull_only(session()).unwrap());
             assert!(pull.as_mut().now_or_never().is_none());
-            assert!(a.engine.core.scheduler.sync_busy());
+            assert!(a.engine.session.scheduler.sync_busy());
             assert!(a.engine.start(&a).await.unwrap_err().contains("pull-only"));
             let shared = a
                 .engine
@@ -139,7 +139,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
                 }
             );
             assert_eq!(socket.closed.get(), 1);
-            assert!(!a.engine.core.scheduler.sync_busy());
+            assert!(!a.engine.session.scheduler.sync_busy());
             assert!(a.engine.start(&a).await.unwrap());
             a.finish_connection().await.unwrap();
             assert_eq!(a.live.opens.get(), 1);
@@ -166,9 +166,9 @@ fn cursor_mismatch_stops_before_any_file_work_or_retry() {
             a.live.events.take(),
             ["connecting", "sync_history_mismatch"]
         );
-        assert!(!a.engine.core.scheduler.active());
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Reconnect));
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.active());
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Reconnect));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
         assert_eq!(a.live.opens.get(), 1);
     }
     .now_or_never()
@@ -188,12 +188,12 @@ fn a_single_poll_queues_the_deleted_file_and_stop_cancels_the_timer() {
         assert!(!a.engine.start(&a).await.unwrap());
         a.finish_connection().await.unwrap();
         assert_eq!(
-            a.engine.core.scheduler.timers.delay(Timer::Poll),
+            a.engine.session.scheduler.timers.delay(Timer::Poll),
             Some(60_000.)
         );
         a.live.events.take();
         a.live.scanning.close();
-        let interval = a.engine.core.scheduler.timers.tick(Timer::Poll);
+        let interval = a.engine.session.scheduler.timers.tick(Timer::Poll);
         let mut poll = Box::pin(a.engine.tick(&a, interval.clone()));
         assert!(poll.as_mut().now_or_never().is_none());
         a.engine.tick(&a, interval.clone()).await.unwrap();
@@ -201,17 +201,17 @@ fn a_single_poll_queues_the_deleted_file_and_stop_cancels_the_timer() {
         poll.await.unwrap();
         assert_eq!(a.live.events.take(), ["scan", "changed"]);
         assert_eq!(
-            a.engine.core.scheduler.timers.delay(Timer::Push),
+            a.engine.session.scheduler.timers.delay(Timer::Push),
             Some(100.)
         );
         a.engine
-            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Push))
+            .tick(&a, a.engine.session.scheduler.timers.tick(Timer::Push))
             .await
             .unwrap();
         b.pull(PullMode::Scheduled).await.unwrap();
         assert!(b.disk().text(PATH).is_none());
         a.engine.stop(&a, false).unwrap();
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::Poll));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::Poll));
         a.live.events.take();
         a.engine.tick(&a, interval.clone()).await.unwrap();
         assert!(a.live.events.take().is_empty());
@@ -230,13 +230,13 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
             a.edit(PATH, "retry").await;
             a.live.events.take();
             a.live.fail_upload.set(Some(error));
-            a.engine.core.scheduler.notify_local(&a).unwrap();
+            a.engine.session.scheduler.notify_local(&a).unwrap();
             assert_eq!(
-                a.engine.core.scheduler.timers.delay(Timer::Push),
+                a.engine.session.scheduler.timers.delay(Timer::Push),
                 Some(100.)
             );
             a.engine
-                .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Push))
+                .tick(&a, a.engine.session.scheduler.timers.tick(Timer::Push))
                 .await
                 .unwrap();
             assert_eq!(a.live.events.take(), ["push"]);
@@ -250,7 +250,7 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
             );
             a.retry_after(1000.).await;
             assert_eq!(a.live.events.take(), ["push", "idle"]);
-            assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+            assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
             b.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(b.disk().text(PATH).as_deref(), Some("retry"));
         }
@@ -267,20 +267,20 @@ fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
         b.push().await.unwrap();
         a.live.offline.set(true);
         a.engine.start(&a).await.unwrap();
-        assert!(!a.engine.core.scheduler.sync_now(&a).await.unwrap());
+        assert!(!a.engine.session.scheduler.sync_now(&a).await.unwrap());
         a.edit(PATH, "from a").await;
-        a.engine.core.scheduler.notify_local(&a).unwrap();
+        a.engine.session.scheduler.notify_local(&a).unwrap();
         assert_eq!(
-            a.engine.core.scheduler.timers.delay(Timer::Push),
+            a.engine.session.scheduler.timers.delay(Timer::Push),
             Some(100.)
         );
         a.engine
-            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Push))
+            .tick(&a, a.engine.session.scheduler.timers.tick(Timer::Push))
             .await
             .unwrap();
         assert!(a.vault.trace.requests.borrow().is_empty());
         assert_eq!(a.remote.uploads.get(), 1);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
         a.live.offline.set(false);
         a.fire_reconnect().await;
         let work: Vec<_> = a
@@ -308,25 +308,25 @@ fn abandoning_a_flush_wait_does_not_stop_the_upload_or_close_the_socket() {
         let socket = a.engine.links.session().unwrap();
         a.edit(PATH, "pending").await;
         a.commit_reply().close();
-        let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
+        let mut push = Box::pin(a.engine.session.scheduler.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
         // The caller times out while the commit is still in flight.
         assert!(
             a.engine
-                .core
+                .session
                 .scheduler
                 .flush_and_wait(&a)
                 .now_or_never()
                 .is_none()
         );
-        let mut wait = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
+        let mut wait = Box::pin(a.engine.session.scheduler.flush_and_wait(&a));
         assert!(wait.as_mut().now_or_never().is_none());
-        assert!(a.engine.core.scheduler.sync_busy());
+        assert!(a.engine.session.scheduler.sync_busy());
         assert_eq!(socket.closed.get(), 0);
         a.commit_reply().open();
         push.await.unwrap();
         wait.await.unwrap();
-        assert!(!a.engine.core.scheduler.sync_busy());
+        assert!(!a.engine.session.scheduler.sync_busy());
         assert_eq!(socket.closed.get(), 0);
         a.engine.stop(&a, false).unwrap();
         assert_eq!(socket.closed.get(), 1);
@@ -352,20 +352,20 @@ fn live_rules_are_rechecked_before_upload_and_before_commit() {
                 &a.remote.upload_gate
             };
             gate.close();
-            let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
+            let mut push = Box::pin(a.engine.session.scheduler.push_due(&a));
             assert!(push.as_mut().now_or_never().is_none());
             // Settings can change without an explicit invalidation from the host.
             a.replace_rules(DeviceRules::WithoutPdf);
             gate.open();
             push.await.unwrap();
-            assert!(a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+            assert!(a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
             assert!(a.live.errors.borrow().is_empty());
             assert_eq!(a.remote.uploads.get(), usize::from(!during_read));
             assert_eq!(a.remote.cursor.get(), 0);
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
-            operations::queue_scan(&a).unwrap().await.unwrap();
+            session::queue_scan(&a).unwrap().await.unwrap();
             a.retry_after(1000.).await;
-            assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+            assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
             assert!(a.vault.mutations().await.unwrap().is_empty());
             assert_eq!(a.disk().text(PDF).as_deref(), Some("local"));
         }
@@ -380,12 +380,12 @@ fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
         let (a, b) = pair();
         a.start_connected().await.unwrap();
         a.edit(PATH, "one").await;
-        a.engine.core.scheduler.notify_local(&a).unwrap();
-        let old = a.engine.core.scheduler.timers.tick(Timer::Push);
-        a.engine.core.scheduler.notify_local(&a).unwrap();
-        let flushed = a.engine.core.scheduler.timers.tick(Timer::Push);
+        a.engine.session.scheduler.notify_local(&a).unwrap();
+        let old = a.engine.session.scheduler.timers.tick(Timer::Push);
+        a.engine.session.scheduler.notify_local(&a).unwrap();
+        let flushed = a.engine.session.scheduler.timers.tick(Timer::Push);
         a.engine.tick(&a, old).await.unwrap();
-        assert!(a.engine.core.scheduler.timers.armed(Timer::Push));
+        assert!(a.engine.session.scheduler.timers.armed(Timer::Push));
         assert_eq!(a.remote.uploads.get(), 0);
         a.live.events.take();
         a.engine.drain(&a).await.unwrap();
@@ -393,10 +393,10 @@ fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
         assert!(!a.engine.has_in_flight_sync());
         assert_eq!(a.remote.uploads.get(), 1);
         a.edit(PATH, "two").await;
-        a.engine.core.scheduler.notify_local(&a).unwrap();
+        a.engine.session.scheduler.notify_local(&a).unwrap();
         a.engine.tick(&a, flushed).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 1);
-        let current = a.engine.core.scheduler.timers.tick(Timer::Push);
+        let current = a.engine.session.scheduler.timers.tick(Timer::Push);
         a.engine.tick(&a, current.clone()).await.unwrap();
         a.engine.tick(&a, current).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 2);
@@ -411,14 +411,14 @@ fn reconnect_from_a_previous_run_cannot_consume_the_new_backoff() {
         let (a, _) = pair();
         a.live.offline.set(true);
         a.start_connected().await.unwrap();
-        let old = a.engine.core.scheduler.timers.tick(Timer::Reconnect);
+        let old = a.engine.session.scheduler.timers.tick(Timer::Reconnect);
         a.engine.stop(&a, false).unwrap();
         a.start_connected().await.unwrap();
         a.live.offline.set(false);
         a.engine.tick(&a, old).await.unwrap();
         assert_eq!(a.live.opens.get(), 2);
         assert!(a.engine.links.session().is_none());
-        let next = a.engine.core.scheduler.timers.tick(Timer::Reconnect);
+        let next = a.engine.session.scheduler.timers.tick(Timer::Reconnect);
         assert_eq!(next.delay(), 1000.);
         a.engine.tick(&a, next).await.unwrap();
         a.finish_connection().await.unwrap();
@@ -436,12 +436,12 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         let id = a.entry_id(PATH).await;
         let first = a.disk().state(&id)["dirty"].clone();
         a.remote.reject_stale.set(true);
-        a.engine.core.scheduler.notify_local(&a).unwrap();
-        a.engine.core.scheduler.flush_and_wait(&a).await.unwrap();
+        a.engine.session.scheduler.notify_local(&a).unwrap();
+        a.engine.session.scheduler.flush_and_wait(&a).await.unwrap();
         assert_eq!(a.vault.trace.requests.borrow().len(), 2);
         assert!(a.vault.trace.requests.borrow()[0].get("entryIds").is_none());
         assert_eq!(a.vault.trace.requests.borrow()[1]["entryIds"], json!([id]));
-        let old = a.engine.core.scheduler.timers.tick(Timer::SyncRetry);
+        let old = a.engine.session.scheduler.timers.tick(Timer::SyncRetry);
         assert_eq!(a.disk().state(&id)["dirty"], first);
         a.edit(PATH, "newer").await;
         let newer = a.disk().state(&id)["dirty"].clone();
@@ -453,7 +453,7 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         a.engine.tick(&a, old).await.unwrap();
         assert_eq!(a.cursor(), 0);
         a.retry_after(2000.).await;
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
         assert_eq!(a.cursor(), 1);
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("newer"));
@@ -476,8 +476,8 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             }
             a.scan().await.unwrap();
             a.remote.upload_gate.close();
-            a.engine.core.scheduler.notify_local(&a).unwrap();
-            let mut push = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
+            a.engine.session.scheduler.notify_local(&a).unwrap();
+            let mut push = Box::pin(a.engine.session.scheduler.flush_and_wait(&a));
             assert!(push.as_mut().now_or_never().is_none());
             // A single file can finish encryption while the first PUTs are held.
             // A pull drains only those already sent.
@@ -495,7 +495,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 a.sync().await.unwrap();
             } else {
                 a.vault.gates.write.close();
-                let mut pull = Box::pin(a.engine.core.scheduler.request_pull(&a));
+                let mut pull = Box::pin(a.engine.session.scheduler.request_pull(&a));
                 assert!(pull.as_mut().now_or_never().is_none());
                 a.remote.upload_gate.open();
                 let mut jobs = Box::pin(futures_util::future::join(push, pull));
@@ -539,7 +539,7 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
         // Let the ordinary pull finish at the current cursor. Roll the server
         // back only once the targeted recovery request has arrived.
         a.vault.gates.targeted.close();
-        let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
+        let mut push = Box::pin(a.engine.session.scheduler.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
         a.remote.cursor.set(0);
         a.vault.gates.targeted.open();
@@ -556,8 +556,8 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
                 .iter()
                 .any(|e| e == "sync_history_mismatch")
         );
-        assert!(!a.engine.core.scheduler.active());
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.session.scheduler.active());
+        assert!(!a.engine.session.scheduler.timers.armed(Timer::SyncRetry));
         assert_eq!(a.cursor(), 1);
         assert_eq!(a.disk().state(&id), before);
         assert_eq!(a.disk().text(PATH).as_deref(), Some("local"));
@@ -572,7 +572,7 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
 
 // Recreate a pending restore against the tombstone, retaining its entry ID.
 async fn queue_restore(device: &Device, owner: &str, path: &str) {
-    use crate::{local::events::Events, mutation};
+    use crate::{execution::mutation, local::events::Events};
     let base: sync_vault_store::Row =
         serde_json::from_value(device.disk().state(owner)["remote"].clone()).unwrap();
     assert!(base.deleted);
@@ -594,14 +594,14 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
     let update = sync_vault_store::Update::from(edit);
     device
         .disk()
-        .commit(crate::mutation::reconcile([update]))
+        .commit(crate::execution::mutation::reconcile([update]))
         .await
         .unwrap();
 }
 
 #[test]
 fn replaying_an_authenticated_legacy_tombstone_preserves_a_pending_config_restore() {
-    use crate::mutation::Writer;
+    use crate::execution::mutation::Writer;
     crate::test_support::run_ready(async {
         let (a, b) = pair();
         let path = ".obsidian/app.json";
@@ -669,7 +669,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             b.start_connected().await.unwrap();
             b.remote.commit_order.borrow_mut().clear();
             b.vault.gates.targeted.close();
-            let mut push = Box::pin(b.engine.core.scheduler.push_due(&b));
+            let mut push = Box::pin(b.engine.session.scheduler.push_due(&b));
             assert!(push.as_mut().now_or_never().is_none());
             if restore {
                 queue_restore(&b, &owner, path).await;
@@ -748,7 +748,7 @@ fn scheduler_wakes_a_push_when_all_readers_wait_for_an_unrelated_lease() {
             let budget = a.disk().budget();
             let other = budget.exclusive().await.unwrap();
             a.live.events.take();
-            let scheduler = &a.engine.core.scheduler;
+            let scheduler = &a.engine.session.scheduler;
             scheduler.notify_local(&a).unwrap();
             // Only poll the drain when it has actually been woken.
             let mut pushes = FuturesUnordered::new();

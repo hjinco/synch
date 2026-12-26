@@ -30,8 +30,9 @@ async fn populated(count: usize, limit: f64) -> Device {
 
 #[test]
 fn known_download_holds_the_budget_until_apply_finishes() {
-    let stored = crate::blob::StoredBytes(crate::crypto::encrypted_blob_size(64) as u64);
-    let working = crate::blob::WholeV2Sizes::download_working_bytes(stored).0;
+    let stored =
+        sync_content::blob::StoredBytes(sync_content::crypto::encrypted_blob_size(64) as u64);
+    let working = sync_content::blob::WholeV2Sizes::download_working_bytes(stored).0;
     for limit in [working, 1.] {
         run_ready(async {
             let b = populated(3, limit).await;
@@ -311,9 +312,10 @@ fn canceling_a_waiting_upload_preserves_the_mutation_without_reading_the_file() 
 fn queued_ciphertext_consumes_budget_until_dispatch_or_interruption() {
     for capacity in [12, 13] {
         run_ready(async {
-            let working = crate::blob::WholeV2Sizes::for_upload(crate::blob::LogicalBytes(64.))
-                .upload_working_bytes()
-                .0;
+            let working =
+                sync_content::blob::WholeV2Sizes::for_upload(sync_content::blob::LogicalBytes(64.))
+                    .upload_working_bytes()
+                    .0;
             // With twelve active PUTs the next reader either waits for memory
             // or holds ciphertext. Neither case may start a new read after yield.
             let a = limited(capacity as f64 * working);
@@ -351,9 +353,10 @@ fn queued_ciphertext_consumes_budget_until_dispatch_or_interruption() {
 #[test]
 fn interruption_cancels_exclusive_upload_waiting_behind_another_owner() {
     run_ready(async {
-        let working = crate::blob::WholeV2Sizes::for_upload(crate::blob::LogicalBytes(64.))
-            .upload_working_bytes()
-            .0;
+        let working =
+            sync_content::blob::WholeV2Sizes::for_upload(sync_content::blob::LogicalBytes(64.))
+                .upload_working_bytes()
+                .0;
         let a = limited(12. * working + 1.);
         for i in 0..12 {
             a.edit(&format!("{i:02}.md"), &"x".repeat(64)).await;

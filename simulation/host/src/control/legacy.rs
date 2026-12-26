@@ -3,10 +3,8 @@
 use crate::{Device, Result, digest};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
-use sync_runtime::{
-    Operation, SessionStore,
-    mutation::{Context, Metadata},
-};
+use sync_content::{Context, Metadata, Operation};
+use sync_runtime::SessionStore;
 use sync_vault_store::{self as store, EntryRow, Op, Record, Status};
 
 #[derive(Clone, Copy)]

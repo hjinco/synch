@@ -4,13 +4,12 @@ use super::{Device, Error, Result, Socket, connection};
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value;
 use std::rc::Rc;
+use sync_content::Context;
+use sync_protocol::realtime::{Request, SyncProtocol};
 use sync_runtime::{
-    application::{AuxiliaryHost, TransferHost, blocks::Session as _},
+    driver::connection::{ListenerHost, Socket as _},
     history::{self, Entry, Errors, Recovery, Version},
-    mutation::Context,
-    operations::PullMode,
-    realtime::{Request, SyncProtocol},
-    scheduler::connection::{ListenerHost, Socket as _},
+    transfer::{AuxiliaryHost, PullMode, v3},
 };
 
 impl AuxiliaryHost<Socket> for Device {
@@ -103,25 +102,35 @@ impl history::Transport for HistorySession {
     }
 
     async fn restore_v3(&self, path: &str, entry: &Entry, version: &Version) -> Result<()> {
-        Box::pin(
-            self.device
-                .restore_retained(&self.socket, path, entry, version),
-        )
+        Box::pin(v3::history::restore(
+            &self.device,
+            &self.socket,
+            path,
+            entry,
+            version,
+        ))
         .await
     }
 
     async fn restore_deleted_v3(&self, entries: Vec<Entry>) -> Result<history::Restored> {
-        Box::pin(
-            self.device
-                .restore_deleted_retained(&self.socket, entries, Self::message),
-        )
+        Box::pin(v3::history::restore_deleted(
+            &self.device,
+            &self.socket,
+            entries,
+            Self::message,
+        ))
         .await
     }
 }
 
 impl Recovery for HistorySession {
     async fn pull(&self) -> Result<()> {
-        Box::pin(self.device.pull_session(&self.socket, PullMode::History)).await
+        Box::pin(sync_runtime::transfer::pull_session(
+            &self.device,
+            &self.socket,
+            PullMode::History,
+        ))
+        .await
     }
     fn sync_active(&self) -> bool {
         self.device.session.engine.active()
@@ -181,7 +190,13 @@ impl Device {
         let entry = self.store.local_state(path).ok_or("Missing active entry")?;
         let remote = version.retained(entry.entry_id.parse()?)?;
         self.with_history(async |socket| {
-            Box::pin(self.preview_retained(socket, remote, |name, bytes| Ok((name, bytes)))).await
+            Box::pin(v3::history::preview(
+                self,
+                &socket,
+                remote,
+                |name, bytes| Ok((name, bytes)),
+            ))
+            .await
         })
         .await
     }

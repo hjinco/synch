@@ -132,7 +132,7 @@ matches the complete request text for its automatic response.
 
 [decisions.json](decisions.json) pairs inputs with expected decisions.
 Preserve Unicode, byte order marks, and line endings in merge cases.
-Run `pnpm test:rust` for the [pull window vectors](../../../../crates/sync-runtime/src/pull/tests.rs),
-[push queue vectors](../../../../crates/sync-runtime/src/push/queue/tests.rs),
+Run `pnpm test:rust` for the [pull window vectors](../../../../crates/sync-runtime/src/transfer/v2/pull/tests.rs),
+[push queue vectors](../../../../crates/sync-runtime/src/transfer/v2/push/queue/tests.rs),
 and [other native decisions](../../../../crates/sync-runtime/src/test_support/decisions.rs).
 The runtime tests exercise the bundled Wasm bindings through the host.

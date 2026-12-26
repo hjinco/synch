@@ -1,6 +1,6 @@
 use super::*;
 use sync_content::{ContentRef, Operation, v3::Revision};
-use sync_runtime::application::blocks::Host;
+use sync_runtime::transfer::v3::{FileSource, FileTarget, Worker};
 
 fn move_revision(device: &Device, delete: bool) -> Revision {
     Revision {

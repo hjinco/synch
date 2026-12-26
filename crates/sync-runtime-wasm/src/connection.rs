@@ -1,10 +1,12 @@
 mod isolated;
-use crate::scheduler::Run;
-use crate::{local::decode, operations::SyncRuntime};
+use crate::session::Run;
+use crate::{local::decode, runtime::SyncRuntime};
 pub(crate) type Lifetimes = connection::Lifetimes<Socket, AbortController>;
 use js_sys::Promise;
-use sync_runtime::scheduler::connection::{self, Change};
-use sync_runtime::scheduler::errors::{self, Kind, Stopped};
+use sync_runtime::driver::{
+    connection::{self, Change},
+    errors::{self, Kind, Stopped},
+};
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -72,7 +74,7 @@ impl connection::ListenerHost for Run {
     fn request_pull(&self) {
         drop(Run::request_pull(self));
     }
-    fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
+    fn update_storage(&self, status: &sync_protocol::realtime::Storage) -> Result<(), JsValue> {
         self.app.storage_status(crate::local::encode(status)?)
     }
     fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
@@ -94,7 +96,7 @@ impl Io {
     ) -> Result<Socket, JsValue> {
         let opened = self.open_session(token, cursor).await?;
         let deployment =
-            sync_runtime::realtime::Deployment::from_hostname(opened.hostname().as_deref());
+            sync_protocol::realtime::Deployment::from_hostname(opened.hostname().as_deref());
         Socket::open(opened, events, signal, self.hello(cursor), deployment).await
     }
 }
@@ -127,7 +129,7 @@ impl errors::FailureHost<JsValue> for Run {
 }
 
 pub(crate) struct Credentials {
-    handshake: sync_runtime::application::Handshake<crate::operations::Store, Signal>,
+    handshake: sync_runtime::runtime::Handshake<crate::store::Store, Signal>,
     token: JsValue,
 }
 
@@ -165,12 +167,10 @@ impl connection::Host for Run {
     }
     fn mismatch(&self, message: &str) -> JsValue {
         self.io
-            .rejection(sync_runtime::realtime::CURSOR_AHEAD, message)
+            .rejection(sync_protocol::realtime::CURSOR_AHEAD, message)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
-        self.publish(
-            sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
-        )
+        self.publish(sync_runtime::driver::status::Notice::ConnectionStateChanged { state: name })
     }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
         self.app.storage_status(

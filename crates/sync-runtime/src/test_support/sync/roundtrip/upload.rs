@@ -1,6 +1,6 @@
 use super::*;
-use push::v2::payload::{ContentHost, Host, Uploaded};
-use sync_content::ports;
+use push::payload::Host;
+use sync_content::{ports, transfer::Uploaded, upload::Host as ContentHost};
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum StatSource {
@@ -74,7 +74,7 @@ impl Host for &Device {
         id: &str,
         _: &str,
         b: Vec<u8>,
-        _hold: crate::memory::Hold,
+        _hold: sync_resources::memory::Hold,
         _: &Self::Transfer,
     ) -> Result<Uploaded> {
         if let Some(log) = &self.upload_log {
@@ -89,11 +89,11 @@ impl Host for &Device {
         self.remote.blobs.borrow_mut().insert(id.into(), b);
         Ok(Uploaded::Ready)
     }
-    fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {
+    fn retry_cache(&self) -> &sync_resources::memory::CiphertextCache<Vec<u8>, String> {
         &self.retry_cache
     }
 }
-impl push::storage::Backend for Disk {
+impl push::Backend for Disk {
     fn invalid(m: &str) -> String {
         m.into()
     }
@@ -120,7 +120,7 @@ impl coordinator::Store for Disk {
         e == "stale"
     }
 }
-impl workspace::Files for Disk {
+impl push::Files for Disk {
     type Error = String;
     async fn hidden(&self, path: &str) -> Result<bool> {
         Ok(self.hidden.contains(path))
@@ -142,19 +142,25 @@ impl workspace::Files for Disk {
         })
         .await
     }
-    fn conflict(&self, id: &str, _: crate::Operation, _: &str, copy: Option<&str>) -> Result<()> {
+    fn conflict(
+        &self,
+        id: &str,
+        _: sync_content::Operation,
+        _: &str,
+        copy: Option<&str>,
+    ) -> Result<()> {
         self.trace
             .push_copies
             .borrow_mut()
             .push((id.into(), copy.map(str::to_owned)));
         Ok(())
     }
-    fn rejected(&self, _: &push::commit::ServerRejection) -> String {
+    fn rejected(&self, _: &crate::execution::publication::ServerRejection) -> String {
         "rejected".into()
     }
 }
 
-impl<'a> adapter::Host for Session<'a> {
+impl<'a> push::Host for Session<'a> {
     type Error = String;
     type Uploads = &'a Device;
     type Store = Disk;
@@ -203,13 +209,13 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn event(
         &self,
-        _: crate::Operation,
+        _: sync_content::Operation,
         path: &str,
-        status: crate::diagnostics::files::FileStatus<'_>,
+        status: sync_diagnostics::files::FileStatus<'_>,
     ) -> Result<()> {
         if matches!(
             status,
-            crate::diagnostics::files::FileStatus::FileSyncCompleted { .. }
+            sync_diagnostics::files::FileStatus::FileSyncCompleted { .. }
         ) {
             self.device.completed_uploads.borrow_mut().push(path.into());
         }
@@ -225,17 +231,17 @@ impl<'a> adapter::Host for Session<'a> {
         "stalled".into()
     }
     type Payload = Vec<Value>;
-    fn encode_v2(&self, rows: &[push::v2::WireMutation<'_>]) -> Result<Vec<Value>> {
+    fn encode_v2(&self, rows: &[push::WireMutation<'_>]) -> Result<Vec<Value>> {
         rows.iter()
             .map(|row| serde_json::to_value(row).map_err(|e| e.to_string()))
             .collect()
     }
     async fn send(
         &self,
-        request: crate::realtime::Request,
+        request: sync_protocol::realtime::Request,
         rows: Vec<Value>,
-    ) -> Result<Vec<push::commit::Reply>> {
-        use crate::realtime::{Request, V2Request};
+    ) -> Result<Vec<crate::execution::publication::Reply>> {
+        use sync_protocol::realtime::{Request, V2Request};
         assert_eq!(request, Request::V2(V2Request::CommitMany));
         if self
             .live

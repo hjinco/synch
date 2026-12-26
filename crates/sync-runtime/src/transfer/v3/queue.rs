@@ -1,0 +1,349 @@
+//! Scheduled transfers are bound to the socket, rules and store that admitted
+//! the drain. One operation owns a block slot at a time.
+use super::*;
+use crate::{
+    Progress,
+    driver::{PushResult, Stale},
+    execution::listing::{After, Request},
+};
+use futures_util::StreamExt;
+use http::batch::Direction;
+use serde::Deserialize;
+use std::collections::{HashSet, VecDeque};
+use sync_scheduler::push::Slot;
+
+mod changes;
+mod config;
+mod intent;
+mod merge;
+mod metadata;
+mod moves;
+mod pull;
+mod push;
+mod replacement;
+mod selection;
+mod stale;
+mod upgrade;
+mod window;
+use sync_scheduler::pages::{self, DESKTOP_LIST, LARGE_LIST, MAX_REFILLS, PAGE};
+const LEGACY_LIST: usize = 500;
+
+pub type Page = crate::execution::listing::Page<Listed>;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    #[serde(deserialize_with = "crate::safe_integer")]
+    updated_seq: u64,
+    pub(super) entry_id: Id,
+    pub(super) revision: u64,
+    pub(super) deleted: bool,
+    // Only historical v2 deletions use this field as authenticated data.
+    pub(super) blob_id: Option<String>,
+    pub(super) content_ref: Option<ContentRef<Id>>,
+    root_cipher_bytes: Option<u64>,
+    pub(super) encrypted_metadata: String,
+    updated_at: f64,
+}
+
+impl Listed {
+    pub(super) fn revision(&self) -> Revision {
+        Revision {
+            entry_id: self.entry_id,
+            revision: self.revision,
+            op: if self.deleted {
+                Operation::Delete
+            } else {
+                Operation::Upsert
+            },
+            content_ref: self.content_ref,
+        }
+    }
+
+    // Check public bounds even when this client cannot open the metadata.
+    // Only a legacy whole root can be waiting for a size from the catalog.
+    fn valid_root(&self) -> bool {
+        use sync_content::v3::{MAX_BLOCK, MAX_INDEX_CIPHER, OVERHEAD};
+        match (self.deleted, self.content_ref, self.root_cipher_bytes) {
+            (true, None, None) | (false, Some(ContentRef::WholeV2(_)), None) => true,
+            (false, Some(ContentRef::WholeV2(root)), Some(n)) => {
+                http::Whole::new(self.entry_id, self.revision, root, n, None).is_ok()
+            }
+            (false, Some(ContentRef::Block(_)), Some(n)) => {
+                (OVERHEAD as u64..=(MAX_BLOCK + OVERHEAD) as u64).contains(&n)
+            }
+            (false, Some(ContentRef::Manifest(_)), Some(n)) => {
+                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&n)
+            }
+            _ => false,
+        }
+    }
+
+    fn live(self) -> Option<Remote> {
+        Some(Remote {
+            entry_id: self.entry_id,
+            revision: self.revision,
+            deleted: self.deleted,
+            content_ref: self.content_ref?,
+            root_cipher_bytes: self.root_cipher_bytes?,
+            encrypted_metadata: self.encrypted_metadata,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+impl crate::execution::listing::Page<Listed> {
+    pub(super) fn restore_page(
+        self,
+        request: &mut Request,
+        floor: u64,
+    ) -> Result<Vec<Listed>, &'static str> {
+        self.validate(request, floor)?;
+        if self.has_more && request.entry_ids.is_some() {
+            return Err("Incomplete restore snapshot");
+        }
+        request.target_cursor = Some(self.target_cursor);
+        request.after = self.next_after;
+        Ok(self.entries)
+    }
+
+    pub(super) fn single_live(mut self, request: &Request) -> Result<Remote, &'static str> {
+        self.validate(request, 0)?;
+        if self.has_more || self.entries.len() != 1 {
+            return Err("Incomplete restore snapshot");
+        }
+        self.entries
+            .pop()
+            .and_then(Listed::live)
+            .ok_or("Missing restore base")
+    }
+
+    fn validate(&self, request: &Request, floor: u64) -> Result<(), &'static str> {
+        let invalid = "Invalid v3 entry snapshot";
+        // Older servers and pages with large encrypted metadata stop at 500.
+        // Only accept that boundary on an unfiltered large continuation.
+        let legacy_page = request.after.is_some()
+            && request.entry_ids.is_none()
+            && matches!(request.limit, LARGE_LIST | DESKTOP_LIST)
+            && self.entries.len() == LEGACY_LIST;
+        if self.target_cursor < floor
+            || !self.matches_target(request.target_cursor)
+            || self.entries.len() > request.limit
+            || self.has_more != self.next_after.is_some()
+            || self.has_more && self.entries.len() != request.limit && !legacy_page
+        {
+            return Err(invalid);
+        }
+        let mut seen = HashSet::new();
+        let mut previous = request.after.clone();
+        for item in &self.entries {
+            let id = item.entry_id.to_string();
+            if !(1..=sync_platform::MAX_SAFE_INTEGER).contains(&item.revision)
+                || !sync_platform::is_safe_size(item.updated_at)
+                || !item.valid_root()
+                || item.updated_seq <= request.since_cursor
+                || item.updated_seq > self.target_cursor
+                || previous
+                    .as_ref()
+                    .is_some_and(|p| !p.precedes(item.updated_seq, &id))
+                || !seen.insert(item.entry_id)
+                || request
+                    .entry_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&id))
+            {
+                return Err(invalid);
+            }
+            previous = Some(After {
+                updated_seq: item.updated_seq,
+                entry_id: id,
+            });
+        }
+        if let Some(next) = &self.next_after
+            && previous.as_ref() != Some(next)
+        {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+}
+
+enum Window<'a, J, T> {
+    Admitting {
+        waiting: &'a mut VecDeque<J>,
+        slot: Slot,
+    },
+    Finished(T, &'a mut bool),
+    // No immediately ready completion remains. Flush any follow-up reads
+    // before waiting for a slower peer or giving up the window's claims.
+    Flush,
+}
+
+pub(super) struct Queue<'a, H: Host, T, S> {
+    pub read_only: bool,
+    pub schedule: Option<&'a std::cell::RefCell<crate::driver::Schedule>>,
+    pub events: &'a crate::local::events::EventGate,
+    pub blocks: Blocks<'a, H, T>,
+    pub store: &'a S,
+    pub selection: crate::execution::selection::SelectionCheck<(u64, u32)>,
+    pub check: &'a dyn Fn() -> Result<(), H::Error>,
+    pub report: &'a dyn Fn(Progress) -> Result<(), H::Error>,
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
+    Queue<'_, H, T, S>
+{
+    // Plan independent paths up to a page. The live window below controls
+    // how many files may actually start, even after limits change.
+    fn group_limit(&self) -> usize {
+        if self.blocks.host.stages().is_some() {
+            PAGE
+        } else {
+            self.snapshot_width()
+        }
+    }
+
+    // Group pending edits in pages of 100. Leave smaller budgets on
+    // short pages, and keep targeted lookups at the 100-ID protocol limit.
+    fn listing_window(&self) -> usize {
+        pages::listing_window(self.blocks.host.budget().resource_limits().map(|l| l.bytes))
+    }
+
+    fn pull_window(&self) -> usize {
+        let limits = self.blocks.host.budget().resource_limits();
+        pages::pull_window(
+            limits.map(|l| l.bytes),
+            limits.is_some_and(|l| l.wide_batches()),
+            limits.is_some_and(|l| l.large_desktop_budget()),
+        )
+    }
+
+    fn snapshot_width(&self) -> usize {
+        let host = &self.blocks.host;
+        let budget = host.budget();
+        // An Obsidian snapshot holds a whole file and its bridge copy. Size
+        // the window for full direct blocks. Each attempt still reserves its
+        // actual cost, including exclusive admission for oversized files.
+        let Some(reader @ manifest::Reader::Snapshot { .. }) = host.reader() else {
+            return 1;
+        };
+        let Some(cost) = reader.reservation(sync_content::v3::MAX_BLOCK as u64, false) else {
+            return 1;
+        };
+        (budget.bulk_capacity() / cost).clamp(1, 4) as usize
+    }
+
+    fn check(&self) -> Result<(), H::Error> {
+        self.blocks.check_generation()?;
+        (self.check)()
+    }
+
+    // Run only outside the guarded transfer and its path locks. A cancelled
+    // scan must be retried before the next transfer on the same store.
+    async fn reconcile_dispatches(
+        &self,
+        scan: impl AsyncFnOnce() -> Result<(), H::Error>,
+    ) -> Result<bool, H::Error> {
+        if self.read_only {
+            return Ok(false);
+        }
+        self.blocks
+            .coordinator
+            .rescan_if_needed(async || {
+                self.check()?;
+                scan().await?;
+                self.check()
+            })
+            .await
+    }
+
+    async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {
+        self.check()?;
+        let page = self.blocks.host.list(request).await?;
+        self.check()?;
+        page.validate(request, floor).map_err(H::invalid)?;
+        Ok(page)
+    }
+
+    async fn checkpoint(&self, from: u64, to: u64) -> Result<(), H::Error> {
+        self.check()?;
+        if to > from {
+            self.store.checkpoint(to).await?;
+            self.check()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Paths(sync_core::namespace::claims::Reservations);
+
+impl Paths {
+    pub(super) fn add(&mut self, path: &str) -> bool {
+        self.0.reserve(rules::path_alias_key(path), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn aliases_ancestors_and_descendants_conflict_in_either_order() {
+        for (a, b) in [
+            ("notes", "Notes/file.md"),
+            ("notes/file.md", "Notes/FILE.md"),
+            ("a/b", "a/b/c/d"),
+            ("é", "e\u{301}/a.md"),
+        ] {
+            for (first, second) in [(a, b), (b, a)] {
+                let mut paths = Paths::default();
+                assert!(paths.add(first));
+                assert!(paths.add("notes-other"));
+                assert!(paths.add("notes.txt"));
+                assert!(!paths.add(second));
+            }
+        }
+    }
+
+    #[test]
+    fn continuation_must_match_the_last_entry_and_keep_the_original_snapshot() {
+        let item = |n: u64| {
+            json!({
+                "entryId":format!("00000000-0000-4000-8000-{n:012}"),
+                "updatedSeq":n,"revision":1,"updatedAt":9,"deleted":false,"rootCipherBytes":45,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-000000000012"},
+                "encryptedMetadata":"unopened"
+            })
+        };
+        let mut request = Request {
+            since_cursor: 3,
+            target_cursor: None,
+            after: None,
+            limit: 2,
+            entry_ids: None,
+        };
+        let mut page: Page = serde_json::from_value(json!({
+            "targetCursor":8,"hasMore":true,"entries":[item(4),item(6)],
+            "nextAfter":{"entryId":item(6)["entryId"],"updatedSeq":6}
+        }))
+        .unwrap();
+        assert!(page.validate(&request, 3).is_ok());
+        page.next_after.as_mut().unwrap().updated_seq = 5;
+        assert!(page.validate(&request, 3).is_err());
+        page.next_after.as_mut().unwrap().updated_seq = 6;
+        request.after = page.next_after.take();
+        request.target_cursor = Some(page.target_cursor);
+        let mut following: Page = serde_json::from_value(
+            json!({"targetCursor":8,"hasMore":false,"entries":[item(7),item(8)]}),
+        )
+        .unwrap();
+        assert!(following.validate(&request, 3).is_ok());
+        following.target_cursor = 9;
+        assert!(following.validate(&request, 3).is_err());
+        following.target_cursor = 8;
+        following.entries[0] = serde_json::from_value(item(6)).unwrap();
+        assert!(following.validate(&request, 3).is_err());
+    }
+}

@@ -6,9 +6,17 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
-use sync_runtime::{SessionStore, application::pull::PullStore, coordinator, pull::Marker};
-use sync_vault_store::connection::{self, Connection};
-use sync_vault_store::{Lookup, Plan, Record, ScanFields, Status, Tables, Writes};
+use sync_runtime::{
+    SessionStore,
+    execution::{
+        coordinator,
+        selection::{Marker, PullStore},
+    },
+};
+use sync_vault_store::{
+    Lookup, Plan, Record, ScanFields, Status, Tables, Writes,
+    connection::{self, Connection},
+};
 
 #[derive(Clone, Default)]
 struct Index {
@@ -291,10 +299,10 @@ impl Store {
     }
 
     #[cfg(feature = "correctness")]
-    pub(crate) fn has_pending_edit(&self, id: &str, operation: sync_runtime::Operation) -> bool {
+    pub(crate) fn has_pending_edit(&self, id: &str, operation: sync_content::Operation) -> bool {
         let db = self.0.db.borrow();
         db.entries.get(id).is_some_and(|row| {
-            row.local_deleted == (operation == sync_runtime::Operation::Delete)
+            row.local_deleted == (operation == sync_content::Operation::Delete)
                 && row.pending_op == Some(operation)
                 && pending(row).is_some_and(|key| db.pending.contains(&key))
         })

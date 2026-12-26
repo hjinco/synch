@@ -1,6 +1,6 @@
 use super::ReplayOutcome;
 use super::host::{Files, Host, Intent, Stored};
-use crate::coordinator::{Coordinator, Guard, Resources, Store, retry};
+use crate::execution::coordinator::{Coordinator, Guard, Resources, Store, retry};
 use sync_resources::memory::Reservation as _;
 
 /// Acquire before loading the first ciphertext. Retries reload under the same

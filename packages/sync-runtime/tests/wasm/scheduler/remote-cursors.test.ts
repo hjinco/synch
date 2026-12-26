@@ -9,7 +9,7 @@ describe("SyncRuntime remote cursors", () => {
     await store.setCursor(10);
     const onError = vi.fn();
     const loop = await sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 9), onError });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(SyncRealtimeError));
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "cursor_ahead_of_server" });
   });
@@ -35,7 +35,7 @@ describe("SyncRuntime remote cursors", () => {
       onTerminalStop,
     });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     await vi.runOnlyPendingTimersAsync();
 
     expect(openSession).toHaveBeenCalledTimes(1);

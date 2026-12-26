@@ -1,5 +1,5 @@
 use super::*;
-use crate::coordinator::{Coordinator, Resources, Store, retry};
+use crate::execution::coordinator::{Coordinator, Resources, Store, retry};
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -205,7 +205,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     let plan = change.plan(path);
     enum Admission {
         Skip(Outcome),
-        Ready(Plan, crate::coordinator::Request),
+        Ready(Plan, crate::execution::coordinator::Request),
         Reserve(Plan, Resources),
     }
     let admission = match plan {
@@ -243,7 +243,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
             Admission::Reserve(p, keys) => {
                 let mut minimum = 0.;
-                let mut remaining = crate::coordinator::RETRIES;
+                let mut remaining = crate::execution::coordinator::RETRIES;
                 loop {
                     check()?;
                     if !io.can_read(minimum) {

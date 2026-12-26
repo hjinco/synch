@@ -1,6 +1,9 @@
+//! Observe filesystem events and reconcile snapshots with the local journal.
 pub mod events;
 pub mod read;
-use crate::{mutation, rules};
+pub mod reconcile;
+use crate::execution::mutation;
+use sync_rules as rules;
 use sync_vault_store::{Pending, Row, Stat};
 
 pub(crate) fn server_backed(base: Option<&Row>) -> bool {
@@ -55,7 +58,7 @@ pub(crate) async fn spelling<P: Paths>(
     remote: &str,
     pending: Option<&Pending>,
 ) -> Result<String, P::Error> {
-    match pending.filter(|p| p.op == crate::Operation::Upsert) {
+    match pending.filter(|p| p.op == sync_content::Operation::Upsert) {
         Some(p) => io.decrypt(p).await,
         None => Ok(remote.to_owned()),
     }
@@ -67,7 +70,7 @@ pub(crate) struct Spellings(std::collections::HashMap<String, Vec<String>>);
 
 impl Spellings {
     pub fn insert(&mut self, path: String) {
-        let key = crate::rules::path_alias_key(&path);
+        let key = sync_rules::path_alias_key(&path);
         self.0.entry(key).or_default().push(path);
     }
 
@@ -76,7 +79,7 @@ impl Spellings {
         name: &str,
         same: impl AsyncFn(&str) -> Result<bool, E>,
     ) -> Result<Option<&str>, E> {
-        if let Some(paths) = self.0.get(&crate::rules::path_alias_key(name)) {
+        if let Some(paths) = self.0.get(&sync_rules::path_alias_key(name)) {
             for path in paths {
                 if same(path).await? {
                     return Ok(Some(path));

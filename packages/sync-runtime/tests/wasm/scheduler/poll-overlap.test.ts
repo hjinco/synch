@@ -22,13 +22,13 @@ it.for([30_000, 60_000, 180_000])("shares the scheduled %d ms scan with the matc
   const loop = await sync.create({
     scanner: { listFiles, listHiddenFiles }, selection, onError, getSyncIntervalMs: () => delay,
   });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   await vi.advanceTimersByTimeAsync(2 * interval);
   expect(onError).not.toHaveBeenCalled();
   expect(listFiles).toHaveBeenCalledTimes(3);
   expect(listHiddenFiles).toHaveBeenCalledTimes(interval === 180_000 ? 4 : 0);
   delay = 0;
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   listHiddenFiles.mockClear();
   listFiles.mockClear();
   await vi.advanceTimersByTimeAsync(60_000);
@@ -47,7 +47,7 @@ it.for([60_000, 180_000])("keeps the poll deadline during a slow %d ms scheduled
   });
   const listHiddenFiles = vi.fn(async () => []);
   const loop = await sync.create({ scanner: { listFiles, listHiddenFiles }, selection, getSyncIntervalMs: () => interval });
-  const starting = loop.startScheduledSync();
+  const starting = loop.startAutoSync();
   await started.promise;
   await vi.advanceTimersByTimeAsync(55_000);
   gate.resolve();
@@ -65,13 +65,13 @@ it("keeps polling after a failed transition from one-minute sync to realtime", a
   const loop = await sync.create({
     scanner: { listFiles, listHiddenFiles }, selection, onError, getSyncIntervalMs: () => delay,
   });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   delay = 0;
   const error = new Error("failed to switch");
   listFiles.mockRejectedValueOnce(error);
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   expect(onError).toHaveBeenCalledWith(error);
-  await loop.syncFiles();
+  await loop.syncNow();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(listHiddenFiles).toHaveBeenCalledOnce();
 });
@@ -83,7 +83,7 @@ it("retries at the next poll if a matching scheduled scan fails", async ({ sync 
   const loop = await sync.create({
     scanner: { listFiles, listHiddenFiles }, selection, onError, getSyncIntervalMs: () => 180_100,
   });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   listFiles.mockRejectedValueOnce(new Error("periodic failure"));
   await vi.advanceTimersByTimeAsync(180_000);
   expect(listHiddenFiles).toHaveBeenCalledTimes(2);
@@ -117,7 +117,7 @@ it.for(["success", "failure"])("only reuses a successful listing if the periodic
   });
   onTestFinished(() => loop.dispose());
   await attachTestStore(loop, store);
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   if (outcome === "failure") listFiles.mockRejectedValueOnce(new Error("periodic failure"));
   await vi.advanceTimersByTimeAsync(60_100);
   expect(onError).toHaveBeenCalledTimes(outcome === "failure" ? 1 : 0);
@@ -138,15 +138,15 @@ it("preserves the repeating poll and joins a manual sync reentered by timer canc
     timer(repeat, delay) {
       if (repeat) return cancelPoll;
       return () => {
-        if (delay === 60_000) joined ??= loop.syncFiles();
+        if (delay === 60_000) joined ??= loop.syncNow();
       };
     },
   });
   onTestFinished(() => loop.dispose());
   await attachTestStore(loop, store);
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   expect(cancelPoll).not.toHaveBeenCalled();
-  await loop.syncFiles();
+  await loop.syncNow();
   expect(joined).toBeDefined();
   await joined;
   expect(listFiles).toHaveBeenCalledTimes(2);
@@ -163,10 +163,10 @@ it("uses the full scan that finishes during a metadata poll instead of requeuein
     });
   const listFiles = vi.fn(async () => []);
   const loop = await sync.create({ scanner: { listFiles, listHiddenFiles }, selection });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(listHiddenFiles).toHaveBeenCalledOnce();
-  await loop.syncFiles();
+  await loop.syncNow();
   expect(listFiles).toHaveBeenCalledTimes(2);
   gate.resolve();
   await vi.advanceTimersByTimeAsync(1);
@@ -179,7 +179,7 @@ it("bounds metadata retries if other scans repeatedly supersede a poll", async (
   const listFiles = vi.fn(async () => []);
   const listHiddenFiles = vi.fn(async () => [] as ReturnType<typeof localFile>[]);
   const loop = await sync.create({ scanner: { listFiles, listHiddenFiles }, selection });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   const supersede = async () => {
     await loop.reconcileOnce();
     return [localFile(".assets/racing.md", Uint8Array.of(1))];
@@ -203,7 +203,7 @@ it.for(["unchanged", "added", "failed"])("rechecks a scan still running when a p
     scanner: { listFiles, listHiddenFiles }, selection, shouldDeferSyncWork: () => true,
     onLocalChangeQueued: queued.resolve, onError: queued.reject,
   });
-  await loop.startScheduledSync();
+  await loop.startAutoSync();
   listFiles.mockImplementationOnce(async () => {
     const before = [...files];
     entered.resolve();

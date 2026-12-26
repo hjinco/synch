@@ -1,8 +1,6 @@
 use std::fmt;
-use sync_runtime::{
-    realtime::Fault,
-    scheduler::errors::{ErrorFacts, Kind},
-};
+use sync_protocol::realtime::Fault;
+use sync_runtime::driver::errors::{ErrorFacts, Kind};
 use sync_vault_store::Invalid;
 
 pub(crate) const SERVER_GUIDE: &str =
@@ -129,13 +127,13 @@ impl From<serde_json::Error> for Error {
         Self::Local(e.to_string())
     }
 }
-impl From<sync_runtime::crypto::Error<crate::CryptoError>> for Error {
-    fn from(e: sync_runtime::crypto::Error<crate::CryptoError>) -> Self {
+impl From<sync_content::crypto::Error<crate::CryptoError>> for Error {
+    fn from(e: sync_content::crypto::Error<crate::CryptoError>) -> Self {
         match e {
-            sync_runtime::crypto::Error::Host(e) => Self::Local(e.to_string()),
-            sync_runtime::crypto::Error::Format(s) => Self::Local(s),
-            sync_runtime::crypto::Error::UploadSourceChanged => {
-                Self::Local(sync_runtime::crypto::UPLOAD_SOURCE_CHANGED.into())
+            sync_content::crypto::Error::Host(e) => Self::Local(e.to_string()),
+            sync_content::crypto::Error::Format(s) => Self::Local(s),
+            sync_content::crypto::Error::UploadSourceChanged => {
+                Self::Local(sync_content::crypto::UPLOAD_SOURCE_CHANGED.into())
             }
         }
     }

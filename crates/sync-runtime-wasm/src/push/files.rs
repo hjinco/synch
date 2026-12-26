@@ -2,10 +2,8 @@
 
 use super::{decode, encode, service::Io};
 use js_sys::Error;
-use sync_runtime::{
-    Operation,
-    push::{commit, workspace::*},
-};
+use sync_content::Operation;
+use sync_runtime::{execution::publication, transfer::v2::push::Files};
 use wasm_bindgen::prelude::*;
 
 impl Files for Io {
@@ -45,7 +43,7 @@ impl Files for Io {
             "entryId": id, "op": op, "originalPath": path, "conflictPath": copy,
         }))?)
     }
-    fn rejected(&self, error: &commit::ServerRejection) -> JsValue {
-        self.rejection(&error.code, &error.message)
+    fn rejected(&self, error: &publication::ServerRejection) -> JsValue {
+        crate::platform::Primitives::rejected(self.as_ref(), error)
     }
 }

@@ -13,7 +13,7 @@ describe("SyncRuntime retry flow", () => {
     const getSyncToken = vi.fn(async () => createToken());
     const onTerminalStop = vi.fn();
     const loop = await sync.create({ getSyncToken, onTerminalStop });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     getSyncToken.mockClear();
 
     sync.callbacks[0]!.onClose({ code: 1012, reason: "refresh sync credentials" });
@@ -37,7 +37,7 @@ describe("SyncRuntime retry flow", () => {
       },
     });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     expect(sync.callbacks).toHaveLength(1);
 
     sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
@@ -57,7 +57,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
 
     sync.callbacks[0]?.onClose({ code: 4403, reason: "vault deleted" });
     await vi.runOnlyPendingTimersAsync();
@@ -76,7 +76,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
 
     sync.callbacks[0]?.onClose({
       code: 0,
@@ -92,7 +92,7 @@ describe("SyncRuntime retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const onTerminalStop = vi.fn();
     const loop = await sync.create({ onRemoteVaultUnavailable, onTerminalStop });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
       type: "sync_paused", error: expect.any(Error),
@@ -116,7 +116,7 @@ describe("server pause terminal handling", () => {
       onTerminalStop,
       onRemoteVaultUnavailable,
     });
-    await loop.startAutoSync();
+    await loop.startTransfers();
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
     expect(onTerminalStop.mock.calls[0]![0].error).toBe(error);
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();

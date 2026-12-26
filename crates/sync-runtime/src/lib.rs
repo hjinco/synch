@@ -1,32 +1,36 @@
-//! Native and Wasm hosts drive synchronization through [`SyncRuntime`] and
-//! implement the platform traits in the domain modules. Queue admission,
-//! checkpoint advancement and recovery decisions stay inside the runtime.
+//! Runs the decisions made by [`sync_core`] against a live vault.
+//!
+//! Long-lived clients use [`SyncRuntime`]. A single-use client can pass its
+//! session to [`command::sync_once`] for cleanup on both success and failure.
+//!
+//! * [`runtime`] combines scan requests and handles startup, stop and disposal.
+//! * [`session`] binds file rules, journal replay and queued work to a store
+//!   attachment. Reopening the same store invalidates outstanding operations.
+//! * [`driver`] runs timers, connections and queued transfers. [`transfer`]
+//!   selects a whole-file or block writer from the authenticated handshake.
+//! * [`execution`] shares admission, locks and conditional writes across
+//!   [`local`] changes, [`recovery`] and both transfer protocols.
+//!
+//! Native, Wasm and simulation hosts implement [`ports`] and protocol-specific
+//! I/O. Import wire types from `sync_protocol`, encrypted content types from
+//! `sync_content` and resource budgets from `sync_resources`.
 
-pub mod application;
+pub mod command;
 pub mod conflict;
-pub mod coordinator;
-mod engine;
+pub mod driver;
+pub mod execution;
 pub mod history;
 pub mod local;
-pub mod memory;
-pub mod mutation;
-pub mod operations;
-pub mod pull;
-pub mod push;
-pub mod reconcile;
+pub mod ports;
 pub mod recovery;
-pub mod scheduler;
+pub mod runtime;
+pub mod session;
+pub mod transfer;
 
-pub use application::{Replica, SessionHost, SyncRuntime};
-pub use sync_content::{Operation, blob, crypto, transfer};
-pub use sync_diagnostics::{self as diagnostics, files::FileStatus};
-use sync_platform::trim_js;
-pub use sync_platform::{MAX_SAFE_INTEGER, reply};
-pub use sync_protocol::{realtime, transport};
-pub use sync_rules as rules;
+pub use runtime::SyncRuntime;
 
-/// Capture the store and its coordinator together before any host call can
-/// replace the attachment. The operation epoch guards subsequent awaits.
+/// Persistent state of one vault. A [`session::Attachment`] pairs this
+/// store with its coordinator and guards work across host calls.
 #[allow(async_fn_in_trait)]
 pub trait SessionStore: Clone {
     type Error;
@@ -58,7 +62,7 @@ pub const VAULT_KEY_VERSION: sync_content::v3::KeyVersion = sync_content::v3::Ke
 /// the host stores as a number.
 pub(crate) fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
     let n = <u64 as serde::Deserialize>::deserialize(value)?;
-    if n > MAX_SAFE_INTEGER {
+    if n > sync_platform::MAX_SAFE_INTEGER {
         return Err(serde::de::Error::custom(
             "integer exceeds JavaScript precision",
         ));

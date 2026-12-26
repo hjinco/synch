@@ -17,7 +17,7 @@ impl EventGate {
     pub(crate) fn hold<'a>(&'a self, paths: impl IntoIterator<Item = &'a str>) -> impl Drop + 'a {
         let paths: Vec<_> = paths
             .into_iter()
-            .filter(|p| !crate::trim_js(p).is_empty())
+            .filter(|p| !sync_platform::trim_js(p).is_empty())
             .collect();
         let mut counts = self.0.borrow_mut();
         for &path in &paths {

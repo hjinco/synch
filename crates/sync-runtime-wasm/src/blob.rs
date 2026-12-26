@@ -1,14 +1,12 @@
 //! Verified blob downloads on JavaScript primitives.
 
 use crate::platform::{Files, bytes, get, hashed, wait};
-use crate::{operations::Store, platform::Transfer, transfer::Downloads};
+use crate::{platform::Transfer, store::Store, transfer::Downloads};
 use js_sys::{Error, Promise, Reflect};
-use sync_content::ports;
+use sync_content::{blob::Fetch, crypto::Cipher, ports};
+use sync_protocol::{realtime::ReadSource, transport::DownloadRequest};
 use sync_resources::memory::Hold;
-use sync_runtime::{
-    blob::Fetch, crypto::Cipher, realtime::ReadSource, scheduler::StoreWatch,
-    transport::DownloadRequest,
-};
+use sync_runtime::driver::StoreWatch;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -135,7 +133,7 @@ pub(crate) struct JsFetch {
 // size catalog. Bound those reads to the ordinary window and recheck
 // the buffered response before handing it to the cipher.
 pub(crate) async fn reserve_auxiliary(
-    run: &crate::scheduler::Run,
+    run: &crate::session::Run,
     expected: Option<u64>,
 ) -> Result<Hold, JsValue> {
     let budget = &run.live.budget;
@@ -153,7 +151,7 @@ pub(crate) async fn reserve_auxiliary(
 
 impl JsFetch {
     pub(crate) fn new(
-        run: &crate::scheduler::Run,
+        run: &crate::session::Run,
         store: StoreWatch,
         source: ReadSource,
         expected: Option<u64>,
@@ -227,7 +225,7 @@ extern "C" {
     ) -> Result<Promise, JsValue>;
 }
 
-impl sync_runtime::transport::v3::Host for BlobClient {
+impl sync_protocol::transport::v3::Host for BlobClient {
     type Error = JsValue;
     type Bytes = JsBytes;
     fn invalid(message: &'static str) -> JsValue {
@@ -236,13 +234,13 @@ impl sync_runtime::transport::v3::Host for BlobClient {
 
     async fn execute(
         &self,
-        request: &sync_runtime::transport::v3::Request,
+        request: &sync_protocol::transport::v3::Request,
         body: Option<&JsBytes>,
         hold: Hold,
         check: Box<dyn Fn() -> Result<(), JsValue>>,
-    ) -> Result<(u16, sync_runtime::transport::v3::Reply<JsBytes>), JsValue> {
+    ) -> Result<(u16, sync_protocol::transport::v3::Reply<JsBytes>), JsValue> {
         use crate::local::{decode, encode};
-        use sync_runtime::transport::v3::Reply;
+        use sync_protocol::transport::v3::Reply;
         let check = Closure::wrap(check);
         let response = crate::platform::wait_held(
             self.transfer_v3(

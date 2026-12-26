@@ -1,10 +1,8 @@
 //! Retire an interrupted create without leaking a server reservation.
 use super::*;
 
-use sync_runtime::{
-    application::blocks::Host,
-    transport::v3::{Request as WireRequest, Upload},
-};
+use sync_protocol::transport::v3::{Request as WireRequest, Upload};
+use sync_runtime::transfer::v3::Network;
 
 fn setup(length: usize) -> Result<(World, String)> {
     let world = World::pair()?;

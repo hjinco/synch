@@ -3,23 +3,18 @@ use crate::{
     connection::Socket,
     crypto::{self, CryptoHost, JsBytes, SyncCipher},
     platform::{Primitives, VaultFiles, hashed},
-    push::PushHost,
-    scheduler::Run,
+    session::Run,
     vault::Writer,
 };
 use std::rc::Rc;
-use sync_content::v3::Id;
+use sync_content::{crypto::Cipher, v3::Id};
+use sync_protocol::realtime::{NegotiatedSession, V3Mutation};
 use sync_resources::memory::{ByteBudget, ContentReservation, Hold};
 use sync_runtime::{
-    application::blocks,
-    crypto::Cipher,
-    operations::FileOperation,
-    push::{
-        commit::{BatchReply, ServerRejection},
-        workspace::Files,
-    },
-    realtime::{NegotiatedSession, V3Mutation},
-    scheduler::connection::Socket as _,
+    driver::connection::Socket as _,
+    execution::publication::{BatchReply, ServerRejection},
+    session::FileOperation,
+    transfer::v3 as blocks,
 };
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -47,8 +42,7 @@ impl blocks::Session for Run {
         policy: FileOperation<Run>,
         upload: bool,
     ) -> Result<(Id, impl blocks::Host<Error = JsValue>)> {
-        let io: &PushHost = self.vault.as_ref();
-        let blobs: &BlobFetch = io.as_ref();
+        let blobs: &BlobFetch = self.vault.as_ref();
         let vault = blobs
             .vault_id(if upload { "upload" } else { "download" })
             .await?
@@ -133,7 +127,7 @@ impl Direct {
         hash: &str,
         operation: &str,
     ) -> Result<bool> {
-        use blocks::Host as _;
+        use blocks::{FileTarget as _, Worker as _};
         if let Some(path) = to {
             sync_vault_io::parents(self.writer(), path).await?;
             self.policy.check_block(path, false)?;
@@ -204,124 +198,18 @@ impl blocks::manifest::DownloadBuffer for JsBytes {
     }
 }
 
-impl blocks::Host for Direct {
-    fn buffer_unavailable() -> JsValue {
-        BUFFER_UNAVAILABLE.with(Clone::clone)
-    }
-    fn staging_deferral(error: &JsValue) -> Option<blocks::InstallDeferral> {
-        BUFFER_UNAVAILABLE
-            .with(|full| full == error)
-            .then_some(blocks::InstallDeferral::BufferUnavailable)
-    }
-    fn installation_deferred(&self, reason: blocks::InstallDeferral) -> Result<()> {
-        self.policy
-            .host
-            .publish(sync_runtime::scheduler::status::Notice::InstallationDeferred { reason })
-    }
-    fn journal_full(error: &JsValue) -> bool {
-        crate::store::JOURNAL_FULL.with(|full| full == error)
-    }
-    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
-        Self {
-            grant: Some(grant.clone()),
-            ..self.clone()
-        }
-    }
+impl blocks::Platform for Direct {
     type Error = JsValue;
-    type Crypto = CryptoHost;
     type Bytes = JsBytes;
-    type Writer = Writer;
-    type Http = BlobClient;
+    type Crypto = CryptoHost;
     fn invalid(message: &str) -> JsValue {
         invalid(message)
-    }
-    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
-        let response = self
-            .socket
-            .request(
-                sync_runtime::realtime::Request::States,
-                crate::local::encode(request)?,
-            )
-            .await?;
-        crate::local::decode(response)
-    }
-    async fn versions(
-        &self,
-        request: &serde_json::Value,
-    ) -> Result<Option<sync_runtime::history::Page>> {
-        let response = self
-            .socket
-            .request(
-                sync_runtime::realtime::Request::Versions,
-                crate::local::encode(request)?,
-            )
-            .await?;
-        crate::local::decode(response).map(Some)
-    }
-    fn http_congested(error: &JsValue) -> bool {
-        sync_resources::transfer::Host::congested(&crate::transfer::Browser, error)
-    }
-    fn server_code(error: &JsValue) -> Option<String> {
-        js_sys::Reflect::get(error, &"code".into())
-            .ok()?
-            .as_string()
-    }
-    fn transfer_missing(error: &Self::Error) -> bool {
-        transfer_error(error, 404., "upload_not_found")
-    }
-    fn transfer_forbidden(error: &Self::Error) -> bool {
-        transfer_error(error, 403., "upload_forbidden")
-    }
-    fn transfer_closed(error: &Self::Error) -> bool {
-        transfer_error(error, 409., "upload_closed")
-            || transfer_error(error, 409., "upload_expired")
-    }
-    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
-        self.policy.host.live.retry_cache()
-    }
-    fn batch_error(code: String) -> JsValue {
-        let error = invalid(&format!("Block transfer failed ({code})"));
-        let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
-        error
-    }
-    fn rejected(&self, error: ServerRejection) -> JsValue {
-        let io: &PushHost = self.policy.host.vault.as_ref();
-        io.rejected(&error)
     }
     fn uuid(&self) -> Result<Id> {
         self.primitives().uuid()?.parse().map_err(invalid)
     }
-    fn file_completed(&self, upload: bool, path: &str, op: sync_runtime::Operation, revision: u64) {
-        let io = self.primitives();
-        let log = if upload {
-            io.upload_log()
-        } else {
-            io.download_log()
-        };
-        // A diagnostic sink cannot invalidate a committed file.
-        let _ = log.event(
-            op,
-            path,
-            sync_runtime::FileStatus::FileSyncCompleted { revision },
-        );
-    }
     fn now(&self) -> f64 {
         self.primitives().now()
-    }
-    fn http(&self) -> &BlobClient {
-        &self.http
-    }
-    fn writer(&self) -> &Writer {
-        &self.writer
-    }
-    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
-        wasm_bindgen_futures::spawn_local(task)
-    }
-    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
-        self.policy.host.live.stages.as_deref()
-    }
-    fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
-        &self.policy.host.live.budget
     }
     fn cipher(&self) -> &Cipher<CryptoHost> {
         self.cipher.inner()
@@ -334,14 +222,193 @@ impl blocks::Host for Direct {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
     }
-    fn decode_replacement(bytes: &JsBytes) -> Result<js_sys::JsString> {
-        crate::vault::decode_utf8(bytes).map_err(|error| {
-            if error.is_instance_of::<js_sys::RangeError>() {
-                Self::buffer_unavailable()
-            } else {
-                invalid("Binary replacement unavailable")
-            }
-        })
+    fn file_completed(&self, upload: bool, path: &str, op: sync_content::Operation, revision: u64) {
+        let io = self.primitives();
+        let log = if upload {
+            io.upload_log()
+        } else {
+            io.download_log()
+        };
+        // A diagnostic sink cannot invalidate a committed file.
+        let _ = log.event(
+            op,
+            path,
+            sync_diagnostics::files::FileStatus::FileSyncCompleted { revision },
+        );
+    }
+}
+
+impl blocks::Worker for Direct {
+    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
+        self.policy.host.live.retry_cache()
+    }
+    fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
+        &self.policy.host.live.budget
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.policy.host.live.stages.as_deref()
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        wasm_bindgen_futures::spawn_local(task)
+    }
+    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
+    }
+    async fn yield_upload(&self) -> Result<()> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files.yield_upload().await?;
+        self.budget().check()
+    }
+    async fn batch_turn(&self) -> Result<()> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files.yield_batch().await?;
+        self.budget().check()
+    }
+}
+
+impl blocks::Network for Direct {
+    type Http = BlobClient;
+    async fn list(
+        &self,
+        request: &sync_runtime::execution::listing::Request,
+    ) -> Result<blocks::Page> {
+        let response = self
+            .socket
+            .request(
+                sync_protocol::realtime::Request::States,
+                crate::local::encode(request)?,
+            )
+            .await?;
+        crate::local::decode(response)
+    }
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        let response = self
+            .socket
+            .request(
+                sync_protocol::realtime::Request::Versions,
+                crate::local::encode(request)?,
+            )
+            .await?;
+        crate::local::decode(response).map(Some)
+    }
+    fn server_code(error: &JsValue) -> Option<String> {
+        js_sys::Reflect::get(error, &"code".into())
+            .ok()?
+            .as_string()
+    }
+    fn http_congested(error: &JsValue) -> bool {
+        sync_resources::transfer::Host::congested(&crate::transfer::Browser, error)
+    }
+    fn transfer_missing(error: &Self::Error) -> bool {
+        transfer_error(error, 404., "upload_not_found")
+    }
+    fn transfer_closed(error: &Self::Error) -> bool {
+        transfer_error(error, 409., "upload_closed")
+            || transfer_error(error, 409., "upload_expired")
+    }
+    fn transfer_forbidden(error: &Self::Error) -> bool {
+        transfer_error(error, 403., "upload_forbidden")
+    }
+    fn rejected(&self, error: ServerRejection) -> JsValue {
+        self.primitives().rejected(&error)
+    }
+    fn batch_error(code: String) -> JsValue {
+        let error = invalid(&format!("Block transfer failed ({code})"));
+        let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
+        error
+    }
+    fn http(&self) -> &BlobClient {
+        &self.http
+    }
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        self.socket.commit_v3(mutations).await
+    }
+}
+
+impl blocks::FileSource for Direct {
+    fn limit_verification(&mut self, bytes: u64) {
+        self.verification_limit = bytes;
+    }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let size = crate::platform::wait(files.verification_size(path)).await?;
+        Ok(size
+            .as_f64()
+            .filter(|n| (0.0..=u32::MAX as f64).contains(n) && n.fract() == 0.)
+            .map(|n| n as u64))
+    }
+    async fn fits_verification(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .verification_size(path)
+            .await?
+            .is_some_and(|n| n <= self.verification_limit))
+    }
+    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
+        let io: &crate::pull::Host = self.policy.host.vault.as_ref();
+        Ok(sync_runtime::conflict::conflict_policy(
+            io.policy()?.as_deref().unwrap_or_default(),
+        ))
+    }
+    fn config_path(&self, path: &str) -> Result<sync_rules::ConfigPath> {
+        self.policy.config_path(path)
+    }
+    async fn exclusion(&self, path: &str) -> Result<sync_rules::Exclusion> {
+        let decision = self.policy.excluded(path).await?;
+        if !decision.excluded() && self.primitives().hidden(path).await? {
+            return Ok(sync_rules::Exclusion::Storage(true));
+        }
+        Ok(decision)
+    }
+    fn reader(&self) -> Option<blocks::manifest::Reader> {
+        self.supports("read")
+            .then_some(blocks::manifest::Reader::Snapshot {
+                limit: u32::MAX as u64,
+            })
+    }
+    async fn source(&self, path: &str) -> Result<JsBytes> {
+        let grant = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing block read grant"))?;
+        let limit = self.verification_limit;
+        self.read_snapshot(path, limit, grant.hold(limit)?, false)
+            .await
+    }
+    async fn hashed_snapshot(&self, path: &str) -> Result<(String, JsBytes)> {
+        self.read_hashed(path, self.verification_limit).await
+    }
+    async fn snapshot(&self, path: &str, limit: u64, hold: Hold) -> Result<JsBytes> {
+        self.read_snapshot(path, limit, hold, true).await
+    }
+    fn deferred_snapshot(&self, error: &JsValue) -> bool {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        if !files.deferred_snapshot(error) {
+            return false;
+        }
+        if self.policy.check("snapshot retry").is_ok() {
+            self.policy.host.defer_snapshot(error);
+        }
+        true
+    }
+    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
+        let (hash, bytes) = self.read_hashed(path, limit).await?;
+        Ok((hash, u64::from(bytes.0.length())))
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        self.upload_digest(path, self.verification_limit).await
+    }
+}
+
+impl blocks::FileTarget for Direct {
+    type Writer = Writer;
+    fn writer(&self) -> &Writer {
+        &self.writer
     }
     fn comparison(
         &self,
@@ -361,63 +428,14 @@ impl blocks::Host for Direct {
             .comparable(&text, path)?
             .then_some(blocks::Comparison::Text(text)))
     }
-    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
-        let io: &crate::pull::Host = self.policy.host.vault.as_ref();
-        Ok(sync_runtime::conflict::conflict_policy(
-            io.policy()?.as_deref().unwrap_or_default(),
-        ))
-    }
-    fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
-        self.policy.config_path(path)
-    }
-    async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
-        let decision = self.policy.excluded(path).await?;
-        if !decision.excluded() && self.primitives().hidden(path).await? {
-            return Ok(sync_runtime::rules::Exclusion::Storage(true));
-        }
-        Ok(decision)
-    }
-    async fn source(&self, path: &str) -> Result<JsBytes> {
-        let grant = self
-            .grant
-            .as_ref()
-            .ok_or_else(|| invalid("Missing block read grant"))?;
-        let limit = self.verification_limit;
-        self.read_snapshot(path, limit, grant.hold(limit)?, false)
-            .await
-    }
-    fn limit_verification(&mut self, bytes: u64) {
-        self.verification_limit = bytes;
-    }
-    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let size = crate::platform::wait(files.verification_size(path)).await?;
-        Ok(size
-            .as_f64()
-            .filter(|n| (0.0..=u32::MAX as f64).contains(n) && n.fract() == 0.)
-            .map(|n| n as u64))
-    }
-    async fn fits_verification(&self, path: &str) -> Result<bool> {
-        Ok(self
-            .verification_size(path)
-            .await?
-            .is_some_and(|n| n <= self.verification_limit))
-    }
-    fn deferred_snapshot(&self, error: &JsValue) -> bool {
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        if !files.deferred_snapshot(error) {
-            return false;
-        }
-        if self.policy.check("snapshot retry").is_ok() {
-            self.policy.host.defer_snapshot(error);
-        }
-        true
-    }
-    fn reader(&self) -> Option<blocks::manifest::Reader> {
-        self.supports("read")
-            .then_some(blocks::manifest::Reader::Snapshot {
-                limit: u32::MAX as u64,
-            })
+    fn decode_replacement(bytes: &JsBytes) -> Result<js_sys::JsString> {
+        crate::vault::decode_utf8(bytes).map_err(|error| {
+            if error.is_instance_of::<js_sys::RangeError>() {
+                Self::buffer_unavailable()
+            } else {
+                invalid("Binary replacement unavailable")
+            }
+        })
     }
     fn writes(&self, _: &str) -> blocks::manifest::Writes {
         blocks::manifest::Writes {
@@ -429,37 +447,17 @@ impl blocks::Host for Direct {
             remove: self.supports("remove"),
         }
     }
-    async fn batch_turn(&self) -> Result<()> {
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        files.yield_batch().await?;
-        self.budget().check()
+    fn journal_full(error: &JsValue) -> bool {
+        crate::store::JOURNAL_FULL.with(|full| full == error)
     }
-    async fn yield_upload(&self) -> Result<()> {
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        files.yield_upload().await?;
-        self.budget().check()
-    }
-    async fn snapshot(&self, path: &str, limit: u64, hold: Hold) -> Result<JsBytes> {
-        self.read_snapshot(path, limit, hold, true).await
-    }
-    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
-        self.upload_digest(path, self.verification_limit).await
-    }
-    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
-        let (hash, bytes) = self.read_hashed(path, limit).await?;
-        Ok((hash, u64::from(bytes.0.length())))
-    }
-    async fn hashed_snapshot(&self, path: &str) -> Result<(String, JsBytes)> {
-        self.read_hashed(path, self.verification_limit).await
+    fn supports_capture_restore(&self) -> bool {
+        self.supports("restoreCapture")
     }
     async fn has_displacement_capture(&self, mutation: Id) -> Result<bool> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         crate::platform::boolean(
             crate::platform::wait(files.has_move_capture(&format!("{mutation}-0"))).await?,
         )
-    }
-    fn supports_capture_restore(&self) -> bool {
-        self.supports("restoreCapture")
     }
     async fn move_checked(
         &self,
@@ -492,6 +490,22 @@ impl blocks::Host for Direct {
         self.move_verified(copy, Some(destination), hash, &Capture::Undo.key(revision))
             .await
     }
+    fn staging_deferral(error: &JsValue) -> Option<blocks::InstallDeferral> {
+        BUFFER_UNAVAILABLE
+            .with(|full| full == error)
+            .then_some(blocks::InstallDeferral::BufferUnavailable)
+    }
+    fn installation_deferred(&self, reason: blocks::InstallDeferral) -> Result<()> {
+        self.policy
+            .host
+            .publish(sync_runtime::driver::status::Notice::InstallationDeferred { reason })
+    }
+    fn buffer_unavailable() -> JsValue {
+        BUFFER_UNAVAILABLE.with(Clone::clone)
+    }
+}
+
+impl blocks::Host for Direct {
     async fn begin_download(
         &self,
         grant: &ContentReservation<Self::Bytes, Self::Error>,
@@ -508,9 +522,6 @@ impl blocks::Host for Direct {
         expected: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {
         blocks::manifest::Buffered::open(self.clone(), grant, path, expected).await
-    }
-    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        self.socket.commit_v3(mutations).await
     }
 }
 

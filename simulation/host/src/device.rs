@@ -16,14 +16,19 @@ use sync_content::{
     v3::{FileDigest, Id, Page, Revision, plan::MemoryIndex},
 };
 use sync_platform::native_crypto::MappedCrypto;
-use sync_runtime::{
-    application::blocks::{self, Host, manifest},
-    memory::{ByteBudget, ContentReservation, Hold, ResourceLimits, ResourceProfile, StageQueue},
-    push::commit::{BatchReply, ServerRejection},
-    realtime::{BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation},
-    rules,
+use sync_protocol::realtime::{
+    BlockBatch, Capabilities, Deployment, NegotiatedSession, SyncProtocol, V3Mutation,
 };
-use sync_runtime::{operations::FileOperation, scheduler::connection::Socket as _};
+use sync_resources::memory::{
+    ByteBudget, ContentReservation, Hold, ResourceLimits, ResourceProfile, StageQueue,
+};
+use sync_rules as rules;
+use sync_runtime::{
+    driver::connection::Socket as _,
+    execution::publication::{BatchReply, ServerRejection},
+    session::FileOperation,
+    transfer::v3::{self as blocks, manifest},
+};
 use sync_vault_io::Writer;
 use zeroize::Zeroizing;
 
@@ -136,7 +141,7 @@ impl Device {
             Some(owner) => owner.budget.clone(),
             None => ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, |s| s.into())?,
         };
-        let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
+        let cache = Rc::new(budget.create_cache(sync_runtime::session::RETRY_CACHE_BYTES)?);
         let inner = Rc::new(Peer {
             #[cfg(feature = "api")]
             peer: next.get() >> 32,
@@ -232,40 +237,15 @@ impl Device {
     }
 }
 
-impl Host for Device {
-    #[cfg(feature = "correctness")]
-    fn planned_file(
-        &self,
-        entry: sync_runtime::scheduler::trace::EntryId,
-        action: sync_runtime::scheduler::trace::File,
-    ) {
-        self.clock.planned_file(entry, action);
-    }
+impl blocks::Platform for Device {
     type Error = Error;
     type Bytes = Vec<u8>;
     type Crypto = MappedCrypto<Error>;
-    type Http = Self;
-    type Writer = Vault;
     fn invalid(message: &str) -> Error {
         message.into()
     }
     fn invalidated(change: blocks::TransferChange) -> Error {
         Error::Invalidated(change)
-    }
-    fn server_code(error: &Error) -> Option<String> {
-        error.code().map(str::to_owned)
-    }
-    fn transfer_missing(error: &Error) -> bool {
-        error.code() == Some("upload_not_found")
-    }
-    fn transfer_closed(error: &Error) -> bool {
-        matches!(error.code(), Some("upload_closed" | "upload_expired"))
-    }
-    fn rejected(&self, error: ServerRejection) -> Error {
-        Error::Rejected(error.code)
-    }
-    fn batch_error(code: String) -> Error {
-        Error::Http(code)
     }
     fn uuid(&self) -> Result<Id> {
         Ok(self.next_id())
@@ -273,71 +253,52 @@ impl Host for Device {
     fn now(&self) -> f64 {
         self.clock.now() + 1.
     }
-    fn http(&self) -> &Self {
-        self
-    }
-    fn writer(&self) -> &Vault {
-        &self.vault
-    }
-    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
-        &self.budget
-    }
-    fn for_grant(&self, grant: &ContentReservation<Vec<u8>, Error>) -> Self {
-        Self {
-            grant: Some(grant.clone()),
-            ..self.clone()
-        }
-    }
-    fn stages(&self) -> Option<&StageQueue<Vec<u8>, Error>> {
-        self.stages.as_ref()
-    }
     fn cipher(&self) -> &Cipher<MappedCrypto<Error>> {
         &self.cipher
-    }
-    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, Error>> {
-        Ok(self.cache.clone())
-    }
-    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
-        let transfer = self.block_session()?;
-        transfer.policy.check_block(path, upload)?;
-        transfer.socket.negotiated()
     }
     fn cancellation_session(&self) -> Result<NegotiatedSession> {
         let transfer = self.block_session()?;
         transfer.policy.check("push")?;
         transfer.socket.negotiated()
     }
-    fn config_path(&self, path: &str) -> Result<rules::ConfigPath> {
-        self.block_session()?.policy.config_path(path)
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+        let transfer = self.block_session()?;
+        transfer.policy.check_block(path, upload)?;
+        transfer.socket.negotiated()
     }
     #[cfg(feature = "correctness")]
-    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
-        use sync_runtime::conflict::Policy;
-        Ok(if self.session.prefer_remote.get() {
-            Policy::PreferRemote
-        } else {
-            Policy::ConflictCopy
-        })
-    }
-    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
-        self.list_page(request).await
-    }
-    #[cfg(feature = "correctness")]
-    async fn versions(
+    fn planned_file(
         &self,
-        request: &serde_json::Value,
-    ) -> Result<Option<sync_runtime::history::Page>> {
-        serde_json::from_value(self.version_reply(request).await?)
-            .map(Some)
-            .map_err(|e| e.to_string().into())
-    }
-    async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        self.commit_items(items).await
+        entry: sync_runtime::driver::trace::EntryId,
+        action: sync_runtime::driver::trace::File,
+    ) {
+        self.clock.planned_file(entry, action);
     }
     fn file_completed(&self, _: bool, path: &str, _: Operation, _: u64) {
         let mut stats = self.stats().borrow_mut();
         if !stats.track_creates {
             stats.complete(path, self.clock.elapsed());
+        }
+    }
+}
+
+impl blocks::Worker for Device {
+    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, Error>> {
+        Ok(self.cache.clone())
+    }
+    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
+        &self.budget
+    }
+    fn stages(&self) -> Option<&StageQueue<Vec<u8>, Error>> {
+        self.stages.as_ref()
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        self.clock.defer(task)
+    }
+    fn for_grant(&self, grant: &ContentReservation<Vec<u8>, Error>) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
         }
     }
     async fn batch_turn(&self) -> Result<()> {
@@ -354,6 +315,73 @@ impl Host for Device {
         .await;
         self.budget.check()
     }
+}
+
+impl blocks::Network for Device {
+    type Http = Self;
+    async fn list(
+        &self,
+        request: &sync_runtime::execution::listing::Request,
+    ) -> Result<blocks::Page> {
+        self.list_page(request).await
+    }
+    #[cfg(feature = "correctness")]
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        serde_json::from_value(self.version_reply(request).await?)
+            .map(Some)
+            .map_err(|e| e.to_string().into())
+    }
+    fn server_code(error: &Error) -> Option<String> {
+        error.code().map(str::to_owned)
+    }
+    fn transfer_missing(error: &Error) -> bool {
+        error.code() == Some("upload_not_found")
+    }
+    fn transfer_closed(error: &Error) -> bool {
+        matches!(error.code(), Some("upload_closed" | "upload_expired"))
+    }
+    fn rejected(&self, error: ServerRejection) -> Error {
+        Error::Rejected(error.code)
+    }
+    fn batch_error(code: String) -> Error {
+        Error::Http(code)
+    }
+    fn http(&self) -> &Self {
+        self
+    }
+    async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        self.commit_items(items).await
+    }
+}
+
+impl blocks::FileSource for Device {
+    fn limit_verification(&mut self, bytes: u64) {
+        self.verification_limit = bytes;
+    }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self.vault.stat(path).await.map(|s| s.size as u64))
+    }
+    async fn fits_verification(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .verification_size(path)
+            .await?
+            .is_some_and(|n| n <= self.verification_limit))
+    }
+    #[cfg(feature = "correctness")]
+    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
+        use sync_runtime::conflict::Policy;
+        Ok(if self.session.prefer_remote.get() {
+            Policy::PreferRemote
+        } else {
+            Policy::ConflictCopy
+        })
+    }
+    fn config_path(&self, path: &str) -> Result<rules::ConfigPath> {
+        self.block_session()?.policy.config_path(path)
+    }
     async fn exclusion(&self, path: &str) -> Result<rules::Exclusion> {
         let decision = self.block_session()?.policy.excluded(path).await?;
         if !decision.excluded() && self.vault.protected(path)? {
@@ -366,6 +394,36 @@ impl Host for Device {
             limit: u32::MAX.into(),
         })
     }
+    async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        let limit = self.verification_limit;
+        let _hold = self.verification_hold(limit)?;
+        let bytes = self.read_bounded(path, limit, false).await?;
+        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
+        Ok(bytes.as_ref().clone())
+    }
+    async fn snapshot(&self, path: &str, limit: u64, _hold: Hold) -> Result<Vec<u8>> {
+        let bytes = self.read_bounded(path, limit, true).await?;
+        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
+        Ok(bytes.as_ref().clone())
+    }
+    fn deferred_snapshot(&self, error: &Error) -> bool {
+        matches!(error, Error::DeferredSnapshot)
+    }
+    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
+        let _hold = self.verification_hold(limit)?;
+        let bytes = self.read_bounded(path, limit, false).await?;
+        Ok((self.clock.hash(&bytes), bytes.len() as u64))
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        self.upload_digest(path, self.verification_limit).await
+    }
+}
+
+impl blocks::FileTarget for Device {
+    type Writer = Vault;
+    fn writer(&self) -> &Vault {
+        &self.vault
+    }
     fn writes(&self, _: &str) -> manifest::Writes {
         manifest::Writes {
             create: true,
@@ -376,11 +434,11 @@ impl Host for Device {
             remove: true,
         }
     }
-    async fn has_displacement_capture(&self, mutation: sync_content::v3::Id) -> Result<bool> {
-        Ok(self.vault.has_displacement_capture(mutation))
-    }
     fn supports_capture_restore(&self) -> bool {
         true
+    }
+    async fn has_displacement_capture(&self, mutation: sync_content::v3::Id) -> Result<bool> {
+        Ok(self.vault.has_displacement_capture(mutation))
     }
     async fn move_checked(
         &self,
@@ -397,41 +455,9 @@ impl Host for Device {
             })
             .await
     }
-    fn limit_verification(&mut self, bytes: u64) {
-        self.verification_limit = bytes;
-    }
-    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
-        Ok(self.vault.stat(path).await.map(|s| s.size as u64))
-    }
-    async fn fits_verification(&self, path: &str) -> Result<bool> {
-        Ok(self
-            .verification_size(path)
-            .await?
-            .is_some_and(|n| n <= self.verification_limit))
-    }
-    fn deferred_snapshot(&self, error: &Error) -> bool {
-        matches!(error, Error::DeferredSnapshot)
-    }
-    async fn snapshot(&self, path: &str, limit: u64, _hold: Hold) -> Result<Vec<u8>> {
-        let bytes = self.read_bounded(path, limit, true).await?;
-        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
-        Ok(bytes.as_ref().clone())
-    }
-    async fn source(&self, path: &str) -> Result<Vec<u8>> {
-        let limit = self.verification_limit;
-        let _hold = self.verification_hold(limit)?;
-        let bytes = self.read_bounded(path, limit, false).await?;
-        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
-        Ok(bytes.as_ref().clone())
-    }
-    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
-        self.upload_digest(path, self.verification_limit).await
-    }
-    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
-        let _hold = self.verification_hold(limit)?;
-        let bytes = self.read_bounded(path, limit, false).await?;
-        Ok((self.clock.hash(&bytes), bytes.len() as u64))
-    }
+}
+
+impl blocks::Host for Device {
     async fn begin_download(
         &self,
         grant: &ContentReservation<Vec<u8>, Error>,
@@ -448,9 +474,6 @@ impl Host for Device {
         expected: FileDigest,
     ) -> Result<impl manifest::Source<Error = Error, Bytes = Vec<u8>>> {
         manifest::Buffered::open(self.clone(), grant, path, expected).await
-    }
-    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
-        self.clock.defer(task)
     }
 }
 

@@ -2,7 +2,7 @@
 //! counts and durations while keeping the high-water mark of each resource.
 use crate::{Device, Result};
 use serde_json::Value;
-use sync_runtime::memory::AdmissionMetrics;
+use sync_resources::memory::AdmissionMetrics;
 
 // Keep the ledgers separate until reporting. Old checkouts have no
 // handoffs field. Even when present, it may predate the current host.

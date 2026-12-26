@@ -16,7 +16,8 @@ use std::{
     rc::Rc,
     task::Poll,
 };
-use sync_runtime::{scheduler::Timer, transport::v3::Request as WireRequest};
+use sync_protocol::transport::v3::Request as WireRequest;
+use sync_runtime::driver::Timer;
 
 type Selector = Box<dyn FnMut(&[u64]) -> u64>;
 

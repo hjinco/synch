@@ -13,7 +13,7 @@ export async function waitForAutomaticSync(
     for (const device of devices) {
       const cursor = await device.store.getCursor();
       const pending = await device.runtime.hasPendingMutations();
-      if (cursor !== target || pending || device.runtime.hasInFlightSyncWork()) {
+      if (cursor !== target || pending || device.runtime.hasInFlightSync()) {
         throw new Error(`${device.name}: expected idle at cursor ${target}, observed ${cursor}, pending=${pending}`);
       }
     }
@@ -46,7 +46,7 @@ async function observe(device: Device) {
   return {
     ...state,
     pending: state.pending || await device.runtime.hasPendingMutations(),
-    inFlight: device.runtime.hasInFlightSyncWork(),
+    inFlight: device.runtime.hasInFlightSync(),
   };
 }
 

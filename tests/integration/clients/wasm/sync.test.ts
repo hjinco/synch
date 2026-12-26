@@ -161,7 +161,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(b.network.downloads).toHaveLength(downloads);
     faultyDisk.mockRestore();
     b.errors.length = 0;
-    await b.runtime.syncNow();
+    await b.runtime.transferNow();
     await expect.poll(() => b.vault.readText("paper.pdf")).toBe("desktop edit");
     const copies = (await b.vault.listFiles()).filter((file) => file.path.includes(legacy ? ".sync-conflict-" : " (conflict "));
     expect(await Promise.all(copies.map((file) => b.vault.readText(file.path)))).toEqual(["phone-only edit"]);
@@ -174,7 +174,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await b.write("a.pdf", "replacement");
     b.updateFileRules({ excludedFolders: ["Archive"] });
     await b.connect();
-    await b.runtime.syncNow();
+    await b.runtime.transferNow();
     expect(await b.runtime.hasPendingMutations()).toBe(true);
     expect(await b.vault.readText("Archive/a.pdf")).toBe("original");
     expect(await b.vault.readText("a.pdf")).toBe("replacement");
@@ -301,7 +301,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await a.vault.writeText("note.md", "after");
     await expect(world.waitForAutomaticSync(target, 100)).rejects.toThrow("expected idle at cursor");
     expect(await b.vault.readText("note.md")).toBe("before");
-    await a.runtime.syncFiles();
+    await a.runtime.syncNow();
     await world.waitForAutomaticSync(target);
     await world.expectFiles({ "note.md": "after" });
   });
@@ -465,7 +465,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
       await a.connect(); await syncAndSettle(a);
       const original = await a.runtime.getEntryIdForPath("same.md");
       if (!original) throw new Error("Missing original file identity");
-      await b.connect(); await b.runtime.syncNow();
+      await b.connect(); await b.runtime.transferNow();
       const copy = (await b.vault.listFiles()).find(file => file.path.startsWith("same (conflict "));
       if (!copy) throw new Error("Missing local conflict copy");
       expect(await b.vault.readText("same.md")).toBe("left\n");
@@ -485,7 +485,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await b.write("note.md", "one\ntwo\nTHREE\n");
     await b.network.controls.during("commit", async () => {
       await b.connect();
-      await b.runtime.syncNow();
+      await b.runtime.transferNow();
     }, async () => {
       await a.connect();
       await syncAndSettle(a);
@@ -508,7 +508,7 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     if (failure === "wrong key") b.key = crypto.getRandomValues(new Uint8Array(32));
     else b.network.tamperBlob = true;
     await b.connect();
-    await b.runtime.syncNow();
+    await b.runtime.transferNow();
     await expect.poll(() => b.errors.length).toBeGreaterThan(0);
     expect(await b.snapshot()).toEqual(before);
     expect((await b.store.readSyncConnection())?.lastPulledCursor).toBe(checkpoint?.lastPulledCursor);

@@ -2,11 +2,12 @@
 mod progress;
 use super::*;
 use crate::{
-    Replica, SyncRuntime,
-    crypto::Cipher,
-    scheduler::connection::{Abort, Events, Isolated, IsolatedSessions, Lifetime, Socket},
+    SyncRuntime,
+    driver::connection::{Abort, Events, Isolated, IsolatedSessions, Lifetime, Socket},
+    transfer::Replica,
 };
 use std::rc::Rc;
+use sync_content::crypto::Cipher;
 use sync_native::NativeCrypto;
 use sync_vault_store::fixture::apply;
 use zeroize::Zeroizing;
@@ -16,6 +17,7 @@ type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 #[derive(Default)]
 pub(crate) struct Server {
     pub(super) v3: Cell<bool>,
+    pub(super) on_negotiated: Cell<Option<Box<dyn FnOnce()>>>,
     cursor: Cell<u64>,
     pub(super) opened: RefCell<Vec<u64>>,
     pub(super) watching_storage: Cell<bool>,
@@ -48,8 +50,11 @@ impl Socket for Rc<Server> {
     fn protocol_error() -> Self::Error {
         "Unexpected sync protocol".into()
     }
-    fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
-        use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
+    fn negotiated(&self) -> Result<sync_protocol::realtime::NegotiatedSession> {
+        use sync_protocol::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
+        if let Some(callback) = self.on_negotiated.take() {
+            callback();
+        }
         if self.disconnected.get() {
             return Err("socket closed".into());
         }
@@ -138,8 +143,8 @@ impl Replica<Rc<Vault>> for Session {
     type Workspace = Vault;
     async fn with_workspace(
         &self,
-        attachment: &crate::operations::Attachment<Rc<Vault>>,
-        version: crate::operations::FileVersion,
+        attachment: &crate::session::Attachment<Rc<Vault>>,
+        version: crate::session::FileVersion,
         socket: Rc<Server>,
         work: impl AsyncFnOnce(&Vault, Options, Check<'_, String>) -> Result<()>,
     ) -> Result<()> {
@@ -153,10 +158,10 @@ impl Replica<Rc<Vault>> for Session {
             &|_| {
                 attachment
                     .watch
-                    .check(|| crate::scheduler::SESSION_STORE_CHANGED.to_string())?;
+                    .check(|| crate::driver::SESSION_STORE_CHANGED.to_string())?;
                 version.check(
-                    &self.engine.core,
-                    || crate::scheduler::SESSION_STORE_CHANGED.to_string(),
+                    &self.engine.session,
+                    || crate::driver::SESSION_STORE_CHANGED.to_string(),
                     || "rules changed".to_string(),
                 )
             },
@@ -236,7 +241,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     assert!(d.pull().is_err());
     assert!(
         d.engine
-            .core
+            .session
             .scheduler
             .schedule
             .borrow_mut()
@@ -259,9 +264,9 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
         host.context.blobs.borrow()["note"]
     );
     d.vault.drained();
-    assert!(!d.engine.core.scheduler.sync_busy());
+    assert!(!d.engine.session.scheduler.sync_busy());
     assert_eq!(
-        d.engine.core.scheduler.schedule.borrow_mut().start(),
+        d.engine.session.scheduler.schedule.borrow_mut().start(),
         Ok(true)
     );
     assert!(d.pull().is_err());
@@ -290,7 +295,7 @@ fn authentication_failure_closes_the_socket_without_installing_or_checkpointing(
         assert!(d.vault.disk.writer.files.borrow().is_empty());
         assert!(d.vault.disk.state("note").is_null());
         assert_eq!(d.vault.cursor.get(), 4);
-        assert!(!d.engine.core.scheduler.sync_busy());
+        assert!(!d.engine.session.scheduler.sync_busy());
         d.vault.drained();
     }
 }
@@ -372,21 +377,21 @@ fn pending_and_blocked_edits_reject_before_opening_a_socket() {
         assert!(d.run().unwrap_err().contains("no pending local changes"));
         assert!(d.server.opened.borrow().is_empty());
         assert_eq!(d.vault.disk.state("a"), before);
-        assert!(!d.engine.core.scheduler.sync_busy());
+        assert!(!d.engine.session.scheduler.sync_busy());
     }
 }
 
 #[test]
 fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
     let d = encrypted("notes/a.md", |_, _| {});
-    let socket = d.engine.core.scheduler.sockets.reserve();
+    let socket = d.engine.session.scheduler.sockets.reserve();
     assert!(d.pull().is_err());
     drop(socket);
     let work = d.pull().unwrap();
-    d.engine.core.scheduler.schedule.borrow_mut().stop();
+    d.engine.session.scheduler.schedule.borrow_mut().stop();
     assert!(
         d.engine
-            .core
+            .session
             .scheduler
             .schedule
             .borrow()
@@ -396,7 +401,7 @@ fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
     assert!(d.pull().is_err());
     drop(work);
     let work = d.pull().unwrap();
-    d.engine.core.scheduler.schedule.borrow_mut().dispose();
+    d.engine.session.scheduler.schedule.borrow_mut().dispose();
     assert!(
         work.now_or_never()
             .unwrap()
@@ -417,7 +422,7 @@ fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
     assert_eq!(d.server.closed.get(), 1);
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.writer.files.borrow().is_empty());
-    assert!(!d.engine.core.scheduler.sync_busy());
+    assert!(!d.engine.session.scheduler.sync_busy());
     d.vault.drained();
     assert!(d.pull().is_ok());
 }

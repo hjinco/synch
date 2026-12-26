@@ -22,7 +22,7 @@ export class SyncRuntime {
      */
     getPresenceEntryIds(paths: readonly string[]): Promise<(string | null)[]>;
     getPresencePath(id: string): Promise<string | null>;
-    hasInFlightSyncWork(): boolean;
+    hasInFlightSync(): boolean;
     hasStore(): boolean;
     listBlockedSyncFiles(): Promise<import('../store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('../types').DeletedEntryPageCursor | null, limit: number): Promise<import('../types').SyncDeletedEntriesPage>;
@@ -36,14 +36,14 @@ export class SyncRuntime {
     registerVaultEvents(): void;
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<void>;
-    resumeScheduledSync(): Promise<void>;
+    resumeAutoSync(): Promise<void>;
     /**
      * Pass an empty list to watch availability only, or null to unsubscribe.
      */
     setPresenceWatch(ids?: string[] | null): void;
-    startScheduledSync(): Promise<void>;
-    stopSession(scope?: import('../types').SyncStopScope | null): void;
-    syncFiles(): Promise<void>;
+    startAutoSync(): Promise<void>;
+    stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
+    syncNow(): Promise<void>;
     updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>): Promise<void>;
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
 }
@@ -170,7 +170,7 @@ export interface InitOutput {
     readonly syncruntime_drain: (a: number) => unknown;
     readonly syncruntime_getPresenceEntryIds: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_getPresencePath: (a: number, b: number, c: number) => unknown;
-    readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
+    readonly syncruntime_hasInFlightSync: (a: number) => number;
     readonly syncruntime_hasStore: (a: number) => number;
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
@@ -184,11 +184,11 @@ export interface InitOutput {
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
-    readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
+    readonly syncruntime_resumeAutoSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
-    readonly syncruntime_startScheduledSync: (a: number) => unknown;
-    readonly syncruntime_stopSession: (a: number, b: number) => [number, number];
-    readonly syncruntime_syncFiles: (a: number) => unknown;
+    readonly syncruntime_startAutoSync: (a: number) => unknown;
+    readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
+    readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];

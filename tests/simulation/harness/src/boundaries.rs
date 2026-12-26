@@ -1,7 +1,7 @@
 //! Test interleavings at the filesystem and server edges. An event must
 //! actually be reached before the test can interrupt or edit the file.
 use super::*;
-use sync_runtime::application::blocks::TransferChange;
+use sync_runtime::transfer::v3::TransferChange;
 
 /// A cancelled push may leave different work outstanding at each stage.
 #[derive(Clone, Copy, Debug)]

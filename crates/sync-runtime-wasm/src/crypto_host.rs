@@ -1,7 +1,7 @@
 use js_sys::{Error, Promise, Uint8Array};
+use sync_content::crypto;
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
 use sync_resources::memory::Hold;
-use sync_runtime::crypto;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 

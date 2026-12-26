@@ -201,7 +201,7 @@ fn v2_conflicts_survive_both_sides_of_a_batch_receipt() {
                     let name = files
                         .keys()
                         .find(|path| {
-                            crate::rules::conflict_original(path).as_deref() == Some(PATH)
+                            sync_rules::conflict_original(path).as_deref() == Some(PATH)
                                 && !copies.contains_key(*path)
                         })
                         .expect("missing new V2 conflict copy");

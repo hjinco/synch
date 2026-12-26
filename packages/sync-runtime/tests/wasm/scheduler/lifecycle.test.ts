@@ -10,7 +10,7 @@ describe("SyncRuntime lifecycle", () => {
     const release = vi.fn(async () => {});
     let closing!: Promise<void>;
     const autoLoop = await sync.create({ release });
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     const cursor = store.getCursor.bind(store);
     vi.spyOn(store, "getCursor").mockImplementationOnce(async () => {
       closing = autoLoop.dispose();
@@ -18,7 +18,7 @@ describe("SyncRuntime lifecycle", () => {
       await finish.promise;
       return cursor();
     });
-    const syncing = autoLoop.syncNow();
+    const syncing = autoLoop.transferNow();
     await entered.promise;
     const waits = [autoLoop.drain(), autoLoop.drain()];
     try {
@@ -31,13 +31,13 @@ describe("SyncRuntime lifecycle", () => {
     }
     expect(await syncing).toBe(false);
     expect(release).toHaveBeenCalledOnce();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
+    expect(autoLoop.hasInFlightSync()).toBe(false);
   });
 
   it("rejects a pending detach when its peer triggers shutdown", async ({ sync }) => {
     const release = vi.fn(async () => {});
     const autoLoop = await sync.create({ release });
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     let shutdown: Promise<void> | undefined;
     sync.sessions[0].detachLocalVault = async () => {
       shutdown = autoLoop.dispose();
@@ -56,13 +56,13 @@ describe("SyncRuntime lifecycle", () => {
     Object.defineProperty(failure, "code", {
       get() {
         if (!restarted) {
-          autoLoop.stopAutoSync();
-          restarted = autoLoop.startAutoSync();
+          autoLoop.stopTransfers();
+          restarted = autoLoop.startTransfers();
         }
         return "sync_paused";
       },
     });
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     await expect(restarted).resolves.toBe(true);
     expect(openSession).toHaveBeenCalledTimes(2);
     expect(onTerminalStop).not.toHaveBeenCalled();
@@ -78,9 +78,9 @@ describe("SyncRuntime lifecycle", () => {
     const onTerminalStop = vi.fn();
     const onError = vi.fn();
     const autoLoop = await sync.create({ onTerminalStop, onError });
-    await autoLoop.startAutoSync();
+    await autoLoop.startTransfers();
     sync.sessions[0]!.listEntryStates = onPull;
-    const pending = autoLoop.syncNow();
+    const pending = autoLoop.transferNow();
     await started.promise;
     expect(onPull).toHaveBeenCalledTimes(1);
     const error = new SyncRealtimeError("sync_paused", "paused for repair");

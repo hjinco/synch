@@ -87,7 +87,7 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
             assert_eq!(active.closed.get(), 1);
             assert!(waiting.opened.borrow().is_empty());
             assert_eq!(fresh.closed.get(), 1);
-            assert!(!a.engine.core.scheduler.active());
+            assert!(!a.engine.session.scheduler.active());
         }
         .now_or_never()
         .expect("history queue stalled")
@@ -156,7 +156,7 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         let mut replica = Box::pin(engine.pull_only(a.replica_session(&socket)).unwrap());
         assert!(replica.as_mut().now_or_never().is_none());
         let mut executor = sync_native::Executor::default();
-        let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
+        let transfers = sync_content::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
         let mut downloads: Vec<_> = (0..9)
             .map(|id| {
                 let mut download = Box::pin(transfers.download((), async move { Ok(vec![id]) }));
@@ -164,13 +164,13 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
                 download
             })
             .collect();
-        let write = engine.core.scheduler.local.reserve();
+        let write = engine.session.scheduler.local.reserve();
         let released = Cell::new(false);
         let mut shutdown = Box::pin(engine.clone().shutdown(a, transfers.clone(), async || {
             released.set(true);
             Ok(())
         }));
-        assert!(engine.core.check_open().is_err());
+        assert!(engine.session.check_open().is_err());
         assert_eq!(downloads.pop().unwrap().await, Err("closed"));
         assert_eq!(
             transfers.download((), async { Ok(vec![]) }).await,
@@ -225,20 +225,20 @@ fn disposal_during_required_scan_prevents_restore() {
         a.select(selection::DeviceRules::WithoutPdf);
         a.disk().put("note.md", "new");
         a.disk().gates.scan_read.close();
-        let mut restore = Box::pin(operations::history_mutation(&a, async |_| -> Result<()> {
+        let mut restore = Box::pin(session::history_mutation(&a, async |_| -> Result<()> {
             panic!("restore started after disposal")
         }));
         assert!(restore.as_mut().now_or_never().is_none());
         let shutdown = a
             .engine
-            .core
+            .session
             .scheduler
             .shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()));
         a.disk().gates.scan_read.open();
         assert!(restore.await.unwrap_err().contains("disposed"));
         shutdown.await.unwrap();
         assert!(
-            operations::history_mutation(&a, async |_| Ok(()))
+            session::history_mutation(&a, async |_| Ok(()))
                 .await
                 .unwrap_err()
                 .contains("disposed")
@@ -377,7 +377,7 @@ fn stop_or_store_replacement_during_history_handshake_closes_any_late_socket_onc
 
 #[test]
 fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
-    use crate::scheduler::Driver;
+    use crate::driver::Driver;
 
     for history_first in [false, true] {
         crate::test_support::run_ready(async {
@@ -426,15 +426,16 @@ fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
 
 #[test]
 fn a_block_batch_is_rejected_before_the_legacy_writer_scans_or_authorizes() {
-    use crate::{application::LegacyTransfers, realtime::SyncProtocol};
+    use crate::transfer::v2::LegacyTransfers;
+    use sync_protocol::realtime::SyncProtocol;
 
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         let socket = replica::Server::at_cursor(0);
         a.disk().put("note.md", "pending");
-        a.engine.core.invalidate();
+        a.engine.session.invalidate();
         a.vault.gates.authorizing.close();
-        assert!(!a.engine.core.scanned());
+        assert!(!a.engine.session.scanned());
         let result = a
             .push_legacy(
                 &socket,
@@ -446,29 +447,101 @@ fn a_block_batch_is_rejected_before_the_legacy_writer_scans_or_authorizes() {
             )
             .await;
         assert_eq!(result.err().as_deref(), Some("Unexpected sync protocol"));
-        assert!(!a.engine.core.scanned());
+        assert!(!a.engine.session.scanned());
         assert_eq!(a.remote.uploads.get(), 0);
         assert!(a.vault.trace.requests.borrow().is_empty());
     });
 }
 
 #[test]
+fn preview_binds_the_store_and_rules_before_consulting_the_socket() {
+    use crate::transfer::v3::{history::preview, tests::Client};
+
+    for reason in ["store changed", "rules changed"] {
+        crate::test_support::run_ready(async {
+            let (device, _) = pair();
+            let device = Rc::new(device);
+            let reader = Client::scheduled_reader();
+            device.live.blocks.replace(Some(reader.clone()));
+            let socket = replica::Server::at_cursor(0);
+            socket.v3.set(true);
+
+            let changed = device.clone();
+            socket
+                .on_negotiated
+                .set(Some(Box::new(move || match reason {
+                    "store changed" => reattach(&changed),
+                    _ => changed.engine.invalidate_file_rules(),
+                })));
+            let result = preview(&*device, &socket, reader.retained_version(), |_, _| {
+                panic!("preview used replacement authority")
+            })
+            .await;
+
+            assert_eq!(result, Err::<(), _>(reason.to_owned()));
+            assert_eq!(device.cursor(), 0);
+        });
+    }
+}
+
+#[test]
+fn version_preview_cannot_outlive_its_attachment_rules_or_protocol_during_host_open() {
+    use crate::transfer::v3::{history::preview, tests::Client};
+
+    for reason in ["store changed", "rules changed", "Unexpected sync protocol"] {
+        crate::test_support::run_ready(async {
+            let (device, _) = pair();
+            let device = Rc::new(device);
+            let reader = Client::scheduled_reader();
+            device.live.blocks.replace(Some(reader.clone()));
+            let socket = replica::Server::at_cursor(0);
+            socket.v3.set(true);
+
+            let opening = socket.clone();
+            let changed = device.during_callback("open_block", async move |device| match reason {
+                "store changed" => reattach(&device),
+                "rules changed" => device.engine.invalidate_file_rules(),
+                _ => opening.v3.set(false),
+            });
+            let result = preview(&*device, &socket, reader.retained_version(), |_, _| {
+                panic!("stale preview exposed content")
+            })
+            .await;
+            changed.await;
+            assert_eq!(result, Err::<(), _>(reason.to_owned()));
+            assert_eq!(device.cursor(), 0);
+
+            // A new preview on a valid session can still read the original version.
+            let next = replica::Server::at_cursor(0);
+            next.v3.set(true);
+            let bytes = preview(&*device, &next, reader.retained_version(), |_, bytes| {
+                Ok(bytes)
+            })
+            .await
+            .unwrap();
+            assert_eq!(bytes, b"from scheduler");
+            assert_eq!(device.cursor(), 0);
+        });
+    }
+}
+
+#[test]
 fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
-    use crate::scheduler::Driver;
+    use crate::driver::Driver;
 
     for v3 in [false, true] {
         crate::test_support::run_ready(async {
             let (a, _) = pair();
             if v3 {
-                a.live.blocks.replace(Some(
-                    crate::application::blocks::tests::Client::scheduled_reader(),
-                ));
+                a.live
+                    .blocks
+                    .replace(Some(crate::transfer::v3::tests::Client::scheduled_reader()));
             }
             a.engine.start(&a).await.unwrap();
             let session = Driver::connect(&a).await.unwrap().unwrap();
             let run = a
                 .engine
-                .core
+                .session
                 .scheduler
                 .schedule
                 .borrow()
@@ -503,16 +576,16 @@ fn scheduled_batch_cannot_switch_between_whole_file_and_block_writers() {
 
 #[test]
 fn a_schedule_callback_cannot_redirect_work_to_a_reopened_store() {
-    use crate::scheduler::{Driver, SESSION_STORE_CHANGED};
+    use crate::driver::{Driver, SESSION_STORE_CHANGED};
 
     for v3 in [false, true] {
         for on in ["push", "pull"] {
             crate::test_support::run_ready(async {
                 let (a, _) = pair();
                 if v3 {
-                    a.live.blocks.replace(Some(
-                        crate::application::blocks::tests::Client::scheduled_reader(),
-                    ));
+                    a.live
+                        .blocks
+                        .replace(Some(crate::transfer::v3::tests::Client::scheduled_reader()));
                 }
                 a.engine.start(&a).await.unwrap();
                 let session = Driver::connect(&a).await.unwrap().unwrap();
@@ -541,7 +614,7 @@ fn a_schedule_callback_cannot_redirect_work_to_a_reopened_store() {
 
 #[test]
 fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachment() {
-    use crate::scheduler::Driver;
+    use crate::driver::Driver;
 
     crate::test_support::run_ready(async {
         let (a, _) = pair();
@@ -566,7 +639,7 @@ fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachmen
 
 #[test]
 fn queued_scan_retries_interrupted_recovery_before_listing_files() {
-    use operations::queue_scan;
+    use session::queue_scan;
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
@@ -633,7 +706,7 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
 
 #[test]
 fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
-    use operations::queue_scan;
+    use session::queue_scan;
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
@@ -641,7 +714,7 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
         let mut scan = Box::pin(queue_scan(&a).unwrap());
         assert!(scan.as_mut().now_or_never().is_none());
         let released = Cell::new(false);
-        let mut shutdown = Box::pin(a.engine.core.scheduler.shutdown(
+        let mut shutdown = Box::pin(a.engine.session.scheduler.shutdown(
             || async { Ok::<_, String>(()) },
             async || {
                 released.set(true);
@@ -664,10 +737,10 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
 
 #[test]
 fn closed_socket_stops_queued_transfers_before_the_host_can_request_credentials() {
-    use crate::scheduler::connection::Socket;
+    use crate::driver::connection::Socket;
     let (mut device, _) = pair();
     let socket = replica::Server::at_cursor(0);
-    let policy = operations::FileOperation::new(&replay::Host(device.engine.clone()), true);
+    let policy = session::FileOperation::new(&replay::Host(device.engine.clone()), true);
     let uploads = device
         .session
         .upload_content(&socket, VAULT_ID.into(), policy.clone())
@@ -693,7 +766,7 @@ fn closed_socket_stops_queued_transfers_before_the_host_can_request_credentials(
 
 #[test]
 fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry() {
-    use crate::{
+    use sync_protocol::{
         realtime::{ReadSource, SyncProtocol},
         transport::DownloadRequest,
     };
@@ -705,25 +778,30 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
         let (a, _) = pair();
         let a = Rc::new(a);
         let mut executor = sync_native::Executor::default();
-        let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
+        let transfers =
+            sync_content::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
         if matches!(source, ReadSource::Standalone) {
             assert!(
                 a.engine
-                    .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
+                    .auxiliary_downloads(
+                        &transfers,
+                        a.engine.session.scheduler.watch_store(),
+                        source
+                    )
                     .is_err()
             );
             a.start_connected().now_or_never().unwrap().unwrap();
         }
         let open = || {
             if matches!(source, ReadSource::Standalone) && a.engine.links.session().is_none() {
-                crate::scheduler::Driver::connect(a.as_ref())
+                crate::driver::Driver::connect(a.as_ref())
                     .now_or_never()
                     .unwrap()
                     .unwrap()
                     .unwrap();
             }
             a.engine
-                .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
+                .auxiliary_downloads(&transfers, a.engine.session.scheduler.watch_store(), source)
                 .unwrap()
         };
         let downloads = open();
@@ -737,7 +815,7 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
         reattach(&a);
         assert_eq!(
             executor.run(queued).unwrap_err(),
-            scheduler::SESSION_STORE_CHANGED
+            driver::SESSION_STORE_CHANGED
         );
 
         let downloads = open();
@@ -760,7 +838,7 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
                 panic!("a refreshed token must not authorize the old GET")
             },
         ));
-        assert_eq!(retried.unwrap_err(), scheduler::SESSION_STORE_CHANGED);
+        assert_eq!(retried.unwrap_err(), driver::SESSION_STORE_CHANGED);
         let data = executor.run(open().download("vault", "id", (), async |_, check| {
             check()?;
             Ok(vec![1u8])

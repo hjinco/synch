@@ -37,7 +37,7 @@ export function snapshotSetup(platform: string, account: () => { baseUrl: string
         await device.close();
         await content.dispose();
         expect(vault.bypasses).toBe(0);
-        expect(runtime.hasInFlightSyncWork()).toBe(false);
+        expect(runtime.hasInFlightSync()).toBe(false);
       } finally {
         budget.dispose();
       }

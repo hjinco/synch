@@ -14,12 +14,9 @@ use super::{
     CopyIo, Destination, DownloadIo, Install, JournalWrite, MergeIo, PathKind, Repair, install,
     replay_download, replay_merge, save_copy,
 };
-use crate::{
-    Operation, blob, crypto,
-    mutation::Metadata,
-    mutation::{Context, Writer},
-    rules::{self, LocalTime},
-};
+use crate::execution::mutation::Writer;
+use sync_content::{Context, Metadata, Operation, blob, crypto};
+use sync_rules::{self as rules, LocalTime};
 use sync_vault_store::{Mutation, Op, RemoteRow, Row, Update, read};
 
 mod copy;

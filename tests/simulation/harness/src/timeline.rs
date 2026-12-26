@@ -9,7 +9,7 @@ use std::{
     task::{Context, Poll},
 };
 use sync_runtime::{
-    application::blocks::TransferChange, coordinator::Store as _, local::events::Change,
+    execution::coordinator::Store as _, local::events::Change, transfer::v3::TransferChange,
 };
 use sync_simulation_host::control::Lane;
 use sync_vault_io::Writer;

@@ -1,12 +1,13 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use sync_content::ports;
+use sync_content::{ports, transfer::Uploaded, upload::Host as ContentHost};
 use sync_resources::memory::{
     CiphertextCache as RetryCache, ContentReservation, Hold, Reservation,
 };
-use sync_runtime::{
+use sync_runtime::transfer::v2::{
+    Downloads, UploadContent,
     pull::payload::{self, Cached},
-    push::v2::payload as push,
+    push::payload as push,
 };
 use sync_vault_io::VaultContent;
 
@@ -79,10 +80,10 @@ impl<C> VaultContent for Io<C> {
 }
 pub struct DownloadContext {
     pub(super) vault: String,
-    pub(super) downloads: application::Downloads<LocalTasks<Error>>,
+    pub(super) downloads: Downloads<LocalTasks<Error>>,
 }
 pub type Download = Io<DownloadContext>;
-pub type Upload = Io<application::UploadContent<LocalTasks<Error>, Vec<u8>>>;
+pub type Upload = Io<UploadContent<LocalTasks<Error>, Vec<u8>>>;
 impl payload::Host for Download {
     type Crypto = Crypto;
     fn invalid(s: &str) -> Error {
@@ -111,7 +112,7 @@ impl payload::Host for Download {
             .downloads
             .download(&self.context.vault, id, (), async move |request, check| {
                 let _hold = hold;
-                let sync_runtime::transport::DownloadRequest::V2Blob { vault, id } = request;
+                let sync_protocol::transport::DownloadRequest::V2Blob { vault, id } = request;
                 if vault != access.vault {
                     return Err(invalid("Vault changed during download"));
                 }
@@ -137,7 +138,7 @@ impl payload::Host for Download {
         local::now()
     }
 }
-impl push::ContentHost for Upload {
+impl ContentHost for Upload {
     type Crypto = Crypto;
     fn invalid(s: &str) -> Error {
         invalid(s)
@@ -190,13 +191,13 @@ impl push::Host for Upload {
         bytes: Vec<u8>,
         hold: Hold,
         _: &(),
-    ) -> Result<push::Uploaded> {
+    ) -> Result<Uploaded> {
         let access = self.run.access.clone();
         let vault_fs = self.run.vault.clone();
         let path_check = path.to_owned();
         self.context
             .upload(id, path, bytes, (), async move |vault, id, bytes, check| {
-                use sync_runtime::transfer::UploadFailure;
+                use sync_content::transfer::UploadFailure;
                 if vault != access.vault {
                     return Err(UploadFailure::Host(invalid("Vault changed during upload")));
                 }

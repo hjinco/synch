@@ -1,7 +1,7 @@
 use super::*;
-impl Runtime for &Device {
+impl RulesHost for &Device {
     type Error = String;
-    fn current_rules(&self) -> Result<Rc<operations::FileSelection>> {
+    fn current_rules(&self) -> Result<Rc<session::FileSelection>> {
         Ok(self
             .disk()
             .identity
@@ -19,13 +19,13 @@ impl Runtime for &Device {
     }
 
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
-        operations::config::apply(&self.engine.coordinator().unwrap(), *self, ids, || Ok(())).await
+        session::config::apply(&self.engine.coordinator().unwrap(), *self, ids, || Ok(())).await
     }
 }
-impl<'a> operations::FileHost for &'a Device {
+impl<'a> session::FileHost for &'a Device {
     type Resolver = &'a aliases::Spellings;
-    fn operations(&self) -> &operations::Operations {
-        &self.engine.core
+    fn session_state(&self) -> &session::SessionState {
+        &self.engine.session
     }
     fn resolver(&self) -> Option<Self::Resolver> {
         Some(&self.disk().spellings)
@@ -120,12 +120,12 @@ impl<'a> reconcile::Scan for Scanner<'a> {
     }
 }
 
-impl operations::LocalHost for &Device {
+impl session::LocalHost for &Device {
     type FileStore = Rc<Vault>;
-    fn attachment(&self) -> Option<operations::Attachment<Rc<Vault>>> {
+    fn attachment(&self) -> Option<session::Attachment<Rc<Vault>>> {
         self.engine.attached()
     }
-    async fn replay_files(&self, attachment: &operations::Attachment<Rc<Vault>>) -> Result<()> {
+    async fn replay_files(&self, attachment: &session::Attachment<Rc<Vault>>) -> Result<()> {
         let operation = attachment.file_operation(self, "local work")?;
         attachment
             .store
@@ -151,11 +151,11 @@ impl operations::LocalHost for &Device {
 
 impl Device {
     pub(crate) async fn scan(&self) -> Result<()> {
-        operations::queue_scan(self)?.await.map(drop)
+        session::queue_scan(self)?.await.map(drop)
     }
 }
 
-impl<'a> operations::ScanHost for &'a Device {
+impl<'a> session::ScanHost for &'a Device {
     type Listing = Scanner<'a>;
     fn prepare_listing(
         &self,
@@ -282,6 +282,6 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
 impl Device {
     pub(super) async fn recover(&self) -> Result<()> {
         let attachment = self.engine.attachment()?;
-        operations::LocalHost::replay_files(&self, &attachment).await
+        session::LocalHost::replay_files(&self, &attachment).await
     }
 }

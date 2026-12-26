@@ -2,9 +2,11 @@
 //! mutations inside the same transaction that supplied their input records.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, rc::Rc};
-use sync_runtime::SessionStore;
-use sync_runtime::application::pull::PullStore;
-use sync_runtime::pull::Marker;
+use sync_runtime::{
+    SessionStore,
+    execution::selection::{Marker, PullStore},
+    transfer::v2::push::Backend,
+};
 use sync_vault_store::{self as store, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, Tables};
 
 use crate::{
@@ -149,7 +151,7 @@ impl Store {
             [], |r| Ok((store::Progress {completed_entries:r.get(0)?,total_entries:r.get(1)?},r.get(2)?)),
         )?)
     }
-    pub(crate) fn reconcile_entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>> {
+    pub(crate) fn reconcile_entries(&self) -> Result<Vec<sync_runtime::local::reconcile::Entry>> {
         entries::scan(self.db())
     }
     fn commit(&self, plan: Plan, blobs: &[Option<RemoteBlob<Vec<u8>>>]) -> Result<bool> {
@@ -335,7 +337,7 @@ impl PullStore for Store {
     }
 }
 
-impl sync_runtime::coordinator::Store for Store {
+impl sync_runtime::execution::coordinator::Store for Store {
     type Error = Error;
     async fn owner(&self, path: &str) -> Result<Option<String>> {
         store::entry_id_for_path(self, path.into()).await
@@ -350,7 +352,7 @@ impl sync_runtime::coordinator::Store for Store {
         matches!(e, Error::StaleLocal)
     }
 }
-impl sync_runtime::push::storage::Backend for Store {
+impl Backend for Store {
     fn invalid(s: &str) -> Error {
         Error::Local(s.into())
     }

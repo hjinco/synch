@@ -13,8 +13,11 @@ test-support = ["sync-runtime/test-support", "dep:base64"]
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 sync-content = { path = "../sync-content" }
+sync-diagnostics = { path = "../sync-diagnostics" }
 sync-platform = { path = "../sync-platform" }
+sync-protocol = { path = "../sync-protocol" }
 sync-resources = { path = "../sync-resources" }
+sync-rules = { path = "../sync-rules" }
 sync-runtime = { path = "../sync-runtime" }
 sync-vault-io = { path = "../sync-vault-io" }
 sync-vault-store = { path = "../sync-vault-store" }

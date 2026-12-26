@@ -2,9 +2,9 @@
 //! disposal, including its persisted note acknowledgement and restart cursor.
 use super::*;
 use std::cell::Cell;
+use sync_protocol::transport::v3::{Reply, Request};
 use sync_resources::memory::{ResourceLimits, ResourceProfile};
-use sync_runtime::application::pull::PullStore;
-use sync_runtime::transport::v3::{Reply, Request};
+use sync_runtime::execution::selection::PullStore;
 use sync_vault_store::{Lookup, Tables};
 
 pub(super) async fn open(
@@ -13,7 +13,7 @@ pub(super) async fn open(
     key: Zeroizing<Vec<u8>>,
     tasks: LocalTasks<Error>,
 ) -> Result<Run> {
-    sync_runtime::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
+    sync_protocol::realtime::test_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
     let caps = ResourceLimits {
         bytes: 44 << 20,
         protected_bytes: 8 << 20,

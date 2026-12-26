@@ -1,7 +1,7 @@
 use super::{AppData, check_version};
 use crate::{Error, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use sync_runtime::realtime::DeploymentState;
+use sync_protocol::realtime::DeploymentState;
 
 fn deployment_url(base: &str) -> Result<reqwest::Url> {
     let url =
@@ -37,9 +37,9 @@ impl AppData {
     pub(crate) fn local_deployment(
         &self,
         base: &str,
-    ) -> Result<(sync_runtime::realtime::Deployment, DeploymentState)> {
+    ) -> Result<(sync_protocol::realtime::Deployment, DeploymentState)> {
         let url = deployment_url(base)?;
-        let deployment = sync_runtime::realtime::Deployment::from_hostname(url.host_str());
+        let deployment = sync_protocol::realtime::Deployment::from_hostname(url.host_str());
         let db =
             Connection::open_with_flags(self.registry_path()?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         check_version(&db, 1)?;

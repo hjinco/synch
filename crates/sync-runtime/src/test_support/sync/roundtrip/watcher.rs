@@ -1,11 +1,11 @@
 //! Each notification reads its own path after the coordinator admits it.
 use super::*;
 use crate::{
+    execution::mutation::Writer,
     local::{
         Paths,
         events::{self, Change, Events, Observer, dispatch},
     },
-    mutation::{self, Writer},
 };
 
 struct Watch<'a> {
@@ -28,7 +28,7 @@ impl Writer for Watch<'_> {
         &self,
         path: &str,
         hash: Option<&str>,
-        context: mutation::Context<'_>,
+        context: sync_content::Context<'_>,
     ) -> Result<String> {
         self.disk.gates.event_encrypt.wait().await;
         self.disk.encrypt(path, hash, context).await
@@ -72,7 +72,7 @@ impl Device {
         self.queue_event(path, change).await.unwrap();
     }
     async fn observe_change(&self, path: &str, change: Change) -> Result<events::Outcome> {
-        let version = self.engine.core.file_version();
+        let version = self.engine.session.file_version();
         self.observe_checked(&self.engine.attachment()?, path, change, &|| {
             version.check_host(&self, "local work")
         })
@@ -80,7 +80,7 @@ impl Device {
     }
     async fn observe_checked(
         &self,
-        attachment: &operations::Attachment<Rc<Vault>>,
+        attachment: &session::Attachment<Rc<Vault>>,
         path: &str,
         change: Change,
         check: &dyn Fn() -> Result<()>,
@@ -105,7 +105,7 @@ impl Device {
         path: &str,
         change: Change,
     ) -> impl Future<Output = Result<&'static str>> {
-        crate::operations::events::submit(self, Incoming(path.into(), change)).unwrap()
+        crate::session::events::submit(self, Incoming(path.into(), change)).unwrap()
     }
 }
 
@@ -148,11 +148,11 @@ impl dispatch::Source for Incoming {
         unreachable!("typed file events need no inspection")
     }
 }
-impl crate::operations::events::EventHost for &Device {
+impl crate::session::events::EventHost for &Device {
     type File = ();
     async fn observe(
         &self,
-        attachment: &operations::Attachment<Rc<Vault>>,
+        attachment: &session::Attachment<Rc<Vault>>,
         path: String,
         change: Change,
         _: Option<()>,
@@ -160,11 +160,11 @@ impl crate::operations::events::EventHost for &Device {
     ) -> Result<events::Outcome> {
         self.observe_checked(attachment, &path, change, check).await
     }
-    fn record(&self, _: &crate::operations::events::QueuedEvent<'_>) -> Result<()> {
+    fn record(&self, _: &crate::session::events::QueuedEvent<'_>) -> Result<()> {
         Ok(())
     }
     fn notify(&self) -> Result<()> {
-        self.engine.core.scheduler.notify_local(*self)
+        self.engine.session.scheduler.notify_local(*self)
     }
 }
 
@@ -217,13 +217,13 @@ fn flush_waits_for_the_watcher_transaction() {
         a.disk().gates.event_commit.close();
         let mut edit = Box::pin(a.queue_event("note.md", Change::Create));
         assert!(edit.as_mut().now_or_never().is_none());
-        assert!(a.engine.core.scheduler.local.busy());
-        let mut flush = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
+        assert!(a.engine.session.scheduler.local.busy());
+        let mut flush = Box::pin(a.engine.session.scheduler.flush_and_wait(&a));
         assert!(flush.as_mut().now_or_never().is_none());
         a.disk().gates.event_commit.open();
         assert_eq!(edit.await.unwrap(), "queued");
         flush.await.unwrap();
-        assert!(!a.engine.core.scheduler.local.busy());
+        assert!(!a.engine.session.scheduler.local.busy());
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     }
     .now_or_never()
@@ -232,7 +232,7 @@ fn flush_waits_for_the_watcher_transaction() {
 
 #[test]
 fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
-    use operations::queue_scan;
+    use session::queue_scan;
     for reattach in [false, true] {
         async {
             let (a, b) = pair();

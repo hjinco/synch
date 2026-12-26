@@ -1,8 +1,9 @@
 import { benchmarkSelection } from "../measurement/selection";
 import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/access";
-import * as runtime from "@synch/sync-runtime";
+import type { SyncChangeSourceContext } from "@synch/sync-runtime";
+import { attachBenchmarkVault, createRuntime, transferControls } from "./runtime";
 import * as testing from "@synch/sync-runtime/testing";
-import type { SyncEngine as SyncRuntime, SyncEngineDeps } from "@synch/sync-runtime/testing";
+import type { SyncEngine, SyncEngineDeps } from "@synch/sync-runtime/testing";
 import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
@@ -15,52 +16,20 @@ import { SyncMetrics } from "../measurement/metrics";
 import { deviceTokens } from "./tokens";
 import { directScenario, type Scenario } from "../planning/profiles";
 
-// The comparison driver runs this same file against historical checkouts.
-type LegacyConstructor = new (deps: SyncEngineDeps) => SyncRuntime;
-function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => SyncRuntime } | {
-  SyncRuntime?: LegacyConstructor;
-  SyncEngine?: LegacyConstructor;
-}) {
-  if ("createSyncRuntime" in exports && exports.createSyncRuntime) return exports.createSyncRuntime;
-  const Runtime = ("SyncRuntime" in exports && exports.SyncRuntime) || ("SyncEngine" in exports && exports.SyncEngine);
-  if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
-  return (deps: SyncEngineDeps) => new Runtime(deps);
-}
-
-const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
-
-// Older comparison checkouts expose only the transfer-level drain.
-function drain(runtime: Pick<SyncRuntime, "drain"> | { flushDebouncedPushAndWaitForInFlight(): Promise<void> }) {
-  return "drain" in runtime ? runtime.drain() : runtime.flushDebouncedPushAndWaitForInFlight();
-}
-
 // A transfer can finish while a concurrent watcher still owns the push
 // timer. Flush that save once. A stopped or otherwise incomplete transfer
 // must fail, even if a previous call on this device recorded a save.
 export async function syncAndDrain(
-  runtime: Pick<SyncRuntime, "syncNow" | "hasInFlightSyncWork" | "drain">,
+  runtime: Pick<SyncEngine, "transferNow" | "hasInFlightSync" | "drain">,
   saves: readonly Promise<void>[],
 ) {
   const previous = saves.length;
-  const idle = await runtime.syncNow();
-  if (!idle && (saves.length === previous || !runtime.hasInFlightSyncWork())) {
-    throw new Error("syncNow did not complete successfully");
+  const idle = await runtime.transferNow();
+  if (!idle && (saves.length === previous || !runtime.hasInFlightSync())) {
+    throw new Error("transferNow did not complete successfully");
   }
   if (saves.length) await Promise.all(saves);
-  await drain(runtime);
-}
-
-// The same benchmark runs against historical checkouts that only expose setStore.
-async function attachBenchmarkVault(
-  runtime: SyncRuntime | { setStore(store: Device["store"]): void },
-  store: Device["store"],
-  remoteVaultId: string,
-) {
-  if ("attachVault" in runtime) return runtime.attachVault(store, remoteVaultId);
-  runtime.setStore(store);
-  const localVaultId = await store.readLocalVaultId();
-  await store.writeSyncConnection({ localVaultId, remoteVaultId, lastPulledCursor: 0 });
-  return localVaultId;
+  await runtime.drain();
 }
 
 // Repeatable pressure during the scan only. Concurrent reads model a
@@ -93,7 +62,8 @@ export class Device {
   private interruptedAt?: number;
   private resumeToFirstFileMs?: number;
   readonly metrics = new SyncMetrics();
-  readonly runtime: SyncRuntime;
+  readonly runtime: SyncEngine;
+  private readonly transfers: ReturnType<typeof transferControls>;
   readonly errors: string[] = [];
   private deferred = true;
   private measuring = false;
@@ -106,7 +76,7 @@ export class Device {
   downloadRequests = 0;
   downloadedBytes = 0;
   pageRequests = 0;
-  private changes?: runtime.SyncChangeSourceContext;
+  private changes?: SyncChangeSourceContext;
   private edits: { path: string; bytes: Uint8Array; after: number }[] = [];
   private readonly saves: Promise<void>[] = [];
   private completed = 0;
@@ -147,7 +117,7 @@ export class Device {
     }
     if (this.completed === this.interruptAt) {
       this.interruptedAt = this.completed;
-      this.runtime.stopAutoSync("all-sessions");
+      this.transfers.stopTransfers("all-sessions");
     }
     if (this.edits.length && this.completed >= this.edits[0].after) {
       const edit = this.edits.shift()!;
@@ -269,12 +239,13 @@ export class Device {
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     } satisfies SyncEngineDeps);
+    this.transfers = transferControls(this.runtime);
   }
   async initialize(remote: TestVault) {
     this.localId = await attachBenchmarkVault(this.runtime, this.store, remote.id);
   }
   async connect() {
-    if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
+    if (!(await this.transfers.startTransfers()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
   }
   async queue(paths: string[], priorityEdits = 0) {
     if (priorityEdits) {
@@ -324,9 +295,9 @@ export class Device {
   async sync() {
     this.deferred = false;
     try {
-      await syncAndDrain(this.runtime, this.saves);
+      await syncAndDrain(this.transfers, this.saves);
       if (this.errors.length) throw new Error(this.errors.join("; "));
-      if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
+      if (this.transfers.hasInFlightSync() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");
     } finally { this.deferred = true; }
   }
@@ -354,9 +325,9 @@ export class Device {
     };
     this.deferred = false;
     try {
-      const finished = await this.runtime.syncNow();
+      const finished = await this.transfers.transferNow();
       if (finished || !this.interruptedAt || this.completed >= files) throw new Error("Pull did not stop mid-transfer");
-      await drain(this.runtime);
+      await this.transfers.drain();
     } finally { this.deferred = true; }
     await this.connect();
     resumedAt = performance.now();

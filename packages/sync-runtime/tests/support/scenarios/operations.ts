@@ -98,12 +98,12 @@ export async function pushAcrossReconnects(service: ReturnType<typeof testPush>,
   onTestFinished(() => loop.dispose());
   return async () => {
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       if (failure) throw failure.error;
     } finally {
       failure = undefined;
-      loop.stopAutoSync();
+      loop.stopTransfers();
     }
   };
 }

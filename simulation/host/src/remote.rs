@@ -7,13 +7,14 @@ use std::{
     ops::Bound::{Excluded, Included},
 };
 use sync_content::v3::{FileDigest, Id};
-use sync_runtime::{
-    application::blocks::Page,
-    memory::Hold,
-    pull,
-    push::commit::BatchReply,
+use sync_protocol::{
     realtime::V3Mutation,
     transport::v3::{self as http, Reply},
+};
+use sync_resources::memory::Hold;
+use sync_runtime::{
+    execution::{listing::Request, publication::BatchReply},
+    transfer::v3::Page,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -97,7 +98,7 @@ impl Remote {
         Ok(seq)
     }
 
-    fn page(&self, req: &pull::Request) -> Result<Value> {
+    fn page(&self, req: &Request) -> Result<Value> {
         let target = req.target_cursor.unwrap_or(self.cursor);
         let after = req
             .after
@@ -535,7 +536,7 @@ impl Device {
         self.store.verify_heads(remote.heads.values(), &files)
     }
 
-    fn page_reply(&self, request: &pull::Request) -> Result<Value> {
+    fn page_reply(&self, request: &Request) -> Result<Value> {
         let remote = self.remote.borrow();
         #[cfg(feature = "api")]
         if let Some(server) = &remote.engine {
@@ -601,7 +602,7 @@ impl Device {
         ))
     }
 
-    pub async fn list_page(&self, request: &pull::Request) -> Result<Page> {
+    pub async fn list_page(&self, request: &Request) -> Result<Page> {
         let mut span = self.clock.span(Kind::Page);
         self.stats().borrow_mut().page_requests += 1;
         span.check(self.clock.boundary(crate::Fault::NetworkError).await)?;

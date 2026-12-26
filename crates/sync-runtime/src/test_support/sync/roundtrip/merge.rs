@@ -606,7 +606,7 @@ async fn assert_preserved(b: &Device, id: &str, original: &[u8], copies: &[&[u8]
     assert_eq!(files.len(), copies.len() + 1);
     for bytes in copies {
         assert!(files.iter().any(
-            |(path, body)| crate::rules::conflict_original(path).as_deref() == Some(NOTE)
+            |(path, body)| sync_rules::conflict_original(path).as_deref() == Some(NOTE)
                 && body == bytes
         ));
     }
@@ -750,7 +750,11 @@ fn rename_preserves_identity_on_either_side_of_merge_recovery() {
             );
             let writes = b.disk().tables.pending_writes.take().unwrap();
             assert!(!writes.is_empty());
-            assert!(writes.iter().all(|op| *op == crate::Operation::Upsert));
+            assert!(
+                writes
+                    .iter()
+                    .all(|op| *op == sync_content::Operation::Upsert)
+            );
             assert!(b.disk().journals.borrow().is_empty());
             assert_eq!(b.entry_id("renamed.md").await, id);
             assert_eq!(b.vault.mutations().await.unwrap().len(), 1);
@@ -870,12 +874,12 @@ fn restarting_after_a_binary_conflict_copy_preserves_each_version_once() {
                     .files
                     .borrow()
                     .keys()
-                    .find(|p| crate::rules::conflict_original(p).as_deref() == Some(path))
+                    .find(|p| sync_rules::conflict_original(p).as_deref() == Some(path))
                     .unwrap()
                     .clone();
                 b.disk().put(&copy, "edited copy");
             }
-            b.vault.policy.wall_clock.set(Some(crate::rules::LocalTime {
+            b.vault.policy.wall_clock.set(Some(sync_rules::LocalTime {
                 day: 3,
                 ..TEST_TIME
             }));

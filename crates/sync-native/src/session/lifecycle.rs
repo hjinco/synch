@@ -1,12 +1,14 @@
 use super::*;
-use application::{ApplicationHost, AuxiliaryHost, CommandHost, Handshake, SessionHost};
 use std::time::Duration;
+use sync_protocol::realtime::Storage;
 use sync_runtime::{
-    realtime::Storage,
-    scheduler::{
+    command::{self, CommandHost},
+    driver::{
         connection::{Host, Listener, ListenerHost},
         errors::{FailureHost, Kind, Stopped},
     },
+    runtime::{ApplicationHost, Event, Handshake, SessionHost},
+    transfer::AuxiliaryHost,
 };
 use tokio::sync::watch::Receiver;
 
@@ -122,7 +124,7 @@ impl ListenerHost for Run {
     }
     fn unavailable_close(&self, code: u16, reason: &str, _: &()) -> Result<Option<Error>> {
         Ok(
-            (code == 4403 && !sync_runtime::realtime::paused(code, reason)).then(|| {
+            (code == 4403 && !sync_protocol::realtime::paused(code, reason)).then(|| {
                 Error::Remote {
                     code: "vault_access_revoked".into(),
                     message: reason.to_owned(),
@@ -162,8 +164,8 @@ impl AuxiliaryHost<Socket> for Run {
             .await
     }
 }
-impl scheduler::Clock for Run {
-    fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
+impl driver::Clock for Run {
+    fn schedule(&self, tick: driver::Tick) -> driver::CancelTimer {
         let (handle, reg) = AbortHandle::new_pair();
         let weak = Rc::downgrade(&self.0);
         self.tasks.spawn(async move {
@@ -191,7 +193,7 @@ impl scheduler::Clock for Run {
         Box::new(move || handle.abort())
     }
 }
-impl scheduler::Control for Run {
+impl driver::Control for Run {
     fn defer(&self) -> bool {
         self.observer.as_ref().is_some_and(|o| o.defer())
     }
@@ -218,9 +220,7 @@ impl scheduler::Control for Run {
         eprintln!("Scan failed: {e}");
         self.last_error.replace(Some(e));
     }
-}
-impl scheduler::Runtime for Run {
-    fn retry(&self, r: scheduler::Retry) -> Result<()> {
+    fn retry(&self, r: driver::Retry) -> Result<()> {
         eprintln!("Retrying sync in {:.1}s", r.delay_ms / 1000.);
         Ok(())
     }
@@ -259,10 +259,10 @@ impl ApplicationHost<Socket> for Run {
     fn can_sync(&self) -> bool {
         self.terminal.borrow().is_none() && !self.engine.disposed()
     }
-    fn scan_io(&self) -> impl sync_runtime::operations::ScanHost<Error = Error> + '_ {
+    fn scan_io(&self) -> impl sync_runtime::session::ScanHost<Error = Error> + '_ {
         self.clone()
     }
-    fn report(&self, _: application::Event<'_>) -> Result<()> {
+    fn report(&self, _: Event<'_>) -> Result<()> {
         Ok(())
     }
 }
@@ -280,7 +280,7 @@ impl CommandHost<Socket> for Run {
 }
 impl Run {
     pub async fn synchronize(self) -> Result<()> {
-        let result = application::sync_once(self.clone(), |s| {
+        let result = command::sync_once(self.clone(), |s| {
             println!(
                 "Scanned {} files ({} to upload, {} to delete).",
                 s.files_scanned, s.files_queued_for_upsert, s.files_queued_for_delete

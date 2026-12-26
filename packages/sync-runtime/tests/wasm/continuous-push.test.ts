@@ -52,7 +52,7 @@ describe("continuous push", () => {
       pushDeps: { ...deps, getSyncToken: authorize, blobClient: { uploadBlob } },
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "local_vault_replaced" }));
       expect(authorize).not.toHaveBeenCalled();
@@ -105,7 +105,7 @@ describe("continuous push", () => {
       },
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(retryError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: expected }));
       expect(onError).toHaveBeenCalledExactlyOnceWith(retryError.mock.calls[0]![0]);
@@ -143,7 +143,7 @@ describe("continuous push", () => {
       pushDeps: { ...deps, blobClient: { async uploadBlob() {} } },
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(onError.mock.calls.map(([error]) => error)).toEqual([first, expect.objectContaining({ code: "local_vault_replaced" })]);
       expect(await store.listDirtyEntries()).toHaveLength(1);
@@ -176,7 +176,7 @@ describe("continuous push", () => {
       onError: error => { errors.push(error); },
     });
     try {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
       expect(errors).toEqual([]);
       expect(batches.some(batch => batch.length > 1)).toBe(true);
@@ -188,7 +188,7 @@ describe("continuous push", () => {
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(await store.getCursor()).toBe(end);
     } finally {
-      loop.stopAutoSync();
+      loop.stopTransfers();
       await deps.contentRuntime.dispose();
       await store.close();
     }
@@ -213,8 +213,8 @@ describe("continuous push", () => {
       onTerminalStop,
     });
     try {
-      await loop.startAutoSync();
-      expect(await loop.syncNow()).toBe(false);
+      await loop.startTransfers();
+      expect(await loop.transferNow()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
     } finally {
       await loop.dispose();

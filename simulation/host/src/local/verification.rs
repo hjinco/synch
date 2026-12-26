@@ -2,7 +2,7 @@
 //! Verification must not schedule a scan or transfer.
 use super::{Change, Decision, Device, Result};
 use std::cell::OnceCell;
-use sync_runtime::Operation;
+use sync_content::Operation;
 
 pub(super) struct Edit {
     path: String,

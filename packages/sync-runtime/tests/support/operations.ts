@@ -74,7 +74,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   return {
     openLoop,
     pushNow: (session: SyncRealtimeSession) => runSync(hooks => openLoop(session, hooks), async loop => {
-      await loop.startAutoSync();
+      await loop.startTransfers();
       await pushNow(loop);
     }),
   };
@@ -109,12 +109,12 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
       // and wait for the pull without flushing the pending push.
       const paused = { ...pipeline, timer: () => () => {} };
       await runSync(hooks => openLoop(socket, hooks, paused), async (loop, checkErrors) => {
-        await loop.startAutoSync();
+        await loop.startTransfers();
         checkErrors();
-        await loop.waitForSyncWork();
+        await loop.waitForTransfers();
         if (!requested) {
           loop.advanceCursor();
-          await loop.waitForSyncWork();
+          await loop.waitForTransfers();
         }
       });
     },

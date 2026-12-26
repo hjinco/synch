@@ -106,7 +106,7 @@ cursor, V3 upload requests and V3 commit replies. Only the cursor includes
 the imported revisions. See the [recovery](../tests/simulation/regressions/cases/legacy.rs)
 and [history](../tests/simulation/regressions/cases/history.rs) scenarios.
 Keep V2 writer, dispatch and lost-reply tests in
-[sync-runtime](../crates/sync-runtime/src/application/blocks/tests/scheduled/upgrade.rs).
+[sync-runtime](../crates/sync-runtime/src/transfer/v3/tests/scheduled/upgrade.rs).
 
 ## Reproduce a schedule
 

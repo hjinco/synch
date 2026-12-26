@@ -81,7 +81,7 @@ it("keeps a cancelled listing charged until it settles and never deletes from it
   const scan = device.runtime.reconcileOnce();
   try {
     await expect.poll(() => list.mock.calls.length).toBeGreaterThan(0);
-    device.runtime.stopAutoSync();
+    device.runtime.stopTransfers();
     await expect(scan).rejects.toThrow(/cancelled/i);
     const waits = device.runtime.admissionMetrics()!.admissionWaits;
     const read = vi.fn(async () => new Uint8Array(1));
@@ -114,7 +114,7 @@ it("discards a late missing result from a stopped watcher", async () => {
   const event = device.change({ operation: "watch", path, inspect });
   try {
     await expect.poll(() => inspect.mock.calls.length).toBe(1);
-    device.runtime.stopAutoSync();
+    device.runtime.stopTransfers();
     await expect(event).rejects.toThrow(/cancelled/i);
   } finally {
     result.resolve("missing");

@@ -40,7 +40,7 @@ export class SyncRuntime {
      */
     getPresenceEntryIds(paths: readonly string[]): Promise<(string | null)[]>;
     getPresencePath(id: string): Promise<string | null>;
-    hasInFlightSyncWork(): boolean;
+    hasInFlightSync(): boolean;
     hasPendingMutations(): Promise<boolean>;
     hasStore(): boolean;
     invalidateDeviceFileRules(): void;
@@ -59,23 +59,23 @@ export class SyncRuntime {
     registerVaultEvents(): void;
     restoreDeletedEntries(entries: import('../../src/types').RestorableEntry[]): Promise<import('../../src/types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../../src/types').EntryVersion): Promise<void>;
-    resumeScheduledSync(): Promise<void>;
+    resumeAutoSync(): Promise<void>;
     /**
      * Pass an empty list to watch availability only, or null to unsubscribe.
      */
     setPresenceWatch(ids?: string[] | null): void;
     setStorageStatusWatching(enabled: boolean): void;
     shouldSyncPath(path: string): boolean;
-    startAutoSync(): Promise<boolean>;
-    startScheduledSync(): Promise<void>;
+    startAutoSync(): Promise<void>;
+    startTransfers(): Promise<boolean>;
     stopAutoSync(scope?: import('../../src/types').SyncStopScope | null): void;
-    stopSession(scope?: import('../../src/types').SyncStopScope | null): void;
-    syncFiles(): Promise<void>;
-    syncNow(): Promise<boolean>;
+    stopTransfers(scope?: import('../../src/types').SyncStopScope | null): void;
+    syncNow(): Promise<void>;
     syncOnce(scanned: ((scan: import('../../src/host/local').ScanResult) => void) | undefined): Promise<import('../../src/host/local').SyncResult>;
+    transferNow(): Promise<boolean>;
     updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>): Promise<void>;
     updatePresence(id: string, selection: import('../../src/transport/realtime/contracts').PresenceSelection): void;
-    waitForSyncWork(): Promise<void>;
+    waitForTransfers(): Promise<void>;
 }
 
 /**
@@ -240,7 +240,7 @@ export interface InitOutput {
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_getPresenceEntryIds: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_getPresencePath: (a: number, b: number, c: number) => unknown;
-    readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
+    readonly syncruntime_hasInFlightSync: (a: number) => number;
     readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasStore: (a: number) => number;
     readonly syncruntime_invalidateDeviceFileRules: (a: number) => void;
@@ -259,20 +259,20 @@ export interface InitOutput {
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
-    readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
+    readonly syncruntime_resumeAutoSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
     readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_startAutoSync: (a: number) => unknown;
-    readonly syncruntime_startScheduledSync: (a: number) => unknown;
+    readonly syncruntime_startTransfers: (a: number) => unknown;
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
-    readonly syncruntime_stopSession: (a: number, b: number) => [number, number];
-    readonly syncruntime_syncFiles: (a: number) => unknown;
+    readonly syncruntime_stopTransfers: (a: number, b: number) => [number, number];
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
+    readonly syncruntime_transferNow: (a: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
-    readonly syncruntime_waitForSyncWork: (a: number) => unknown;
+    readonly syncruntime_waitForTransfers: (a: number) => unknown;
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly writeVaultBytes: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

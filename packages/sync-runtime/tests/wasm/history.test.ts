@@ -234,7 +234,7 @@ describe("History sessions", () => {
     const runtime = await createService(store, { session });
     const pending = runtime.listDeletedEntries(null, 25);
     await started.promise;
-    runtime.stopAutoSync();
+    runtime.stopTransfers();
     expect(close).toHaveBeenCalledOnce();
     release.resolve();
     await expect(pending).rejects.toThrow("websocket closed");
