@@ -1,5 +1,5 @@
 import { getConflictOriginalPath } from "@synch/sync-runtime/rules";
-import { FileView, TextFileView, TFile, setIcon, type Plugin, type TAbstractFile } from "obsidian";
+import { FileView, TFile, setIcon, type Plugin, type TAbstractFile } from "obsidian";
 import { t } from "../../i18n";
 import { createNativeButton } from "../native-button";
 import { openConflictComparison } from "./conflict-comparison";
@@ -30,22 +30,10 @@ export function registerConflictFileActions(plugin: Plugin, controller: Conflict
       vault.getFileByPath(copy.path) !== copy) return;
     const copyPath = copy.path;
 
-    // A pending editor save is invisible to the on-disk snapshot checks.
-    function checkEditors() {
-      workspace.iterateAllLeaves(({ view }) => {
-        if (view instanceof TextFileView && view.file &&
-          (view.file.path === originalPath || view.file.path === copyPath) &&
-          view.getViewData() !== view.data) {
-          throw new Error(t("conflict.unsaved"));
-        }
-      });
-    }
-
     loading = true;
     try {
       await openConflictComparison(app, controller, { copyPath, originalPath }, {
         active: () => !stopped,
-        checkEditors,
       });
     } finally {
       loading = false;

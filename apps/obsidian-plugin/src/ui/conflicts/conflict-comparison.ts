@@ -7,7 +7,6 @@ import type { ConflictViewController } from "./conflict-view";
 
 interface ComparisonEvents {
   active(): boolean;
-  checkEditors?(): void;
   setResolving?(value: boolean): void;
   resolved?(): Promise<void>;
 }
@@ -26,7 +25,6 @@ export async function openConflictComparison(
   }
 
   try {
-    events.checkEditors?.();
     const preview = await controller.previewConflict(copyPath);
     if (!events.active()) return;
 
@@ -41,7 +39,6 @@ export async function openConflictComparison(
         if (!(await openConfirmModal(app, question, t("conflict.resolve"))) || !events.active()) return;
       }
 
-      events.checkEditors?.();
       events.setResolving?.(true);
       try {
         await controller.resolveConflict(copyPath, action, preview);

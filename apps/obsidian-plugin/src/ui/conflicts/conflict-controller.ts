@@ -1,5 +1,5 @@
 import { getConflictOriginalPath, isImagePath } from "@synch/sync-runtime/rules";
-import { TFile, TFolder, type Plugin, type WorkspaceLeaf } from "obsidian";
+import { TextFileView, TFile, TFolder, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 import {
@@ -11,6 +11,7 @@ import {
   type ConflictFileSnapshot,
 } from "./conflict-preview";
 
+import { t } from "../../i18n";
 import type { SynchConflictFile } from "../contracts";
 import {
   findConflictFiles,
@@ -134,6 +135,7 @@ export class SynchConflictController implements ConflictViewController {
   /** Capture the exact bytes to compare and later validate, even for images. */
   async previewConflict(copyPath: string): Promise<ConflictPreview> {
     const originalPath = this.originalPathFor(copyPath);
+    this.assertEditorsSaved(originalPath, copyPath);
     const { original, copy } = await this.readPair(originalPath, copyPath);
     const originalText = original ? decodeConflictText(original.bytes) : null;
     const copyText = decodeConflictText(copy.bytes);
@@ -200,6 +202,7 @@ export class SynchConflictController implements ConflictViewController {
 
       if (!current.original) {
         await this.ensureParentFolders(originalPath);
+        this.assertEditorsSaved(originalPath, copyPath);
         this.assertCurrent(current.copy);
         if (vault.getAbstractFileByPath(originalPath)) throw filesChanged();
         // createBinary fails if another writer creates the path during I/O.
@@ -208,6 +211,7 @@ export class SynchConflictController implements ConflictViewController {
         // Check and write together, including edits arriving after the preflight.
         const original = current.original;
         await vault.process(original.file, (content) => {
+          this.assertEditorsSaved(originalPath, copyPath);
           this.assertCurrent(original);
           this.assertCurrent(current.copy);
           if (content !== originalText) throw filesChanged();
@@ -218,6 +222,7 @@ export class SynchConflictController implements ConflictViewController {
         // immediately before its write and retain the copy if post-write checks
         // detect an intervening edit. Edits inside modifyBinary cannot be made
         // conditional; replace this with binary CAS if Obsidian exposes one.
+        this.assertEditorsSaved(originalPath, copyPath);
         this.assertCurrent(current.original);
         this.assertCurrent(current.copy);
         await vault.modifyBinary(current.original.file, toArrayBuffer(expectedOriginal));
@@ -235,6 +240,7 @@ export class SynchConflictController implements ConflictViewController {
       current.copy,
     );
     if (!finalPair.original) throw filesChanged();
+    this.assertEditorsSaved(originalPath, copyPath);
     this.assertCurrent(finalPair.original);
     this.assertCurrent(finalPair.copy);
     // Respect the user's configured trash setting. The API has no conditional
@@ -338,6 +344,15 @@ export class SynchConflictController implements ConflictViewController {
     const snapshot = { path, file, stat, bytes };
     this.assertCurrent(snapshot);
     return snapshot;
+  }
+
+  // A pending editor save is invisible to the on-disk snapshot checks.
+  private assertEditorsSaved(originalPath: string, copyPath: string): void {
+    this.deps.plugin.app.workspace.iterateAllLeaves(({ view }) => {
+      if (!(view instanceof TextFileView) || !view.file) return;
+      if (view.file.path !== originalPath && view.file.path !== copyPath) return;
+      if (view.getViewData() !== view.data) throw new Error(t("conflict.unsaved"));
+    });
   }
 
   private assertCurrent(snapshot: CapturedFile): void {

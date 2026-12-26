@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "bun:test";
 import { TFile, TFolder, type Plugin } from "obsidian";
 
+import { TextFileView, WorkspaceLeaf as TestLeaf } from "../../test-stubs/obsidian";
+import { t } from "../../i18n";
 import { SynchConflictController } from "./conflict-controller";
 import { SynchPluginController } from "../../app/plugin-controller";
 import { createTestPlugin } from "../../test-support/test-plugin";
@@ -112,7 +114,7 @@ function createPlugin(vault: ReturnType<typeof createVault>) {
         vault.trashed.push(target.path);
       },
     },
-    workspace: { getLeavesOfType: () => [] },
+    workspace: { getLeavesOfType: () => [], iterateAllLeaves: vi.fn() },
   });
   return base;
 }
@@ -134,6 +136,27 @@ async function resolvePreview(controller: SynchConflictController, path: string,
 }
 
 describe("SynchConflictController resolution", () => {
+  for (const [path, action] of [["note.md", "keep-copy"], [copyPath, "keep-original"]] as const) {
+    it(`preserves pending editor changes to ${path} during single and bulk resolution`, async () => {
+      const vault = createAppendedConflict();
+      const plugin = createPlugin(vault);
+      const controller = new SynchConflictController({ plugin });
+      const preview = await controller.previewConflict(copyPath);
+      const view = Object.assign(new TextFileView(new TestLeaf()), {
+        file: vault.getAbstractFileByPath(path),
+        getViewData: () => "unsaved",
+      });
+      Object.assign(plugin.app.workspace, {
+        iterateAllLeaves: (visit: (leaf: unknown) => void) => visit({ view }),
+      });
+      for (const snapshot of [preview, await snapshotForBulk(preview)]) {
+        await expect(controller.resolveConflict(copyPath, action, snapshot)).rejects.toThrow(t("conflict.unsaved"));
+      }
+      expect(vault.files.get("note.md")?.content).toBe("one\n");
+      expect(vault.trashed).toEqual([]);
+    });
+  }
+
   it("preserves an original created after preparing a bulk replacement", async () => {
     const vault = createVault([vaultFile(copyPath, "copy", 2)]);
     const controller = createController(vault);

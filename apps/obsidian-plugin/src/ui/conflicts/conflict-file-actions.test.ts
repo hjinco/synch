@@ -4,6 +4,7 @@ import { t } from "../../i18n";
 import {
   createMockPlugin, getNotices, resetObsidianMocks, TextFileView, TFile, WorkspaceLeaf,
 } from "../../test-stubs/obsidian";
+import { SynchConflictController } from "./conflict-controller";
 import { registerConflictFileActions } from "./conflict-file-actions";
 
 it("guards unsaved edits and follows renames, original deletion, and plugin unload", async () => {
@@ -24,20 +25,19 @@ it("guards unsaved edits and follows renames, original deletion, and plugin unlo
   const on = (name: string, handler: () => void) => handlers.set(name, handler);
   const unload = vi.fn();
   plugin.register = unload;
+  const getFileByPath = (path: string) => [...files].find(file => file.path === path) ?? null;
+  const readBinary = vi.fn();
   Object.assign(plugin.app, {
     workspace: { on, iterateAllLeaves: (visit: (leaf: unknown) => void) => visit({ view }) },
-    vault: { on, getFileByPath: (path: string) => [...files].find(file => file.path === path) ?? null },
+    vault: { on, getFileByPath, getAbstractFileByPath: getFileByPath, readBinary },
   });
-  const previewConflict = vi.fn();
-  registerConflictFileActions(plugin, {
-    previewConflict, resolveConflict: vi.fn(), listConflicts: vi.fn(), hideConflict: vi.fn(),
-  });
+  registerConflictFileActions(plugin, new SynchConflictController({ plugin }));
   const action = () => container.querySelector<HTMLButtonElement>(".synch-conflict-banner .mod-cta");
   handlers.get("layout-change")!();
   expect(container.querySelectorAll(".synch-conflict-banner")).toHaveLength(1);
   action()!.click();
   await Promise.resolve();
-  expect(previewConflict).not.toHaveBeenCalled();
+  expect(readBinary).not.toHaveBeenCalled();
   expect(getNotices().at(-1)?.message).toContain(t("conflict.unsaved"));
 
   files.delete(original);
