@@ -5,6 +5,19 @@ import { environment, plannedScenario } from "./plans";
 import { movedPath, scenarioRecipes } from "../runners/fixtures";
 
 describe("workload selection", () => {
+  it("plans distinct multi-block transfers and constrains concurrent workloads", () => {
+    const { groups } = options(["--suite", "pipeline"]);
+    expect(groups.map(g => g.scenario.plan!.workload)).toEqual([
+      "single-push", "priority", "shared-pull", "initial-push", "initial-pull", "attachment-save",
+    ]);
+    expect(scenarioRecipes(groups.at(-1)!.scenario)).toMatchObject([
+      { path: "blocks.bin", size: 32 * 1024 ** 2 }, { path: "notes/0000.md", size: 4096 },
+    ]);
+    expect(() => options(["--workload", "attachment-save", "--dataset", "blocks"])).toThrow("blocks-note");
+    expect(() => options(["--workload", "priority", "--dataset", "blocks-note"])).toThrow();
+    expect(() => options(["--backend", "wasm", "--workload", "shared-pull"])).toThrow();
+  });
+
   it("routes watched creates through the Wasm event handler for every note", () => {
     const args = ["--workload", "watch-create", "--network", "satellite", "--dataset", "notes-1k"];
     const [{ client, scenario }] = options(["--backend", "wasm", ...args]).groups;

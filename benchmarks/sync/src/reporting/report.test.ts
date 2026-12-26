@@ -107,6 +107,8 @@ describe("durable comparison results", () => {
     };
     const timing = { calls: 1, waitMs: 0, serviceMs: 1.25 };
     const stageTimings = { cpu: timing, disk: timing, readAndHash: timing, http: timing };
+    metrics.scheduling = { ...scheduling, handoffs: 12 };
+    validateReport(candidate);
     metrics.scheduling = scheduling;
     validateReport(candidate);
     delete metrics.scheduling;
@@ -134,6 +136,7 @@ describe("durable comparison results", () => {
 
     for (const invalid of [
       { scheduling: {} }, { scheduling: null }, { scheduling: { ...scheduling, path: "private" } },
+      { scheduling: { ...scheduling, handoffs: -1 } },
       { scheduling: { ...scheduling, peakCpuJobs: -1 } }, { scheduling: { ...scheduling, targetChanges: 0.5 } },
       { stageTimings: { cpu: timing } }, { stageTimings: { ...stageTimings, extra: timing } },
       { stageTimings: { ...stageTimings, disk: [] } },

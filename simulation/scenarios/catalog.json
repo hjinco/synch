@@ -9,6 +9,8 @@
     "notes-50k": { "fixture": "initial-notes-50k", "notes": 50000, "attachments": 0 },
     "notes-100k": { "fixture": "initial-notes-100k", "notes": 100000, "attachments": 0 },
     "mixed": { "fixture": "mixed", "notes": 240, "attachments": 1 },
+    "blocks": { "fixture": "blocks", "notes": 0, "attachments": 1, "attachmentBytes": 33554432 },
+    "blocks-note": { "fixture": "blocks-note", "notes": 1, "attachments": 1, "attachmentBytes": 33554432 },
     "attachments": { "fixture": "attachment", "notes": 0, "attachments": 1 }
   },
   "workloads": {
@@ -23,6 +25,10 @@
     "initial-push": {
       "operation": "push", "clients": ["simulation", "node-wasm", "rust-native"], "devices": ["client", "receiver"],
       "setup": "queue", "measure": ["push"], "expect": "clean"
+    },
+    "shared-pull": {
+      "operation": "pull", "clients": ["simulation"], "devices": ["source", "client", "peer"],
+      "setup": "seed", "measure": ["pull"], "expect": "clean"
     },
     "initial-pull": {
       "operation": "pull", "clients": ["simulation", "node-wasm", "rust-native"], "devices": ["source", "client"],
@@ -39,6 +45,10 @@
     "single-pull": {
       "operation": "incremental", "clients": ["simulation", "node-wasm"], "devices": ["source", "client"],
       "setup": "remote-edit", "measure": ["pull"], "expect": "modified", "changed": 1
+    },
+    "attachment-save": {
+      "operation": "push", "clients": ["simulation"], "devices": ["client", "receiver"],
+      "setup": "queue", "measure": ["priority-push"], "trigger": "first-upload", "saves": 1, "expect": "clean"
     },
     "priority": {
       "operation": "push", "clients": ["simulation", "node-wasm"], "devices": ["client", "receiver"],

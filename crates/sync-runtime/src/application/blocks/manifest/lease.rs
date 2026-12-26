@@ -1,6 +1,8 @@
 //! One read ID per attempt, scoped to the exact entry revision. GETs do
 //! not renew the 15 minute lease. Count request time against its lifetime.
 use super::*;
+use futures_util::lock::Mutex;
+use std::cell::Cell;
 
 const LEASE_MS: f64 = 15. * 60_000.;
 
@@ -10,7 +12,11 @@ pub(super) struct Lease<'a, 't, H: Host, T> {
     upload: bool,
     pub read: http::Read,
     acquire: http::Request,
-    started: Option<f64>,
+    // A lost acquire reply still requires release, but cannot authorize
+    // a GET. Only the last acknowledged request extends the deadline.
+    requested: Cell<bool>,
+    started: Cell<Option<f64>>,
+    renewal: Mutex<Option<H::Error>>,
 }
 
 impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
@@ -32,7 +38,9 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             upload,
             read,
             acquire: read.acquire(entry, revision).map_err(H::invalid)?,
-            started: None,
+            requested: Cell::new(false),
+            started: Cell::new(None),
+            renewal: Mutex::new(None),
         })
     }
 
@@ -40,6 +48,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         self.engine.check(self.path, self.upload)?;
         if !self
             .started
+            .get()
             .is_some_and(|start| (0.0..LEASE_MS).contains(&(self.engine.host.now() - start)))
         {
             return Err(H::invalid("Manifest read lease expired"));
@@ -50,42 +59,61 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
     fn current(&self) -> bool {
         const RENEW_AFTER_MS: f64 = LEASE_MS / 2.;
         self.started
+            .get()
             .is_some_and(|start| (0.0..RENEW_AFTER_MS).contains(&(self.engine.host.now() - start)))
     }
 
-    pub async fn renew(&mut self) -> Result<(), H::Error> {
-        if !self.current() {
-            let engine = self.engine;
-            engine
-                .control(ResourceStage::Http, async {
-                    if self.started.is_some() {
-                        self.ensure_active()?;
-                    }
-                    self.started = Some(engine.host.now());
-                    engine
-                        .execute(self.path, self.upload, &self.acquire, None)
-                        .await?;
-                    Ok(())
-                })
-                .await?;
+    pub async fn renew(&self) -> Result<(), H::Error> {
+        if self.current() {
+            return Ok(());
         }
-        Ok(())
+        // Only the renewing lane may request a control permit. Its peers
+        // wait without holding a bulk HTTP slot, then share the outcome.
+        let mut failure = self.renewal.lock().await;
+        if let Some(error) = failure.as_ref() {
+            return Err(error.clone());
+        }
+        if self.current() {
+            return Ok(());
+        }
+        let engine = self.engine;
+        let result = engine
+            .control(ResourceStage::Http, async {
+                if self.started.get().is_some() {
+                    self.ensure_active()?;
+                }
+                let sent = engine.host.now();
+                self.requested.set(true);
+                engine
+                    .execute(self.path, self.upload, &self.acquire, None)
+                    .await?;
+                self.started.set(Some(sent));
+                Ok(())
+            })
+            .await;
+        if let Err(error) = &result {
+            *failure = Some(error.clone());
+        }
+        result
     }
 
-    pub async fn get(&mut self, request: http::Request) -> Result<Reply<H::Bytes>, H::Error> {
+    pub async fn get(
+        &self,
+        lane: &Blocks<'_, H, T>,
+        request: http::Request,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
         // Queueing for a bulk slot can consume the remaining lease. Return
         // that permit before requesting an independent renewal. Retry
         // once so a stalled acquisition cannot cause endless renewals.
         for _ in 0..2 {
             self.renew().await?;
-            let reply = self
-                .engine
+            let reply = lane
                 .stage(ResourceStage::Http, async {
                     if !self.current() {
                         return Ok(None);
                     }
-                    self.engine
-                        .execute(self.path, self.upload, &request, None)
+                    lane.check(self.path, self.upload)?;
+                    lane.execute(self.path, self.upload, &request, None)
                         .await
                         .map(Some)
                 })
@@ -99,19 +127,24 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
     }
 
     pub async fn object(
-        &mut self,
+        &self,
+        lane: &Blocks<'_, H, T>,
         id: Id,
         page: Option<Id>,
         limit: usize,
     ) -> Result<Charged<H::Bytes>, H::Error> {
         let request = self.read.object(id, page, limit).map_err(H::invalid)?;
-        match self.get(request).await? {
-            Reply::Ciphertext(bytes) => self.engine.grant()?.track(bytes),
+        let _demand = lane.transport(limit)?;
+        match self.get(lane, request).await? {
+            Reply::Ciphertext(bytes) => lane.grant()?.track(bytes),
             _ => Err(H::invalid("Missing manifest object")),
         }
     }
 
-    pub async fn finish<R>(mut self, result: Result<R, H::Error>) -> Result<R, H::Error> {
+    pub async fn finish<R>(self, result: Result<R, H::Error>) -> Result<R, H::Error> {
+        if !self.requested.get() {
+            return result;
+        }
         let engine = self.engine;
         let release = async {
             let result = release_read(
@@ -121,7 +154,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                 self.read,
             )
             .await;
-            self.started = None;
+            self.requested.set(false);
             result
         };
         // A cancelled budget cannot admit new stages. Release this exact
@@ -137,14 +170,14 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
     }
 
     pub async fn previous(
-        &mut self,
+        &self,
         file: FileDigest,
         source: &mut impl Source<Error = H::Error>,
     ) -> Result<Option<Manifest>, H::Error> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let root = self.read.root;
-        let bytes = self.object(root, None, MAX_INDEX_CIPHER).await?;
+        let bytes = self.object(engine, root, None, MAX_INDEX_CIPHER).await?;
         let opened = engine
             .crypto(cipher.open_manifest(root, file, &bytes))
             .await?;
@@ -158,7 +191,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                 return Ok(None);
             }
             for (i, d) in pages.iter().enumerate() {
-                let bytes = self.object(d.id, None, MAX_INDEX_CIPHER).await?;
+                let bytes = self.object(engine, d.id, None, MAX_INDEX_CIPHER).await?;
                 let page = engine.crypto(cipher.open_page(&opened, i, &bytes)).await?;
                 drop(bytes);
                 if !engine
@@ -190,7 +223,7 @@ async fn release_read<H: Host>(
 
 impl<H: Host, T> Drop for Lease<'_, '_, H, T> {
     fn drop(&mut self) {
-        if self.started.is_some() {
+        if self.requested.get() {
             let release = release_read(
                 self.engine.host.clone(),
                 self.path.to_owned(),

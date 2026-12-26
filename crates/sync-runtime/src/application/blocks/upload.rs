@@ -94,7 +94,10 @@ impl<B: Bytes + Clone, E> Drop for RetryBody<B, E> {
 }
 
 enum BlockUpload<B> {
-    New(Charged<B>),
+    New {
+        bytes: Charged<B>,
+        checksum: Option<[u8; 32]>,
+    },
     Reuse,
     Resume(Resume),
 }
@@ -361,7 +364,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 Root::Block(assignment) => (target, assignment.origin),
             }
         };
-        let (sealed, body) = self.prepare(&target, origin, &source).await?;
+        let (sealed, body) = self.prepare(&target, origin, &mut source).await?;
         self.push_block(&target, sealed, body, source, &mut snapshot)
             .await?
             .fresh::<H>()
@@ -410,7 +413,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             root: target.direct().map_err(H::invalid)?.id,
         };
         let payload = match &body {
-            BlockUpload::New(_) => plan::Payload::Block {
+            BlockUpload::New { .. } => plan::Payload::Block {
                 moved: snapshot
                     .base
                     .path
@@ -540,6 +543,9 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         sealed: &SealedRevision,
         pending: &StateRow,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        // A direct commit may bypass the collector. Revalidate after
+        // the committing journal write, before submitting to the socket.
+        self.admit(&target.path, true).await?;
         let id = transfer.transfer;
         if !pending
             .dirty
@@ -609,7 +615,11 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let item = V3Mutation::new(mutation, sealed, proof).map_err(H::invalid)?;
         self.check_generation()?;
-        let batch = self.host.commit(item).await?;
+        let batch = self
+            .host
+            .commit(item)
+            .await
+            .inspect_err(|error| self.observe_upload_error(error))?;
         self.check_generation()?;
         let [reply] = batch
             .results
@@ -622,6 +632,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 &mutation.to_string(),
                 revision.revision - 1,
             )
+            .inspect(|decision| self.observe_commit(decision))
             .map_err(H::invalid)
     }
 
@@ -629,26 +640,56 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         &self,
         target: &File,
         origin: Origin,
-        source: &impl Source<Error = H::Error, Bytes = H::Bytes>,
+        source: &mut impl Source<Error = H::Error, Bytes = H::Bytes>,
     ) -> Result<(SealedRevision, BlockUpload<H::Bytes>), H::Error> {
         let cipher = self.host.cipher().v3(self.vault, self.version);
-        let sealed = self
-            .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
-            .await?;
         let block = target.direct().map_err(H::invalid)?;
-        let body = match origin {
-            Origin::Verified => BlockUpload::Reuse,
-            Origin::Fresh => {
-                let bytes = self.grant()?.track(
-                    self.stage(ResourceStage::Disk, source.read(0, block.length))
-                        .await?,
-                )?;
-                let sealed = self.crypto(cipher.seal_block(block, &bytes)).await?;
-                BlockUpload::New(self.grant()?.track(sealed)?)
+        let metadata = target.metadata();
+        match origin {
+            Origin::Verified => {
+                let sealed = self
+                    .crypto(cipher.seal_for_commit(target.revision, &metadata))
+                    .await?;
+                return Ok((sealed, BlockUpload::Reuse));
             }
             Origin::Repeated => return Err(H::invalid("Repeated direct root")),
+            Origin::Fresh => {}
+        }
+        let grant = self.grant()?;
+        let plain = match source.take_direct() {
+            Some(snapshot) => snapshot,
+            None => grant.track(
+                self.stage(ResourceStage::Disk, source.read(0, block.length))
+                    .await?,
+            )?,
         };
-        Ok((sealed, body))
+        // Release the reader before crypto. For a compact note, share one
+        // CPU turn for metadata, digest verification, sealing and checksum.
+        let (sealed, bytes, checksum) = if u64::from(block.length) <= pricing::BATCH_BYTES {
+            self.crypto(async {
+                let sealed = cipher.seal_for_commit(target.revision, &metadata).await?;
+                self.check_generation()
+                    .map_err(sync_content::crypto::Error::Host)?;
+                let bytes = cipher.seal_block(block, &plain).await?;
+                let checksum = FileDigest::from_buffer(&bytes).sha256;
+                Ok((sealed, bytes, Some(checksum)))
+            })
+            .await?
+        } else {
+            let sealed = self
+                .crypto(cipher.seal_for_commit(target.revision, &metadata))
+                .await?;
+            let bytes = self.crypto(cipher.seal_block(block, &plain)).await?;
+            (sealed, bytes, None)
+        };
+        drop(plain);
+        Ok((
+            sealed,
+            BlockUpload::New {
+                bytes: grant.track(bytes)?,
+                checksum,
+            },
+        ))
     }
 
     async fn upload(
@@ -663,9 +704,16 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let vault = self.vault.to_string();
         let root = transfer.root.to_string();
         let cache = self.host.cache()?;
-        let fresh = matches!(body, BlockUpload::New(_));
+        let fresh = matches!(body, BlockUpload::New { .. });
+        let mut checksum = None;
         let bytes = match body {
-            BlockUpload::New(bytes) => Some(bytes),
+            BlockUpload::New {
+                bytes,
+                checksum: ready,
+            } => {
+                checksum = ready;
+                Some(bytes)
+            }
             BlockUpload::Reuse => None,
             BlockUpload::Resume(resume) => {
                 let original = match resume.status {
@@ -695,15 +743,18 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             metadata: sealed.wire().to_owned(),
             bytes,
         };
-        let checksum = match retry.bytes.as_deref() {
-            Some(b) => Some(
+        // Large blocks yield between CPU stages. Retries always hash the
+        // exact cached ciphertext, protected by RetryBody on cancellation.
+        if checksum.is_none()
+            && let Some(bytes) = retry.bytes.as_deref()
+        {
+            checksum = Some(
                 self.stage(ResourceStage::Cpu, async {
-                    Ok(FileDigest::from_buffer(b).sha256)
+                    Ok(FileDigest::from_buffer(bytes).sha256)
                 })
                 .await?,
-            ),
-            None => None,
-        };
+            );
+        }
         let entry = target.revision.entry_id;
         let base = target.revision.revision - 1;
         let length = target.file.length;

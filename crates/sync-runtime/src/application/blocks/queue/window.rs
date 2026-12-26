@@ -4,12 +4,10 @@ use super::*;
 use futures_util::stream::FuturesUnordered;
 use std::{cell::Cell, future::poll_fn, task::Poll};
 use sync_core::{
-    planner::{
-        Planner,
-        execution::{Command, Event, Input, Update},
-    },
-    scheduler::window::{Capacity, Delivery, Next, Pending},
+    planner::execution::{Command, Input},
+    scheduler::window::Delivery,
 };
+use sync_scheduler::window::{self as dispatch, Capacity, Event, Next, Pending, Update};
 
 pub(super) trait Job {
     fn paths(&self) -> Vec<String>;
@@ -42,7 +40,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             preparation: self.blocks.preparation_window(direction),
             committing: self.blocks.waiting_metadata(),
         };
-        let mut planner = Planner::stream(pending.len(), saves.is_some());
+        let mut planner = dispatch::Window::new(pending.len(), saves.is_some());
         let mut active = FuturesUnordered::new();
         let result = async {
             loop {
@@ -81,9 +79,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                                 job.paths(),
                             )
                             .map_err(|err| match err {
-                                sync_core::scheduler::window::Error::InvalidJournal => {
-                                    H::invalid("Unresolved v3 queued edit")
-                                }
+                                dispatch::Error::Claim(
+                                    sync_core::scheduler::window::Error::InvalidJournal,
+                                ) => H::invalid("Unresolved v3 queued edit"),
                                 _ => H::invalid("Invalid v3 worker admission"),
                             })?
                         else {
@@ -114,7 +112,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                                 return Poll::Ready(Signal::Wake);
                             }
                             let before = capacity();
-                            match active.poll_next_unpin(cx) {
+                            let next = if let Some(batches) = &self.blocks.batches {
+                                batches.poll(planner.solitary(!pending.is_empty()), || {
+                                    active.poll_next_unpin(cx)
+                                })
+                            } else {
+                                active.poll_next_unpin(cx)
+                            };
+                            match next {
                                 Poll::Ready(Some((key, result))) => {
                                     return Poll::Ready(Signal::Finished(key, result));
                                 }

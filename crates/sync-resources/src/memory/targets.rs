@@ -46,6 +46,7 @@ impl ResourceLimits {
 impl SchedulingTargets {
     /// Bound prepared files separately from the number of HTTP requests.
     /// A single request can serve several independent payloads.
+    #[inline]
     pub fn file_window(self) -> u64 {
         self.blocks.saturating_add(self.lookahead)
     }
@@ -53,6 +54,7 @@ impl SchedulingTargets {
     /// A completed transfer can still hold its grants while publishing
     /// or committing. Leave room for the next group per HTTP slot and
     /// two more to expose demand as requests finish together.
+    #[inline]
     pub fn batch_window(self, items: u64) -> u64 {
         if self.blocks == 1 || items < 2 {
             return self.file_window();
@@ -71,6 +73,7 @@ impl SchedulingTargets {
             .saturating_add(extra.min(groups * ResourceProfile::MAX_BATCH_ITEMS as u64))
     }
 
+    #[inline]
     pub(super) fn max_batch_window(self) -> u64 {
         self.batch_window(ResourceProfile::MAX_BATCH_ITEMS as u64)
     }
@@ -94,6 +97,7 @@ pub struct SchedulingSnapshot {
     pub active: ResourceUsage,
     pub queued: ResourceUsage,
     pub pipeline: PipelineUsage,
+    pub transport: super::TransportUsage,
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
@@ -131,6 +135,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
             active: schedule.used,
             queued: ledger.waiting.demand(),
             pipeline: schedule.flow.usage,
+            transport: schedule.flow.transport.usage(),
         })
     }
 }
@@ -159,6 +164,12 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             let mut ledger = self.inner.borrow_mut();
             let schedule = ledger.schedule.as_mut().unwrap();
             if manual {
+                if targets == schedule.baseline
+                    || targets.blocks != schedule.targets.blocks
+                    || targets.http_requests != schedule.targets.http_requests
+                {
+                    schedule.blocks = Default::default();
+                }
                 if targets == schedule.baseline {
                     schedule.manual_blocks = false;
                 } else if targets.blocks != schedule.targets.blocks {

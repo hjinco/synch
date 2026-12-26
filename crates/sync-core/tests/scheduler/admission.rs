@@ -171,3 +171,55 @@ fn reads_can_overlap_but_a_waiting_writer_fences_new_reads() {
     assert_eq!(admitted.len(), 1);
     assert_eq!(admitted[0].id().entry, EntryId(1));
 }
+
+#[test]
+fn an_alternate_order_cannot_override_capacity_or_missing_estimates() {
+    let mut rig = Rig::new(1..=4);
+    for id in 1..=4 {
+        rig.observe(id, Event::LocalChanged);
+    }
+    rig.limits.workers = 1;
+    let batch = rig.ranked(
+        |e| (e.token.entry != EntryId(4)).then_some(Quote::default()),
+        |bid| bid.token.entry,
+    );
+    assert_eq!(
+        batch
+            .waiting
+            .values()
+            .filter(|w| **w == Wait::Capacity)
+            .count(),
+        2
+    );
+    assert!(batch.waiting.values().any(|w| *w == Wait::Estimate));
+    let chosen = batch.persisted();
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(chosen[0].id().entry, EntryId(3));
+    assert!(rig.run().is_empty());
+}
+
+#[test]
+fn reversing_priority_cannot_cross_a_recovery_fence() {
+    let mut rig = Rig::new([1, 2]);
+    rig.pending_commit();
+    rig.advance(Outcome::Failed);
+    rig.observe(2, Event::LocalChanged);
+    rig.observe(1, Event::Retry);
+    let batch = rig.ranked(
+        |effect| {
+            Some(Quote {
+                reads: if effect.token.entry == EntryId(2) {
+                    BTreeSet::from([PathId(1)])
+                } else {
+                    BTreeSet::new()
+                },
+                ..Default::default()
+            })
+        },
+        |bid| !bid.recovery,
+    );
+    assert_eq!(batch.waiting.values().next(), Some(&Wait::Reserved));
+    let chosen = batch.persisted();
+    assert_eq!(chosen.len(), 1);
+    assert!(matches!(chosen[0].effects[0].action, Action::Resolve(_)));
+}

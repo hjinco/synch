@@ -30,8 +30,24 @@ function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => 
 const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
 
 // Older comparison checkouts expose only the transfer-level drain.
-function drain(runtime: SyncRuntime | { flushDebouncedPushAndWaitForInFlight(): Promise<void> }) {
+function drain(runtime: Pick<SyncRuntime, "drain"> | { flushDebouncedPushAndWaitForInFlight(): Promise<void> }) {
   return "drain" in runtime ? runtime.drain() : runtime.flushDebouncedPushAndWaitForInFlight();
+}
+
+// A transfer can finish while a concurrent watcher still owns the push
+// timer. Flush that save once. A stopped or otherwise incomplete transfer
+// must fail, even if a previous call on this device recorded a save.
+export async function syncAndDrain(
+  runtime: Pick<SyncRuntime, "syncNow" | "hasInFlightSyncWork" | "drain">,
+  saves: readonly Promise<void>[],
+) {
+  const previous = saves.length;
+  const idle = await runtime.syncNow();
+  if (!idle && (saves.length === previous || !runtime.hasInFlightSyncWork())) {
+    throw new Error("syncNow did not complete successfully");
+  }
+  if (saves.length) await Promise.all(saves);
+  await drain(runtime);
 }
 
 // The same benchmark runs against historical checkouts that only expose setStore.
@@ -249,6 +265,7 @@ export class Device {
         recordError: error, clear() {}, getSnapshot: () => ({ count: 0, text: "", records: [] }), subscribe: () => () => {},
       },
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
+      onSyncTerminalStop: reason => error(`Unexpected terminal stop (${reason.type})`),
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     } satisfies SyncEngineDeps);
@@ -307,9 +324,7 @@ export class Device {
   async sync() {
     this.deferred = false;
     try {
-      if (!(await this.runtime.syncNow())) throw new Error("syncNow did not complete successfully");
-      if (this.saves.length) await Promise.all(this.saves);
-      await drain(this.runtime);
+      await syncAndDrain(this.runtime, this.saves);
       if (this.errors.length) throw new Error(this.errors.join("; "));
       if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");

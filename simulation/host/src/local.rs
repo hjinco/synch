@@ -30,6 +30,8 @@ use sync_vault_store::{self as store, Op, Pending, Row, Stat, read};
 pub struct Local {
     device: Device,
     path: String,
+    #[cfg(feature = "correctness")]
+    expected: Option<Rc<verification::Edit>>,
 }
 
 impl Writer for Local {
@@ -140,6 +142,10 @@ impl Observer for Local {
         Ok((limit, self.device.budget.request_bounded(limit).await?))
     }
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead> {
+        #[cfg(feature = "correctness")]
+        if let Some(edit) = &self.expected {
+            edit.capture_locked_owner(&self.device);
+        }
         let vault = &self.device.vault;
         let Some(stat) = vault.stat(&self.path).await else {
             return Err(self.device.store.stale());
@@ -181,6 +187,8 @@ impl Device {
             local: Local {
                 device: self.clone(),
                 path: String::new(),
+                #[cfg(feature = "correctness")]
+                expected: None,
             },
             files,
         }
@@ -396,12 +404,14 @@ impl EventHost for Device {
         _: Option<()>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Outcome> {
+        #[cfg(feature = "correctness")]
+        let expected = Rc::new(verification::Edit::capture(self, &path, &change));
         let local = Local {
             device: self.clone(),
             path: path.clone(),
+            #[cfg(feature = "correctness")]
+            expected: Some(expected.clone()),
         };
-        #[cfg(feature = "correctness")]
-        let expected = verification::Edit::capture(self, &path, &change);
         let outcome = attachment
             .observe(
                 self.session.engine.event_gate(),

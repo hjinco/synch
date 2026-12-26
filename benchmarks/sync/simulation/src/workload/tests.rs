@@ -66,6 +66,53 @@ fn input(workload: Workload, n: usize) -> Input {
 }
 
 #[test]
+fn attachment_save_starts_during_a_distinct_block_upload() {
+    let mut test = input(Workload::AttachmentSave, 0);
+    test.config.host.memory_mib = 512;
+    test.entries = Workload::AttachmentSave.entries("blocks-note").unwrap();
+    let size = test.entries[0].size;
+    let sample = run(test).unwrap();
+    let metrics = &sample["metrics"];
+    assert_eq!(metrics["filesApplied"], 2);
+    assert_eq!(metrics["priorityEdits"], 1);
+    assert!(metrics["uploadRequests"].as_u64().unwrap() >= 6);
+    assert!(metrics["uploadedBytes"].as_u64().unwrap() > size as u64);
+    assert!(metrics["vaultCopyBytes"].as_u64().unwrap() >= size as u64);
+}
+
+#[test]
+fn attachment_save_includes_the_next_turn_under_exclusive_memory_pressure() {
+    let mut test = input(Workload::AttachmentSave, 0);
+    test.config.host.memory_mib = 32;
+    test.entries = Workload::AttachmentSave.entries("blocks-note").unwrap();
+    let sample = run(test).unwrap();
+    let metrics = &sample["metrics"];
+    assert_eq!(metrics["priorityEdits"], 1);
+    assert_eq!(metrics["filesApplied"], 2);
+    assert_eq!(metrics["notesBeforeFirstAttachment"], 0);
+    assert!(metrics["priorityEditP95Ms"].as_f64().unwrap() > 0.);
+}
+
+#[test]
+fn interrupted_second_block_resolves_the_manifest_cursor_on_both_remotes() {
+    for remote in [RemoteKind::Memory, RemoteKind::Api] {
+        let mut test = input(Workload::InitialPush, 0);
+        test.config.remote = remote;
+        test.config.fault = Some(Injection {
+            kind: Fault::UploadInterrupted,
+            at: 2,
+        });
+        test.entries = Workload::InitialPush.entries("blocks").unwrap();
+        let sample = run(test).unwrap();
+        let metrics = &sample["metrics"];
+        assert_eq!(metrics["faultFired"], 1);
+        assert_eq!(metrics["acceptedRevisions"], 1);
+        assert_eq!(metrics["filesApplied"], 1);
+        assert!(metrics["duplicateUploadBytes"].as_u64().unwrap() > 0);
+    }
+}
+
+#[test]
 fn seeded_notes_match_an_uploaded_vault_on_an_independent_reader() {
     let input = input(Workload::InitialPull, 123);
     let seeded = Simulation::new(input.config.host.clone(), RemoteKind::Memory).unwrap();
@@ -97,6 +144,7 @@ fn seeded_notes_match_an_uploaded_vault_on_an_independent_reader() {
 fn both_remotes_converge_with_the_same_measured_changes() {
     for work in [
         Workload::InitialScan,
+        Workload::SharedPull,
         Workload::Reopen,
         Workload::InitialPush,
         Workload::InitialPull,

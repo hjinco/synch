@@ -7,6 +7,55 @@ use std::{
 };
 use sync_simulation_host::trace::{Kind, Operation, Phase, Trace};
 
+/// Wall time with at least one outstanding request, counting concurrent
+/// operations on a resource only once. These are virtual I/O spans. CPU
+/// polling and API IPC use a different clock.
+#[derive(Default)]
+struct Occupancy {
+    disk: f64,
+    network: f64,
+    overlap: f64,
+}
+
+fn occupancy(operations: &[Operation]) -> Occupancy {
+    let mut edges = Vec::new();
+    for op in operations
+        .iter()
+        .filter(|op| op.phase == Phase::Measurement)
+    {
+        let Some(start) = op.started else { continue };
+        if start >= op.finished {
+            continue;
+        }
+        let lane = match op.kind {
+            Kind::Stat | Kind::Read | Kind::Write => 0,
+            Kind::Page | Kind::Upload | Kind::Download | Kind::Control | Kind::Commit => 1,
+            _ => continue,
+        };
+        edges.push((start, lane, 1));
+        edges.push((op.finished, lane, -1));
+    }
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut totals = Occupancy::default();
+    let mut active = [0, 0];
+    let mut previous = 0.;
+    for (time, lane, change) in edges {
+        let elapsed = time - previous;
+        if active[0] > 0 {
+            totals.disk += elapsed;
+        }
+        if active[1] > 0 {
+            totals.network += elapsed;
+        }
+        if active[0] > 0 && active[1] > 0 {
+            totals.overlap += elapsed;
+        }
+        previous = time;
+        active[lane] += change;
+    }
+    totals
+}
+
 // The log is in dispatch order. A predecessor has already finished when
 // its child is queued. Walk backwards only from the longest observed chain.
 fn summarize(operations: &[Operation]) -> (Value, Vec<bool>) {
@@ -51,8 +100,10 @@ fn summarize(operations: &[Operation]) -> (Value, Vec<bool>) {
         critical[i] = true;
         tip = operations[i].predecessor;
     }
+    let busy = occupancy(operations);
     (
         json!({
+            "diskBusyMs":busy.disk, "networkBusyMs":busy.network, "ioOverlapMs":busy.overlap,
             "queueMs":queue, "serviceMs":service, "criticalMs":longest, "criticalOperations":count,
             "cancelled":cancelled, "hostPollMs":poll, "apiIpcMs":ipc
         }),
@@ -201,11 +252,27 @@ mod tests {
             service(Kind::Upload, Phase::Measurement, 25., 27., 31., Some(1)),
             service(Kind::CpuPoll, Phase::Measurement, 1., 1., 51., None),
         ]);
+        assert_eq!(summary["diskBusyMs"], 5.);
+        assert_eq!(summary["networkBusyMs"], 4.);
+        assert_eq!(summary["ioOverlapMs"], 0.);
         assert_eq!(summary["queueMs"], 2.);
         assert_eq!(summary["serviceMs"], 13.);
         assert_eq!(summary["criticalMs"], 11.);
         assert_eq!(summary["criticalOperations"], 2);
         assert_eq!(summary["hostPollMs"], 50.);
         assert_eq!(critical, [false, true, false, true, false]);
+        let mut cancelled = service(Kind::Write, Phase::Measurement, 0., 3., 6., None);
+        cancelled.completed = false;
+        let busy = occupancy(&[
+            cancelled,
+            service(Kind::Download, Phase::Measurement, 1., 1., 5., None),
+            service(Kind::Upload, Phase::Measurement, 2., 2., 4., None),
+            service(Kind::Control, Phase::Measurement, 6., 6., 7., None),
+            service(Kind::Server, Phase::Measurement, 1., 1., 9., None),
+            service(Kind::Read, Phase::Verification, 1., 1., 8., None),
+        ]);
+        assert_eq!(busy.disk, 3.);
+        assert_eq!(busy.network, 5.);
+        assert_eq!(busy.overlap, 2.);
     }
 }

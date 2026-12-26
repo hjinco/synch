@@ -54,8 +54,10 @@ impl Bytes for JsBytes {
             .copy_to(out);
     }
     fn copy_range(&self, offset: usize, length: usize) -> Self {
-        // Keep block copies out of Wasm linear memory.
-        Self(self.0.slice(offset as u32, (offset + length) as u32))
+        // Buffer.slice() aliases the original storage. Construct a fresh
+        // typed array from the view without passing through linear memory.
+        let view = self.0.subarray(offset as u32, (offset + length) as u32);
+        Self(Uint8Array::new(view.as_ref()))
     }
     fn frame(header: &[u8], parts: &[&Self]) -> Self {
         let length = header.len() + parts.iter().map(|part| part.len()).sum::<usize>();

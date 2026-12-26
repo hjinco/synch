@@ -37,7 +37,9 @@ async function connectVault(screen: Screen, device?: Device) {
     await test.step("Reject an incorrect vault password and allow retry", async () => {
       await password.fill("incorrect e2e vault password");
       await connect.last().tap();
-      await expect(screen.getByRole("alert")).toHaveText(/Unable to unlock vault.*password/);
+      // The dialog also keeps an empty alert for screen reader announcements.
+      const failed = screen.getByRole("alert").filter({ hasText: /Unable to unlock vault.*password/ });
+      await expect(failed).toBeVisible();
       await expect(screen.getByRole("button", "Stop sync")).not.toBeVisible();
     });
   }

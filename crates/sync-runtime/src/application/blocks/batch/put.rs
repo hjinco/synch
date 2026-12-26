@@ -6,7 +6,7 @@ pub(super) struct Upload<H: Host> {
     path: String,
     item: wire::Put,
     retry: RetryBody<H::Bytes, H::Error>,
-    buffers: Hold,
+    member: BatchMember,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
@@ -30,15 +30,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             && let Some(cost) = limits.cost(size)
             // The original ciphertext stays with the retry journal. Keep
             // both the assembled buffer and its host copy alive on cancel.
-            && let Ok(buffers) = self.grant()?.hold(2 * (cost as u64 + 6))
+            && let Some(pipeline) = &self.pipeline
+            && let Ok(member) = pipeline.batch_member(cost as u64, wire::HEADER as u64, sending)
         {
             let job = Upload {
                 path: path.into(),
                 item,
                 retry,
-                buffers: Hold::group(vec![buffers, sending]),
+                member,
             };
-            let prepared = self.pipeline.as_ref().and_then(|p| p.transfer_slot());
+            let prepared = pipeline.transfer_slot();
             let mut window: Limit = limits.into();
             // A full first batch on a slow uplink delays the first receipt.
             // Subsequent batches use the negotiated limits as usual.
@@ -55,7 +56,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     self.host.batch_turn(),
                     async move |mut jobs| {
                         if jobs.len() == 1 {
-                            return Ok(vec![single(jobs.pop().unwrap().retry).await]);
+                            let job = jobs.pop().unwrap();
+                            drop(job.member);
+                            return Ok(vec![single(job.retry).await]);
                         }
                         self.upload_batch(limits, jobs).await
                     },
@@ -68,7 +71,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn upload_batch(
         &self,
         limits: Limits,
-        jobs: Vec<Upload<H>>,
+        mut jobs: Vec<Upload<H>>,
     ) -> Result<Vec<Result<Outcome, H::Error>>, H::Error> {
         let (request, frame) = self
             .stage(ResourceStage::Cpu, async {
@@ -80,8 +83,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             })
             .await?;
         let paths = jobs.iter().map(|j| j.path.clone()).collect();
-        let hold = Hold::group(jobs.iter().map(|j| j.buffers.clone()).collect());
-        let Reply::Json(reply) = self.send_batch(paths, &request, Some(&frame), hold).await? else {
+        let members = jobs.iter_mut().map(|j| &mut j.member);
+        let Reply::Json(reply) = self
+            .send_batch(paths, &request, Some(&frame), members)
+            .await?
+        else {
             return Err(H::invalid("Expected a block upload batch"));
         };
         drop(frame);
@@ -90,9 +96,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let quota = results
             .iter()
             .any(|outcome| matches!(outcome, Outcome::Rejected(code) if code == "quota_exceeded"));
-        if quota && let Some(batches) = &self.batches {
-            // Stop refilling before even a fast sealed sibling can finish.
-            batches.quota.set(true);
+        if quota {
+            self.stop_for_quota();
         }
         Ok(jobs
             .into_iter()

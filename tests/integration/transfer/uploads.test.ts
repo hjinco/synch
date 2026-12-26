@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { expect, it, vi } from "bun:test";
 import { cli } from "../../harness/clients/cli";
 import { sample } from "../../harness/sample";
@@ -72,6 +73,49 @@ it("round-trips a Wasm manifest and note alongside an exclusive upload", async (
   expect(digest(await receiver.vault.readBytes("fits.png"))).toBe(digest(bytes));
   expect(digest(await receiver.vault.readBytes("large.png"))).toBe(digest(new Uint8Array(11 * MiB)));
   expect(await receiver.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
+});
+
+it.each(["Uint8Array", "Buffer"])("isolates a Wasm upload if the vault reuses a %s during key derivation", async kind => {
+  const { baseUrl, remote } = await setup();
+  const sender = await wasm(baseUrl, remote);
+  const path = "shared.md";
+  const original = new TextEncoder().encode("immutable note");
+  sender.vault.seedFile(path, original);
+  const read = sender.vault.readBytes.bind(sender.vault);
+  let scratch: Uint8Array | undefined;
+  const borrow = vi.spyOn(sender.vault, "readBytes").mockImplementation(async name => {
+    const bytes = await read(name);
+    if (name !== path) return bytes;
+    const buffer = kind === "Buffer" ? Buffer.alloc(bytes.length) : new Uint8Array(bytes.length);
+    buffer.set(bytes);
+    scratch = buffer;
+    return buffer;
+  });
+  let reused = false;
+  const derive = crypto.subtle.deriveKey.bind(crypto.subtle);
+  const delayed = vi.spyOn(crypto.subtle, "deriveKey").mockImplementation(async (...args) => {
+    const key = await derive(...args);
+    const plan = args[0];
+    if (scratch && typeof plan === "object" && "info" in plan && plan.info instanceof Uint8Array
+        && new TextDecoder().decode(plan.info).startsWith("synch:v3:block:")) {
+      scratch.fill(0);
+      reused = true;
+    }
+    return key;
+  });
+  try {
+    expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+    expect(reused).toBe(true);
+    sender.check();
+  } finally {
+    delayed.mockRestore();
+    borrow.mockRestore();
+    await sender.close();
+  }
+  const receiver = await wasm(baseUrl, remote);
+  expect((await receiver.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(await receiver.vault.readBytes(path)).toEqual(original);
+  receiver.check();
 });
 
 it("keeps a note moving when the manifest journal runs out of space", async () => {

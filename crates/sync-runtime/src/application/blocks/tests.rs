@@ -25,6 +25,30 @@ fn id(n: u32) -> Id {
 }
 
 #[derive(Default)]
+struct Pause {
+    armed: Cell<bool>,
+    waiting: Cell<bool>,
+    reply: sync_platform::reply::Reply<()>,
+}
+
+impl Pause {
+    fn arm(&self) {
+        self.armed.set(true);
+    }
+    async fn check(&self) {
+        if self.armed.take() {
+            self.waiting.set(true);
+            self.reply.wait().await;
+            self.waiting.set(false);
+        }
+    }
+    fn resume(&self) {
+        assert!(self.waiting.get());
+        self.reply.settle(());
+    }
+}
+
+#[derive(Default)]
 struct Server {
     requests: RefCell<Vec<Value>>,
     history: RefCell<Option<Value>>,
@@ -37,6 +61,8 @@ struct Server {
     puts: Cell<u32>,
     gets: Cell<u32>,
     batch_put: batches::Uploads,
+    batch_turns: Cell<usize>,
+    deny_upload: Cell<bool>,
     batch_get: Cell<bool>,
     get_batches: RefCell<Vec<usize>>,
     get_fault: Cell<Option<&'static str>>,
@@ -44,6 +70,16 @@ struct Server {
     buffer_unavailable: Cell<bool>,
     lose_put: Cell<bool>,
     stall_put: Cell<bool>,
+    pause_put: Pause,
+    refresh_put: Cell<bool>,
+    pause_note: Pause,
+    reject_note: Cell<Option<&'static str>>,
+    pause_block: Pause,
+    pause_renewal: Pause,
+    age_after_members: Cell<bool>,
+    fail_renewal: Cell<bool>,
+    retain_root: Cell<bool>,
+    stall_get: Cell<bool>,
     invalidate_put: Cell<bool>,
     http_ms: Cell<u64>,
     blocks_at_note: Cell<usize>,
@@ -301,6 +337,10 @@ impl Host for Client {
     fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
         block_on(task)
     }
+    async fn batch_turn(&self) -> Result<(), String> {
+        self.0.server.batch_turns.update(|n| n + 1);
+        self.budget().check()
+    }
     fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
         self.0.stages.as_ref()
     }
@@ -310,7 +350,10 @@ impl Host for Client {
     fn cipher(&self) -> &Cipher<MappedCrypto> {
         &self.0.cipher
     }
-    fn session(&self, _: &str, _: bool) -> Result<NegotiatedSession, String> {
+    fn session(&self, _: &str, upload: bool) -> Result<NegotiatedSession, String> {
+        if upload && self.0.server.deny_upload.get() {
+            return Err("Upload disabled".into());
+        }
         self.cancellation_session()
     }
     fn cancellation_session(&self) -> Result<NegotiatedSession, String> {
@@ -516,6 +559,9 @@ impl Host for Client {
         }
         let revision = m["baseRevision"].as_u64().unwrap() + 1;
         if let Some(code) = s.reject_once.take() {
+            if let Some(status) = s.manifest_status.take() {
+                s.status.replace(status);
+            }
             if s.edit_on_commit.get() {
                 self.write(b"late edit");
             }
@@ -616,6 +662,13 @@ impl http::Host for Client {
             return Ok((200, Reply::Ciphertext(frame)));
         }
         if r.method() == "GET"
+            && let Some(limit) = r.download_limit()
+            && s.stall_get.take()
+        {
+            s.late_body.replace(Some((vec![0; limit], hold)));
+            return std::future::pending().await;
+        }
+        if r.method() == "GET"
             && r.download_limit().is_some()
             && let Some(entry) = s.defer_on_get.take()
         {
@@ -632,12 +685,44 @@ impl http::Host for Client {
             || s.status.borrow()["root"]["kind"] == "manifest"
                 && !r.headers().contains_key("x-synch-root-kind")
         {
+            if r.path().contains("/objects/") && body.is_some() {
+                s.pause_put.check().await;
+                if s.refresh_put.take() {
+                    check()?;
+                }
+            }
+            if r.method() == "GET"
+                && r.download_limit().is_some()
+                && s.manifest.requests.borrow().len() == 1
+            {
+                s.pause_block.check().await;
+            }
+            if r.method() == "GET" && r.path().contains("/members") && s.age_after_members.take() {
+                self.0.now.update(|now| now + 500_000);
+            }
+            if r.method() == "PUT"
+                && r.path().contains("/reads/")
+                && s.manifest.lease.borrow().is_some()
+            {
+                s.pause_renewal.check().await;
+                if s.fail_renewal.take() {
+                    return Err("lost lease renewal".into());
+                }
+            }
             if r.path().contains("/objects/")
                 && let Some(bytes) = body
                 && s.stall_put.take()
             {
                 s.late_body.replace(Some((bytes.clone(), hold)));
                 return std::future::pending().await;
+            }
+            if let Some(bytes) = body
+                && r.headers()
+                    .get("x-synch-object-kind")
+                    .is_some_and(|k| k == "manifest")
+                && s.retain_root.take()
+            {
+                s.late_body.replace(Some((bytes.clone(), hold)));
             }
             return s.manifest.execute(self, r, body);
         }
@@ -649,6 +734,10 @@ impl http::Host for Client {
                 assert_eq!(state.dirty.unwrap().mutation_id, *transfer);
                 assert_eq!(r.path(), format!("/v1/sync/transfers/{transfer}"));
                 if let Some(bytes) = body {
+                    s.pause_note.check().await;
+                    if let Some(code) = s.reject_note.take() {
+                        return Err(code.into());
+                    }
                     if s.invalidate_put.take() {
                         self.stages().unwrap().invalidate();
                     }

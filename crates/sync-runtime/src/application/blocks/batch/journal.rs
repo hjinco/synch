@@ -46,6 +46,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     fn journal(&self) -> Option<&Journal<H::Error>> {
         self.batches
             .as_ref()
+            .filter(|b| !b.solitary.get())
             .filter(|_| self.pipeline.as_ref().is_some_and(|p| p.compact_note()))
             .map(|b| &b.journal)
     }

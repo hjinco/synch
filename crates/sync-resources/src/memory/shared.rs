@@ -47,8 +47,9 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     }
 
     pub(super) fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
-        self.resource_limits()
-            .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
+        self.resource_limits().map_or(Policy::Bulk, |limits| {
+            Policy::for_purpose(purpose, bytes, limits)
+        })
     }
 
     pub(super) fn whole_file_policy(&self, bytes: u64, purpose: Purpose) -> Policy {
@@ -247,6 +248,8 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             Policy::Bounded,
             Some(work),
             Kind::Standalone,
+            Default::default(),
+            None,
         )
         .map_err(self.invalid)?
         .expect("standalone hash");

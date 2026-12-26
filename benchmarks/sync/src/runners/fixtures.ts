@@ -26,6 +26,13 @@ export type Fixture = { version: 1; kind: Scenario["fixture"]; entries: Entry[];
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 export function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed: boolean): Uint8Array {
+  if (kind === "blocks" || kind === "blocks-note") {
+    if (entry.path.endsWith(".md")) return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
+    // Unique markers prevent a constant attachment from collapsing to one reused block.
+    const bytes = Buffer.alloc(entry.size, 37);
+    for (let i = 0; i < bytes.length; i += 65536) bytes.writeUInt32LE(i, i);
+    return bytes;
+  }
   if (kind === "mixed" || kind === "attachment") return entry.path.endsWith(".bin")
     ? new Uint8Array(entry.size).fill(37)
     : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
@@ -55,6 +62,9 @@ export function recipesFor(kind: Scenario["fixture"]) {
         recipes.push({ path: `attachments/${i}.bin`, size: 10 * 1024 ** 2, seed: i, changed: false });
       }
     }
+  } else if (kind === "blocks" || kind === "blocks-note") {
+    recipes.push({ path: "blocks.bin", size: datasets[kind].attachmentBytes!, seed: 0, changed: false });
+    if (datasets[kind].notes) recipes.push({ path: "notes/0000.md", size: noteBytes, seed: 0, changed: false });
   } else if (kind === "attachment") {
     recipes.push({ path: "attachment.bin", size: attachmentBytes, seed: 0, changed: false });
   } else if (kind === "large" || kind === "large-batch") {

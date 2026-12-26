@@ -62,6 +62,10 @@ fn trim_js_matches_javascript_whitespace() {
 /// JavaScript `Uint8Array`, so the core passes buffers between primitives
 /// without copying them into linear memory. Copy out only small values.
 pub trait Bytes: Sized {
+    /// No other owner can mutate these bytes, including across awaits.
+    /// A vault adapter can reuse a JavaScript view during key derivation.
+    const STABLE: bool = false;
+
     fn len(&self) -> usize;
     /// Storage pinned by this handle, including unused capacity or a parent view.
     fn capacity_bytes(&self) -> u64 {
@@ -97,6 +101,8 @@ pub trait Bytes: Sized {
 }
 
 impl Bytes for Vec<u8> {
+    const STABLE: bool = true;
+
     fn len(&self) -> usize {
         self.as_slice().len()
     }

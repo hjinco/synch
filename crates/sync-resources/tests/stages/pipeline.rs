@@ -2,7 +2,6 @@ mod regressions;
 use super::*;
 use std::{cell::Cell, future::pending};
 
-type Queue = StageQueue<Vec<u8>, String>;
 type Job<'a> = Pipeline<'a, Vec<u8>, String>;
 
 fn upload() -> Work {

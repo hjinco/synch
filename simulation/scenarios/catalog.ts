@@ -1,7 +1,7 @@
 import catalog from "./catalog.json" with { type: "json" };
 export type Client = "node-wasm" | "rust-native" | "simulation";
 export type Operation = "reconcile" | "pull" | "incremental" | "push";
-type Fixture = `initial-${Extract<Dataset, `notes-${string}`>}` | "mixed" | "attachment";
+type Fixture = `initial-${Extract<Dataset, `notes-${string}`>}` | "mixed" | "attachment" | "blocks" | "blocks-note";
 
 if (catalog.version !== 1) throw new Error("Unsupported shared scenario catalog");
 
@@ -10,10 +10,10 @@ export type Workload = keyof typeof catalog.workloads;
 export type ScenarioRecipe = {
   operation: Operation;
   clients: Client[];
-  devices: ("client" | "source" | "receiver")[];
+  devices: ("client" | "source" | "receiver" | "peer")[];
   setup: "populate" | "checkpoint" | "queue" | "seed" | "local-edit" | "remote-edit" | "move";
   measure: ("scan" | "push" | "pull" | "pull-with-edit" | "observe" | "priority-push" | "rename" | "interrupt" | "restart" | "watch-create")[];
-  trigger?: "first-note" | "spread" | "one-third";
+  trigger?: "first-note" | "first-upload" | "spread" | "one-third";
   expect: "pending" | "clean" | "modified" | "moved" | "foreground";
   changed?: number;
   saves?: number;
@@ -22,7 +22,7 @@ export type ScenarioRecipe = {
 // The Rust host deserializes the same checked-in catalog into closed enums.
 // No file or action from a report can inject a new operation.
 export const workloads = catalog.workloads as Record<Workload, ScenarioRecipe>;
-export const datasets = catalog.datasets as Record<Dataset, { fixture: Fixture; notes: number; attachments: number }>;
+export const datasets = catalog.datasets as Record<Dataset, { fixture: Fixture; notes: number; attachments: number; attachmentBytes?: number }>;
 export const { noteBytes, attachmentBytes } = catalog;
 
 export function recipe(scenario: { plan?: { workload: Workload } }) {

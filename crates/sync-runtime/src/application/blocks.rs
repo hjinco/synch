@@ -630,9 +630,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         request: impl std::borrow::Borrow<http::Request>,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        let request = request.borrow();
+        let _demand =
+            self.transport(body.map_or_else(|| request.download_limit().unwrap_or(0), Bytes::len))?;
         self.stage(
             ResourceStage::Http,
-            self.execute(path, upload, request.borrow(), body),
+            self.execute(path, upload, request, body),
         )
         .await
     }
@@ -659,7 +662,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let hold = match (self.pipeline.is_some(), body, request.download_limit()) {
             (true, Some(_), _) => Hold::current(),
             (_, Some(bytes), _) => self.grant()?.hold(bytes.len() as u64)?,
-            (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
+            (scheduled, _, Some(limit)) => {
+                let bytes = self.grant()?.hold(limit as u64)?;
+                if scheduled {
+                    Hold::retain((bytes, Hold::current()))
+                } else {
+                    bytes
+                }
+            }
             _ => Hold::current(),
         };
         Ok(hold)
@@ -674,6 +684,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         body: Option<&H::Bytes>,
         sending: Hold,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        let _demand = self.transport(body.map_or(0, Bytes::len))?;
         self.stage(ResourceStage::Http, async {
             let hold = Hold::group(vec![self.http_hold(&request, body)?, sending]);
             self.dispatch_http(vec![path.to_owned()], true, &request, body, hold)
@@ -698,17 +709,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         body: Option<&H::Bytes>,
         hold: Hold,
     ) -> Result<Reply<H::Bytes>, H::Error> {
-        if body.is_some() && self.quota_exceeded() {
-            return Err(H::batch_error("quota_exceeded".into()));
-        }
+        // Recheck on every host admission, including a credential refresh.
+        // A stopped upload must still be able to query its status.
+        let sending = self.batches.as_ref().filter(|_| body.is_some()).cloned();
         let host = self.host.clone();
         let generation = self.generation;
         let budget = self.host.budget();
         let started = (self.pipeline.is_some() && budget.resource_limits().is_some())
             .then(|| self.host.now());
+        let single = paths.len() == 1;
         let reply = request
             .send_held(self.host.http(), body, hold, move || {
                 Self::check_http(&host, generation)?;
+                if let Some(batches) = &sending {
+                    batches.check_quota()?;
+                }
                 let mut session = None;
                 for path in &paths {
                     let current = host.session(path, upload)?;
@@ -719,7 +734,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 session.ok_or_else(|| H::invalid("Empty transfer"))
             })
-            .await?;
+            .await
+            .inspect_err(|error| {
+                if upload {
+                    self.observe_upload_error(error);
+                }
+            })?;
         if let Some(started) = started
             && self.check_generation().is_ok()
         {
@@ -728,14 +748,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Reply::Ciphertext(data) => data.len(),
                 _ => body.map_or(0, Bytes::len),
             };
-            if bytes > 0 {
-                let finished = self.host.now();
-                budget.http_completed(sync_resources::memory::HttpSample {
+            let finished = self.host.now();
+            if bytes == 0 {
+                budget.control_completed(started, finished);
+            } else {
+                let sample = sync_resources::memory::HttpSample {
                     started,
                     finished,
                     bytes: bytes as u64,
                     note_ms: self.note_queued.map(|queued| finished - queued),
-                });
+                };
+                if single && matches!(reply, Reply::Ciphertext(_)) && sample.note_ms.is_none() {
+                    budget.download_completed(sample);
+                } else {
+                    budget.http_completed(sample);
+                }
             }
         }
         Ok(reply)

@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use http::batch::Direction;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
-use sync_core::scheduler::window::Slot;
+use sync_scheduler::push::Slot;
 
 mod changes;
 mod config;
@@ -25,7 +25,7 @@ mod selection;
 mod stale;
 mod upgrade;
 mod window;
-use sync_core::scheduler::pages::{self, DESKTOP_LIST, LARGE_LIST, MAX_REFILLS, PAGE};
+use sync_scheduler::pages::{self, DESKTOP_LIST, LARGE_LIST, MAX_REFILLS, PAGE};
 const LEGACY_LIST: usize = 500;
 
 pub type Page = crate::pull::Page<Listed>;

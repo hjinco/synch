@@ -1,12 +1,13 @@
 //! Inspect the simulated disk and store before releasing the local queue.
 //! Verification must not schedule a scan or transfer.
 use super::{Change, Decision, Device, Result};
+use std::cell::RefCell;
 use sync_runtime::Operation;
 
 pub(super) struct Edit {
     path: String,
     removal: bool,
-    owner: Option<String>,
+    owner: RefCell<Option<String>>,
 }
 
 impl Edit {
@@ -23,11 +24,18 @@ impl Edit {
         Self {
             path: path.to_owned(),
             removal,
-            owner: device.store.local_owner(path),
+            owner: RefCell::new(device.store.local_owner(path)),
         }
     }
 
-    pub(super) fn verify(self, device: &Device, decision: Decision) -> Result<()> {
+    // A pull can install an owner while the watcher is waiting for bytes or
+    // the path lock. Snapshot the independent index under the lock, before
+    // the watcher can write anything. A grow retry acquires a new guard.
+    pub(super) fn capture_locked_owner(&self, device: &Device) {
+        self.owner.replace(device.store.local_owner(&self.path));
+    }
+
+    pub(super) fn verify(&self, device: &Device, decision: Decision) -> Result<()> {
         let path = self.path.as_str();
         match decision {
             Decision::DraftRemoved | Decision::UntrackedDelete if !self.removal => {
@@ -81,7 +89,7 @@ impl Edit {
         if device.store.tracked(path) || device.vault.files.borrow().contains_key(path) {
             return Err(format!("{decision:?} left a live file at {path}").into());
         }
-        if let Some(id) = &self.owner {
+        if let Some(id) = self.owner.borrow().as_ref() {
             let expected = match decision {
                 Decision::DraftRemoved => !device.store.contains_entry(id),
                 Decision::Queued => device.store.has_pending_edit(id, Operation::Delete),
@@ -100,7 +108,8 @@ impl Edit {
         let path = self.path.as_str();
         let queued = decision != Decision::AlreadyRecorded;
         let file = device.vault.file(path)?;
-        if !queued && self.owner.is_none() {
+        let owner = self.owner.borrow();
+        if !queued && owner.is_none() {
             return Err(format!("no previous owner for {path}").into());
         }
         let state = device
@@ -109,7 +118,7 @@ impl Edit {
             .ok_or_else(|| format!("{decision:?} without an owner at {path}"))?;
         let hash = crate::digest(&file.bytes);
         let stat = file.stat();
-        let recorded = (queued || self.owner.as_ref() == Some(&state.entry_id))
+        let recorded = (queued || owner.as_ref() == Some(&state.entry_id))
             && state.local.as_ref().is_some_and(|row| {
                 !row.deleted
                     && row.path.as_deref() == Some(path)
@@ -174,7 +183,12 @@ mod tests {
         d.vault.put(path, b"first".to_vec());
         assert!(verify(Decision::AlreadyRecorded).is_err());
         assert!(verify(Decision::Rescan).is_err());
+        let delayed = Edit::capture(&d, path, &Change::Modify);
         assert_eq!(observe(Change::Create)?, Decision::Queued);
+        // The final state alone cannot prove that the watcher found a file.
+        assert!(delayed.verify(&d, Decision::AlreadyRecorded).is_err());
+        delayed.capture_locked_owner(&d);
+        delayed.verify(&d, Decision::AlreadyRecorded)?;
         assert!(verify(Decision::UploadSave).is_err());
         assert!(verify(Decision::Pending).is_err());
         d.vault.put(path, b"first".to_vec());

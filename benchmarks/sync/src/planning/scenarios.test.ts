@@ -7,7 +7,7 @@ it("keeps dataset recipes and scenario triggers independent of the environment",
     const entries = recipesFor(data.fixture);
     expect(entries).toHaveLength(data.notes + data.attachments);
     expect(entries.filter(e => e.path.endsWith(".md"))).toHaveLength(data.notes);
-    expect(entries.reduce((sum, entry) => sum + entry.size, 0)).toBe(data.notes * noteBytes + data.attachments * attachmentBytes);
+    expect(entries.reduce((sum, entry) => sum + entry.size, 0)).toBe(data.notes * noteBytes + data.attachments * (data.attachmentBytes ?? attachmentBytes));
   }
   for (const recipe of Object.values(workloads)) {
     expect(recipe.devices).toContain("client");

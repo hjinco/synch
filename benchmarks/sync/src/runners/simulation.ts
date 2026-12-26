@@ -95,14 +95,16 @@ export async function simulate(root: string, scenario: Scenario, rehearsal: bool
     if (result.remote !== (remote ?? "memory")) throw new Error("Simulation remote mismatch");
     if (result.changedBytes !== changedBytes) throw new Error("Simulation fixture mismatch");
     const { metrics } = result;
-    const seconds = metrics.virtualMs! / 1000;
+    // File and byte counts cover the primary replica. The peer may
+    // continue transferring long after the primary replica is done.
+    const seconds = (metrics.primaryPullMs ?? metrics.virtualMs!) / 1000;
     const scan = scenario.operation === "reconcile";
     if (seconds > 0) {
       metrics.filesPerSec = (scan ? entries.length : metrics.filesApplied) / seconds;
       metrics.effectiveMiBPerSec = (scan ? metrics.readBytes! : changedBytes) / 1024 ** 2 / seconds;
     }
     sample.metrics = metrics;
-    const preparation = workload === "initial-push" || workload === "priority" ? "clientQueue" : "seed";
+    const preparation = workload === "initial-push" || workload === "priority" || workload === "attachment-save" ? "clientQueue" : "seed";
     sample.preparationPhasesMs = { fixture, [preparation]: result.preparationMs };
     sample.preparationMs = fixture + result.preparationMs;
     sample.verificationMs = result.verificationMs;

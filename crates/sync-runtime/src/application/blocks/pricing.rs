@@ -19,6 +19,12 @@ pub(super) struct UploadCost {
 // Leave the existing allowance for crypto, indexes and worker scratch.
 const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
 
+/// A successor shares the parent's snapshot and partition index. Reserve
+/// its own scratch, buffers and bridge copies, including the upload body.
+pub(super) fn block_cost(length: u32) -> u64 {
+    SCRATCH + 4 * (u64::from(length) + OVERHEAD as u64)
+}
+
 // A direct file without reusable blocks needs no index or planning database.
 // Keep room for digest scratch, framing, metadata and the worker handoff
 // in addition to all variable-size copies in the ordinary calculation.

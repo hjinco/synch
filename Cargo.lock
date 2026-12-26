@@ -2053,6 +2053,7 @@ dependencies = [
  "futures-util",
  "serde",
  "sync-platform",
+ "sync-scheduler",
 ]
 
 [[package]]
@@ -2089,6 +2090,7 @@ dependencies = [
  "sync-protocol",
  "sync-resources",
  "sync-rules",
+ "sync-scheduler",
  "sync-vault-io",
  "sync-vault-store",
  "zeroize",
@@ -2110,6 +2112,13 @@ dependencies = [
  "sync-vault-store",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "sync-scheduler"
+version = "0.1.0"
+dependencies = [
+ "sync-core",
 ]
 
 [[package]]

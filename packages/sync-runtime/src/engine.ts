@@ -39,6 +39,7 @@ export interface AdmissionMetrics {
     peakProtectedPayloads: number;
     peakWaitingPayloads: number;
     targetChanges: number;
+    handoffs?: number;
   };
   stageTimings?: Record<"cpu" | "disk" | "readAndHash" | "http", {
     calls: number;

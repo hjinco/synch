@@ -10,12 +10,12 @@ test("CI Success checks every job, including newly added ones", () => {
   assert.deepEqual(new Set(success.needs), new Set(Object.keys(jobs)));
 });
 
-test("a failed shared scenario or regression does not suppress generated simulations", () => {
+test("generated simulations run on schedule or dispatch even when a shared scenario fails", () => {
   const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/sync-simulation.yml", "utf8"));
   const steps = jobs.simulate.steps;
   assert(steps.some(step => step.id === "dependencies"));
   assert.equal(steps.find(step => step.id === "simulation").if,
-    "!cancelled() && steps.dependencies.outcome == 'success'");
+    "!cancelled() && steps.dependencies.outcome == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')");
 });
 
 describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () => {
@@ -111,6 +111,7 @@ describe("Turbo routes actual Git changes across Rust, Wasm and TypeScript", () 
     ["apps/api/drizzle-do/0001.sql", [...api, ...hosts, "bindings", "simulation"]],
     ["crates/sync-native/src/lib.rs", ["cli", ...hosts, ...rust, "simulation"], allTests.slice(1)],
     ["crates/sync-runtime/src/lib.rs", ["cli", ...shared, ...rust, "plugin", "simulation"]],
+    ["crates/sync-scheduler/src/lib.rs", ["cli", ...shared, ...rust, "plugin", "simulation"]],
     ["simulation/host/src/clock.rs", [...rust, "simulation"]],
     ["tests/simulation/harness/src/lib.rs", [...rust, "simulation"]],
     ["simulation/scenarios/catalog.json", [...rust, "simulation", "plugin"]],

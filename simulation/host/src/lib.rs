@@ -69,6 +69,8 @@ impl Config {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counters {
+    /// Explicit copies between the simulated vault and owned client buffers.
+    pub vault_copy_bytes: usize,
     pub read_calls: usize,
     pub read_bytes: usize,
     pub write_calls: usize,

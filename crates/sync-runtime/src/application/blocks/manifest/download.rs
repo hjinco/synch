@@ -14,7 +14,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         file: FileDigest,
         stage: S,
     ) -> Result<S, H::Error> {
-        let mut lease = Lease::new(
+        let lease = Lease::new(
             self,
             path,
             false,
@@ -222,7 +222,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     /// Each cursor belongs to a single parent. Never combine the edges of
     /// different pages, even when they share the same block.
     async fn members(
-        &mut self,
+        &self,
         parent: Option<Id>,
         kind: &str,
     ) -> Result<BTreeMap<Id, usize>, H::Error> {
@@ -235,7 +235,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                 .read
                 .members(parent, after.as_deref())
                 .map_err(H::invalid)?;
-            let Reply::Json(value) = self.get(request).await? else {
+            let Reply::Json(value) = self.get(self.engine, request).await? else {
                 return Err(invalid());
             };
             let children = value["children"].as_array().ok_or_else(invalid)?;
@@ -267,7 +267,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     }
 
     async fn download<S: Stage<H>>(
-        &mut self,
+        &self,
         file: FileDigest,
         size: usize,
         stage: S,
@@ -275,7 +275,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let root = self.read.root;
-        let bytes = self.object(root, None, size).await?;
+        let bytes = self.object(engine, root, None, size).await?;
         if bytes.len() != size {
             return Err(H::invalid("Manifest ciphertext length mismatch"));
         }
@@ -308,7 +308,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                     if !(OVERHEAD + 1..=MAX_INDEX_CIPHER).contains(&limit) {
                         return Err(H::invalid("Invalid page size"));
                     }
-                    let bytes = self.object(d.id, None, limit).await?;
+                    let bytes = self.object(engine, d.id, None, limit).await?;
                     if bytes.len() != limit {
                         return Err(H::invalid("Page ciphertext length mismatch"));
                     }
@@ -335,70 +335,87 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     }
 
     async fn records<S: Stage<H>>(
-        &mut self,
-        mut output: Assembly<S>,
+        &self,
+        output: Assembly<S>,
         records: &[Block],
         sizes: &BTreeMap<Id, usize>,
         page: Option<Id>,
     ) -> Result<Assembly<S>, H::Error> {
-        let engine = self.engine;
-        let cipher = engine.host.cipher().v3(engine.vault, engine.version);
+        // A run can only share a verified block when every field of its
+        // authenticated descriptor agrees, and only within this parent.
+        let at_start = output.remaining == output.length;
+        let runs = records
+            .chunk_by(|a, b| a == b)
+            .enumerate()
+            .map(|(i, run)| (run[0], (at_start && i == 0, run.len())));
         let mut scratch = [0u8; 16 * 1024];
-        let mut repeated = None;
-        for (i, &block) in records.iter().enumerate() {
-            if output.remaining != output.length {
-                engine.boundary(self.path, false).await?;
-            }
-            let limit = block.length as usize + OVERHEAD;
-            if sizes.get(&block.id) != Some(&limit) {
-                return Err(H::invalid("Incorrect block membership size"));
-            }
-            let verified = match repeated.take() {
-                Some(plain) => {
-                    // A long run can outlive the lease even without further GETs.
-                    self.renew().await?;
-                    self.ensure_active()?;
-                    plain
-                }
-                None => {
-                    let bytes = self.object(block.id, page, limit).await?;
-                    let plain = engine.crypto(cipher.open_block(block, &bytes)).await?;
-                    engine.grant()?.track(plain)?
-                }
-            };
-            // Compare the complete authenticated descriptor (ID, length and
-            // digest). The stage owns each append, so charge its independent
-            // copy against the space vacated by the ciphertext. Move the
-            // original on the last occurrence, including every unique block.
-            let next = if records.get(i + 1) == Some(&block) {
-                let copy = engine.grant()?.allocate(block.length.into(), || {
-                    Ok(verified.copy_range(0, verified.len()))
-                })?;
-                repeated = Some(verified);
-                copy
-            } else {
-                verified
-            };
-            let (plain, _hold) = next.into_parts();
-            output.remaining = output
-                .remaining
-                .checked_sub(plain.len() as u64)
-                .ok_or_else(|| H::invalid("Oversized manifest download"))?;
-            engine
-                .stage(ResourceStage::Cpu, async {
-                    for start in (0..plain.len()).step_by(scratch.len()) {
-                        let len = scratch.len().min(plain.len() - start);
-                        plain.read(start, &mut scratch[..len]);
-                        output.hash.update(&scratch[..len]);
+        self.engine
+            .ordered(
+                sync_scheduler::blocks::Window::Download,
+                runs,
+                output,
+                async |lane, block, (first, count), _| {
+                    if !first {
+                        lane.boundary(self.path, false).await?;
                     }
-                    Ok(())
-                })
-                .await?;
-            engine.check(self.path, false)?;
-            output.stage = engine
-                .stage(ResourceStage::Disk, output.stage.append(plain))
-                .await?;
-        }
+                    let limit = block.length as usize + OVERHEAD;
+                    if sizes.get(&block.id) != Some(&limit) {
+                        return Err(H::invalid("Incorrect block membership size"));
+                    }
+                    let bytes = self.object(lane, block.id, page, limit).await?;
+                    let cipher = lane.host.cipher().v3(lane.vault, lane.version);
+                    let plain = lane.crypto(cipher.open_block(block, &bytes)).await?;
+                    Ok((lane.grant()?.track(plain)?, count))
+                },
+                async |mut output, lane, (verified, count)| {
+                    // Each append owns its bytes. Charge copies in the space
+                    // vacated by ciphertext, then move the original on the last.
+                    lane.admit(self.path, false).await?;
+                    for _ in 1..count {
+                        let copy = lane.grant()?.allocate(verified.len() as u64, || {
+                            Ok(verified.copy_range(0, verified.len()))
+                        })?;
+                        output = self.append(lane, output, copy, &mut scratch).await?;
+                        lane.boundary(self.path, false).await?;
+                    }
+                    self.append(lane, output, verified, &mut scratch).await
+                },
+            )
+            .await
+    }
+
+    async fn append<S: Stage<H>>(
+        &self,
+        lane: &Blocks<'_, H, T>,
+        mut output: Assembly<S>,
+        verified: Charged<H::Bytes>,
+        scratch: &mut [u8],
+    ) -> Result<Assembly<S>, H::Error> {
+        // A verified run may have waited behind a slow GET or append.
+        self.ensure_active()?;
+        let (plain, _hold) = verified.into_parts();
+        output.remaining = output
+            .remaining
+            .checked_sub(plain.len() as u64)
+            .ok_or_else(|| H::invalid("Oversized manifest download"))?;
+        lane.stage(ResourceStage::Cpu, async {
+            for start in (0..plain.len()).step_by(scratch.len()) {
+                let len = scratch.len().min(plain.len() - start);
+                plain.read(start, &mut scratch[..len]);
+                output.hash.update(&scratch[..len]);
+            }
+            Ok(())
+        })
+        .await?;
+        // The last occurrence can spend half a lease waiting for a
+        // predecessor, even when the entire run shared one GET.
+        self.renew().await?;
+        output.stage = lane
+            .stage(ResourceStage::Disk, async {
+                self.ensure_active()?;
+                output.stage.append(plain).await
+            })
+            .await?;
         Ok(output)
     }
 }

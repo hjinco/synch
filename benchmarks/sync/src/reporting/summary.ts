@@ -64,8 +64,9 @@ export function renderWork(reports: Report[]) {
   text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   let traffic = "\n| Scenario | Run | HTTP | Pages | Uploads | Downloads | Body items p95 | Commits | Uploaded bytes | Downloaded bytes |\n";
   traffic += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
-  let io = "\n| Scenario | Run | Scanned | Stats | Reads | Read bytes | Writes | Written bytes | Transactions | ID-only reads | Rows read | Rows written |\n";
-  io += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  let io = "\n| Scenario | Run | Scanned | Stats | Reads | Read bytes | Writes | Written bytes | Vault copy bytes | Transactions | ID-only reads | Rows read | Rows written |\n";
+  io += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  let pairedPulls = "";
   let watch = "";
   let uploads = "";
   for (const [i, report] of reports.entries()) {
@@ -74,6 +75,10 @@ export function renderWork(reports: Report[]) {
       const runs = measured(samples);
       const f = (read: Read, divisor = 1) => format(runs, read, divisor);
       const row = (...cells: string[]) => "| " + [scenario.id, label, ...cells].join(" | ") + " |\n";
+      if (scenario.plan?.workload === "shared-pull") {
+        pairedPulls ||= "\n| Scenario | Run | Primary pull (ms) | Peer pull (ms) | Peer files |\n| --- | --- | ---: | ---: | ---: |\n";
+        pairedPulls += row(f(s => s.metrics!.primaryPullMs), f(s => s.metrics!.peerPullMs), f(s => s.metrics!.peerFilesApplied));
+      }
       if (scenario.plan?.workload === "watch-create") {
         watch ||= "\n| Scenario | Run | Create events (ms) | Events and sync (ms) |\n| --- | --- | ---: | ---: |\n";
         watch += row(f(s => s.metrics!.watchMs), f(s => s.metrics!.totalMs));
@@ -91,11 +96,11 @@ export function renderWork(reports: Report[]) {
         f(s => s.metrics!.downloadRequests), f(s => s.metrics!.transferItemsP95), f(s => s.metrics!.commitRequests),
         f(s => s.metrics!.uploadedBytes), f(s => s.metrics!.downloadedBytes));
       io += row(f(s => s.metrics!.filesScanned), f(s => s.metrics!.statCalls), f(s => s.metrics!.readCalls),
-        f(s => s.metrics!.readBytes), f(s => s.metrics!.writeCalls), f(s => s.metrics!.writtenBytes),
+        f(s => s.metrics!.readBytes), f(s => s.metrics!.writeCalls), f(s => s.metrics!.writtenBytes), f(s => s.metrics!.vaultCopyBytes),
         f(s => s.metrics!.storeTransactions), f(s => s.metrics!.idReadCalls), f(s => s.metrics!.storeRowsRead), f(s => s.metrics!.storeRowsWritten));
     }
   }
-  return text + traffic + io + watch + uploads + "\nFirst note measures push acknowledgement or local application. PUT times measure handoff to the HTTP client before bandwidth shaping. Transfer bytes count encrypted bodies. Dashes indicate missing or inapplicable measurements.\n";
+  return text + traffic + io + watch + pairedPulls + uploads + "\nFirst note measures push acknowledgement or local application. PUT times measure handoff to the HTTP client before bandwidth shaping. Transfer bytes count encrypted bodies. Dashes indicate missing or inapplicable measurements.\n";
 }
 
 export function renderRecovery(reports: Report[]) {
@@ -122,8 +127,8 @@ export function renderRecovery(reports: Report[]) {
 export function renderTraces(reports: Report[]) {
   if (!reports[0].options.trace) return "";
   let text = "\n### Performance traces (median ms)\n\n";
-  text += "| Scenario | Revision | Engine queue wait | Engine service | I/O queue wait | I/O service | Critical path | Path operations | Cancelled | Host poll | API + IPC |\n";
-  text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  text += "| Scenario | Revision | Engine queue wait | Engine service | I/O queue wait | I/O service | Critical path | Path operations | Cancelled | Host poll | API + IPC | Disk idle | Network idle | I/O overlap |\n";
+  text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   for (const [index, report] of reports.entries()) {
     const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
     for (const { scenario, samples } of report.scenarios) {
@@ -132,9 +137,14 @@ export function renderTraces(reports: Report[]) {
         const timings = s.metrics!.stageTimings;
         return timings && Object.values(timings).reduce((sum, t) => sum + t[field], 0);
       });
+      const idle = (key: "diskBusyMs" | "networkBusyMs") => format(passed, s => {
+        const busy = s.trace![key];
+        return busy === undefined ? undefined : Math.max(0, s.metrics!.virtualMs! - busy);
+      });
       const trace = (key: keyof NonNullable<Sample["trace"]>) => format(passed, s => s.trace![key]);
       text += "| " + [scenario.id, label, stage("waitMs"), stage("serviceMs"), trace("queueMs"), trace("serviceMs"),
-        trace("criticalMs"), trace("criticalOperations"), trace("cancelled"), trace("hostPollMs"), trace("apiIpcMs")].join(" | ") + " |\n";
+        trace("criticalMs"), trace("criticalOperations"), trace("cancelled"), trace("hostPollMs"), trace("apiIpcMs"),
+        idle("diskBusyMs"), idle("networkBusyMs"), trace("ioOverlapMs")].join(" | ") + " |\n";
     }
   }
   return text + "\nEngine and host I/O totals overlap. The critical path follows the longest observed virtual dispatch chain. Host poll time includes synchronous API calls. Measured traces are in the .traces directory beside the report.\n";

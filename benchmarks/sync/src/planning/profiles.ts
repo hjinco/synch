@@ -15,7 +15,7 @@ export type Scenario = {
   localWork?: "cpu" | "disk" | "combined" | "read-ahead";
   id: string;
   version: 1;
-  fixture: typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k" | "attachment" | "bulk" | "notes" | "mixed" | "large" | "large-batch";
+  fixture: typeof reconcileIds[number] | "initial-notes-10" | "initial-notes-100k" | "attachment" | "blocks" | "blocks-note" | "bulk" | "notes" | "mixed" | "large" | "large-batch";
   operation: Operation;
   bandwidth?: import("../measurement/bandwidth").BandwidthStep[];
   pageDelayMs: number;

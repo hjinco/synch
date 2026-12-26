@@ -128,6 +128,7 @@ impl Uploads {
         assert!((2..=self.max_items()).contains(&count));
         self.requests.borrow_mut().push(count);
         let mut offset = 6 + 108 * count;
+        client.0.server.pause_note.check().await;
         let fault = self.fault.take();
         let mut results = vec![];
         for i in 0..count {
@@ -255,6 +256,46 @@ fn queue(client: &Client) -> queue::Queue<'_, Client, Memory, Client> {
 }
 
 #[test]
+fn a_single_note_rechecks_upload_permission_after_the_commit_journal_write() {
+    use crate::test_support::faults::Point;
+    for excluded in [false, true] {
+        let server = Rc::default();
+        let client = uploader(&server, 1);
+        let queue = queue(&client);
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::EntryStored, 3);
+        let mut work = Box::pin(queue.push(vec![], || false));
+        assert!(work.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+        let pending = client.state();
+        assert!(pending.committing());
+        if excluded {
+            client.0.excluded.borrow_mut().push("batch/2.md".into());
+        } else {
+            server.deny_upload.set(true);
+        }
+        faults.resume();
+        let result = run_ready(work);
+        assert!(server.commits.borrow().is_empty());
+        assert!(result.is_err());
+        assert_eq!(client.state(), pending);
+        assert_eq!(client.0.cursor.get(), 32);
+        assert!(client.budget().is_idle());
+    }
+}
+
+#[test]
+fn a_single_note_does_not_yield_to_an_empty_batch() {
+    let server = Rc::default();
+    let client = uploader(&server, 1);
+    let result = run_ready(queue(&client).push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(server.batch_turns.get(), 0);
+    assert_eq!(client.budget().usage().reserved, 0.);
+}
+
+#[test]
 fn fresh_blocks_commit_after_seal_or_identity_bound_receipt() {
     for fault in [None, Some("pending"), Some("receipt")] {
         let server = Rc::default();
@@ -340,6 +381,120 @@ fn open_batch_item_waits_for_recovery_and_does_not_block_sealed_peers() {
 }
 
 #[test]
+fn a_batch_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Batch);
+}
+
+#[test]
+fn a_single_put_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Put);
+}
+
+#[test]
+fn a_commit_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Commit);
+}
+
+#[test]
+fn a_batch_commit_quota_stop_preserves_sealed_siblings_and_stops_the_manifest() {
+    check_manifest_quota_stop(Quota::BatchCommit);
+}
+
+#[test]
+fn quota_is_rechecked_after_obtaining_fresh_credentials_for_a_manifest_put() {
+    check_manifest_quota_stop(Quota::Refresh);
+}
+
+enum Quota {
+    Batch,
+    Put,
+    Commit,
+    BatchCommit,
+    Refresh,
+}
+
+fn check_manifest_quota_stop(source: Quota) {
+    let server = Rc::default();
+    let client = uploader_with_budget(
+        &server,
+        0,
+        ByteBudget::adaptive(
+            crate::memory::ResourceProfile::ObsidianDesktop,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap(),
+    );
+    add_draft(&client, 2, PATH, &manifests::sample());
+    add_draft(&client, 3, "batch/3.md", &[3]);
+    let grouped = matches!(source, Quota::Batch | Quota::BatchCommit);
+    server.batch_put.enabled.set(grouped);
+    if grouped {
+        for n in 4..6 {
+            add_draft(&client, n, &format!("batch/{n}.md"), &[n as u8]);
+        }
+    }
+    server.refresh_put.set(matches!(source, Quota::Refresh));
+    match source {
+        Quota::Batch => server.batch_put.fault.set(Some("pending_quota")),
+        Quota::Put | Quota::Refresh => server.reject_note.set(Some("quota_exceeded")),
+        Quota::Commit | Quota::BatchCommit => server.reject_once.set(Some("quota_exceeded")),
+    }
+    let queue = queue(&client);
+    server.pause_put.arm();
+    server.pause_note.arm();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(push.as_mut().poll(cx).is_pending());
+        let transport = client.budget().scheduling_snapshot().unwrap().transport;
+        if server.pause_put.waiting.get() && server.pause_note.waiting.get() && transport.queued > 0
+        {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    server.pause_note.resume();
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(push.as_mut().poll(cx).is_pending());
+        if queue.blocks.quota_exceeded() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    server.pause_put.resume();
+    let result = run_ready(push).unwrap();
+    assert!(matches!(
+        result.stop_reason,
+        Some(crate::scheduler::StopReason::StorageQuotaExceeded)
+    ));
+    if matches!(source, Quota::Refresh) {
+        assert!(server.manifest.writes.borrow().is_empty());
+    } else {
+        assert_eq!(*server.manifest.writes.borrow(), ["block"]);
+    }
+    match source {
+        Quota::Commit => assert_eq!(*server.commits.borrow(), [json!(id(3))]),
+        Quota::BatchCommit => {
+            assert_eq!(server.commits.borrow().len(), 3);
+            assert_eq!(result.mutations_pushed, 2);
+        }
+        _ => assert!(server.commits.borrow().is_empty()),
+    }
+    assert_eq!(client.budget().usage().reserved, 0.);
+    let key = (
+        id(2).to_string(),
+        client.state().dirty.unwrap().mutation_id,
+        "cursor".into(),
+    );
+    let cursor: Value = serde_json::from_str(&client.0.tables.uploads.borrow()[&key]).unwrap();
+    assert_eq!(cursor["remaining"], 2);
+}
+
+#[test]
 fn quota_stops_admission_and_only_sealed_items_can_commit() {
     let server = Rc::default();
     let client = uploader(&server, 3);
@@ -401,11 +556,15 @@ fn stalled_batch_keeps_all_payloads_until_detached_io_exits() {
     let mut work = Box::pin(queue.push(vec![], || false));
     server.wait_for_body(work.as_mut());
     let bytes = server.late_body.borrow().as_ref().unwrap().0.len();
+    let demand = || client.budget().scheduling_snapshot().unwrap().transport;
+    assert_eq!((demand().queued, demand().in_flight), (0, bytes as u64));
     client.stages().unwrap().invalidate();
     assert!(run_ready(work).is_err());
     assert!(client.budget().usage().retained >= 2. * bytes as f64);
+    assert_eq!((demand().queued, demand().in_flight), (0, bytes as u64));
     assert!(server.commits.borrow().is_empty());
     drop(server.late_body.take());
+    assert_eq!(demand(), Default::default());
     assert_eq!(client.budget().usage().reserved, 0.);
     assert_eq!(
         client.stages().unwrap().pipeline_usage(),

@@ -1,4 +1,5 @@
 import { measured, median, paired, renderCosts, renderRecovery, renderResources, renderTraces, renderWork } from "./summary.ts";
+import { datasets } from "../../../../simulation/scenarios/catalog.ts";
 import { isDeepStrictEqual } from "node:util";
 import { changedFiles, datasetSize, plannedScenario, type Plan } from "../planning/plans.ts";
 import { initialSync, initialLatency, isSchedulingScenario, localScenarios, schedulingScenarios, isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "../planning/profiles.ts";
@@ -28,7 +29,7 @@ export type Metrics = Partial<Record<typeof workFields[number] | "virtualMs" | "
   | "apiIpcMs" | "peakServerRequests" | "serverQueueMs" | "serverRequests" | "serverProcessingMs" | "serverStorageMs"
   | typeof recoveryCounts[number] | "faultAtMs" | "convergenceMs"
   | "modelAllocations" | "modelAllocationFailures" | "modelAllocatedBytes" | "modelReleasedBytes" | "peakModelBytes"
-  | "foregroundAt" | "resumeToFirstFileMs" | "watchMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
+  | "primaryPullMs" | "peerPullMs" | "peerFilesApplied" | "vaultCopyBytes" | "foregroundAt" | "resumeToFirstFileMs" | "watchMs" | "idReadCalls", number>> & Partial<Record<ReconcileFields, number>>
   & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>>
   & { firstRecoveredFileMs?: number | null; pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanAndTransferMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup", "snapshot", "restore"] as const;
@@ -41,6 +42,7 @@ export type Sample = {
   replayFile?: string;
   trace?: {
     queueMs: number; serviceMs: number; criticalMs: number; criticalOperations: number;
+    diskBusyMs?: number; networkBusyMs?: number; ioOverlapMs?: number;
     cancelled: number; hostPollMs: number; apiIpcMs: number;
   };
   metrics: Metrics | null; error: string | null;
@@ -216,7 +218,15 @@ export function validateReport(input: unknown): asserts input is Report | Compar
       const metrics = sample.metrics == null ? {} : record(sample.metrics);
       if (!planned?.plan?.fault && recoveryFields.some(key => metrics[key] !== undefined)) fail();
       if (traced) {
-        const trace = fields(sample.trace, ["queueMs", "serviceMs", "criticalMs", "criticalOperations", "cancelled", "hostPollMs", "apiIpcMs"]);
+        const keys = ["queueMs", "serviceMs", "criticalMs", "criticalOperations", "cancelled", "hostPollMs", "apiIpcMs"];
+        // Archived trace summaries predate the occupancy counters.
+        const occupancy = Object.hasOwn(record(sample.trace), "diskBusyMs");
+        if (occupancy) keys.push("diskBusyMs", "networkBusyMs", "ioOverlapMs");
+        const trace = fields(sample.trace, keys);
+        if (occupancy) {
+          const disk = Number(trace.diskBusyMs), network = Number(trace.networkBusyMs), overlap = Number(trace.ioOverlapMs);
+          if (overlap > Math.min(disk, network) + 1e-6 || disk + network - overlap > Number(metrics.virtualMs) + 1e-6) fail();
+        }
         if (!Object.values(trace).every(nonnegative) || !count(trace.criticalOperations) || !count(trace.cancelled)
           || Number(trace.criticalMs) > Number(metrics.virtualMs) + 1e-6
           || Number(trace.criticalMs) > Number(trace.queueMs) + Number(trace.serviceMs) + 1e-6) fail();
@@ -236,6 +246,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
           const peaks = fields(metric, [
             "peakCpuJobs", "peakDiskReads", "peakHttpRequests", "peakBulkHttpRequests",
             "peakBulkPayloads", "peakProtectedPayloads", "peakWaitingPayloads", "targetChanges",
+            ...(Object.hasOwn(record(metric), "handoffs") ? ["handoffs"] : []),
           ]);
           if (!Object.values(peaks).every(count)) fail();
         } else if (key === "stageTimings") {
@@ -266,7 +277,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         const changed = changedFiles(planned, files);
         if (fixture.files !== files || fixture.bytes !== bytes || fixture.changedBytes !== (changed === files ? bytes : changed * 4096)
           || metrics.filesApplied !== (planned.operation === "reconcile" ? 0 : changed)) fail();
-        if (planned.operation !== "reconcile" && plan.dataset !== "attachments") {
+        if (planned.operation !== "reconcile" && datasets[plan.dataset].notes > 0) {
           const first = metrics[planned.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs"];
           const end = Number(simulation ? metrics.virtualMs : metrics.totalMs);
           if (!nonnegative(first) || first > end || !nonnegative(metrics.noteAppliedP95Ms) || metrics.noteAppliedP95Ms > end) fail();
@@ -324,6 +335,13 @@ export function validateReport(input: unknown): asserts input is Report | Compar
             if (t !== null && (!nonnegative(t) || t > Number(metrics.virtualMs))) fail();
           }
         }
+        if (plan.workload === "shared-pull") {
+          if (metrics.peerFilesApplied !== files || !nonnegative(metrics.primaryPullMs) || !nonnegative(metrics.peerPullMs)
+            || Math.max(metrics.primaryPullMs, metrics.peerPullMs) > Number(metrics.virtualMs) + 1e-6) fail();
+        } else if ([metrics.peerFilesApplied, metrics.primaryPullMs, metrics.peerPullMs].some(v => v !== undefined)) fail();
+        if (metrics.vaultCopyBytes !== undefined && !count(metrics.vaultCopyBytes)) fail();
+        if (plan.workload === "attachment-save" && (!nonnegative(metrics.firstAttachmentAppliedMs)
+          || metrics.firstAttachmentAppliedMs > Number(metrics.virtualMs) || Number(metrics.uploadRequests) < 3)) fail();
         if (planned.priorityEdits && (metrics.priorityEdits !== planned.priorityEdits || !nonnegative(metrics.priorityEditP95Ms))) fail();
         if (plan.workload === "reopen" && (metrics.readCalls !== 0 || fixture.changedBytes !== 0)) fail();
         if (plan.workload === "move" && metrics.uploadedBytes !== 0) fail();

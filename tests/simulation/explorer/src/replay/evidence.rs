@@ -113,8 +113,10 @@ fn replay_rejects_changes_to_the_logical_plan_even_with_identical_io() {
 
 #[test]
 fn replay_distinguishes_recovery_decisions_before_the_next_io() {
-    let run = record(Scenario::generate_with_edits(7, true));
-    run.result.unwrap();
+    // An edit during download with a failure after the write exercises
+    // both queued upload refreshes and download journal recovery.
+    let run = record(Scenario::generate_with_edits(3, true));
+    assert_eq!(run.trace.clone().replay().unwrap(), run.result.unwrap());
     let actual = run.trace.execution.unwrap();
     for (issued, substitute) in [
         (File::RefreshQueued, File::RecoverReceipt),
@@ -140,6 +142,13 @@ fn replay_distinguishes_recovery_decisions_before_the_next_io() {
             format!("replay diverged at planner command {index}")
         );
     }
+}
+
+#[test]
+fn a_pull_can_install_the_owner_before_a_waiting_watcher_reads() {
+    let run = record(Scenario::generate_with_edits(10, true));
+    let expected = run.result.unwrap();
+    assert_eq!(run.trace.replay().unwrap(), expected);
 }
 
 #[test]

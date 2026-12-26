@@ -47,6 +47,16 @@ pub trait Source {
     ) -> Result<plan::Root, Self::Error>;
     async fn page(&self, id: Id) -> Result<PagePlan, Self::Error>;
     async fn read(&self, offset: u64, length: u32) -> Result<Self::Bytes, Self::Error>;
+    /// Move a complete snapshot into a direct seal without copying a
+    /// range. The live source checks must still work after this handoff.
+    fn take_direct(&mut self) -> Option<Charged<Self::Bytes>> {
+        None
+    }
+    /// The exact bytes scanned by this attempt remain immutable through
+    /// transfer. A recovered journal always revalidates its own records.
+    fn immutable_snapshot(&self) -> bool {
+        false
+    }
     /// Hosts with an open file handle can detect replacement mid-transfer.
     async fn check_open(&self) -> Result<(), Self::Error> {
         Ok(())
@@ -321,6 +331,16 @@ where
             .as_ref()
             .ok_or_else(|| H::invalid("Released snapshot"))?;
         Ok(source.copy_range(offset as usize, length as usize))
+    }
+    fn take_direct(&mut self) -> Option<Charged<Self::Bytes>> {
+        if H::Bytes::STABLE {
+            self.bytes.take()
+        } else {
+            None
+        }
+    }
+    fn immutable_snapshot(&self) -> bool {
+        H::Bytes::STABLE && self.bytes.is_some()
     }
     fn release_bytes(&mut self) {
         self.bytes = None;

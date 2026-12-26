@@ -32,7 +32,7 @@ pub struct Vault {
     #[cfg(feature = "correctness")]
     pub capture_next_move: Cell<bool>,
     sequence: Cell<u64>,
-    clock: Clock,
+    pub(crate) clock: Clock,
     stats: Metrics,
 }
 
@@ -248,6 +248,7 @@ impl Vault {
             return Ok(false);
         }
         self.clock.boundary(crate::Fault::WriteError).await?;
+        self.stats.borrow_mut().vault_copy_bytes += bytes.len();
         self.put(path, bytes.to_vec());
         #[cfg(feature = "correctness")]
         self.clock.1.published(path).await;

@@ -13,6 +13,7 @@ mod stage;
 pub use stage::{BufferedDownload, DownloadBuffer, Sink, Stage, Writes};
 mod source;
 mod transfer;
+mod window;
 pub use source::{Buffered, PagePlan, Reader, Scratch, SnapshotHost, Source};
 use sync_core::publication::recovery::Status;
 use transfer::Transfer;
@@ -240,7 +241,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .await;
         }
-        let mut lease = lease::Lease::new(
+        let lease = lease::Lease::new(
             self,
             path,
             true,

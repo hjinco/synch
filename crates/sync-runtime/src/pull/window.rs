@@ -33,7 +33,7 @@ impl<I: Workspace> Drop for Reservation<'_, I> {
     }
 }
 enum Prepared {
-    Apply(Application),
+    Apply(Box<Application>),
     Replan,
     Defer,
 }
@@ -178,7 +178,7 @@ impl<I: Workspace> PullService<'_, I> {
             .map(|e| e.id().into())
             .collect();
         let application = match self.prepare(slot, batch).await {
-            Ok(Some(application)) => Prepared::Apply(application),
+            Ok(Some(application)) => Prepared::Apply(Box::new(application)),
             Ok(None) => Prepared::Replan,
             Err(e) if self.defer_snapshot(&e) => Prepared::Defer,
             Err(e) => {
