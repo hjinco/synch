@@ -433,6 +433,11 @@ export class SynchConflictView extends ItemView {
     const selected = this.conflicts.filter((conflict) => this.selectedPaths.has(conflict.copyPath));
     if (selected.length === 0) return;
 
+    if (action === "keep-copy" && new Set(selected.map((item) => item.originalPath)).size < selected.length) {
+      new Notice(t("conflict.selectOneCopyPerOriginal"));
+      return;
+    }
+
     const count = selected.length;
     const question = action === "keep-original"
       ? t("conflict.bulkConfirmKeepOriginal", { count })

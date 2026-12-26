@@ -418,6 +418,7 @@ export const zhCn = {
     "conflict.keepCopyCount": ({ count }: { count: number }) => `保留副本 (${count})`,
     "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
       `保留所选 ${count} 个冲突的原文件并丢弃其冲突副本？`,
+    "conflict.selectOneCopyPerOriginal": "每个原始文件只能选择一个冲突副本。",
     "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
       `用冲突副本替换所选的 ${count} 个原文件？`,
     "conflict.bulkResolved": ({ count }: { count: number }) =>

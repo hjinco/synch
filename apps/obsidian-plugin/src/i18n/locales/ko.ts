@@ -392,6 +392,7 @@ export const ko = {
     "conflict.keepCopyCount": ({ count }: { count: number }) => `복사본 유지 (${count})`,
     "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
       `선택한 충돌 ${count}개의 원본을 유지하고 충돌 복사본을 삭제할까요?`,
+    "conflict.selectOneCopyPerOriginal": "원본 파일마다 충돌 복사본을 하나만 선택하세요.",
     "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
       `선택한 원본 ${count}개를 충돌 복사본으로 바꿀까요?`,
     "conflict.bulkResolved": ({ count }: { count: number }) =>

@@ -398,6 +398,7 @@ export const ja = {
     "conflict.keepCopyCount": ({ count }: { count: number }) => `コピーを残す (${count})`,
     "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
       `選択した ${count} 件の競合について元ファイルを残し、競合コピーを削除しますか？`,
+    "conflict.selectOneCopyPerOriginal": "元のファイルごとに競合コピーを1つだけ選択してください。",
     "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
       `選択した ${count} 件の元ファイルを競合コピーで置き換えますか？`,
     "conflict.bulkResolved": ({ count }: { count: number }) =>

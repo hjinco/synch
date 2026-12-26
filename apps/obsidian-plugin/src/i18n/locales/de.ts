@@ -419,6 +419,7 @@ export const de = {
     "conflict.keepCopyCount": ({ count }: { count: number }) => `Kopie behalten (${count})`,
     "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
       `Original für ${count} ausgewählte${count === 1 ? "n Konflikt" : " Konflikte"} behalten und ${count === 1 ? "die Konfliktkopie" : "die Konfliktkopien"} verwerfen?`,
+    "conflict.selectOneCopyPerOriginal": "Wähle pro Originaldatei nur eine Konfliktkopie aus.",
     "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
       `${count} ausgewählte ${count === 1 ? "Originaldatei" : "Originaldateien"} durch ${count === 1 ? "ihre Konfliktkopie" : "ihre Konfliktkopien"} ersetzen?`,
     "conflict.bulkResolved": ({ count }: { count: number }) =>

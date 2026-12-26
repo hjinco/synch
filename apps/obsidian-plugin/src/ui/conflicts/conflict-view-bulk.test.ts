@@ -68,6 +68,12 @@ function createDomView(conflicts: SynchConflictFile[]) {
   return { view, root, controller, openFile };
 }
 
+function selectAll(root: HTMLElement) {
+  const checkbox = root.querySelector<HTMLInputElement>(".synch-conflict-select-all input")!;
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new Event("change"));
+}
+
 describe("SynchConflictView bulk actions and keyboard controls", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -77,6 +83,23 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     vi.restoreAllMocks();
   });
 
+  it("requires one copy per original only when replacing originals", async () => {
+    const older = { ...conflictA, copyPath: "Projects/Roadmap.sync-conflict-20261219-001.md" };
+    const { view, root, controller } = createDomView([conflictA, older]);
+    await view.refresh();
+    selectAll(root);
+    const buttons = root.querySelectorAll<HTMLButtonElement>(".synch-conflict-bulk-actions button");
+    buttons[1]!.click();
+    expect(openConfirmModal).not.toHaveBeenCalled();
+    expect(controller.resolveConflict).not.toHaveBeenCalled();
+    expect(getNotices().at(-1)?.message).toBe("Select only one conflict copy per original file.");
+
+    vi.mocked(openConfirmModal).mockResolvedValueOnce(true);
+    root.querySelector<HTMLButtonElement>(".synch-conflict-bulk-actions button")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(controller.resolveConflict).toHaveBeenCalledTimes(2);
+  });
+
   it("supports Select all, bulk confirmation, and reports per-file failures", async () => {
     const { view, root, controller } = createDomView([conflictA, conflictB]);
     await view.refresh();
@@ -84,10 +107,7 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     // Initially no bulk bar
     expect(root.querySelector(".synch-conflict-bulk-bar")).toBeNull();
 
-    // Click "Select all"
-    const selectAll = root.querySelector(".synch-conflict-select-all input") as HTMLInputElement;
-    selectAll.checked = true;
-    selectAll.dispatchEvent(new Event("change"));
+    selectAll(root);
 
     const bulkBar = root.querySelector(".synch-conflict-bulk-bar");
     expect(bulkBar).not.toBeNull();
