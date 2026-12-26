@@ -22,6 +22,9 @@ on:
 
 # Inherit the caller's permissions. Only CI grants id-token and passes the cache key.
 
+env:
+  SYNCH_TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+
 jobs:
   adaptive-build:
     if: >-

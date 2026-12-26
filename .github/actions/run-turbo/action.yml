@@ -22,14 +22,14 @@ runs:
     - name: Exchange GitHub OIDC identity for a short-lived cache token
       id: auth
       if: >-
-        inputs.fresh != 'true' && inputs.signing-key != '' && vars.TURBO_TEAM != '' &&
+        inputs.fresh != 'true' && inputs.signing-key != '' && env.SYNCH_TURBO_TEAM != '' &&
         ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.login != 'dependabot[bot]'))
       continue-on-error: true
       uses: vercel/setup-turborepo-remote-cache-action@49d7b1b46ba4c9251e1977986bfe18336feabc8f # v1.1.0
       with:
-        team: ${{ vars.TURBO_TEAM }}
+        team: ${{ env.SYNCH_TURBO_TEAM }}
 
     - name: Select cache and check for missing Rust outputs
       id: plan

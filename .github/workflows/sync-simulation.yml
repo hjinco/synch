@@ -29,6 +29,9 @@ permissions:
   contents: read
   id-token: write
 
+env:
+  SYNCH_TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+
 jobs:
   simulate:
     runs-on: ubuntu-latest
