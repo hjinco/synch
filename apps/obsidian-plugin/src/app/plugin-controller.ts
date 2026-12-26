@@ -642,6 +642,20 @@ export class SynchPluginController implements SynchSettingsController {
     });
   }
 
+  async updateExcludedPatterns(patterns: string[]): Promise<void> {
+    await this.updateSyncFileRules({
+      excludedPatterns: patterns,
+    });
+  }
+
+  listVaultFilePaths(): string[] {
+    return this.plugin.app.vault
+      .getFiles()
+      .map((file) => file.path)
+      .filter((path) => path.length > 0)
+      .sort((left, right) => left.localeCompare(right));
+  }
+
   async updateIncludedHiddenFolders(paths: string[]): Promise<void> {
     await this.updateSyncFileRules({
       includedHiddenFolders: paths,

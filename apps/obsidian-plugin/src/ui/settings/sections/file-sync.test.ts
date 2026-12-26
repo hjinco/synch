@@ -11,11 +11,12 @@ import {
   getSettingDescriptions,
   getSettingNames,
   getSettings,
+  getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
 } from "../../../test-stubs/obsidian";
 import { nextTask, openConnectedSettingsTab } from "../__tests__/settings-tab-helpers";
-import { FolderSelectionModal } from "../modals";
+import { FolderSelectionModal, IgnorePatternsModal } from "../modals";
 
 function manageButton(index: number) {
   return getButtonComponents().filter(button => button.text === t("manage"))[index]!;
@@ -36,7 +37,7 @@ describe("folder rules in settings", () => {
       prefix: "hiddenFolders",
       rule: "includedHiddenFolders",
       update: "updateIncludedHiddenFolders",
-      index: 1,
+      index: 2,
       available: [".github", ".github/workflows", ".vscode"],
     },
   ] as const)("$rule", ({ prefix, rule, update, index, available }) => {
@@ -108,12 +109,48 @@ describe("folder rules in settings", () => {
     });
   });
 
+  it("renders Ignore patterns row and refreshes only after saving updated patterns", async () => {
+    const saved = Promise.withResolvers<void>();
+    const updateExcludedPatterns = vi.fn(() => saved.promise);
+    const tab = openConnectedSettingsTab({
+      getSyncFileRules: () => ({
+        ...DEFAULT_SYNC_FILE_RULES,
+        excludedPatterns: ["*.tmp"],
+      }),
+      listVaultFilePaths: () => ["notes/a.md", "notes/scratch.tmp"],
+      updateExcludedPatterns,
+    });
+    const refresh = vi.spyOn(tab, "refresh");
+
+    expect(getSettingNames()).toContain(t("ignorePatterns.header"));
+    expect(getSettings().find(row => row.name === t("ignorePatterns.header"))?.desc).toBe(
+      t("ignorePatterns.count", { count: 1 }),
+    );
+
+    await manageButton(1).click();
+
+    expect(getOpenModals()).toHaveLength(1);
+    expect(getOpenModals()[0]).toBeInstanceOf(IgnorePatternsModal);
+    expect(getOpenModals()[0]?.titleEl.text).toBe(t("ignorePatterns.modalTitle"));
+
+    const textarea = getTextComponents().at(-1)!;
+    await textarea.change("*.tmp\n*.bak");
+    await findLatestButton(t("done"))!.click();
+    expect(updateExcludedPatterns).toHaveBeenCalledTimes(1);
+    expect(updateExcludedPatterns).toHaveBeenCalledWith(["*.tmp", "*.bak"]);
+    expect(refresh).not.toHaveBeenCalled();
+
+    saved.resolve();
+    await nextTask();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for the hidden folder loader before opening the selection modal", async () => {
     const folders = Promise.withResolvers<string[]>();
     const load = vi.fn(() => folders.promise);
     openConnectedSettingsTab({ listSelectableIncludedHiddenFolderPaths: load });
 
-    const click = manageButton(1).click();
+    const click = manageButton(2).click();
     expect(load).toHaveBeenCalledTimes(1);
     expect(getOpenModals()).toHaveLength(0);
 

@@ -17,6 +17,7 @@ import {
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
   folderRuleItems,
+  ignorePatternsItem,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -409,6 +410,11 @@ function buildFileSyncItems(
       folders: fileRules.excludedFolders,
       load: () => controller.listSelectableExcludedFolderPaths(),
       update: paths => controller.updateExcludedFolders(paths),
+    }),
+    ignorePatternsItem(host.app, requestRefresh, {
+      patterns: fileRules.excludedPatterns,
+      loadVaultFilePaths: () => controller.listVaultFilePaths(),
+      update: patterns => controller.updateExcludedPatterns(patterns),
     }),
     ...folderRuleItems(host.app, requestRefresh, {
       prefix: "hiddenFolders",
