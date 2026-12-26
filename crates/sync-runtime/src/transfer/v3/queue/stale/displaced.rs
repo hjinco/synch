@@ -105,20 +105,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
         };
-        let mut attempt = blocks
-            .reserved(
-                path,
-                cost,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Download),
-            )
-            .await?;
-        attempt.host.limit_verification(limit);
+        let attempt = blocks.reserve_move(path, Direction::Download, cost).await?;
         let resources = Resources {
             entries: vec![entry.to_string(), moved.entry_id.clone()],
             paths: vec![path.to_owned(), destination.to_owned()],
         };
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         let verified = async |expected: &StateRow| {
             self.check()?;
             attempt.admit(path, Direction::Download).await?;

@@ -395,7 +395,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         source.release_bytes();
         let sending = Coordinator::transfer(self.vault, mutation).await;
         let resources = target.edit_resources(Some(snapshot));
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources).await;
         self.verify_edit(target, snapshot, EditCheck::Publish)
             .await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
@@ -474,7 +474,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources).await;
         self.verify_edit(target, pending, EditCheck::Publish)
             .await?;
         let work =
@@ -569,7 +569,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
         if finish(&accepted) == plan::Finish::Acknowledge {
-            let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+            let _guard = self.coordinator.acquire(&resources).await;
             self.admit(path, Direction::Upload).await?;
             self.acknowledge(
                 pending.clone(),

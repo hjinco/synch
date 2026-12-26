@@ -594,7 +594,7 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
     assert!(work.as_mut().now_or_never().is_none());
     assert!(!watch.can_dispatch(&keys));
     // An admitted transfer must still be able to acquire the path and finish.
-    let owner = state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+    let owner = state.acquire(&keys).now_or_never().unwrap();
     drop(owner);
     drop(work);
     assert!(state.watch().can_dispatch(&keys));

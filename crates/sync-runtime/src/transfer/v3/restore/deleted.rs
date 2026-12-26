@@ -244,7 +244,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             entries: vec![id.to_string()],
             paths: vec![path.clone()],
         };
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Upload).await?;
         if !self.ownership(id, &[path]).await?.exclusive()
             || self.host.writer().exists(path).await?

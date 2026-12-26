@@ -349,7 +349,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
         let journal = {
-            let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+            let _guard = self.coordinator.acquire(&resources).await;
             attempt.admit(path, Direction::Upload).await?;
             attempt.admit(&meta.path, Direction::Upload).await?;
             if !attempt.still_owned(&state, &names).await?

@@ -39,6 +39,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
+    pub(super) async fn reserve_move(
+        &self,
+        path: &str,
+        direction: Direction,
+        cost: pricing::MoveCost,
+    ) -> Result<Blocks<'_, H, T>, H::Error> {
+        let mut attempt = self
+            .reserved(
+                path,
+                cost.bytes,
+                Purpose::Other,
+                OperationKind::Metadata(direction),
+            )
+            .await?;
+        attempt.host.limit_verification(cost.verification_limit);
+        Ok(attempt)
+    }
+
     pub(super) async fn reserved(
         &self,
         path: &str,

@@ -10,7 +10,7 @@ fn keys(ids: &[&str], paths: &[&str]) -> Resources {
 }
 
 fn lock(c: &Coordinator, r: &Resources) -> Guard {
-    c.acquire(r, &[]).now_or_never().unwrap().unwrap()
+    c.acquire(r).now_or_never().unwrap()
 }
 
 #[test]
@@ -58,16 +58,16 @@ fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
     let first = lock(&c, &keys(&["a"], &["old", "new"]));
     let rename = keys(&["b"], &["new", "old", "old"]);
     let follow = keys(&["b"], &[]);
-    let mut second = Box::pin(c.acquire(&rename, &[]));
-    let mut third = Box::pin(c.acquire(&follow, &[]));
+    let mut second = Box::pin(c.acquire(&rename));
+    let mut third = Box::pin(c.acquire(&follow));
     assert!(second.as_mut().now_or_never().is_none());
     assert!(third.as_mut().now_or_never().is_none());
     drop(lock(&c, &keys(&["old"], &["a"])));
     drop(first);
-    let second = second.now_or_never().unwrap().unwrap();
+    let second = second.now_or_never().unwrap();
     assert!(third.as_mut().now_or_never().is_none());
     drop(second);
-    drop(third.now_or_never().unwrap().unwrap());
+    drop(third.now_or_never().unwrap());
     assert!(c.0.borrow().queues.is_empty());
 }
 
@@ -85,7 +85,7 @@ fn releasing_both_names_wakes_independent_waiters_in_request_order() {
         for request in requests {
             let store = &c;
             waiting.push(async move {
-                let _lock = store.acquire(request, &[]).await.unwrap();
+                let _lock = store.acquire(request).await;
                 &request.entries[0]
             });
         }
@@ -107,13 +107,13 @@ fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
     let b = keys(&["b"], &[]);
     let both = keys(&["a", "b"], &[]);
     let first = lock(&c, &a);
-    let mut waiting = Box::pin(c.acquire(&both, &[]));
+    let mut waiting = Box::pin(c.acquire(&both));
     assert!(waiting.as_mut().now_or_never().is_none());
-    let mut next = Box::pin(c.acquire(&b, &[]));
+    let mut next = Box::pin(c.acquire(&b));
     assert!(next.as_mut().now_or_never().is_none());
     drop(waiting);
-    drop(next.now_or_never().unwrap().unwrap());
-    assert!(c.acquire(&a, &[]).now_or_never().is_none());
+    drop(next.now_or_never().unwrap());
+    assert!(c.acquire(&a).now_or_never().is_none());
     drop(first);
     assert!(c.0.borrow().queues.is_empty());
 }
@@ -137,6 +137,29 @@ fn watches_include_active_writes_and_reject_only_related_keys() {
         );
     }
     assert!(c.watch().current(&r));
+}
+
+#[test]
+fn rejected_preparation_does_not_invalidate_a_fresh_watch() {
+    let store = Coordinator::default();
+    let file = keys(&["a"], &["note.md"]);
+    let prepared = store.watch();
+    drop(lock(&store, &file));
+    let fresh = store.watch();
+    let other = Coordinator::default().watch();
+    for stale in [&prepared, &other] {
+        assert!(
+            fresh
+                .acquire_with(&file, Some(stale))
+                .now_or_never()
+                .unwrap()
+                .is_none()
+        );
+        assert!(fresh.current(&file));
+        assert!(store.0.borrow().queues.is_empty());
+    }
+    let _guard = fresh.acquire(&file).now_or_never().unwrap().unwrap();
+    assert!(!fresh.current(&file));
 }
 
 #[test]
@@ -393,10 +416,10 @@ fn reattachment_joins_an_outstanding_lock_without_blocking_another_store() {
     let other = stores.for_store("other");
     let _independent = lock(&other, &path);
     let attached = stores.for_store("vault");
-    let mut waiting = Box::pin(attached.acquire(&path, &[]));
+    let mut waiting = Box::pin(attached.acquire(&path));
     assert!(waiting.as_mut().now_or_never().is_none());
     drop(held);
-    drop(waiting.now_or_never().unwrap().unwrap());
+    drop(waiting.now_or_never().unwrap());
 }
 
 #[test]
@@ -446,7 +469,7 @@ fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
             .try_start(0, work, 16, async |payload| {
                 payload
                     .stage(Stage::Disk, async |grant, _| {
-                        let _guard = owner.acquire(&paths, &[]).await.unwrap();
+                        let _guard = owner.acquire(&paths).await;
                         let _body = grant.track(vec![1u8; 16])?;
                         started.set(true);
                         std::future::pending::<Result<(), String>>().await
@@ -466,7 +489,7 @@ fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
             assert_eq!(memory.usage().reserved, 32.);
             assert_eq!(memory.pending(), 1);
             assert_eq!(owner.0.borrow().queues.len(), 2);
-            assert!(owner.acquire(&paths, &[]).now_or_never().is_none());
+            assert!(owner.acquire(&paths).now_or_never().is_none());
             drop(lock(&owner, &keys(&["peer"], &["note.md"])));
             queue.close();
         }));

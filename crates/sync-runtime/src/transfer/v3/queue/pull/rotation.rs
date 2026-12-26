@@ -196,21 +196,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(cost) = blocks.move_cost(limit) else {
             return Ok(false);
         };
-        let mut attempt = blocks
-            .reserved(
-                sides[0].source,
-                cost,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Download),
-            )
+        let attempt = blocks
+            .reserve_move(sides[0].source, Direction::Download, cost)
             .await?;
-        attempt.host.limit_verification(limit);
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         let Some(component) = attempt.cycle_owners(&sides).await? else {
             return Ok(false);
         };
-        let plan = plan_moves::<H>(&sides, component, cost)?;
+        let plan = plan_moves::<H>(&sides, component, cost.bytes)?;
         let _hold = self.events.hold(order.iter().copied());
         attempt.exchange(sides, plan).await
     }

@@ -53,24 +53,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(());
         };
         let limit = size.max(previous.length);
-        let Some(bytes) = blocks.move_cost(limit) else {
+        let Some(cost) = blocks.move_cost(limit) else {
             return Ok(());
         };
-        let mut attempt = blocks
-            .reserved(
-                path,
-                bytes,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Download),
-            )
-            .await?;
-        attempt.host.limit_verification(limit);
+        let attempt = blocks.reserve_move(path, Direction::Download, cost).await?;
         let id = attempt.host.uuid()?;
         let resources = Resources {
             entries: vec![state.entry_id.clone(), id.to_string()],
             paths: paths.iter().map(|p| p.to_string()).collect(),
         };
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         for name in paths {
             attempt.admit(name, Direction::Download).await?;
@@ -87,7 +79,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(());
         }
         let Some(file) = attempt
-            .read_append(path, size, incoming, bytes, None)
+            .read_append(path, size, incoming, cost.bytes, None)
             .await?
         else {
             return Ok(());

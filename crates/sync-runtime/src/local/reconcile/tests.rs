@@ -539,13 +539,7 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
         entries: vec![],
         paths: vec!["hidden".into()],
     };
-    drop(
-        state
-            .acquire(&changed, &[])
-            .now_or_never()
-            .unwrap()
-            .unwrap(),
-    );
+    drop(state.acquire(&changed).now_or_never().unwrap());
     let result = attempt(&v, &v, options(&v), watch, || Ok(()), || {})
         .now_or_never()
         .unwrap();
@@ -578,7 +572,7 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
                             entries: vec![],
                             paths: vec!["a.md".into()],
                         };
-                        drop(state.acquire(&keys, &[]).await.unwrap());
+                        drop(state.acquire(&keys).await);
                     }
                     let mut v = vault(&["a.md"], vec![]);
                     v.fail_commit = true;

@@ -269,7 +269,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<(), H::Error> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Upload).await?;
         if self
             .edit_snapshot(

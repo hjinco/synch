@@ -349,13 +349,13 @@ fn failed_rebind_holds_the_batch_locks_until_the_other_rebind_finishes() {
         entries: vec!["note".into()],
         paths: vec![],
     };
-    let mut waiting = std::pin::pin!(state.acquire(&keys, &[]));
+    let mut waiting = std::pin::pin!(state.acquire(&keys));
     assert!(waiting.as_mut().now_or_never().is_none());
     crypto.0.open();
     assert!(matches!(
         applying.now_or_never(),
         Some(Err(ApplyError::Dependency("authentication failed")))
     ));
-    assert!(waiting.now_or_never().flatten().is_some());
+    assert!(waiting.now_or_never().is_some());
     assert!(store.writes.borrow().is_empty());
 }

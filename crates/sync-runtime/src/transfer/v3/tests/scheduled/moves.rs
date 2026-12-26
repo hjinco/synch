@@ -191,10 +191,7 @@ fn cancelling_a_conflict_after_publication_releases_every_path_and_reservation()
             entries: vec![],
             paths: vec![path.to_owned()],
         };
-        b.0.coordinator
-            .acquire(&resources, &[])
-            .now_or_never()
-            .is_none()
+        b.0.coordinator.acquire(&resources).now_or_never().is_none()
     };
     b.0.tables.faults.pause(Point::BeforeEntryCommit, 2);
     let queue = b.queue();

@@ -243,7 +243,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         for name in &paths {
             attempt.admit(name, direction).await?;

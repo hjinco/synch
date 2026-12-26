@@ -184,7 +184,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         reserved: u64,
         inspect: impl FnOnce(&[u8]) -> Option<R>,
     ) -> Result<Option<R>, H::Error> {
-        if self.move_cost(size).is_none_or(|bytes| bytes > reserved) {
+        if self
+            .move_cost(size)
+            .is_none_or(|cost| cost.bytes > reserved)
+        {
             return Ok(None);
         }
         self.admit(path, Direction::Upload).await?;

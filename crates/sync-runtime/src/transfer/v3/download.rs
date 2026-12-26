@@ -213,10 +213,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             && let Some(journal) = &observed
             && let Some(append) = self.pending_append(journal, &target.row).await?
         {
-            let Some(bytes) = self.move_cost(append.size) else {
+            let Some(movement) = self.move_cost(append.size) else {
                 return Ok(Installation::Deferred);
             };
-            cost.bytes = cost.bytes.max(bytes);
+            cost.bytes = cost.bytes.max(movement.bytes);
         }
         let mut attempt = self
             .reserved(
@@ -266,7 +266,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let path = &target.path;
         let row = target.row.clone();
         let resources = target.resources();
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Download).await?;
         // Independent installs can share this lookup before issuing a GET.
         // Keep the path lock and the full reservation while peers prepare.
@@ -398,7 +398,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .as_ref()
             .and_then(|_| self.pipeline.as_ref()?.batch_slot());
         let plain = self.grant()?.hold(content.bytes().capacity_bytes())?;
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Download).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalidated(TransferChange::Destination));

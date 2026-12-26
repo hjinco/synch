@@ -591,11 +591,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !change.can_publish(&attempt, &row) {
             return Ok(Action::Defer);
         }
-        let _guard = attempt
-            .coordinator
-            .acquire(&change.resources, &[])
-            .await
-            .unwrap();
+        let _guard = attempt.coordinator.acquire(&change.resources).await;
         let apply = Apply {
             blocks: &attempt,
             change: &change,

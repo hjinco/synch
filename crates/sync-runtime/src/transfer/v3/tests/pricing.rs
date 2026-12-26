@@ -52,6 +52,19 @@ fn cli_metadata_keeps_small_note_admission() {
 }
 
 #[test]
+fn moves_keep_the_original_verification_limit_for_both_readers() {
+    let client = Client::new(&Rc::default());
+    let blocks = client.blocks();
+    for (limit, bytes) in [(u64::MAX, SLOT), (4096, 8192)] {
+        client.0.upload_limit.set(limit);
+        let cost = blocks.move_cost(4096).unwrap();
+        assert_eq!(cost.bytes, bytes);
+        assert_eq!(cost.verification_limit, 4096);
+    }
+    assert!(blocks.move_cost(4097).is_none());
+}
+
+#[test]
 fn fresh_notes_reserve_every_payload_copy_without_the_manifest_index() {
     let client = Client::with_budget(&Rc::default(), mobile(64 << 20));
     client.0.upload_limit.set(u32::MAX.into());

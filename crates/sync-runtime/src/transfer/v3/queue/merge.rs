@@ -124,7 +124,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 resources.paths.push(name.to_owned());
             }
         }
-        let _guard = attempt.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = attempt.coordinator.acquire(&resources).await;
         self.check()?;
         for name in paths {
             attempt.admit(name, Direction::Download).await?;

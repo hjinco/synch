@@ -152,7 +152,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Ready::Whole(stage)
             }
         };
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Download).await?;
         if self.snapshot(entry, path).await? != observed {
             return Err(H::invalid("Changed manifest destination"));

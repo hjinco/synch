@@ -76,7 +76,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         let attempt = reserve().await?;
         let blocks = &attempt;
-        let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = blocks.coordinator.acquire(&resources).await;
         if blocks.coordinator.recovery_pending(&state.entry_id) {
             return Ok(None);
         }
@@ -199,7 +199,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             (seq, attempt)
         };
         let blocks = &attempt;
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         blocks.admit(source, Direction::Upload).await?;
         blocks.admit(path, Direction::Upload).await?;

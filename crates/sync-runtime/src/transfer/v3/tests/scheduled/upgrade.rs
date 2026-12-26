@@ -583,7 +583,7 @@ fn recovery_while_waiting_for_the_path_lock_preserves_each_kind_of_request() {
             entries: vec![saved.entry_id.clone()],
             paths: vec![PATH.into()],
         };
-        let guard = block_on(a.0.coordinator.acquire(&resources, &[])).unwrap();
+        let guard = block_on(a.0.coordinator.acquire(&resources));
         let queue = a.queue();
         let mut push = Box::pin(queue.push(vec![], || false));
         assert!(push.as_mut().now_or_never().is_none(), "{kind}");

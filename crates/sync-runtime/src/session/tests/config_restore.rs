@@ -390,7 +390,7 @@ fn concurrent_edit_invalidates_download_and_retry_observes_dirty_entry() {
             entries: vec!["a".into()],
             paths: vec![PATH.into()],
         };
-        let _guard = v.state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+        let _guard = v.state.acquire(&keys).now_or_never().unwrap();
         v.queue_edit();
     }));
     assert_eq!(v.apply(true), Ok(0));

@@ -265,7 +265,7 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
     let v = Vault::pending();
     let released = Cell::new(false);
     let upload = async {
-        drop(v.state.acquire(&resources("a", None), &[]).await.unwrap());
+        drop(v.state.acquire(&resources("a", None)).await);
         Ok(changed())
     };
     assert!(matches!(
@@ -321,7 +321,7 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
     v.excluded_path.set(None);
     v.on_lookup = Some(|v, path| {
         if path == "B.md" {
-            drop(run(v.state.acquire(&resources("a", Some("A.md")), &[])).unwrap());
+            drop(run(v.state.acquire(&resources("a", Some("A.md")))));
         }
         Ok(())
     });
@@ -520,7 +520,7 @@ fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_alrea
         entries: vec![],
         paths: vec![file.path],
     };
-    drop(run(v.state.acquire(&keys, &[])).unwrap());
+    drop(run(v.state.acquire(&keys)));
     let result: Result<()> =
         run(dispatch.send(&v, async || panic!("stale delete reached the server")));
     assert_eq!(result, Err("stale"));

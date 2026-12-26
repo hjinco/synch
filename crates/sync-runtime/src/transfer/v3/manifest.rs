@@ -54,7 +54,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         };
         let sending = Coordinator::transfer(self.vault, transfer.transfer).await;
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources).await;
         self.verify_edit(&target, &old, EditCheck::Publish).await?;
         self.stage(ResourceStage::Disk, source.check_open()).await?;
         let mut pending = self.advance(proposal).await?;

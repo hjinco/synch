@@ -220,7 +220,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let mut row = target.row.clone();
         row.hash = Some(hash.clone());
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         blocks.admit(path, Direction::Download).await?;
         if self.config_owners(entry, path).await?.as_ref() != Some(&owners) {

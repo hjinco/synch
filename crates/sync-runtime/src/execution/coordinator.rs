@@ -291,7 +291,20 @@ impl Watch {
     }
 
     pub(crate) async fn acquire(&self, resources: &Resources) -> Option<Guard> {
-        self.coordinator.acquire(resources, &[self]).await
+        self.acquire_with(resources, None).await
+    }
+
+    // Recheck both discovery and any earlier preparation after waiting for
+    // the keys. A stale request must leave other watches untouched.
+    async fn acquire_with(&self, resources: &Resources, prepared: Option<&Watch>) -> Option<Guard> {
+        let guard = self.coordinator.enqueue(resources.keys()).await;
+        if std::iter::once(self).chain(prepared).any(|watch| {
+            !self.coordinator.same_store(&watch.coordinator)
+                || !watch.changed.borrow().is_disjoint(&guard.keys)
+        }) {
+            return None;
+        }
+        Some(guard.activate())
     }
 }
 
@@ -303,6 +316,28 @@ pub(crate) struct Guard {
     keys: HashSet<Key>,
     ticket: Rc<Waiter>,
     active: bool,
+}
+
+impl Guard {
+    // Only file locks invalidate observations. Binding and transfer tickets
+    // use the same queues but never activate their keys.
+    fn activate(mut self) -> Self {
+        let mut state = self.coordinator.0.borrow_mut();
+        state.active.extend(self.keys.iter().cloned());
+        for changed in state.watches.iter().filter_map(Weak::upgrade) {
+            changed.borrow_mut().extend(self.keys.iter().cloned());
+        }
+        state.polls.retain(|weak| {
+            let Some(poll) = weak.upgrade() else {
+                return false;
+            };
+            poll.observe(&self.keys);
+            !poll.changed()
+        });
+        drop(state);
+        self.active = true;
+        self
+    }
 }
 
 impl Drop for Guard {
@@ -420,27 +455,8 @@ impl Coordinator {
         }
     }
 
-    pub(crate) async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
-        let mut guard = self.enqueue(resources.keys()).await;
-        if watches.iter().any(|w| {
-            !Rc::ptr_eq(&self.0, &w.coordinator.0) || !w.changed.borrow().is_disjoint(&guard.keys)
-        }) {
-            return None;
-        }
-        let mut state = self.0.borrow_mut();
-        state.active.extend(guard.keys.iter().cloned());
-        for changed in state.watches.iter().filter_map(Weak::upgrade) {
-            changed.borrow_mut().extend(guard.keys.iter().cloned());
-        }
-        state.polls.retain(|weak| {
-            let Some(poll) = weak.upgrade() else {
-                return false;
-            };
-            poll.observe(&guard.keys);
-            !poll.changed()
-        });
-        guard.active = true;
-        Some(guard)
+    pub(crate) async fn acquire(&self, resources: &Resources) -> Guard {
+        self.enqueue(resources.keys()).await.activate()
     }
 
     // Register synchronously, before the executor schedules the first lookup.
@@ -481,9 +497,7 @@ impl Request {
                 }
                 Err(e) => return Err(e),
             };
-            let mut watches = vec![&discovery];
-            watches.extend(prepared);
-            if let Some(guard) = self.coordinator.acquire(&resources, &watches).await {
+            if let Some(guard) = discovery.acquire_with(&resources, prepared).await {
                 return Ok(guard);
             }
             if remaining == 0 || prepared.is_some_and(|w| !w.current(&resources)) {

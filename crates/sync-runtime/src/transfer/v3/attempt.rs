@@ -90,7 +90,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Some(base) = next.base.path.as_ref().filter(|b| *b != path) {
             resources.paths.push(base.clone());
         }
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let guard = self.coordinator.acquire(&resources).await;
         if self.defer_upload(&resources.entries[0], verified)? {
             return Ok(None);
         }
@@ -160,7 +160,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let id = deletion.entry_id.parse().map_err(H::invalid)?;
         let mut next = deletion.clone().into();
         self.draft_edit(&mut next, id, path, expected).await?;
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         self.admit(path, Direction::Upload).await?;
         if resources
             .entries

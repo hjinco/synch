@@ -95,10 +95,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 // A legacy source changed on disk before its watcher ran.
                 return Ok(Admission::Rescan);
             }
-            let Some(bytes) = self.move_cost(size) else {
+            let Some(cost) = self.move_cost(size) else {
                 return Ok(Admission::Defer);
             };
-            (bytes, Purpose::Other, size)
+            (cost.bytes, Purpose::Other, cost.verification_limit)
         };
         Ok(Admission::Reserve {
             bytes,

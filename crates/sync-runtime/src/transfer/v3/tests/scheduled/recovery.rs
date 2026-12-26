@@ -196,7 +196,7 @@ fn a_superseded_append_rechecks_the_reader_after_waiting_for_the_path() {
         entries: vec![],
         paths: vec![PATH.into()],
     };
-    let lock = block_on(b.0.coordinator.acquire(&resources, &[])).unwrap();
+    let lock = block_on(b.0.coordinator.acquire(&resources));
     let queue = b.queue();
     let mut pull = Box::pin(queue.pull(None));
     assert!(pull.as_mut().now_or_never().is_none());

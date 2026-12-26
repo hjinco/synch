@@ -140,20 +140,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 required = required.max(size);
             }
         }
-        let Some(bytes) = blocks.move_cost(required) else {
+        let Some(cost) = blocks.move_cost(required) else {
             return Ok(false);
         };
         {
-            let mut attempt = blocks
-                .reserved(
-                    destination,
-                    bytes,
-                    Purpose::Other,
-                    stages::OperationKind::Metadata(Direction::Download),
-                )
+            let attempt = blocks
+                .reserve_move(destination, Direction::Download, cost)
                 .await?;
-            attempt.host.limit_verification(required);
-            let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+            let _guard = blocks.coordinator.acquire(&resources).await;
             self.check()?;
             for name in &paths {
                 attempt.admit(name, Direction::Download).await?;
@@ -178,7 +172,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let exists = !old.deleted && writer.exists(destination).await?;
             if let Some(note) = append {
                 return if exists {
-                    attempt.apply_append(note, entry, bytes).await
+                    attempt.apply_append(note, entry, cost.bytes).await
                 } else {
                     Ok(false)
                 };
@@ -214,7 +208,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 && let Some((copy, id)) = candidate.zip(copy_id)
             {
                 if present && !writer.exists(copy).await? {
-                    return attempt.recover_draft(state, head, path, id, bytes).await;
+                    return attempt
+                        .recover_draft(state, head, path, id, cost.bytes)
+                        .await;
                 }
                 // A move already in progress needs the original capture
                 // and copy name. The ordinary replay handles the same head.

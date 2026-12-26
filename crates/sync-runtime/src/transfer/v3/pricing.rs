@@ -34,6 +34,14 @@ const DIRECT_SCRATCH: u64 = 256 * 1024;
 pub(super) const BATCH_BYTES: u64 =
     sync_protocol::realtime::BlockBatch::MAX_ITEM_CIPHER_BYTES as u64;
 
+/// The memory grant may cover multiple copies, but verification must
+/// still stop at the length used to price the move.
+#[derive(Clone, Copy)]
+pub(super) struct MoveCost {
+    pub bytes: u64,
+    pub verification_limit: u64,
+}
+
 pub(super) struct DownloadCost {
     pub bytes: u64,
     pub purpose: Purpose,
@@ -203,7 +211,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
         let mut cost = self.download_cost(target, None, Purpose::Other)?;
         let movement = self.move_cost(local)?;
         if cost.snapshot {
-            cost.bytes = cost.bytes.max(SCRATCH + target.length() + movement);
+            cost.bytes = cost.bytes.max(SCRATCH + target.length() + movement.bytes);
             if !self.host.budget().fits_whole_file(cost.bytes, cost.purpose) {
                 return None;
             }
@@ -213,13 +221,13 @@ impl<H: Host, T> Blocks<'_, H, T> {
 
     /// A move must match the installed length, including on replay.
     /// Each digest releases its buffers before the next read.
-    pub(super) fn move_cost(&self, length: u64) -> Option<u64> {
+    pub(super) fn move_cost(&self, length: u64) -> Option<MoveCost> {
         let reader = self.host.reader()?;
         if !reader.verifies(length) {
             return None;
         }
         let budget = self.host.budget();
-        match reader {
+        let bytes = match reader {
             manifest::Reader::Snapshot { .. } => {
                 let bytes = 2 * length;
                 budget
@@ -227,7 +235,11 @@ impl<H: Host, T> Blocks<'_, H, T> {
                     .then_some(bytes)
             }
             _ => budget.fits_bulk(SLOT).then_some(SLOT),
-        }
+        }?;
+        Some(MoveCost {
+            bytes,
+            verification_limit: length,
+        })
     }
 
     /// Receipts also allow a small edit while the commit was in flight.

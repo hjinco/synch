@@ -817,7 +817,7 @@ fn a_save_after_page_planning_invalidates_an_absent_row() {
                 entries: vec![id(101).to_string()],
                 paths: vec![path.to_owned()],
             };
-            let _guard = block_on(reader.0.coordinator.acquire(&resources, &[])).unwrap();
+            let _guard = block_on(reader.0.coordinator.acquire(&resources));
             reader.edit_at(id(101), path, b"local save");
         }
         Ok(())

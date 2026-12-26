@@ -98,7 +98,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // Retract only this attempt's intent before waiting for another
             // grant. Even a canceled or outgrown read leaves the base editable
             // and forces a fresh hash on the next ordinary scan.
-            let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+            let _guard = self.coordinator.acquire(&resources).await;
             self.admit(path, Direction::Download).await?;
             let owner = self.ownership(entry, &paths).await?;
             if !owner.permits(&[path])
@@ -152,7 +152,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
-        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = self.coordinator.acquire(&resources).await;
         attempt.admit(path, Direction::Download).await?;
         let owner = attempt
             .ownership(entry, &[path, base.as_deref().unwrap_or(path)])

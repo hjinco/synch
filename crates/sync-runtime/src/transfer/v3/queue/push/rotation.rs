@@ -69,16 +69,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             resources.paths.push(path.to_owned());
         }
         let cost = blocks.move_cost(limit).ok_or_else(invalid)?;
-        let mut attempt = blocks
-            .reserved(
-                &resources.paths[0],
-                cost,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Upload),
-            )
+        let attempt = blocks
+            .reserve_move(&resources.paths[0], Direction::Upload, cost)
             .await?;
-        attempt.host.limit_verification(limit);
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         if !blocks.owns_group(states.iter().copied()).await? {
             return Err(H::invalidated(TransferChange::PathOwner));
         }
@@ -154,7 +148,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             replay,
         } = self.prepare_rotation(states).await?;
         let replies = blocks.commit_rotation(&journals).await?;
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         let _rescan = blocks.rescan_after_dispatch();
         // A batch can contain a mix of receipts and stale bases. Only

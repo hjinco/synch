@@ -124,25 +124,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(length) = state.local.as_ref().and_then(pricing::previous_length) else {
             return Ok(None);
         };
-        let Some(bytes) = blocks.move_cost(length) else {
+        let Some(cost) = blocks.move_cost(length) else {
             return Ok(None);
         };
-        let mut attempt = blocks
-            .reserved(
-                path,
-                bytes,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Download),
-            )
-            .await?;
-        attempt.host.limit_verification(length);
+        let attempt = blocks.reserve_move(path, Direction::Download, cost).await?;
         let all = [base, source, path, copy];
         let paths = if source == path { &all[..3] } else { &all[..] };
         let resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: paths.iter().map(|p| p.to_string()).collect(),
         };
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         for name in paths {
             attempt.admit(name, Direction::Download).await?;
@@ -194,24 +186,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let append = blocks.append_size(path, length.min(previous)).await?;
         let limit = length.max(previous).max(append.unwrap_or_default());
-        let Some(bytes) = blocks.move_cost(limit) else {
+        let Some(cost) = blocks.move_cost(limit) else {
             return Ok(None);
         };
-        let mut attempt = blocks
-            .reserved(
-                path,
-                bytes,
-                Purpose::Other,
-                stages::OperationKind::Metadata(Direction::Download),
-            )
-            .await?;
-        attempt.host.limit_verification(limit);
+        let attempt = blocks.reserve_move(path, Direction::Download, cost).await?;
         let paths = [base, source, path];
         let resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: paths.iter().map(|p| p.to_string()).collect(),
         };
-        let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        let _guard = blocks.coordinator.acquire(&resources).await;
         self.check()?;
         for name in paths {
             attempt.admit(name, Direction::Download).await?;
@@ -241,7 +225,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 sha256: crate::execution::mutation::parse_digest(hash).map_err(H::invalid)?,
             };
             attempt
-                .inspect_note(path, size, bytes, |body| {
+                .inspect_note(path, size, cost.bytes, |body| {
                     Planner::saved_merge(
                         body.len() as u64,
                         (previous, edit),

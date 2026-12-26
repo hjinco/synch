@@ -105,7 +105,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await?;
         let names: Vec<_> = resources.paths.iter().map(String::as_str).collect();
         let verify = async || {
-            let guard = self.coordinator.acquire(resources, &[]).await.unwrap();
+            let guard = self.coordinator.acquire(resources).await;
             for name in &names {
                 attempt.admit(name, Direction::Download).await?;
             }

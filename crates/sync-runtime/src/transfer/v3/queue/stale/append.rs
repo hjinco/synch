@@ -247,7 +247,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(size) = blocks.append_size(path, digest.length).await? else {
             return Ok(true);
         };
-        let Some(bytes) = blocks.move_cost(size) else {
+        let Some(cost) = blocks.move_cost(size) else {
             return Ok(true);
         };
         let resources = Resources {
@@ -257,16 +257,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // Keep the verified source locked through the conditional write.
         // A short save may require two snapshots, one on each side of a GET.
         let snapshot = async |exclude: Option<FileDigest>| {
-            let mut attempt = blocks
-                .reserved(
-                    path,
-                    bytes,
-                    Purpose::Other,
-                    stages::OperationKind::Metadata(Direction::Download),
-                )
-                .await?;
-            attempt.host.limit_verification(size);
-            let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+            let attempt = blocks.reserve_move(path, Direction::Download, cost).await?;
+            let guard = blocks.coordinator.acquire(&resources).await;
             self.check()?;
             for name in &paths {
                 attempt.admit(name, Direction::Download).await?;
@@ -293,7 +285,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(None);
             }
             let Some(file) = attempt
-                .read_append(path, size, digest, bytes, exclude)
+                .read_append(path, size, digest, cost.bytes, exclude)
                 .await?
             else {
                 return Ok(None);
