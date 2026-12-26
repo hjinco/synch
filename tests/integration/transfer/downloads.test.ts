@@ -1,10 +1,49 @@
 import { expect, it, vi } from "bun:test";
 import { cli } from "../../harness/clients/cli";
+import { snapshotSetup } from "../../harness/snapshot";
 import { seedLegacy } from "../../harness/legacy";
 import { digest, wasm } from "../../harness/wasm";
 import { MiB, scratch, transferFixture } from "./fixture";
 
 const setup = transferFixture();
+
+it("reuses verified attachment blocks on Obsidian and CLI after a tail edit", async () => {
+  const { baseUrl, remote, bearer, cookie } = await setup();
+  if (!bearer) throw new Error("Missing local test session");
+  const path = "large.png";
+  const original = new Uint8Array(8 * MiB + 256).fill(65);
+  const sender = await wasm(baseUrl, remote);
+  sender.vault.seedFile(path, original);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+
+  const openMobile = snapshotSetup("mobile", () => ({ baseUrl, cookie }));
+  const mobile = await openMobile(undefined, { remote });
+  const native = await cli(baseUrl, bearer, remote.id);
+  expect((await mobile.runtime.syncOnce(undefined)).complete).toBe(true);
+  await mobile.vault.refreshIndex([path]);
+  const initial = await native.sync();
+  expect(initial.cursor).toBe(1);
+  expect(await native.digest()).toBe(digest(original));
+  expect(digest(await mobile.vault.adapter.readBytes(path))).toBe(digest(original));
+  const { downloads } = mobile.device.network;
+  expect(downloads).toHaveLength(3);
+  downloads.length = 0;
+
+  const latest = original.slice();
+  latest[latest.length - 1] ^= 1;
+  await sender.device.write(path, latest);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect((await mobile.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(downloads).toHaveLength(2);
+  expect(downloads.every(bytes => bytes.length < 1024)).toBe(true);
+  expect(digest(await mobile.vault.adapter.readBytes(path))).toBe(digest(latest));
+  expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+  expect(await mobile.store.listDirtyEntries(10)).toEqual([]);
+  const update = await native.sync();
+  expect(update).toMatchObject({ pending: false, cursor: 2, uploads: 0, commits: 0 });
+  expect(update.metrics.stageTimings.http.calls).toBeLessThan(initial.metrics.stageTimings.http.calls);
+  expect(await native.digest()).toBe(digest(latest));
+});
 
 it("installs large original v2 envelopes over v3 on both Wasm and CLI", async () => {
   const { baseUrl, remote, bearer } = await setup();

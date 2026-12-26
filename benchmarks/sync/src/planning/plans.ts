@@ -100,7 +100,9 @@ export function plannedScenario(plan: Plan, client: Client): Scenario {
   }
   if (!virtual && operation === "reconcile" && memoryMiB !== defaults.memoryMiB) throw new Error("Wasm memory overrides require a transfer");
   if (operation === "reconcile" && network !== "local") throw new Error("Offline scans require --network local");
-  if (["modified", "moved", "foreground"].includes(definition.expect) && !dataset.startsWith("notes-")) {
+  if (workload === "attachment-pull") {
+    if (dataset !== "blocks" && dataset !== "blocks-tail") throw new Error("attachment-pull requires blocks or blocks-tail");
+  } else if (["modified", "moved", "foreground"].includes(definition.expect) && !dataset.startsWith("notes-")) {
     throw new Error("Editing and moving require a notes dataset");
   }
   if (workload === "attachment-save" && dataset !== "blocks-note") {

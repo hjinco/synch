@@ -107,7 +107,12 @@ impl Scheduler {
             Err(error) => io.scan_error(error),
         }
     }
+
     pub fn notify_local<I: Control>(&self, io: &I) -> Result<(), I::Error> {
+        self.notify_after(io, 0.)
+    }
+
+    pub(crate) fn notify_after<I: Control>(&self, io: &I, elapsed_ms: f64) -> Result<(), I::Error> {
         if self.schedule.borrow().disposed() {
             return Ok(());
         }
@@ -130,8 +135,17 @@ impl Scheduler {
             Command::Debounce => {
                 io.scheduled(false)?;
                 if current() {
-                    let update = Update::debounce(io.debounce());
+                    let delay = io.debounce();
                     if current() {
+                        // A recorded note has already spent part of the quiet
+                        // interval in the watcher, local queue and disk I/O.
+                        // Keep a full delay for bursts and outstanding work.
+                        let isolated = elapsed_ms.is_finite()
+                            && elapsed_ms > 0.
+                            && !self.local.has_followers()
+                            && self.schedule.borrow().engine.complete(self.timers.gates());
+                        let remaining = (Update::DEBOUNCE_MS - elapsed_ms).max(0.);
+                        let update = Update::debounce(delay.or(isolated.then_some(remaining)));
                         self.timers.apply(io, update);
                     }
                 }

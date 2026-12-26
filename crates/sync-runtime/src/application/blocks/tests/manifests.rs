@@ -1065,6 +1065,63 @@ fn repeated_blocks_keep_their_order_and_a_failed_append_never_publishes() {
     }
 }
 
+fn installed_snapshot(server: &Rc<Server>) -> (Client, Client, Vec<u8>) {
+    let sender = Client::new(server);
+    let receiver = Client::with_budget(server, pricing::mobile(96 << 20));
+    receiver.writer().compare_bytes.set(true);
+    receiver.0.upload_limit.set(u32::MAX.into());
+    let data = vec![b'a'; MAX_BLOCK + 256];
+    sender.push(0, &data).unwrap();
+    crate::test_support::run_ready(receiver.blocks().install(&server.remote())).unwrap();
+    (sender, receiver, data)
+}
+
+#[test]
+fn matching_local_ranges_skip_only_the_unchanged_manifest_blocks() {
+    let server = Rc::default();
+    let (sender, receiver, mut data) = installed_snapshot(&server);
+    let initial = server.manifest.requests.take();
+    assert_eq!(initial.len(), 3); // root and two blocks
+
+    *data.last_mut().unwrap() ^= 1;
+    sender.push(1, &data).unwrap();
+    server.manifest.requests.borrow_mut().clear();
+    crate::test_support::run_ready(receiver.blocks().install(&server.remote())).unwrap();
+    let tail = server.manifest.requests.take();
+    assert_eq!(tail.len(), 2);
+    assert!(!tail.contains(&initial[1]));
+    assert_eq!(receiver.writer().files.borrow()[PATH], data);
+
+    // A changed first block must not prevent reuse at a nonzero offset.
+    data[0] ^= 1;
+    sender.push(2, &data).unwrap();
+    server.manifest.requests.borrow_mut().clear();
+    crate::test_support::run_ready(receiver.blocks().install(&server.remote())).unwrap();
+    let head = server.manifest.requests.take();
+    assert_eq!(head.len(), 2);
+    assert!(!head.contains(&tail[1]));
+    assert_eq!(receiver.writer().files.borrow()[PATH], data);
+    assert_eq!(receiver.state().base, sender.state().base);
+    assert!(server.manifest.lease.borrow().is_none());
+    assert_eq!(receiver.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn a_reused_snapshot_cannot_overwrite_an_edit_during_the_remaining_download() {
+    let server = Rc::default();
+    let (sender, receiver, mut data) = installed_snapshot(&server);
+    *data.last_mut().unwrap() ^= 1;
+    sender.push(1, &data).unwrap();
+    server.manifest.requests.borrow_mut().clear();
+    server.manifest.edit_at.set(2); // after the verified prefix, during the tail GET
+    assert!(crate::test_support::run_ready(receiver.blocks().install(&server.remote())).is_err());
+    assert_eq!(server.manifest.requests.borrow().len(), 2);
+    assert_eq!(receiver.writer().files.borrow()[PATH], b"concurrent edit");
+    assert_eq!(receiver.state().base.revision, 1);
+    assert!(server.manifest.lease.borrow().is_none());
+    assert_eq!(receiver.budget().usage().reserved, 0.);
+}
+
 #[test]
 fn concurrent_create_or_replacement_never_overwrites_local_bytes() {
     let s = Rc::default();

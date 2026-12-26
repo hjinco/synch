@@ -200,6 +200,22 @@ pub trait Host: Clone + 'static {
     /// Verify a buffered destination within the admitted limit. Snapshot adapters
     /// check size before the read and reject growth after allocation.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// Keep the bytes already read for the destination check. They are
+    /// candidates only, and each copied range must match the new manifest.
+    async fn hashed_snapshot(&self, path: &str) -> Result<(String, Self::Bytes), Self::Error> {
+        let bytes = self.source(path).await?;
+        Ok((digest(&FileDigest::from_buffer(&bytes).sha256), bytes))
+    }
+    /// A streaming host can supply one bounded candidate without retaining
+    /// the entire destination in memory.
+    async fn local_range(
+        &self,
+        _path: &str,
+        _offset: u64,
+        _length: u32,
+    ) -> Result<Option<Self::Bytes>, Self::Error> {
+        Ok(None)
+    }
     /// A direct replacement prices the installed length before downloading.
     /// A larger live file needs a rescan, not a larger allocation under lock.
     async fn replacement_source(

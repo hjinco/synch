@@ -28,6 +28,11 @@ pub enum Inspection<F> {
 pub trait Source {
     type Error;
     type File;
+    /// Time since the latest notification for this change, including any
+    /// host coalescing and time spent in the local queue.
+    fn elapsed_ms(&self) -> f64 {
+        0.
+    }
     fn kind(&self) -> Result<Kind, Self::Error>;
     fn current(&self) -> Result<bool, Self::Error>;
     fn path(&self) -> Result<String, Self::Error>;

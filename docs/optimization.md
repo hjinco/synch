@@ -10,9 +10,9 @@
 - [ ] **Reduce disk reads on CLI uploads.** After planning, reread only the
   blocks the server needs. If the source changes, discard the plan and start
   over.
-- [ ] **Reuse local blocks on CLI downloads.** Verify local blocks against
-  the target manifest and fetch only missing or mismatched blocks. Stage the
-  result separately to protect concurrent edits.
+- [x] **Reuse local blocks on CLI downloads.** Verify blocks at the same
+  offsets against the target manifest and fetch missing or mismatched blocks.
+  Stage the result separately to protect concurrent edits.
 - [ ] **Resume interrupted manifest downloads.** Verify the staged prefix
   against the requested revision before fetching the remaining blocks.
   Restart from scratch if the prefix cannot be verified.

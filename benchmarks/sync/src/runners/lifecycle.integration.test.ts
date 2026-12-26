@@ -135,6 +135,7 @@ for (const [workload, dataset, expected] of [
   ["single-push", "notes-10", { filesApplied: 1, uploadRequests: 1 }],
   ["watch-create", "notes-10", { filesApplied: 10 }],
   ["single-pull", "notes-10", { filesApplied: 1, downloadRequests: 1 }],
+  ["attachment-pull", "blocks-tail", { filesApplied: 1, downloadRequests: 2 }],
   ["offline", "notes-1k", { filesApplied: 100 }],
   ["move", "notes-1k", { filesApplied: 1000, uploadedBytes: 0 }],
   ["resume", "notes-1k", { filesApplied: 1000, interruptedAt: 333 }],

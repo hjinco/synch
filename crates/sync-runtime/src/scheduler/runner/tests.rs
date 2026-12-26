@@ -22,6 +22,7 @@ fn run<T>(work: impl Future<Output = Result<T>>) -> T {
 struct Host {
     calls: RefCell<Vec<&'static str>>,
     retries: RefCell<Vec<(u32, f64)>>,
+    debounce: Option<f64>,
     deferred: Cell<bool>,
     notifications: Cell<usize>,
     restart_on_notification: RefCell<Option<Rc<Scheduler>>>,
@@ -66,6 +67,9 @@ impl Host {
 }
 impl Control for Host {
     type Error = &'static str;
+    fn debounce(&self) -> Option<f64> {
+        self.debounce
+    }
     fn delays(&self) -> (Option<f64>, Option<f64>) {
         if let Some(ops) = self.restart_on_delay.take() {
             ops.stop_sync();
@@ -192,6 +196,53 @@ fn setup() -> (Scheduler, Host) {
     let ops = Scheduler::default();
     start(&ops);
     (ops, Host::default())
+}
+
+#[test]
+fn a_note_counts_local_processing_time_toward_the_quiet_interval() {
+    for (elapsed, delay) in [(0., 100.), (40., 60.), (100., 0.), (200., 0.), (-5., 100.)] {
+        let (ops, io) = setup();
+        ops.notify_after(&io, elapsed).unwrap();
+        assert_eq!(ops.timers.delay(Timer::Push), Some(delay));
+    }
+}
+
+#[test]
+fn explicit_host_delay_is_preserved_even_after_a_slow_read() {
+    let (ops, mut io) = setup();
+    io.debounce = Some(250.);
+    ops.notify_after(&io, 120.).unwrap();
+    assert_eq!(ops.timers.delay(Timer::Push), Some(250.));
+}
+
+#[test]
+fn a_second_watcher_restarts_the_full_quiet_interval() {
+    let (ops, io) = setup();
+    ops.notify_after(&io, 75.).unwrap();
+    let first = ops.timers.tick(Timer::Push);
+    assert_eq!(first.delay(), 25.);
+    ops.notify_after(&io, 10.).unwrap();
+    assert!(ops.timers.accept(first).is_none());
+    assert_eq!(ops.timers.delay(Timer::Push), Some(100.));
+    let tick = ops.timers.tick(Timer::Push);
+    assert_eq!(ops.timers.accept(tick), Some(Timer::Push));
+    run(ops.push_due(&io));
+    assert_eq!(io.calls.take(), ["push", "idle"]);
+}
+
+#[test]
+fn backlog_and_retry_keep_the_normal_watcher_delay() {
+    let (ops, io) = setup();
+    let first = ops.local.reserve();
+    let next = ops.local.reserve();
+    ops.notify_after(&io, 10.).unwrap();
+    assert_eq!(ops.timers.delay(Timer::Push), Some(100.));
+    drop((first, next));
+    ops.timers.cancel(Timer::Push);
+    ops.timers.set(&io, Timer::SyncRetry, Some(500.));
+    ops.notify_after(&io, 250.).unwrap();
+    assert_eq!(ops.timers.delay(Timer::Push), Some(100.));
+    assert_eq!(ops.timers.delay(Timer::SyncRetry), Some(500.));
 }
 
 #[test]

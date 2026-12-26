@@ -209,10 +209,12 @@ impl Update {
         }
     }
 
+    pub const DEBOUNCE_MS: f64 = 100.;
+
     pub fn debounce(delay: Option<f64>) -> Self {
         Self::Set {
             timer: Timer::Push,
-            delay_ms: Some(delay.unwrap_or(100.)),
+            delay_ms: Some(delay.unwrap_or(Self::DEBOUNCE_MS)),
         }
     }
 }

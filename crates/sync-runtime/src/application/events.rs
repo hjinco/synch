@@ -84,6 +84,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn local_changed(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.core.scheduler.notify_local(host)
     }
+    pub fn note_edited(&self, host: &impl SessionHost<S>, elapsed_ms: f64) -> Result<(), S::Error> {
+        self.core.scheduler.notify_after(host, elapsed_ms)
+    }
     pub fn scheduled(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.core.scheduler.scheduled(host)
     }

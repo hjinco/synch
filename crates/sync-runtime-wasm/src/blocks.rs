@@ -108,6 +108,24 @@ impl Direct {
         Ok(bytes)
     }
 
+    async fn read_hashed(&self, path: &str, limit: u64) -> Result<(String, JsBytes)> {
+        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let grant = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing verification grant"))?;
+        let hold = grant.hold(u64::from(limit))?;
+        let (hash, bytes) = hashed(
+            crate::platform::wait_held(files.read_and_hash(path, Some(limit)), hold).await?,
+        )?;
+        let length = bytes.0.length();
+        if length > limit {
+            return Err(invalid("File exceeds snapshot limit"));
+        }
+        Ok((hash, bytes))
+    }
+
     async fn move_verified(
         &self,
         from: &str,
@@ -428,21 +446,11 @@ impl blocks::Host for Direct {
         self.upload_digest(path, self.verification_limit).await
     }
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
-        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let grant = self
-            .grant
-            .as_ref()
-            .ok_or_else(|| invalid("Missing verification grant"))?;
-        let hold = grant.hold(u64::from(limit))?;
-        let (hash, bytes) = hashed(
-            crate::platform::wait_held(files.read_and_hash(path, Some(limit)), hold).await?,
-        )?;
-        let length = bytes.0.length();
-        if length > limit {
-            return Err(invalid("File exceeds snapshot limit"));
-        }
-        Ok((hash, u64::from(length)))
+        let (hash, bytes) = self.read_hashed(path, limit).await?;
+        Ok((hash, u64::from(bytes.0.length())))
+    }
+    async fn hashed_snapshot(&self, path: &str) -> Result<(String, JsBytes)> {
+        self.read_hashed(path, self.verification_limit).await
     }
     async fn has_displacement_capture(&self, mutation: Id) -> Result<bool> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
