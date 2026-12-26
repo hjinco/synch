@@ -123,12 +123,17 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
         Ok(value)
     }
 
-    async fn write(&self, key: &str, expected: Option<&str>, value: &str) -> Result<(), H::Error> {
+    async fn write(
+        &self,
+        lane: &Blocks<'_, H, T>,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<(), H::Error> {
         if value.len() > PART_LIMIT {
             return Err(H::invalid("Oversized upload journal"));
         }
-        let applied = self
-            .engine
+        let applied = lane
             .stage(ResourceStage::Disk, async {
                 self.engine
                     .tables
@@ -145,7 +150,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
 
     async fn store(&self, key: &str, data: &impl Serialize) -> Result<String, H::Error> {
         let value = serde_json::to_string(data).map_err(|_| H::invalid("Invalid upload plan"))?;
-        self.write(key, None, &value).await?;
+        self.write(self.engine, key, None, &value).await?;
         Ok(checksum(&value))
     }
 
@@ -272,7 +277,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
 
     /// At most one unconfirmed object per transfer. Advancing proves all
     /// earlier PUTs completed. Never regenerate the last attempted body.
-    pub async fn sending(&mut self, sent: Sent) -> Result<(), H::Error> {
+    pub async fn sending(&mut self, lane: &Blocks<'_, H, T>, sent: Sent) -> Result<(), H::Error> {
         let encode =
             |c: &Cursor| serde_json::to_string(c).map_err(|_| H::invalid("Invalid upload cursor"));
         let before = encode(&self.cursor)?;
@@ -282,7 +287,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
             .checked_sub(1)
             .ok_or_else(|| H::invalid("Exhausted manifest cursor"))?;
         self.cursor.last = Some(sent);
-        self.write(CURSOR, Some(&before), &encode(&self.cursor)?)
+        self.write(lane, CURSOR, Some(&before), &encode(&self.cursor)?)
             .await
     }
 }

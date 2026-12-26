@@ -1,4 +1,6 @@
 //! Drive admission without timers, sleeps or a platform event loop.
+mod adaptive;
+mod blocks;
 mod exclusive;
 mod fairness;
 mod pipeline;
@@ -45,6 +47,7 @@ fn run_ready<T>(work: impl Future<Output = T>) -> T {
 }
 
 type Memory = ByteBudget<Vec<u8>, String>;
+type Queue = StageQueue<Vec<u8>, String>;
 const MIB: u64 = 1024 * 1024;
 
 fn desktop_caps() -> ResourceLimits {

@@ -80,10 +80,6 @@ export function getStoragePercent(
   return Math.min(100, Math.max(0, Math.round(percent)));
 }
 
-export function formatDeletedFileTimestamp(value: number): string {
-  return new Date(value).toLocaleString();
-}
-
 export function formatBytes(bytes: number): string {
   const safeBytes = Math.max(0, bytes);
   const units = ["B", "KB", "MB", "GB", "TB"];

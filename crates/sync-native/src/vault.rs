@@ -58,7 +58,9 @@ fn stat(m: &fs::Metadata) -> Result<Stat> {
     })
 }
 pub fn local_time() -> LocalTime {
-    let t = Local::now();
+    local_time_from(Local::now())
+}
+pub(crate) fn local_time_from(t: chrono::DateTime<Local>) -> LocalTime {
     LocalTime {
         year: t.year() as u32,
         month: t.month(),

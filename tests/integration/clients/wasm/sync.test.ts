@@ -234,9 +234,10 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     await world.resyncAndExpectStable();
   });
 
-  it("detects missed saves and deletes even when the vaults match", async ({ world }) => {
+  it("checks expected contents and detects missed saves and deletes even when the vaults match", async ({ world }) => {
     const { a, b } = world;
     const ids = await world.seed({ "note.md": "before" });
+    await expect(world.expectFiles({ "note.md": "edited" })).rejects.toThrow("note.md");
     // Both disks changed before either watcher delivered an event.
     await a.vault.writeText("note.md", "edited");
     await b.vault.writeText("note.md", "edited");
@@ -291,11 +292,6 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     expect(await b.vault.readText("note.md")).toBe("before");
     await world.syncInOrder(a, b);
     await world.expectFiles({ "note.md": "offline" });
-  });
-
-  it("rejects unanimous but incorrect contents", async ({ world }) => {
-    await world.seed({ "note.md": "wrong" });
-    await expect(world.expectFiles({ "note.md": "expected" })).rejects.toThrow();
   });
 
   it("detects a stalled automatic update before manual sync recovers it", async ({ world }) => {

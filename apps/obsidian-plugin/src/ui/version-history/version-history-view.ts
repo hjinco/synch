@@ -9,7 +9,7 @@ import type {
 } from "../contracts";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { LiveRegionAnnouncer } from "../live-region";
-import { formatBytes } from "../settings/format";
+import { formatHistoryTimestamp, formatVersionMeta } from "./format";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
 import { VersionPreviewModal } from "./version-preview-modal";
 
@@ -314,11 +314,13 @@ export class SynchVersionHistoryView extends ItemView {
     const row = container.createDiv({ cls: "synch-history-row" });
     const main = row.createDiv({ cls: "synch-history-row-main" });
     main.createDiv({
-      text: formatCapturedAt(version.capturedAt),
+      text: formatHistoryTimestamp(version.capturedAt),
       cls: "synch-history-row-title",
     });
     main.createDiv({
-      text: formatRowMeta(version),
+      text: version.op === "delete"
+        ? t("version.deletedState")
+        : formatVersionMeta(version.reason, version.encryptedSizeBytes),
       cls: "synch-history-row-meta",
     });
 
@@ -360,7 +362,7 @@ export class SynchVersionHistoryView extends ItemView {
 
   private async restoreVersion(version: SynchEntryVersion): Promise<boolean> {
     const deleted = version.op === "delete";
-    const capturedAt = formatCapturedAt(version.capturedAt);
+    const capturedAt = formatHistoryTimestamp(version.capturedAt);
     const confirmed = await openConfirmModal(
       this.app,
       t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", { capturedAt }),
@@ -429,34 +431,6 @@ export class SynchVersionHistoryView extends ItemView {
   }
 }
 
-function formatRowMeta(version: SynchEntryVersion): string {
-  if (version.op === "delete") {
-    return t("version.deletedState");
-  }
-  const parts = [formatReason(version.reason)];
-  if (version.encryptedSizeBytes !== undefined) {
-    parts.push(t("version.encryptedSize", { size: formatBytes(version.encryptedSizeBytes) }));
-  }
-  return parts.join(" · ");
-}
-
 function restoreAction(version: SynchEntryVersion): string {
   return t(version.op === "delete" ? "version.deleteFile" : "version.restore");
-}
-
-function formatCapturedAt(value: number): string {
-  return new Date(value).toLocaleString();
-}
-
-function formatReason(reason: SynchEntryVersion["reason"]): string {
-  if (reason === "before_delete") {
-    return t("version.beforeDelete");
-  }
-  if (reason === "before_restore") {
-    return t("version.beforeRestore");
-  }
-  if (reason === "manual") {
-    return t("version.manual");
-  }
-  return "Auto";
 }

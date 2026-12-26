@@ -167,7 +167,7 @@ describe("host-managed attachment replacement", () => {
     expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);
   });
 
-  it.each(["original", remote, partial, "later edit"])("reconciles a host-restored file without writing it again (%s)", async value => {
+  it.each(["original", remote, partial, "later edit"])("reconciles a host-restored file without writing it again (%j)", async value => {
     const t = await attachment(path, encode("original"));
     const write = vi.spyOn(t.adapter, "writeBinary");
     const finish = vi.fn();

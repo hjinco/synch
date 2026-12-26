@@ -5,7 +5,7 @@ use futures_util::FutureExt;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use sync_content::ports;
-use sync_content::ports::{Hash as _, Read as _};
+use sync_content::ports::Read as _;
 use sync_content::{
     ContentRef, Context, Metadata, Operation,
     blob::{
@@ -70,12 +70,7 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
 #[test]
 fn returns_verified_plaintext_and_keeps_the_envelope_only_on_request() {
     let remote = remote("b", b"config");
-    let hash = remote
-        .hash(b"config".to_vec())
-        .now_or_never()
-        .unwrap()
-        .unwrap()
-        .0;
+    let hash = digest(b"config");
     let kept = run(download(&remote, "b", Some(&hash), "bad", true)).unwrap();
     assert_eq!(kept.bytes, b"config");
     assert_eq!(kept.ciphertext.as_deref(), Some(remote.blob.as_slice()));
@@ -115,26 +110,26 @@ fn verification_uses_the_worker_buffer_and_preserves_hash_errors() {
 }
 
 #[test]
-fn rejects_a_hash_mismatch_a_missing_hash_and_another_blob_identity() {
+fn rejects_mismatched_and_missing_hashes() {
     let remote = remote("b", b"config");
-    assert_eq!(
-        run(download(&remote, "b", Some("other"), "bad hash", false)).err(),
-        Some("bad hash".into())
-    );
-    assert_eq!(
-        run(download(&remote, "b", None, "bad hash", false)).err(),
-        Some("bad hash".into())
-    );
-    assert!(run(download(&remote, "other blob", None, "bad hash", false)).is_err());
+    for expected in [Some("other"), None] {
+        assert_eq!(
+            run(download(&remote, "b", expected, "bad hash", false)).err(),
+            Some("bad hash".into()),
+            "expected hash {expected:?}"
+        );
+    }
 }
 
 #[test]
 fn authentication_precedes_hashing_even_when_the_caller_keeps_ciphertext() {
     let mut source = remote("id", b"body");
-    let original = source.blob.clone();
+    let envelope_len = source.blob.len();
     let hash = digest(b"body");
+    let wrong_id = run(download(&source, "other", Some(&hash), "mismatch", false));
+    assert!(wrong_id.is_err());
     // Includes the magic, version, nonce, body and every tag byte.
-    for offset in 0..original.len() {
+    for offset in 0..envelope_len {
         source.blob[offset] ^= 1;
         assert!(
             run(download(&source, "id", Some(&hash), "mismatch", true)).is_err(),
@@ -142,7 +137,7 @@ fn authentication_precedes_hashing_even_when_the_caller_keeps_ciphertext() {
         );
         source.blob[offset] ^= 1;
     }
-    for length in (0..original.len()).rev() {
+    for length in (0..envelope_len).rev() {
         source.blob.truncate(length);
         assert!(
             run(download(&source, "id", Some(&hash), "mismatch", false)).is_err(),
@@ -403,16 +398,6 @@ fn both_modes_report_edits_without_encrypting_changed_bytes() {
         );
         source.assert_stages(&[("read", true), ("verify", false)]);
     }
-}
-
-#[test]
-fn reuse_still_reads_and_hashes_the_source_without_sealing_it() {
-    let source = Source::new(b"existing");
-    assert_eq!(
-        source.prepare(&digest(source.body), Mode::VerifyOnly),
-        Ok(Prepared::Verified)
-    );
-    source.assert_stages(&[("read", true), ("verify", true)]);
 }
 
 #[test]

@@ -1,3 +1,12 @@
+import type { BillingStatus } from "@synch/sync-client/billing";
+import type {
+  DeletedEntryPageCursor,
+  EntryVersion,
+  EntryVersionPageCursor,
+  SyncDeletedEntry,
+  SyncEntryVersionPreview,
+  SyncEntryVersionsPage,
+} from "@synch/sync-runtime";
 import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 
 /**
@@ -14,8 +23,6 @@ export interface AppWithSettings {
 }
 
 export type { SynchDisplaySyncState as SynchSyncState } from "../i18n/sync-status";
-export type { StorageDisplayState as SynchStorageDisplayState } from "../adapters/storage-warning";
-export type { SyncStorageStatus as SynchStorageStatus } from "@synch/sync-runtime";
 
 export interface SynchSyncLogs {
   count: number;
@@ -23,10 +30,11 @@ export interface SynchSyncLogs {
   records: readonly SyncDiagnosticRecord[];
 }
 
-export interface SynchBlockedSyncFile {
-  path: string;
-  reason: "incompatible_path";
-}
+export type { StorageDisplayState as SynchStorageDisplayState } from "../adapters/storage-warning";
+export type {
+  SyncBlockedSyncFile as SynchBlockedSyncFile,
+  SyncStorageStatus as SynchStorageStatus,
+} from "@synch/sync-runtime";
 
 export type SynchCommunityPluginUpdateStatus =
   | {
@@ -58,34 +66,16 @@ export type SynchServerCompatibilityStatus =
     };
 
 export type SynchSubscriptionStatus =
-  | {
-      state: "idle" | "checking";
-    }
-  | {
-      state: "loaded";
-      planId: "free" | "starter" | "plus" | "self_hosted";
-      billingInterval: "monthly" | "annual" | null;
-      active: boolean;
-      status: string;
-      cancelAtPeriodEnd: boolean;
-      periodEnd: string | null;
-    }
-  | {
-      state: "failed";
-      error: string;
-    };
+  | { state: "idle" | "checking" }
+  | ({ state: "loaded" } & BillingStatus)
+  | { state: "failed"; error: string };
 
-export interface SynchDeletedFile {
-  entryId: string;
-  path: string;
-  revision: number;
-  deletedAt: number;
-}
-
-export interface SynchDeletedFileCursor {
-  deletedAt: number;
-  entryId: string;
-}
+export type {
+  SyncDeletedEntriesRestoreResult as SynchDeletedFilesRestoreResult,
+  SyncDeletedEntriesPurgeResult as SynchDeletedFilesPurgeResult,
+} from "@synch/sync-runtime";
+export type SynchDeletedFile = SyncDeletedEntry;
+export type SynchDeletedFileCursor = DeletedEntryPageCursor;
 
 export interface SynchDeletedFilesPage {
   files: SynchDeletedFile[];
@@ -93,73 +83,19 @@ export interface SynchDeletedFilesPage {
   nextBefore: SynchDeletedFileCursor | null;
 }
 
-export interface SynchDeletedFilesRestoreResult {
-  restored: number;
-  failures: SynchDeletedFileRestoreFailure[];
-}
+export type SynchEntryVersionCursor = EntryVersionPageCursor;
 
-export interface SynchDeletedFileRestoreFailure {
-  entryId: string;
-  message: string;
-}
-
-export interface SynchDeletedFilesPurgeResult {
-  purged: number;
-  failures: SynchDeletedFilePurgeFailure[];
-}
-
-export interface SynchDeletedFilePurgeFailure {
-  entryId: string;
-  message: string;
-}
-
-export interface SynchEntryVersionCursor {
-  capturedAt: number;
-  versionId: string;
-}
-
-export interface SynchEntryVersion {
-  versionId: string;
-  sourceRevision: number;
-  op: "upsert" | "delete";
-  hasBlob: boolean;
-  reason: "auto" | "before_delete" | "before_restore" | "manual";
-  capturedAt: number;
+export interface SynchEntryVersion extends Pick<EntryVersion, "versionId" | "op" | "reason" | "capturedAt"> {
   encryptedSizeBytes?: number;
 }
 
-export interface SynchEntryVersionsPage {
-  path: string;
-  dirty: boolean;
+export interface SynchEntryVersionsPage extends Omit<SyncEntryVersionsPage, "versions"> {
   versions: SynchEntryVersion[];
-  hasMore: boolean;
-  nextBefore: SynchEntryVersionCursor | null;
 }
 
 export type SynchVersionPreview =
-  | {
-      status: "text";
-      path: string;
-      reason: SynchEntryVersion["reason"];
-      capturedAt: number;
-      text: string;
-      currentText?: string;
-    }
-  | {
-      status: "image";
-      path: string;
-      reason: SynchEntryVersion["reason"];
-      capturedAt: number;
-      mimeType: string;
-      bytes: Uint8Array;
-    }
-  | {
-      status: "unavailable";
-      path: string;
-      reason: SynchEntryVersion["reason"] | null;
-      capturedAt: number | null;
-      message: string;
-    };
+  | (Extract<SyncEntryVersionPreview, { status: "text" }> & { currentText?: string })
+  | Exclude<SyncEntryVersionPreview, { status: "text" }>;
 
 /**
  * One `.sync-conflict-<timestamp>` copy found in the vault, paired with the file

@@ -11,8 +11,8 @@ import { workloads, datasets, noteBytes, attachmentBytes, recipe, type Workload,
 const remotes = { memory: true, api: true };
 
 export function datasetSize(plan: Plan) {
-  const { notes, attachments } = datasets[plan.dataset];
-  return { files: notes + attachments, bytes: notes * noteBytes + attachments * attachmentBytes };
+  const { notes, attachments, attachmentBytes: size = attachmentBytes } = datasets[plan.dataset];
+  return { files: notes + attachments, bytes: notes * noteBytes + attachments * size };
 }
 
 const limits = {
@@ -33,6 +33,10 @@ type Case = [Workload, Dataset, Network?];
 const suites: Record<string, Case[]> = {
   smoke: [["reopen", "notes-1k"], ["single-push", "notes-1k"], ["initial-pull", "notes-1k"]],
   core: core.map(work => [work, "notes-10k"]),
+  pipeline: [
+    ["single-push", "notes-10k"], ["priority", "notes-10k"],
+    ["shared-pull", "notes-1k"], ["initial-push", "blocks"], ["initial-pull", "blocks"], ["attachment-save", "blocks-note"],
+  ],
   extended: [
     ["offline", "notes-10k"], ["move", "notes-10k"], ["initial-push", "mixed", "mobile"],
     ["initial-pull", "mixed", "unstable"], ["initial-pull", "notes-50k"], ["resume", "notes-1k"],
@@ -99,8 +103,10 @@ export function plannedScenario(plan: Plan, client: Client): Scenario {
   if (["modified", "moved", "foreground"].includes(definition.expect) && !dataset.startsWith("notes-")) {
     throw new Error("Editing and moving require a notes dataset");
   }
-  if (["priority", "offline", "move", "resume"].includes(workload)
-    && (dataset === "notes-10" || dataset === "attachments")) throw new Error("Dataset too small for workload");
+  if (workload === "attachment-save" && dataset !== "blocks-note") {
+    throw new Error("attachment-save requires --dataset blocks-note");
+  }
+  if (["priority", "offline", "move", "resume"].includes(workload) && datasets[dataset].notes < 100) throw new Error("Dataset too small for workload");
   const policy = virtual ? `-c${concurrency}-b${batchSize}-r${readers}-m${memoryMiB}`
     : memoryMiB !== defaults.memoryMiB ? `-m${memoryMiB}` : "";
   const custom = network === "custom" || disk === "custom" || plan.profile?.seed !== undefined
@@ -158,7 +164,7 @@ export function plans(args: PlanArgs, client: Client): Scenario[] {
     if (key === "memory-mib") overrideBudget = true;
     const workload = cases[0][0];
     if (workload === "reopen" || workload === "initial-scan" && (key === "batch-size" || key === "concurrency")
-      || key === "readers" && !["initial-scan", "initial-push", "priority", "offline"].includes(workload)) {
+      || key === "readers" && !["initial-scan", "initial-push", "priority", "attachment-save", "offline"].includes(workload)) {
       throw new Error(`${name} does not tune measured work in ${workload}`);
     }
     const numbers = values.split(",").map(Number);

@@ -1,4 +1,5 @@
 //! Queue before the first poll. Only scheduled budgets select work out of order.
+use super::schedule::Turn;
 use super::{
     Budget, Hold, Kind, Mode, Policy, Stage, Waiter, Work,
     schedule::{Descriptor, ResourceUsage},
@@ -25,15 +26,21 @@ impl<K: PartialEq, V> Budget<K, V> {
         bytes: f64,
         policy: Policy,
     ) -> Result<impl Future<Output = Option<Rc<Lease<K, V>>>> + use<K, V>, &'static str> {
-        let lease = Self::enqueue(budget, bytes, policy, None, Kind::Standalone)?
-            .expect("unlimited byte requests");
+        let lease = Self::enqueue(
+            budget,
+            bytes,
+            policy,
+            None,
+            Kind::Standalone,
+            Default::default(),
+            None,
+        )?
+        .expect("unlimited byte requests");
         Ok(async move { lease.ready().await.then_some(lease) })
     }
 
-    fn select(&self, candidate: Option<&Descriptor>) -> Option<usize> {
-        self.schedule.as_ref().unwrap().select(
-            &self.waiting,
-            candidate,
+    fn capacity(&self) -> sync_scheduler::ready::Capacity {
+        self.schedule.as_ref().unwrap().capacity(
             self.reserved,
             self.bulk_reserved,
             self.active == 0,
@@ -43,10 +50,28 @@ impl<K: PartialEq, V> Budget<K, V> {
 
     // A full lookahead still allows an immediate grant. Use the same
     // eligibility and priority rules for a parked producer and an offer.
-    pub(super) fn can_enqueue(&self, candidate: &Descriptor) -> bool {
+    pub(super) fn can_enqueue(&self, candidate: &Descriptor, turn: Option<&Turn>) -> bool {
         let schedule = self.schedule.as_ref().unwrap();
-        schedule.flow.room(schedule.targets)
-            || self.select(Some(candidate)) == Some(self.waiting.len())
+        let free = schedule
+            .targets
+            .lookahead
+            .saturating_sub(schedule.flow.usage.waiting);
+        if schedule
+            .producers
+            .allows(&schedule.selector, candidate, turn, free, |_| true)
+        {
+            return true;
+        }
+        let capacity = self.capacity();
+        let immediate = schedule.selector.immediate(&self.waiting, capacity, |w| {
+            schedule.flow.remaining(w, schedule.targets)
+        });
+        immediate(candidate)
+            && schedule
+                .producers
+                .allows(&schedule.selector, candidate, turn, 1, |other| {
+                    schedule.compete(candidate, other, capacity) && immediate(other)
+                })
     }
 
     pub(super) fn enqueue(
@@ -55,6 +80,8 @@ impl<K: PartialEq, V> Budget<K, V> {
         policy: Policy,
         work: Option<Work>,
         kind: Kind,
+        session: sync_scheduler::ready::Session,
+        turn: Option<&Turn>,
     ) -> Result<Option<Rc<Lease<K, V>>>, &'static str> {
         let mut ledger = budget.borrow_mut();
         let bytes = ledger.validate_request(bytes, policy)?;
@@ -75,16 +102,17 @@ impl<K: PartialEq, V> Budget<K, V> {
             let arrival = ledger
                 .schedule
                 .as_ref()
-                .map_or(0, |schedule| schedule.grants);
+                .map_or(0, |schedule| schedule.selector.clock());
             let candidate = Descriptor {
+                session,
                 bytes,
                 policy,
                 work,
                 kind,
-                arrival,
+                arrival: turn.map_or(arrival, |turn| turn.arrival),
             };
             if payload {
-                if !ledger.can_enqueue(&candidate) {
+                if !ledger.can_enqueue(&candidate, turn) {
                     return Ok(None);
                 }
                 ledger.schedule.as_mut().unwrap().flow.usage.waiting += 1;
@@ -94,7 +122,15 @@ impl<K: PartialEq, V> Budget<K, V> {
                 slot: slot.clone(),
             });
             if ledger.schedule.is_some() || policy == Policy::Exclusive {
-                ledger.grant_waiters()
+                let mut wake = ledger.grant_waiters();
+                // Even a grant on a different resource can rotate priority
+                // among parked producers. Wake after publishing the new order.
+                if let Some(schedule) = &mut ledger.schedule
+                    && schedule.selector.clock() != arrival
+                {
+                    schedule.notify_space(&mut wake);
+                }
+                wake
             } else {
                 Vec::new()
             }
@@ -110,19 +146,83 @@ impl<K: PartialEq, V> Budget<K, V> {
             }
         }
         drop(ledger);
-        let lease = Rc::new(Lease {
-            budget: budget.clone(),
-            slot,
-            policy,
-            payload,
-            stage: Cell::new(work.map(|w| w.stage)),
-            pins: Cell::default(),
-            released: Cell::default(),
-        });
+        let lease = Lease::new(budget, slot, policy, payload, work.map(|w| w.stage));
         for waker in wake {
             waker.wake();
         }
         Ok(Some(lease))
+    }
+
+    /// An uncontested stage can borrow a permit from an active payload
+    /// without allocating a waiting slot, a ticket or a second byte lease.
+    pub(super) fn handoff(
+        budget: &SharedBudget<K, V>,
+        work: Work,
+        policy: Policy,
+        session: sync_scheduler::ready::Session,
+        parent: &Hold,
+    ) -> Option<Hold>
+    where
+        K: 'static,
+        V: 'static,
+    {
+        let mut ledger = budget.borrow_mut();
+        let schedule = ledger.schedule.as_ref()?;
+        let next = Descriptor {
+            session,
+            policy,
+            work: Some(work),
+            kind: Kind::Continuation,
+            bytes: work.bytes as f64,
+            arrival: schedule.selector.clock(),
+        };
+        if !schedule
+            .selector
+            .handoff(&ledger.waiting, &schedule.producers, &next)
+            || !schedule.permits_fit(&next)
+            || !ledger.allocate(0., policy, Kind::Continuation)
+        {
+            return None;
+        }
+        ledger.schedule.as_mut().unwrap().admit(&next);
+        ledger.record_schedule();
+        if let Some(metrics) = &mut ledger.metrics {
+            let stats = metrics.scheduling.get_or_insert_default();
+            stats.handoffs = stats.handoffs.saturating_add(1);
+        }
+        Some(Hold::retain(Handoff {
+            budget: budget.clone(),
+            cost: next.cost(),
+            payload: parent.clone(),
+        }))
+    }
+
+    /// Speculation may use spare capacity only. Never enqueue a child behind
+    /// work that might need the parent's bytes, or evict a cache on failure.
+    /// The first actual stage will compete for a permit like any continuation.
+    pub(super) fn try_block(
+        budget: &SharedBudget<K, V>,
+        bytes: u64,
+        download_at: Option<f64>,
+    ) -> Option<Rc<Lease<K, V>>> {
+        let mut ledger = budget.borrow_mut();
+        let schedule = ledger.schedule.as_ref()?;
+        let size = bytes as f64;
+        if bytes == 0
+            || !ledger.waiting.is_empty()
+            || !schedule.producers.is_empty()
+            || ledger.mode != Mode::Bounded
+            || schedule.flow.usage.bulk
+                >= download_at.map_or(schedule.targets.blocks, |now| schedule.download_limit(now))
+            || size > ledger.limit - ledger.reserved
+            || !ledger.allocate(size, Policy::Bulk, Kind::Payload)
+        {
+            return None;
+        }
+        ledger.schedule.as_mut().unwrap().flow.acquire(Policy::Bulk);
+        ledger.record_schedule();
+        let slot = Rc::new(RefCell::new(State::Active { size, retained: 0. }));
+        Some(Lease::new(budget, slot, Policy::Bulk, true, None))
     }
 
     fn allocate(&mut self, bytes: f64, policy: Policy, kind: Kind) -> bool {
@@ -172,7 +272,7 @@ impl<K: PartialEq, V> Budget<K, V> {
     pub(super) fn drain(&mut self) -> Vec<Waker> {
         let mut wake = self.grant_waiters();
         if let Some(schedule) = &mut self.schedule {
-            schedule.flow.notify_space(&mut wake);
+            schedule.notify_space(&mut wake);
         }
         wake
     }
@@ -183,8 +283,15 @@ impl<K: PartialEq, V> Budget<K, V> {
             if head.policy == Policy::Exclusive {
                 self.evict_all();
             }
-            let index = if self.schedule.is_some() {
-                let Some(index) = self.select(None) else {
+            let index = if let Some(schedule) = &self.schedule {
+                let capacity = self.capacity();
+                let Some(index) = schedule.selector.grant(
+                    &self.waiting,
+                    &schedule.producers,
+                    capacity,
+                    |w| schedule.flow.remaining(w, schedule.targets),
+                    |a, b| schedule.compete(a, b, capacity),
+                ) else {
                     break;
                 };
                 index
@@ -192,7 +299,12 @@ impl<K: PartialEq, V> Budget<K, V> {
                 0
             };
             let request = self.waiting.request(index);
-            if !self.allocate(request.bytes, request.policy, request.kind) {
+            if self
+                .schedule
+                .as_ref()
+                .is_some_and(|s| !s.permits_fit(request))
+                || !self.allocate(request.bytes, request.policy, request.kind)
+            {
                 break;
             }
             let Waiter { request, slot } = self.waiting.remove(index);
@@ -237,6 +349,30 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 }
 
+/// Like a queued permit, this can outlive its caller when a host detaches.
+/// Return the permit and the last payload pin before scheduling another
+/// worker. Dropping that pin can synchronously re-enter the ledger.
+struct Handoff<K: PartialEq, V> {
+    budget: SharedBudget<K, V>,
+    cost: ResourceUsage,
+    payload: Hold,
+}
+
+impl<K: PartialEq, V> Drop for Handoff<K, V> {
+    fn drop(&mut self) {
+        {
+            let mut ledger = self.budget.borrow_mut();
+            ledger.schedule.as_mut().unwrap().used.release(self.cost);
+            ledger.active -= 1;
+        }
+        drop(std::mem::take(&mut self.payload));
+        let wake = self.budget.borrow_mut().drain();
+        for waker in wake {
+            waker.wake();
+        }
+    }
+}
+
 /// Explicit release invalidates all references. Dropping the last one also
 /// releases the bytes, including when an admitted future is cancelled.
 pub struct Lease<K: PartialEq, V> {
@@ -250,6 +386,33 @@ pub struct Lease<K: PartialEq, V> {
 }
 
 impl<K: PartialEq, V> Lease<K, V> {
+    fn new(
+        budget: &SharedBudget<K, V>,
+        slot: Slot,
+        policy: Policy,
+        payload: bool,
+        stage: Option<Stage>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            budget: budget.clone(),
+            slot,
+            policy,
+            payload,
+            stage: Cell::new(stage),
+            pins: Cell::default(),
+            released: Cell::default(),
+        })
+    }
+
+    /// A detached hold may keep the slot charged after explicit release.
+    /// Only live reservations authorize additional work.
+    pub(super) fn active_bytes(&self) -> Result<u64, &'static str> {
+        match *self.slot.borrow() {
+            State::Active { size, .. } if !self.released.get() => Ok(size as u64),
+            _ => Err("Content reservation was released."),
+        }
+    }
+
     pub(super) async fn ready(&self) -> bool {
         poll_fn(|cx| match &mut *self.slot.borrow_mut() {
             State::Waiting(waker) => {
@@ -420,7 +583,9 @@ impl<K: PartialEq, V> Lease<K, V> {
         let wake = {
             let mut budget = self.budget.borrow_mut();
             if waiting {
-                budget.waiting.remove_slot(&self.slot);
+                budget
+                    .waiting
+                    .remove_slot(|slot| Rc::ptr_eq(slot, &self.slot));
             }
             self.reclaim(&mut budget);
             budget.drain()

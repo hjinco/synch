@@ -13,7 +13,7 @@ import { openConfirmModal } from "../../modals/confirm-modal";
 import { LiveRegionAnnouncer } from "../../live-region";
 import { FOCUS_KEY_ATTR, isFocusInside, withPreservedFocus } from "../../focus";
 import { VersionPreviewModal } from "../../version-history/version-preview-modal";
-import { formatDeletedFileTimestamp } from "../format";
+import { formatHistoryTimestamp } from "../../version-history/format";
 
 const DELETED_FILES_PAGE_SIZE = 25;
 const MAX_DELETED_FILES_RESTORE_SELECTION = 100;
@@ -350,7 +350,7 @@ export class DeletedFilesModal extends ConfirmationModal {
       .setName(file.path)
       .setDesc(
         t("deleted.deletedAt", {
-          deletedAt: formatDeletedFileTimestamp(file.deletedAt),
+          deletedAt: formatHistoryTimestamp(file.deletedAt),
         }),
       );
     setting.settingEl.addClass("synch-deleted-files-row");

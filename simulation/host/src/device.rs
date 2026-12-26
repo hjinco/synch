@@ -85,17 +85,18 @@ impl Device {
         key: &[u8],
         first: u64,
         clock: Clock,
+        shared: Option<&Self>,
     ) -> Result<Self> {
         let store = Store::new(identifier(first).to_string(), &clock);
-        let vault = Rc::new(Vault::new(clock.clone(), store.metrics().clone()));
+        let vault = Rc::new(Vault::new(clock, store.metrics().clone()));
         Self::open(
             config,
             remote,
             key,
             Rc::new(Cell::new(first)),
-            clock,
             store,
             vault,
+            shared,
         )
     }
 
@@ -105,9 +106,9 @@ impl Device {
             self.remote.clone(),
             key,
             self.next.clone(),
-            self.clock.clone(),
             self.store.clone(),
             self.vault.clone(),
+            None,
         )?;
         #[cfg(feature = "correctness")]
         next.session
@@ -121,9 +122,9 @@ impl Device {
         remote: Rc<RefCell<Remote>>,
         key: &[u8],
         next: Rc<Cell<u64>>,
-        clock: Clock,
         store: Store,
         vault: Rc<Vault>,
+        shared: Option<&Self>,
     ) -> Result<Self> {
         let limits = ResourceLimits {
             http_requests: config.concurrency,
@@ -131,7 +132,10 @@ impl Device {
             disk_reads: config.readers,
             ..Default::default()
         };
-        let budget = ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, |s| s.into())?;
+        let budget = match shared {
+            Some(owner) => owner.budget.clone(),
+            None => ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, |s| s.into())?,
+        };
         let cache = Rc::new(budget.create_cache(sync_runtime::memory::RETRY_CACHE_BYTES)?);
         let inner = Rc::new(Peer {
             #[cfg(feature = "api")]
@@ -139,7 +143,7 @@ impl Device {
             stages: budget.stages(),
             budget,
             cache,
-            clock,
+            clock: vault.clock.clone(),
             store,
             vault,
             remote,
@@ -151,7 +155,11 @@ impl Device {
                 Zeroizing::new(key.to_vec()),
             ),
         });
-        inner.clock.record(|t, _| t.attach(Rc::downgrade(&inner)));
+        // Only the owner samples this ledger. Counting both sessions would
+        // double the shared reservation and cache counters in traces.
+        if shared.is_none() {
+            inner.clock.record(|t, _| t.attach(Rc::downgrade(&inner)));
+        }
         let device = Self {
             inner,
             transfer: None,
@@ -406,12 +414,14 @@ impl Host for Device {
     }
     async fn snapshot(&self, path: &str, limit: u64, _hold: Hold) -> Result<Vec<u8>> {
         let bytes = self.read_bounded(path, limit, true).await?;
+        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
         Ok(bytes.as_ref().clone())
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
         let limit = self.verification_limit;
         let _hold = self.verification_hold(limit)?;
         let bytes = self.read_bounded(path, limit, false).await?;
+        self.stats().borrow_mut().vault_copy_bytes += bytes.len();
         Ok(bytes.as_ref().clone())
     }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {

@@ -266,7 +266,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             requests.push(item.request().map_err(H::invalid)?);
         }
-        let response = self.host.commit_batch(&requests).await?;
+        let response = self
+            .host
+            .commit_batch(&requests)
+            .await
+            .inspect_err(|error| self.observe_upload_error(error))?;
         self.check_generation()?;
         let mut replies = response.unique_replies();
         Ok(items
@@ -280,6 +284,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .ok_or_else(|| H::invalid("Missing or duplicate transfer acknowledgement"))?;
                 reply
                     .single(&revision.entry_id.to_string(), &id, revision.revision - 1)
+                    .inspect(|decision| self.observe_commit(decision))
                     .map_err(H::invalid)
             })
             .collect())

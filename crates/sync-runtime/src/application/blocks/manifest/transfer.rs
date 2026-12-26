@@ -3,6 +3,7 @@ use http::{Child, Intent, MemberKind, ObjectKind};
 use journal::{Journal, Parent, Plan, Sent};
 use serde_json::Value;
 use sync_content::v3::{MAX_PAGES, PAGE_SIZE};
+use sync_scheduler::blocks::{Preparation, UploadSample, Window};
 const BATCH_SIZE: usize = 256;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +42,12 @@ fn blocks(records: &[Block], creates: &BTreeSet<Id>) -> Vec<Child> {
         });
     }
     distinct.into_values().collect()
+}
+
+struct Prepared<B> {
+    sent: Sent,
+    bytes: Charged<B>,
+    demand: Hold,
 }
 
 pub(super) struct Transfer<'a, 't, H: Host, T, S> {
@@ -83,7 +90,10 @@ impl<
     async fn control(&self, request: http::Request) -> Result<Value, H::Error> {
         match self
             .engine
-            .send(&self.target.path, true, request, None)
+            .control(
+                ResourceStage::Http,
+                self.engine.execute(&self.target.path, true, &request, None),
+            )
             .await?
         {
             Reply::Json(value) => Ok(value),
@@ -296,26 +306,60 @@ impl<
         Err(H::invalid("Missing manifest object status"))
     }
 
-    async fn put(&mut self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
-        let bytes = self.engine.grant()?.track(bytes)?;
-        let checksum = self
-            .engine
+    async fn body(
+        lane: &Blocks<'_, H, T>,
+        id: Id,
+        kind: ObjectKind,
+        bytes: H::Bytes,
+    ) -> Result<Prepared<H::Bytes>, H::Error> {
+        let bytes = lane.grant()?.track(bytes)?;
+        let checksum = lane
             .stage(ResourceStage::Cpu, async {
                 Ok(FileDigest::from_buffer(&*bytes).sha256)
             })
             .await?;
-        self.journal
-            .sending(Sent {
+        Ok(Prepared {
+            sent: Sent {
                 id,
                 kind,
                 size: bytes.len(),
                 checksum,
-            })
-            .await?;
-        self.send_body(bytes).await
+            },
+            demand: lane.transport(bytes.len())?,
+            bytes,
+        })
     }
 
-    async fn send_body(&self, bytes: Charged<H::Bytes>) -> Result<(), H::Error> {
+    async fn put(&mut self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
+        let prepared = Self::body(self.engine, id, kind, bytes).await?;
+        self.put_prepared(self.engine, prepared).await
+    }
+
+    async fn put_prepared(
+        &mut self,
+        lane: &Blocks<'_, H, T>,
+        prepared: Prepared<H::Bytes>,
+    ) -> Result<(), H::Error> {
+        // Exclusion can change while an earlier PUT is in flight, even
+        // when a reused tail leaves only a page or root to send.
+        lane.admit(&self.target.path, true).await?;
+        // A prepared object is still unsent. Keep the last durable
+        // cursor intact if another upload already exhausted the quota.
+        if let Some(batches) = &lane.batches {
+            batches.check_quota()?;
+        }
+        // Both the disk write and the PUT use this lane. The file's own
+        // stage permit may already be preparing another block.
+        self.journal.sending(lane, prepared.sent).await?;
+        self.send_body(lane, prepared.bytes, prepared.demand).await
+    }
+
+    async fn send_body(
+        &self,
+        lane: &Blocks<'_, H, T>,
+        bytes: Charged<H::Bytes>,
+        _demand: Hold,
+    ) -> Result<(), H::Error> {
         let sent = self
             .journal
             .last()
@@ -334,9 +378,11 @@ impl<
         };
         // Retain just this ciphertext while resolving an ambiguous PUT.
         for attempt in 0..2 {
-            let result = self
-                .engine
-                .send(&self.target.path, true, &request, retry.bytes.as_deref())
+            let result = lane
+                .stage(
+                    ResourceStage::Http,
+                    lane.execute(&self.target.path, true, &request, retry.bytes.as_deref()),
+                )
                 .await;
             match result {
                 Ok(Reply::Json(v))
@@ -364,57 +410,107 @@ impl<
         origins: &[Origin],
         mut offset: u64,
         page: Option<Id>,
+        verified_snapshot: bool,
     ) -> Result<(), H::Error> {
         if origins.len() != records.len() {
             return Err(H::invalid("Invalid manifest origins"));
         }
-        for (&block, origin) in records.iter().zip(origins) {
+        let engine = self.engine;
+        let source = self.source;
+        let path = &self.target.path;
+        let items = records.iter().zip(origins).filter_map(|(&block, &origin)| {
+            let start = offset;
+            offset += u64::from(block.length);
+            let fresh = origin == Origin::Fresh;
             if skip.is_some() {
-                if *origin == Origin::Fresh && *skip == Some(block.id) {
+                if fresh && *skip == Some(block.id) {
                     *skip = None;
                 }
-                offset += u64::from(block.length);
-                continue;
+                return None;
             }
-            if offset != 0 {
-                self.engine.boundary(&self.target.path, true).await?;
-            }
-            self.engine.check(&self.target.path, true)?;
-            let bytes = self.engine.grant()?.track(
-                self.engine
-                    .stage(ResourceStage::Disk, self.source.read(offset, block.length))
-                    .await?,
-            )?;
-            offset += u64::from(block.length);
-            if *origin == Origin::Fresh {
-                let cipher = self
-                    .engine
-                    .host
-                    .cipher()
-                    .v3(self.engine.vault, self.engine.version);
-                // seal_block checks the planned length and SHA-256 before encryption.
-                let sealed = self.engine.crypto(cipher.seal_block(block, &bytes)).await?;
-                drop(bytes);
-                self.put(block.id, ObjectKind::Block { page }, sealed)
-                    .await?;
-            } else if self
-                .engine
-                .stage(ResourceStage::Cpu, async {
-                    Ok(FileDigest::from_buffer(&*bytes))
-                })
-                .await?
-                != block.file()
-            {
-                return Err(H::invalid("Reused block changed during upload"));
-            }
-        }
-        Ok(())
+            // Only a new plan scanned from this same snapshot proves a
+            // reused block. Live ranges and restored plans still verify it.
+            (fresh || !verified_snapshot).then_some((block, (start, fresh)))
+        });
+        let reader = engine.host.reader();
+        let independent_reads = matches!(reader, Some(Reader::Ranges | Reader::Snapshot { .. }));
+        let preparation = Preparation::default();
+        let window = Window::Upload {
+            independent_reads,
+            preparation: &preparation,
+        };
+        let mut previous = None;
+        engine
+            .ordered(
+                window,
+                items,
+                (),
+                async |lane, block, (offset, fresh), admission| {
+                    if offset != 0 {
+                        lane.boundary(path, true).await?;
+                    }
+                    lane.check(path, true)?;
+                    let bytes = lane.grant()?.track(
+                        lane.stage(ResourceStage::Disk, source.read(offset, block.length))
+                            .await?,
+                    )?;
+                    if !fresh {
+                        let digest = lane
+                            .stage(ResourceStage::Cpu, async {
+                                Ok(FileDigest::from_buffer(&*bytes))
+                            })
+                            .await?;
+                        if digest != block.file() {
+                            return Err(H::invalid("Reused block changed during upload"));
+                        }
+                        return Ok(None);
+                    }
+                    let cipher = lane.host.cipher().v3(lane.vault, lane.version);
+                    // seal_block checks the planned length and SHA-256 before encryption.
+                    let sealed = lane.crypto(cipher.seal_block(block, &bytes)).await?;
+                    drop(bytes);
+                    let prepared =
+                        Self::body(lane, block.id, ObjectKind::Block { page }, sealed).await?;
+                    Ok(Some((prepared, admission, lane.host.now())))
+                },
+                async |(), lane, prepared| {
+                    if let Some((prepared, admission, ready)) = prepared {
+                        if matches!(reader, Some(Reader::Ranges)) {
+                            lane.stage(ResourceStage::Disk, source.check_open()).await?;
+                        }
+                        let size = prepared.sent.size;
+                        self.put_prepared(lane, prepared).await?;
+                        if independent_reads && lane.pipeline.is_some() {
+                            lane.check_generation()?;
+                            let finished = lane.host.now();
+                            if let Some(last) = previous.replace(finished) {
+                                lane.host.budget().block_uploaded(
+                                    &preparation,
+                                    UploadSample {
+                                        admission,
+                                        previous: last,
+                                        ready,
+                                        finished,
+                                        bytes: size as u64,
+                                    },
+                                );
+                            }
+                        }
+                    } else {
+                        // A reused range has no PUT and cannot starve transport.
+                        previous = None;
+                    }
+                    Ok(())
+                },
+            )
+            .await
     }
 
     pub(super) async fn run(mut self, plan: Plan, sending: Hold) -> Result<(), H::Error> {
         self.begin(&plan.root.children, sending).await?;
         self.declarations(&plan).await?;
-        self.objects(&plan, None).await
+        self.objects(&plan, None, self.source.immutable_snapshot())
+            .await
     }
 
     /// A cursor is written before each PUT. All earlier objects have been
@@ -448,7 +544,8 @@ impl<
                 {
                     return Err(H::invalid("Wrong retry ciphertext"));
                 }
-                self.send_body(bytes).await?;
+                let demand = self.engine.transport(bytes.len())?;
+                self.send_body(self.engine, bytes, demand).await?;
             }
             Some(sent.id)
         } else {
@@ -456,16 +553,24 @@ impl<
             self.declarations(plan).await?;
             None
         };
-        self.objects(plan, skip).await?;
+        self.objects(plan, skip, false).await?;
         Ok(true)
     }
 
-    async fn objects(&mut self, plan: &Plan, mut skip: Option<Id>) -> Result<(), H::Error> {
+    async fn objects(
+        &mut self,
+        plan: &Plan,
+        mut skip: Option<Id>,
+        verified_snapshot: bool,
+    ) -> Result<(), H::Error> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let origins = &plan.root.origins;
         match self.manifest.members() {
-            Members::Blocks(records) => self.records(&mut skip, records, origins, 0, None).await?,
+            Members::Blocks(records) => {
+                self.records(&mut skip, records, origins, 0, None, verified_snapshot)
+                    .await?
+            }
             Members::Pages(pages) => {
                 // Prior pages are complete by construction of the serial cursor.
                 let start = match self.journal.last() {
@@ -500,6 +605,7 @@ impl<
                         &page.origins,
                         d.first_offset,
                         Some(d.id),
+                        verified_snapshot,
                     )
                     .await?;
                     if origins[i] == Origin::Fresh {
@@ -530,6 +636,7 @@ impl<
         if self.journal.remaining() != 0 {
             return Err(H::invalid("Incomplete manifest cursor"));
         }
+        engine.admit(&self.target.path, true).await?;
         let status = self.control(self.upload.seal()).await?;
         if !self.valid(&status) || status["phase"] != "sealed" || !complete(&status, self.upload) {
             return Err(H::invalid("Manifest transfer is not sealed"));

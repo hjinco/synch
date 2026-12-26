@@ -2,7 +2,7 @@ import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { App, ConfirmationModal, Notice, setIcon } from "obsidian";
 
 import { t } from "../../i18n";
-import { copyReport } from "./diagnostic-report";
+import { copyToClipboard } from "../clipboard";
 import {
   buildExportFilename,
   buildExportText,
@@ -35,9 +35,6 @@ export class SyncLogsModal extends ConfirmationModal {
   private autoPaused = false;
   private bufferedCount = 0;
 
-  private searchInputEl: HTMLInputElement | null = null;
-  private clearSearchButtonEl: HTMLButtonElement | null = null;
-  private filterButtons = new Map<SyncLogFilter, HTMLButtonElement>();
   private pauseButtonEl: HTMLButtonElement | null = null;
   private pauseButtonIconEl: HTMLElement | null = null;
   private pauseButtonLabelEl: HTMLElement | null = null;
@@ -46,7 +43,6 @@ export class SyncLogsModal extends ConfirmationModal {
   private pausedBannerTextEl: HTMLElement | null = null;
   private listEl: HTMLElement | null = null;
   private renderedRecords: SyncDiagnosticRecord[] = [];
-  private renderedEmptyState = false;
 
   constructor(
     app: App,
@@ -85,9 +81,6 @@ export class SyncLogsModal extends ConfirmationModal {
   }
 
   private resetElementRefs(): void {
-    this.searchInputEl = null;
-    this.clearSearchButtonEl = null;
-    this.filterButtons.clear();
     this.pauseButtonEl = null;
     this.pauseButtonIconEl = null;
     this.pauseButtonLabelEl = null;
@@ -112,7 +105,6 @@ export class SyncLogsModal extends ConfirmationModal {
     this.resetElementRefs();
 
     if (this.displayedSnapshot.count === 0) {
-      this.renderedEmptyState = true;
       contentEl.createEl("p", {
         cls: "synch-diagnostics-empty",
         text: t("diagnostics.empty"),
@@ -121,7 +113,6 @@ export class SyncLogsModal extends ConfirmationModal {
       return;
     }
 
-    this.renderedEmptyState = false;
     this.renderToolbar(contentEl);
     this.renderPausedBanner(contentEl);
 
@@ -156,12 +147,6 @@ export class SyncLogsModal extends ConfirmationModal {
       },
     });
     searchInput.value = this.query;
-    searchInput.addEventListener("input", () => {
-      this.query = searchInput.value;
-      this.updateClearSearchButton();
-      this.renderLogRows();
-    });
-    this.searchInputEl = searchInput;
 
     const clearSearchButton = searchWrap.createEl("button", {
       cls: "synch-logs-search-clear",
@@ -171,45 +156,49 @@ export class SyncLogsModal extends ConfirmationModal {
       },
     });
     setIcon(clearSearchButton, "x");
-    clearSearchButton.addEventListener("click", () => {
-      this.query = "";
-      if (this.searchInputEl) {
-        this.searchInputEl.value = "";
-        this.searchInputEl.focus();
-      }
-      this.updateClearSearchButton();
+    clearSearchButton.toggleClass("is-hidden", !this.query);
+    const updateSearch = () => {
+      this.query = searchInput.value;
+      clearSearchButton.toggleClass("is-hidden", !this.query);
       this.renderLogRows();
+    };
+    searchInput.addEventListener("input", updateSearch);
+    clearSearchButton.addEventListener("click", () => {
+      searchInput.value = "";
+      searchInput.focus();
+      updateSearch();
     });
-    this.clearSearchButtonEl = clearSearchButton;
-    this.updateClearSearchButton();
 
     // Segmented filter buttons
     const filterGroup = toolbarEl.createDiv({
       cls: "synch-logs-filters",
       attr: { role: "group", "aria-label": t("diagnostics.searchLabel") },
     });
+    const filterButtons = new Map<SyncLogFilter, HTMLButtonElement>();
+    const updateFilterButtons = () => {
+      for (const [id, button] of filterButtons) {
+        const active = id === this.filter;
+        button.toggleClass("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      }
+    };
     for (const option of FILTER_OPTIONS) {
       const button = filterGroup.createEl("button", {
         cls: "synch-logs-filter-btn",
         text: option.label(),
         attr: { type: "button" },
       });
-      if (option.id === this.filter) {
-        button.addClass("is-active");
-        button.setAttribute("aria-pressed", "true");
-      } else {
-        button.setAttribute("aria-pressed", "false");
-      }
+      filterButtons.set(option.id, button);
       button.addEventListener("click", () => {
         if (this.filter === option.id) {
           return;
         }
         this.filter = option.id;
-        this.updateFilterButtons();
+        updateFilterButtons();
         this.renderLogRows();
       });
-      this.filterButtons.set(option.id, button);
     }
+    updateFilterButtons();
 
     // Pause / Resume + Match count
     const rightGroup = toolbarEl.createDiv({ cls: "synch-logs-toolbar-right" });
@@ -364,40 +353,16 @@ export class SyncLogsModal extends ConfirmationModal {
           .setButtonText(t("diagnostics.copy"))
           .setCta()
           .onClick(async () => {
-            await copyReport(
-              this.options.getSyncLogs().text,
-              null,
-              { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
-            );
+            await copyToClipboard(this.options.getSyncLogs().text, {
+              copied: t("diagnostics.copied"),
+              copyFailed: t("diagnostics.copyFailed"),
+            });
             return true;
           }),
       );
     }
 
     this.addCancelButton(t("close"));
-  }
-
-  private updateClearSearchButton(): void {
-    if (!this.clearSearchButtonEl) {
-      return;
-    }
-    if (this.query.length > 0) {
-      this.clearSearchButtonEl.removeClass("is-hidden");
-    } else {
-      this.clearSearchButtonEl.addClass("is-hidden");
-    }
-  }
-
-  private updateFilterButtons(): void {
-    for (const [id, button] of this.filterButtons) {
-      if (id === this.filter) {
-        button.addClass("is-active");
-        button.setAttribute("aria-pressed", "true");
-      } else {
-        button.removeClass("is-active");
-        button.setAttribute("aria-pressed", "false");
-      }
-    }
   }
 
   private updateMatchCount(shown: number, total: number): void {
@@ -418,23 +383,17 @@ export class SyncLogsModal extends ConfirmationModal {
         this.paused ? t("diagnostics.resume") : t("diagnostics.pause"),
       );
       this.pauseButtonEl.setAttribute("aria-pressed", String(this.paused));
-      if (this.paused) {
-        this.pauseButtonEl.addClass("is-paused");
-      } else {
-        this.pauseButtonEl.removeClass("is-paused");
-      }
+      this.pauseButtonEl.toggleClass("is-paused", this.paused);
     }
 
     if (this.pausedBannerEl && this.pausedBannerTextEl) {
+      this.pausedBannerEl.toggleClass("is-hidden", !this.paused);
       if (this.paused) {
-        this.pausedBannerEl.removeClass("is-hidden");
         this.pausedBannerTextEl.setText(
           this.bufferedCount > 0
             ? t("diagnostics.pausedBuffered", { count: this.bufferedCount })
             : t("diagnostics.pausedBanner"),
         );
-      } else {
-        this.pausedBannerEl.addClass("is-hidden");
       }
     }
   }
@@ -481,43 +440,13 @@ export class SyncLogsModal extends ConfirmationModal {
   private resumeLiveUpdates(): void {
     this.paused = false;
     this.autoPaused = false;
-    this.bufferedCount = 0;
-
-    const latest = this.options.getSyncLogs();
-    this.displayedSnapshot = latest;
-    if (latest.count === 0) {
-      this.render();
-      return;
-    }
-    if (this.renderedEmptyState || !this.listEl) {
-      this.render();
-    } else {
-      this.renderLogRows();
-      this.updatePausedControls();
-    }
-    this.scrollToLatest();
+    this.updatePausedControls();
+    this.refresh();
   }
 
   private refresh(): void {
     const latest = this.options.getSyncLogs();
-    if (latest.count === 0) {
-      this.displayedSnapshot = latest;
-      this.paused = false;
-      this.autoPaused = false;
-      this.bufferedCount = 0;
-      this.render();
-      return;
-    }
-
-    if (this.renderedEmptyState || !this.listEl) {
-      this.displayedSnapshot = latest;
-      this.bufferedCount = 0;
-      this.render();
-      this.scrollToLatest();
-      return;
-    }
-
-    if (this.paused) {
+    if (this.paused && this.listEl && latest.count > 0) {
       this.bufferedCount = countBufferedRecords(
         this.displayedSnapshot.records,
         latest.records,
@@ -528,7 +457,15 @@ export class SyncLogsModal extends ConfirmationModal {
 
     this.displayedSnapshot = latest;
     this.bufferedCount = 0;
-    this.renderLogRows();
+    if (latest.count === 0) {
+      this.paused = false;
+      this.autoPaused = false;
+    }
+    if (!this.listEl || latest.count === 0) {
+      this.render();
+    } else {
+      this.renderLogRows();
+    }
     this.scrollToLatest();
   }
 }

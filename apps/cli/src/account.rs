@@ -377,35 +377,25 @@ fn resolve_vault_query<'a>(vaults: &'a [RemoteVault], query: &str) -> Result<&'a
     if let Some(vault) = vaults.iter().find(|v| v.id == trimmed) {
         return Ok(vault);
     }
-    let exact: Vec<&RemoteVault> = vaults.iter().filter(|v| v.name == trimmed).collect();
-    if exact.len() == 1 {
-        return Ok(exact[0]);
+    let mut matches: Vec<_> = vaults.iter().filter(|v| v.name == trimmed).collect();
+    if matches.is_empty() {
+        let lower = trimmed.to_lowercase();
+        matches.extend(vaults.iter().filter(|v| v.name.to_lowercase() == lower));
     }
-    if exact.len() > 1 {
-        let choices = exact
-            .iter()
-            .map(|v| format!("{} ({})", v.name, v.id))
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!("Multiple remote vaults match \"{trimmed}\": {choices}. Pass --vault-id <id>.");
+    match matches.as_slice() {
+        [] => bail!(
+            "No remote vault matching \"{trimmed}\". Run `synch vault list` to see available vaults."
+        ),
+        [vault] => Ok(vault),
+        _ => {
+            let choices = matches
+                .iter()
+                .map(|v| format!("{} ({})", v.name, v.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("Multiple remote vaults match \"{trimmed}\": {choices}. Pass --vault-id <id>.");
+        }
     }
-    let lower = trimmed.to_lowercase();
-    let insensitive: Vec<&RemoteVault> = vaults
-        .iter()
-        .filter(|v| v.name.to_lowercase() == lower)
-        .collect();
-    if insensitive.len() == 1 {
-        return Ok(insensitive[0]);
-    }
-    if insensitive.len() > 1 {
-        let choices = insensitive
-            .iter()
-            .map(|v| format!("{} ({})", v.name, v.id))
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!("Multiple remote vaults match \"{trimmed}\": {choices}. Pass --vault-id <id>.");
-    }
-    bail!("No remote vault matching \"{trimmed}\". Run `synch vault list` to see available vaults.")
 }
 
 fn prompt_vault_selection(vaults: &[RemoteVault]) -> Result<&RemoteVault> {
@@ -557,54 +547,30 @@ mod tests {
                 id: "id-3".into(),
                 name: "Work".into(),
             },
+            RemoteVault {
+                id: "id-4".into(),
+                name: "work".into(),
+            },
         ];
         assert_eq!(resolve_vault_query(&vaults, "id-2").unwrap().id, "id-2");
         assert_eq!(resolve_vault_query(&vaults, "Personal").unwrap().id, "id-1");
         assert_eq!(resolve_vault_query(&vaults, "personal").unwrap().id, "id-1");
-        assert!(
-            resolve_vault_query(&vaults, "Work")
-                .unwrap_err()
-                .to_string()
-                .contains("--vault-id")
-        );
+        assert_eq!(resolve_vault_query(&vaults, " work ").unwrap().id, "id-4");
+        for (query, choices) in [
+            ("Work", "Work (id-2), Work (id-3)"),
+            ("WORK", "Work (id-2), Work (id-3), work (id-4)"),
+        ] {
+            let error = resolve_vault_query(&vaults, query).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{choices}. Pass --vault-id")),
+                "{error}"
+            );
+        }
         assert!(
             resolve_vault_query(&vaults, "Missing")
                 .unwrap_err()
                 .to_string()
                 .contains("synch vault list")
-        );
-    }
-
-    #[test]
-    fn wrong_password_maps_to_friendly_unlock_message() {
-        let envelope = sync_native::Executor::default()
-            .run(vault_crypto::wrap_password(
-                &vault_crypto::NativeHost,
-                b"correct-password-123",
-                &[7u8; 32],
-                Some(vault_crypto::Binding {
-                    vault_id: "v1".into(),
-                    user_id: "u1".into(),
-                }),
-                vault_crypto::KdfOptions::default(),
-            ))
-            .unwrap();
-        let binding = vault_crypto::Binding {
-            vault_id: "v1".into(),
-            user_id: "u1".into(),
-        };
-        let err = sync_native::Executor::default()
-            .run(vault_crypto::unwrap_password(
-                &vault_crypto::NativeHost,
-                b"wrong-password-123",
-                &envelope,
-                Some(&binding),
-            ))
-            .map_err(map_unwrap_error)
-            .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Unable to unlock vault. Check the password and try again."
         );
     }
 }

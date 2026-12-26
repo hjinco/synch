@@ -3,6 +3,7 @@
 use super::*;
 use std::cell::Cell;
 use sync_content::v3::{MAX_BLOCK, OVERHEAD};
+use sync_resources::memory::{Completion, StageOutcome};
 
 pub(super) enum OperationKind {
     Upload { length: u64, interactive: bool },
@@ -132,27 +133,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         queued: f64,
         task: impl Future<Output = Result<R, H::Error>>,
     ) -> Result<R, H::Error> {
-        self.check_generation()?;
-        let start = self.host.now();
+        let queue = self
+            .host
+            .stages()
+            .ok_or_else(|| H::invalid("Missing block stage queue"))?;
+        let generation = self.generation()?;
+        queue.check(generation)?;
+        let started = self.host.now();
         let result = task.await;
         let finished = self.host.now();
-        let budget = self.host.budget();
-        budget.record_stage(stage, start - queued, finished - start);
-        if result.is_ok()
-            && matches!(stage, ResourceStage::Cpu | ResourceStage::Disk)
-            && self.check_generation().is_ok()
-        {
-            budget.local_completed(stage, start, finished);
-        }
-        if stage == ResourceStage::Http
-            && let Err(error) = &result
-            && budget.resource_limits().is_some()
-            && H::http_congested(error)
-            && self.check_generation().is_ok()
-        {
-            budget.http_congested(finished);
-        }
+        let outcome = match &result {
+            Ok(_) => StageOutcome::Complete,
+            Err(error) if stage == ResourceStage::Http && H::http_congested(error) => {
+                StageOutcome::Congested
+            }
+            Err(_) => StageOutcome::Failed,
+        };
+        queue.complete(
+            generation,
+            Completion {
+                stage,
+                queued,
+                started,
+                finished,
+                outcome,
+            },
+        )?;
         result
+    }
+
+    /// The active operation owns its payload across stage futures. Queue
+    /// demand before waiting for HTTP and keep the ticket alive for retries.
+    pub(super) fn transport(&self, bytes: usize) -> Result<Hold, H::Error> {
+        match &self.pipeline {
+            Some(pipeline) if bytes > 0 => pipeline.queue_transfer(bytes as u64),
+            _ => Ok(Hold::default()),
+        }
     }
 
     pub(super) async fn stage<R>(

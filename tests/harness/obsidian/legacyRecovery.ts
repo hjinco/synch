@@ -3,8 +3,8 @@ import { it, expect } from "bun:test";
 import { path, hash, encode } from "./context";
 import type { Context } from "./context";
 
-export function legacyRecovery({ setup, protocol, baseUrl }: Context) {
-  it.runIf(protocol === "v3")("recovers a lost v2 reply before sending a later offline save", async () => {
+export function legacyRecovery({ setup, baseUrl }: Context) {
+  it("recovers a lost v2 reply before sending a later offline save", async () => {
     const { seedLegacy } = await import("../legacy");
     const old = await setup();
     const submitted = encode("submitted");
@@ -50,7 +50,7 @@ export function legacyRecovery({ setup, protocol, baseUrl }: Context) {
     expect(await reader.vault.adapter.readBytes(path)).toEqual(latest);
   });
 
-  it.runIf(protocol === "v3").each(["rename", "delete", "edit"])(
+  it.each(["rename", "delete", "edit"])(
     "converts an unsent v2 %s once after restart", async kind => {
       const { seedLegacy } = await import("../legacy");
       const { createSyncCryptoContext } = await import("@synch/sync-runtime/testing/crypto");
@@ -121,7 +121,7 @@ export function legacyRecovery({ setup, protocol, baseUrl }: Context) {
     },
   );
 
-  it.runIf(protocol === "v3")("keeps the v2 base after a watcher-late save during deletion", async () => {
+  it("keeps the v2 base after a watcher-late save during deletion", async () => {
     const { seedLegacy } = await import("../legacy");
     const peer = await setup();
     const original = encode("original");
@@ -147,7 +147,7 @@ export function legacyRecovery({ setup, protocol, baseUrl }: Context) {
     }]]);
   });
 
-  it.runIf(protocol === "v3")("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {
+  it("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {
     const { seedLegacy } = await import("../legacy");
     const old = await setup();
     const files = old.vault.adapter;

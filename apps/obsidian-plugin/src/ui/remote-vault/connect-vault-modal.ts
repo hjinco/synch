@@ -1,10 +1,11 @@
-import { App, ConfirmationModal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
+import { App, ConfirmationModal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import {
   createFormErrorRegion,
   labelSettingControl,
   type FormErrorRegion,
 } from "../accessible-form";
+import { copyToClipboard } from "../clipboard";
 import { submitOnEnter } from "../keyboard";
 import { LiveRegionAnnouncer } from "../live-region";
 import { focusScreenEntry, isFocusInside } from "../focus";
@@ -299,18 +300,12 @@ export class ConnectVaultModal extends ConfirmationModal {
   }
 
   private async copyVerificationCode(code: string): Promise<void> {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(code);
-        this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
-        new Notice(t("vault.codeCopied"));
-        return;
-      }
-    } catch {
-      // The system clipboard can be unavailable in an embedded webview.
+    const messages = { copied: t("vault.codeCopied"), copyFailed: t("vault.codeCopyFailed") };
+    if (await copyToClipboard(code, messages)) {
+      this.announcer?.polite(messages.copied, { repeat: true });
+    } else {
+      this.errorRegion.setError(messages.copyFailed);
     }
-    this.errorRegion.setError(t("vault.codeCopyFailed"));
-    new Notice(t("vault.codeCopyFailed"));
   }
 
   private renderRestart(vaultId: string, parent = this.bodyEl): void {

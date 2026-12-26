@@ -2,8 +2,8 @@ import { it, expect } from "bun:test";
 import { MiB, path, hash, encode } from "./context";
 import type { Context } from "./context";
 
-export function deletions({ setup, protocol, baseUrl }: Context) {
-  it.runIf(protocol === "v3")("applies an authenticated v2 deletion and leaves a new path owner alone", async () => {
+export function deletions({ setup, baseUrl }: Context) {
+  it("applies an authenticated v2 deletion and leaves a new path owner alone", async () => {
     const { seedLegacy } = await import("../legacy");
     const peer = await setup();
     const bytes = new TextEncoder().encode("original");
@@ -31,7 +31,7 @@ export function deletions({ setup, protocol, baseUrl }: Context) {
     expect(await fresh.store.getCursor()).toBe(2);
   });
 
-  it.runIf(protocol === "v3").each(["v2", "v3"])("replays a deletion excluded by %s before a new ID reuses the original path", async version => {
+  it.each(["v2", "v3"])("replays a deletion excluded by %s before a new ID reuses the original path", async version => {
     const { seedLegacy } = await import("../legacy");
     const peer = await setup();
     const bytes = new TextEncoder().encode("original");
@@ -66,7 +66,7 @@ export function deletions({ setup, protocol, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(3);
   });
 
-  it.runIf(protocol === "v3").each([
+  it.each([
     ["note.md", "conflict-copy"], ["note.md", "prefer-remote"],
     ["photo.png", "conflict-copy"], ["photo.png", "prefer-remote"],
   ] as const)("resolves simultaneous edits to %s with %s", async (name, policy) => {
@@ -128,7 +128,7 @@ export function deletions({ setup, protocol, baseUrl }: Context) {
     }
   });
 
-  it.runIf(protocol === "v3").each(["replace", "manifest", "rename", "delete", "scheduled replacement"])(
+  it.each(["replace", "manifest", "rename", "delete", "scheduled replacement"])(
     "rescans a watcher-late save before %s without losing its original base", async operation => {
       const source = "edit.md";
       const to = "moved.md";

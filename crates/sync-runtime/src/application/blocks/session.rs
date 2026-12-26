@@ -1,22 +1,11 @@
-//! Single operations and scheduled drains share block hosts. Only the queue
+//! History, settings and scheduled drains share block hosts. Only the queue
 //! selects pages and advances the durable cursor.
-use super::{Host, Id, KeyVersion, Remote, SyncProtocol};
+use super::{Host, Id, Remote, SyncProtocol};
 use crate::{
     application::LegacyTransfers,
     operations::{FileOperation, LocalHost, Runtime},
     scheduler::connection::Socket,
 };
-use sync_content::v3::FileDigest;
-
-pub enum Task<'a> {
-    Push {
-        entry: Id,
-        path: &'a str,
-        base: u64,
-        expected: FileDigest,
-    },
-    Install(&'a Remote),
-}
 
 #[allow(async_fn_in_trait)]
 pub trait Session: LegacyTransfers<Store: crate::application::pull::PullStore> {
@@ -207,40 +196,6 @@ pub trait Session: LegacyTransfers<Store: crate::application::pull::PullStore> {
         blocks
             .guarded(Box::pin(blocks.preview(remote, consume)))
             .await
-    }
-
-    async fn sync_block(
-        &self,
-        version: KeyVersion,
-        task: Task<'_>,
-    ) -> Result<Option<u64>, Self::Error> {
-        if version != crate::VAULT_KEY_VERSION {
-            return Err(Self::invalid("Vault key version unavailable"));
-        }
-        let engine = self.runtime();
-        let socket = engine
-            .links
-            .session()
-            .ok_or_else(|| Self::invalid("No connected session"))?;
-        socket.require_protocol(SyncProtocol::V3)?;
-        let attachment = engine.attachment()?;
-        let files = self.files();
-        let policy = attachment.file_operation(&files, "block transfer")?;
-        files.replay_files(&attachment).await?;
-        policy.check("block transfer")?;
-        let (vault, host) = self
-            .open_block(socket, policy, matches!(task, Task::Push { .. }))
-            .await?;
-        let blocks = attachment.blocks(host, vault);
-        match task {
-            Task::Push {
-                entry,
-                path,
-                base,
-                expected,
-            } => blocks.push(entry, path, base, expected).await.map(Some),
-            Task::Install(remote) => blocks.install(remote).await.map(|()| None),
-        }
     }
 }
 

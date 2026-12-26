@@ -101,7 +101,6 @@ describe("InMemorySyncDiagnostics", () => {
     expect(text).not.toContain("access-secret");
     expect(text).not.toContain("refresh-secret");
     expect(text).not.toContain("client-secret");
-    expect(text).toContain("Folder/note.md");
     expect(text).not.toContain("session-secret");
     expect(text).not.toContain("must not be serialized");
     expect(text).not.toContain("stack=");
@@ -179,26 +178,24 @@ describe("InMemorySyncDiagnostics", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
-  it("clears recorded diagnostics and notifies subscribers", async () => {
-    const diagnostics = createDiagnostics();
+  it("restores the initial empty snapshot on clear and sends no notification on a second clear", async () => {
+    const diagnostics = new InMemorySyncDiagnostics("0.3.3");
+    const empty = {
+      count: 0,
+      text: ["Synch sync diagnostics", 'pluginVersion="0.3.3"', "entries=0"].join("\n"),
+      records: [],
+    };
+    expect(diagnostics.getSnapshot()).toEqual(empty);
     const listener = vi.fn();
     diagnostics.subscribe(listener);
 
     diagnostics.record({ type: "sync_started", source: "manual" });
     await diagnostics.clear();
 
-    expect(diagnostics.getSnapshot()).toEqual({
-      count: 0,
-      text: ["Synch sync diagnostics", 'pluginVersion="0.3.3"', "entries=0"].join("\n"),
-      records: [],
-    });
+    expect(diagnostics.getSnapshot()).toEqual(empty);
     expect(listener).toHaveBeenCalledTimes(2);
 
     await diagnostics.clear();
     expect(listener).toHaveBeenCalledTimes(2);
-  });
-
-  it("starts empty for a new execution", () => {
-    expect(new InMemorySyncDiagnostics("0.3.3").getSnapshot().count).toBe(0);
   });
 });

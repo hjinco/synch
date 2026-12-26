@@ -21,8 +21,7 @@ fn a_cancelled_upload_matches_only_the_interrupted_move_once() -> Result<()> {
         assert!(!d.store.take_reopened(&mut moved));
         world.push(0)?;
         world.pull_all()?;
-        assert_eq!(world.files(1)["c.md"], b"original");
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        world.expect_files(&[("c.md", b"original")])?;
     }
     Ok(())
 }
@@ -41,8 +40,7 @@ fn an_accepted_upload_cannot_authorize_a_retry_after_a_move() -> Result<()> {
     assert!(moved.is_empty());
     world.push(0)?;
     world.pull_all()?;
-    assert_eq!(world.files(1)["c.md"], b"original");
-    assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+    world.expect_files(&[("c.md", b"original")])?;
     Ok(())
 }
 

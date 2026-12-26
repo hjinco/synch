@@ -4,7 +4,6 @@ use super::{Device, Expected, Input, RemoteKind, Result, Simulation, Step, Workl
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use sync_runtime::memory::AdmissionMetrics;
 use sync_simulation_host::{BodyTraffic, Fault, admission};
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
@@ -40,7 +39,7 @@ impl Injection {
         simulation: &Simulation,
         device: &mut Device,
         steps: &mut Vec<Step>,
-    ) -> Result<(f64, AdmissionMetrics)> {
+    ) -> Result<(f64, admission::Ledgers)> {
         let workload = input.config.workload;
         let work = async {
             for action in &workload.recipe().measure {
@@ -68,7 +67,7 @@ impl Injection {
             // The new session resumes the saved transfer without a timer.
             device.stats().borrow_mut().retry_count += 1;
             device.clock.run(device.drain(true))?;
-            admission::merge(&mut previous, admission::checked(device)?);
+            previous.append(admission::checked(device)?);
             previous
         } else {
             // An extra directional sync could conceal a missing retry.

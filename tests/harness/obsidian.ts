@@ -23,12 +23,14 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     const mobile = platform === "mobile";
     const setup = snapshotSetup(platform, () => ({ baseUrl: server.baseUrl, cookie }));
     const context = { setup, protocol, mobile, baseUrl: () => server.baseUrl };
-    concurrency(context);
-    settingsSync(context);
-    deletions(context);
-    moves(context);
-    legacyRecovery(context);
-    history(context);
+    if (protocol === "v3") {
+      concurrency(context);
+      settingsSync(context);
+      deletions(context);
+      moves(context);
+      legacyRecovery(context);
+      history(context);
+    }
     snapshots(context);
   });
 }

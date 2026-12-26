@@ -682,7 +682,7 @@ describe("SyncRuntime", () => {
     syncRuntime.stopAutoSync();
   });
 
-  it("decodes local and remote path warnings", async ({ store }) => {
+  it("lists local and remote path warnings only after the store is attached", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");
     await queueMutation(store, {
@@ -699,6 +699,7 @@ describe("SyncRuntime", () => {
       updatedAt: 1,
     });
     const { syncRuntime } = createTestRuntime(vault);
+    await expect(syncRuntime.listBlockedSyncFiles()).resolves.toEqual([]);
     await syncRuntime.attachVault(store, "vault-1");
 
     await expect(syncRuntime.listBlockedSyncFiles()).resolves.toEqual([
@@ -711,14 +712,6 @@ describe("SyncRuntime", () => {
         reason: "incompatible_path",
       },
     ]);
-  });
-
-  it("returns no blocked sync files when the store is not initialized", async () => {
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("note.md", "body");
-    const { syncRuntime } = createTestRuntime(vault);
-
-    await expect(syncRuntime.listBlockedSyncFiles()).resolves.toEqual([]);
   });
 
   it("forwards recovery errors and invokes the host again after reattachment", async ({ store }) => {

@@ -10,6 +10,8 @@ use sync_content::v3::{
 
 #[derive(Default)]
 pub(super) struct Storage {
+    pub(super) range_reads: Cell<usize>,
+    pub(super) fail_range_at: Cell<usize>,
     objects: RefCell<BTreeMap<Id, Vec<u8>>>,
     members: RefCell<BTreeMap<Id, Vec<Value>>>,
     pub(super) writes: RefCell<Vec<String>>,
@@ -17,17 +19,19 @@ pub(super) struct Storage {
     lose_seal: Cell<bool>,
     scratch_error: Cell<Option<planning::Fault>>,
     interrupt: Cell<bool>,
-    lose_declaration: Cell<bool>,
+    pub(super) lose_declaration: Cell<bool>,
     busy: Cell<bool>,
     pub(super) lease: RefCell<Option<String>>,
     pub(super) renewals: Cell<usize>,
     read_delay: Cell<u64>,
+    pub(super) appends: Cell<usize>,
+    append_delay: Cell<u64>,
     stall_append_at: Cell<usize>,
     expires: Cell<u64>,
     invalid_seal: Cell<bool>,
     pub(super) requests: RefCell<Vec<Id>>,
     reads: RefCell<Vec<String>>,
-    fail_at: Cell<usize>,
+    pub(super) fail_at: Cell<usize>,
     wrong_cursor: Cell<bool>,
     pub(super) counting: Cell<bool>,
     pub(super) lose_sink: Cell<bool>,
@@ -475,7 +479,7 @@ fn id_for_page() -> Id {
     id(200)
 }
 pub(super) enum Snapshot {
-    Inline(Box<manifest::Buffered<Client>>),
+    Inline(Box<manifest::Buffered<Client>>, Client),
     Repeated(Page, bool),
 }
 impl Snapshot {
@@ -493,9 +497,10 @@ impl Snapshot {
             };
             Ok(Self::Repeated(Page::new(vec![b; COUNT])?, false))
         } else {
-            Ok(Self::Inline(Box::new(
-                manifest::Buffered::open(client, grant, path, expected).await?,
-            )))
+            Ok(Self::Inline(
+                Box::new(manifest::Buffered::open(client.clone(), grant, path, expected).await?),
+                client,
+            ))
         }
     }
 }
@@ -504,13 +509,13 @@ impl Source for Snapshot {
     type Bytes = Vec<u8>;
     async fn prepare_previous(&mut self, pages: usize) -> Result<bool, String> {
         match self {
-            Self::Inline(s) => s.prepare_previous(pages).await,
+            Self::Inline(s, _) => s.prepare_previous(pages).await,
             Self::Repeated(..) => Ok(true),
         }
     }
     async fn remember(&mut self, key: Id, page: Page) -> Result<bool, String> {
         match self {
-            Self::Inline(s) => s.remember(key, page).await,
+            Self::Inline(s, _) => s.remember(key, page).await,
             Self::Repeated(expected, reused) => {
                 assert_eq!(key, id_for_page());
                 assert_eq!(&page, expected);
@@ -525,7 +530,7 @@ impl Source for Snapshot {
         previous: Option<plan::Previous<'_>>,
     ) -> Result<plan::Root, String> {
         match self {
-            Self::Inline(s) => s.plan(scope, previous).await,
+            Self::Inline(s, _) => s.plan(scope, previous).await,
             Self::Repeated(_, true) => {
                 let Some(plan::Previous::Manifest(_, manifest)) = previous else {
                     panic!()
@@ -568,17 +573,38 @@ impl Source for Snapshot {
     }
     async fn read(&self, offset: u64, length: u32) -> Result<Vec<u8>, String> {
         match self {
-            Self::Inline(s) => s.read(offset, length).await,
+            Self::Inline(s, client) => {
+                let storage = &client.0.server.manifest;
+                let n = storage.range_reads.get() + 1;
+                storage.range_reads.set(n);
+                if storage.fail_range_at.get() == n {
+                    return Err("Range read failed".into());
+                }
+                s.read(offset, length).await
+            }
             Self::Repeated(..) => Ok(vec![0; length as usize]),
         }
     }
+    fn take_direct(&mut self) -> Option<Charged<Self::Bytes>> {
+        match self {
+            Self::Inline(s, client)
+                if matches!(client.reader(), Some(manifest::Reader::Snapshot { .. })) =>
+            {
+                s.take_direct()
+            }
+            _ => None,
+        }
+    }
+    fn immutable_snapshot(&self) -> bool {
+        matches!(self, Self::Inline(s, client) if matches!(client.reader(), Some(manifest::Reader::Snapshot { .. })) && s.immutable_snapshot())
+    }
     fn release_bytes(&mut self) {
-        if let Self::Inline(s) = self {
+        if let Self::Inline(s, _) = self {
             s.release_bytes();
         }
     }
     async fn check(&self) -> Result<(), String> {
-        if let Self::Inline(s) = self {
+        if let Self::Inline(s, _) = self {
             s.check().await?;
         }
         Ok(())
@@ -793,6 +819,8 @@ impl manifest::Stage<Client> for Sink {
         match self {
             Self::Small(s, client) => {
                 let storage = &client.0.server.manifest;
+                storage.appends.update(|n| n + 1);
+                client.0.now.update(|now| now + storage.append_delay.get());
                 if storage.stall_append_at.get() == storage.requests.borrow().len() {
                     client.0.now.update(|now| now + 900_000);
                 }
@@ -851,7 +879,9 @@ fn download_restarts_from_root_and_releases_every_lease() {
     assert_eq!(restarted.state().base, a.state().base);
     assert_ne!(store.reads.borrow()[0], store.reads.borrow()[1]);
     assert!(store.lease.borrow().is_none());
-    assert_eq!(store.renewals.get(), 2);
+    // Each 500-second GET crosses the halfway point, including the
+    // final one before handing its bytes to the private writer.
+    assert_eq!(store.renewals.get(), 3);
     block_on(restarted.blocks().install(&remote)).unwrap();
     let requests = store.requests.borrow();
     assert_eq!(requests.len(), 6);
@@ -979,6 +1009,23 @@ fn paged_download_checks_each_parent_and_fetches_one_block_for_a_run() {
     assert!(store.lease.borrow().is_none());
     assert_eq!(b.state().base.revision, 0);
     assert_eq!(b.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn a_slow_repeated_tail_renews_before_the_final_append_without_another_get() {
+    let server = Rc::default();
+    let bytes = vec![0; 2 * MAX_BLOCK];
+    Client::new(&server).push(0, &bytes).unwrap();
+    let reader = Client::with_budget(&server, pricing::mobile(64 << 20));
+    let storage = &server.manifest;
+    storage.append_delay.set(500_000);
+    crate::test_support::run_ready(reader.blocks().install(&server.remote())).unwrap();
+    assert_eq!(storage.requests.borrow().len(), 2);
+    assert_eq!(storage.appends.get(), 2);
+    assert_eq!(storage.renewals.get(), 1);
+    assert!(storage.lease.borrow().is_none());
+    assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+    assert_eq!(reader.budget().usage().reserved, 0.);
 }
 
 #[test]

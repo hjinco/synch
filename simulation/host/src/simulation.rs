@@ -46,6 +46,17 @@ impl Simulation {
     }
 
     pub fn join(&self) -> Result<Device> {
+        self.join_with_budget(None)
+    }
+
+    /// Run two sessions concurrently against the same device limits. The
+    /// caller retains the owner for the duration of the measurement.
+    pub fn join_shared(&self, owner: &Device) -> Result<Device> {
+        self.check_peer(owner)?;
+        self.join_with_budget(Some(owner))
+    }
+
+    fn join_with_budget(&self, shared: Option<&Device>) -> Result<Device> {
         let peer = self.peers.get() + 1;
         let device = Device::on_clock(
             &self.config,
@@ -53,6 +64,7 @@ impl Simulation {
             &self.key,
             peer << 32,
             self.clock.peer(peer),
+            shared,
         )?;
         #[cfg(feature = "correctness")]
         device.clock.event(crate::replay::events::Event::Joined);

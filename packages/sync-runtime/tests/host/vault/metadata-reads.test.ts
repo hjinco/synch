@@ -142,7 +142,7 @@ it.each(["mtime", "ctime"] as const)("reports changed content when only %s chang
 });
 
 it.each([{ mtime: 3, ctime: 4 }, { mtime: NaN }, { mtime: Infinity }])(
-  "refuses mixed or invalid timestamp changes without rereading (%j)", async change => {
+  "refuses mixed or invalid timestamp changes without rereading (mtime=$mtime)", async change => {
     const vault = fixture();
     vault.statFile.mockResolvedValueOnce(stat).mockResolvedValue({ ...stat, ...change });
     const files = fileReads(vault, createTestContentRuntime());

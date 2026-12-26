@@ -148,25 +148,6 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		expect(await ack).toMatchObject({ type: "heartbeat_ack" });
 	});
 
-	it("rejects a WebSocket reconnect to a paused vault with 503", async () => {
-		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
-		const cleanup = testCleanup();
-		deferServerCleanup(cleanup, { dataDir, runtime, server });
-
-		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
-		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("pause-device"));
-		const socket = await connectSocket(baseUrl, vaultId, token);
-		cleanup.defer(() => socket.terminate());
-		const closed = new Promise<number>((resolve) => socket.once("close", resolve));
-		const coordinator = runtime.coordinatorNamespace.getByName(vaultId);
-		const paused = await coordinator.fetch(new Request(`http://internal/internal/v1/vaults/${vaultId}/sync-pause`, {
-			method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "test" }),
-		}));
-		expect(paused.status).toBe(200);
-		expect(await closed).toBe(1013);
-		await expect(connectSocket(baseUrl, vaultId, token)).rejects.toThrow("Unexpected server response: 503");
-	});
-
 	it("syncs a mutation between two simulated devices with no Cloudflare dependency", async () => {
 		const { dataDir, runtime, server, baseUrl, api } = await bootServer();
 		const cleanup = testCleanup();

@@ -10,7 +10,7 @@ test-support = []
 [dependencies]
 sha2 = "0.10"
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sync-content = { path = "../sync-content" }
@@ -18,6 +18,7 @@ sync-core = { path = "../sync-core" }
 sync-diagnostics = { path = "../sync-diagnostics" }
 sync-merge = { path = "../sync-merge" }
 sync-platform = { path = "../sync-platform" }
+sync-scheduler = { path = "../sync-scheduler" }
 sync-protocol = { path = "../sync-protocol" }
 sync-resources = { path = "../sync-resources" }
 sync-rules = { path = "../sync-rules" }

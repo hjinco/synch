@@ -42,7 +42,6 @@ function expectElementState(
   expect(item.classList).toContain(getStatusBarStateClass(syncState));
   expect(item.hasAttribute("role")).toBe(false);
   expect(item.hasAttribute("title")).toBe(false);
-  expect(button.type).toBe("button");
   expect(button.getAttribute("type")).toBe("button");
   expect(button.hasAttribute("title")).toBe(false);
   expect(button.getAttribute("aria-label")).toBe(expectedSyncStatusLabel(syncState, percent));
@@ -91,10 +90,8 @@ describe("SynchStatusBar", () => {
     const icon = getStatusIcon(item);
 
     expect(item.textContent).toBe("");
-    expect(item.hasAttribute("role")).toBe(false);
     expect(item.children).toHaveLength(1);
     expect(button.classList).toContain("synch-status-bar-button");
-    expect(button.getAttribute("type")).toBe("button");
     expect(button.getAttribute("aria-haspopup")).toBe("menu");
     expect(button.children).toHaveLength(1);
     expect(icon.classList).toContain("synch-status-bar-icon");

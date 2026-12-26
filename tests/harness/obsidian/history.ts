@@ -2,7 +2,7 @@ import { it, expect } from "bun:test";
 import { MiB, hash, encode, moveNote } from "./context";
 import type { Context, Replica } from "./context";
 
-export function history({ setup, protocol, baseUrl }: Context) {
+export function history({ setup, baseUrl }: Context) {
   async function restorePair(size = 5, omitHash = false) {
     return seedRestoreHistory(await setup(), "history.md", size, omitHash);
   }
@@ -51,7 +51,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
       .map(frame => frame.mutations.length);
   }
 
-  it.runIf(protocol === "v3")("restores a deleted batch of legacy files on a new replica using the last names", async () => {
+  it("restores a deleted batch of legacy files on a new replica using the last names", async () => {
     const { seedLegacy } = await import("../legacy");
     const a = await setup();
     const name = "old.md";
@@ -69,7 +69,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(a.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("splits a deleted batch at 100 and refuses repeated selections", async () => {
+  it("splits a deleted batch at 100 and refuses repeated selections", async () => {
     const { a, selected } = await deletedBatch(Array.from({ length: 101 }, (_, i) => "file-" + i + ".md"));
     const result = await a.runtime.restoreDeletedEntries([...selected, selected[0]]);
     expect(result.restored, JSON.stringify(result.failures)).toBe(101);
@@ -79,7 +79,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await a.store.getCursor()).toBe(303);
   });
 
-  it.runIf(protocol === "v3")("restores a deleted batch alongside occupied and stale files", async () => {
+  it("restores a deleted batch alongside occupied and stale files", async () => {
     const { a, files, selected } = await deletedBatch(["large.png", "note.md", "busy.md", "stale.md"], true);
     const peer = await setup(undefined, { remote: a.remote });
     expect(await peer.runtime.restoreDeletedEntries([selected[3]])).toEqual({ restored: 1, failures: [] });
@@ -100,7 +100,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     }
   });
 
-  it.runIf(protocol === "v3")("protects a live path not yet pulled when restoring a deleted batch", async () => {
+  it("protects a live path not yet pulled when restoring a deleted batch", async () => {
     const { a, selected, files } = await deletedBatch(["reused.md", "free.md"]);
     const occupant = encode("recreated");
     await a.vault.save(files[0].name, occupant);
@@ -126,7 +126,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     return peer;
   }
 
-  it.runIf(protocol === "v3")("leaves a disconnected deleted batch for explicit retry after ordinary pull", async () => {
+  it("leaves a disconnected deleted batch for explicit retry after ordinary pull", async () => {
     const { a, selected } = await deletedBatch(["unseen.md", "unseen2.md"]);
     const peer = await disconnectBeforeRestore(a, selected);
     const next = await setup(undefined, peer);
@@ -138,7 +138,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await next.store.getCursor()).toBe(6);
   });
 
-  it.runIf(protocol === "v3")("does not rebase a deleted batch when a second deletion supersedes the first", async () => {
+  it("does not rebase a deleted batch when a second deletion supersedes the first", async () => {
     const { a, selected, files } = await deletedBatch(["again.md"]);
     const peer = await disconnectBeforeRestore(a, selected);
     expect((await a.runtime.restoreDeletedEntries(selected)).restored).toBe(1);
@@ -156,7 +156,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await next.vault.adapter.readBytes(files[0].name)).toEqual(files[0].bytes);
   });
 
-  it.runIf(protocol === "v3")("reconciles a deleted batch after interruption without a second commit", async () => {
+  it("reconciles a deleted batch after interruption without a second commit", async () => {
     const { a, files, selected } = await deletedBatch(["one.md", "two.md"]);
     const transact = a.store.transactEntries.bind(a.store);
     let interrupted = false;
@@ -183,7 +183,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     for (const row of rows) expect(row).not.toHaveProperty("v3RestoreIntent");
   });
 
-  it.runIf(protocol === "v3")("reconciles a deleted batch when another peer wins one restore during commit", async () => {
+  it("reconciles a deleted batch when another peer wins one restore during commit", async () => {
     const { a, selected } = await deletedBatch(["won.md", "lost.md"]);
     const peer = await setup(undefined, { remote: a.remote });
     const restore = await a.device.network.controls.during("commit", () => a.runtime.restoreDeletedEntries(selected), async () => {
@@ -194,7 +194,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await a.store.getCursor()).toBe(6);
   });
 
-  it.runIf(protocol === "v3").each([5, 8 * MiB + 1])(
+  it.each([5, 8 * MiB + 1])(
     "restores retained whole and v3 versions of %i bytes without uploading content", async size => {
       const { a, name, before, current, versions, source } = await restorePair(size);
       const peer = await setup(undefined, { remote: a.remote });
@@ -230,7 +230,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     },
   );
 
-  it.runIf(protocol === "v3")("rechecks a version selected from a v2 listing before restoring it", async () => {
+  it("rechecks a version selected from a v2 listing before restoring it", async () => {
     const { a, name, source, before } = await restorePair();
     const selected = { ...source };
     delete selected.contentRef;
@@ -242,7 +242,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await a.vault.adapter.readBytes(name)).toEqual(before);
   });
 
-  it.runIf(protocol === "v3")("restores a legacy version without a digest only when its historical path is free", async () => {
+  it("restores a legacy version without a digest only when its historical path is free", async () => {
     const { a, name, source, before, current } = await restorePair(5, true);
     const moved = "renamed.md";
     await moveNote(a, name, moved, current);
@@ -260,7 +260,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(restoreRequests(a)).toHaveLength(1);
   });
 
-  it.runIf(protocol === "v3")("reuses the same restore request after restart before local installation", async () => {
+  it("reuses the same restore request after restart before local installation", async () => {
     const { a, name, source, before } = await restorePair();
     const transact = a.store.transactEntries.bind(a.store);
     let interrupted = false;
@@ -284,7 +284,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(next.device.network.uploads).toHaveLength(0);
   });
 
-  it.runIf(protocol === "v3")("preserves version history and the installed file while the vault key is unavailable", async () => {
+  it("preserves version history and the installed file while the vault key is unavailable", async () => {
     const { a, name, source, current, before } = await restorePair();
     const rows = await a.store.readEntries(["all"]);
     a.device.key = null;
@@ -301,7 +301,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(restoreRequests(a)).toHaveLength(1);
   });
 
-  it.runIf(protocol === "v3")("rejects foreign, missing and altered restore sources and protects local edits", async () => {
+  it("rejects foreign, missing and altered restore sources and protects local edits", async () => {
     const { a, name, source } = await restorePair();
     const other = await seedRestoreHistory(a, "other.md", 5, false);
     for (const invalid of [
@@ -322,7 +322,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await a.store.getCursor()).toBe(4);
   });
 
-  it.runIf(protocol === "v3")("keeps an edit made while the server is receiving a restore", async () => {
+  it("keeps an edit made while the server is receiving a restore", async () => {
     const { a, name, source } = await restorePair();
     const edited = encode("edit during restore");
     await a.device.network.controls.during("commit",
@@ -333,7 +333,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(restoreRequests(a)).toHaveLength(1);
   });
 
-  it.runIf(protocol === "v3")("never rebases a stale restore onto another device's edit", async () => {
+  it("never rebases a stale restore onto another device's edit", async () => {
     const { a, name, source } = await restorePair();
     const peer = await setup(undefined, { remote: a.remote });
     await peer.runtime.pullOnlyOnce();
@@ -348,7 +348,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(restoreRequests(a)).toHaveLength(1);
   });
 
-  it.runIf(protocol === "v3")("replays the original receipt when a later edit hides an interrupted acknowledgement", async () => {
+  it("replays the original receipt when a later edit hides an interrupted acknowledgement", async () => {
     const b = await setup();
     const name = "receipt.md";
     const submitted = encode("submitted\n");
@@ -388,7 +388,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     expect(await next.store.deferredFiles.list()).toEqual([]);
   });
 
-  it.runIf(protocol === "v3").each([1, 2])(
+  it.each([1, 2])(
     "recovers a rejected upload after %i remote edits and a late local save", async count => {
       const { seedLegacy } = await import("../legacy");
       const a = await setup();
@@ -430,7 +430,7 @@ export function history({ setup, protocol, baseUrl }: Context) {
     },
   );
 
-  it.runIf(protocol === "v3")("merges against a retained whole base after a constrained restart", async () => {
+  it("merges against a retained whole base after a constrained restart", async () => {
     const { seedLegacy } = await import("../legacy");
     const sender = await setup();
     const name = "merge.md";

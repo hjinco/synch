@@ -7,6 +7,7 @@ Run from the repository root with `pnpm`. Follow [AGENTS.md](../../AGENTS.md) fo
 | Did a common workload regress? | `pnpm bench:sync -- --backend simulation --suite smoke` |
 | Does a single edit also converge through the API engine? | `pnpm bench:sync -- --backend simulation --remote api --workload single-push --dataset notes-1k` |
 | Does saving one note touch unrelated files? | `pnpm bench:sync -- --workload single-push --dataset notes-10k` |
+| How do two sessions and single-file pipelines compete with interactive saves? | `pnpm bench:sync -- --suite pipeline` |
 | How does the HTTP limit affect mobile downloads? | `pnpm bench:sync -- --workload initial-pull --dataset notes-10k --network mobile --sweep concurrency=2,4,8,16` |
 | How do the six main workloads behave at 10k files? | `pnpm bench:sync -- --suite core` |
 | Does the result hold on a real filesystem and API? | `pnpm bench:sync -- --backend wasm --workload single-push --dataset notes-10k` |
@@ -42,6 +43,14 @@ pnpm bench:sync -- --workload resume --dataset mixed --remote api --trace
 ```
 
 Filter by `measurement` to exclude setup and verification. Each lane shows queued and active slices, including cancelled attempts. IDs are local to a single trace. Dispatch arrows link virtual work to the preceding completion in its ready turn. The `critical` flag marks the longest observed dispatch chain. This is a scheduling view. Simultaneous completions can share a tick and the arrows do not imply content ownership. Engine stage waits and virtual I/O service are overlapping totals. Host poll time includes CPU work and any synchronous API and IPC time. Budget counters sample live peers at operation boundaries. Use the engine's admission metrics for exact peaks.
+
+The trace summary counts time with one or more active disk requests
+(`diskBusyMs`), one or more outstanding network requests (`networkBusyMs`)
+and both at once (`ioOverlapMs`). Each interval counts once per resource,
+including work before cancellation. Disk and network idle times subtract
+these spans from the measured virtual duration. Network spans include RTT
+and server waits. Host polling uses a separate clock, so these spans cannot
+establish CPU utilization or renderer responsiveness.
 
 ## Inject a fault and replay it
 
@@ -85,10 +94,28 @@ Use `--workload NAME` with optional `--dataset`, `--network`, `--disk` and `--ba
 | `initial-push`, `initial-pull` | Transfer the entire dataset to an empty destination | All files and contents converge |
 | `initial-edit` | A second device edits its first installed note while pulling and publishes the change | Both devices have the expected bytes and original IDs. One new revision, no pending edits. |
 | `watch-create` | Queue each new note through a create event, then sync (Wasm only) | All events queued, all files received and verified |
+| `shared-pull` | Pull into two fresh replicas concurrently with one shared resource budget (simulation) | Verify both replicas and report each completion time |
+| `attachment-save` | Create one note as the first attachment PUT starts (simulation, `blocks-note`) | Both files arrive, the note is acknowledged and the first PUT was in flight at the trigger |
 | `priority` | Save 20 notes at fixed points during a background push | All 20 saves acknowledged, save p95 |
 | `offline` | Rescan and push after 100 offline edits | 100 completions |
 | `move` | Process 1,000 renames from a folder move and sync | No body re-upload |
 | `resume` | Interrupt a pull about one third through, reconnect and finish | All installations and final cursor. `resumeToFirstFileMs` measures from the start of the resumed pull to the first new file created, excluding reconnection. |
+
+For `shared-pull`, elapsed time covers both sessions. Admission peaks and
+trace spans cover the shared device. Ordinary file, throughput and traffic
+counters describe the primary client. `peerFilesApplied` counts the second
+client's completions. `primaryPullMs` and `peerPullMs` include any waits for
+the other session to release capacity. For `attachment-save`, save p95 is
+the latency of one save. When an exclusive snapshot delays watcher
+processing until the attachment finishes, measurement includes the next
+push turn. Compare it with the attachment completion time
+and `notesBeforeFirstAttachment` to detect starvation in either direction.
+
+In simulation, `vaultCopyBytes` counts explicit copies of snapshots and
+source buffers into the client and copies into the vault on publication.
+It excludes shared references, internal crypto buffers and transport copies.
+The simulated host takes whole-file snapshots and publishes buffered
+downloads. Use native integration to measure range reads and private staging.
 
 The [shared catalog](../../simulation/scenarios/catalog.json) defines the planned datasets, clients, roles, setup, timed actions and expectations. For `initial-edit`, choose any notes dataset on simulation or Wasm. A live source seeds the vault, so this scenario skips snapshots. `foregroundAt` counts files installed at the edit trigger. The source pulls the published edit once during verification. No further sync runs on the measured client. Native supports planned initial push and pull on the local network.
 
@@ -102,10 +129,11 @@ For Wasm uploads, `firstUploadDispatchMs` and `lastUploadDispatchMs` measure the
 | --- | --- |
 | `--backend simulation --suite smoke` | Reopen, single push and initial pull at 1k |
 | `--suite core` | Reopen, both single edits, both initial transfers and priority at 10k |
+| `--suite pipeline` | Simulation of a single save, priority under load, two sessions, a multi-block push and pull, and a save during the first PUT |
 | `--suite extended` | Offline edits, folder move, mixed mobile push, changing-bandwidth pull, 50k pull and restart |
 | `--suite scale` | Single push at 10, 1k, 10k, 50k and 100k files |
 
-The planned suites also accept `--backend wasm`. Use `--workload` for a single dataset or sweep. `--iterations` accepts 1–100 and defaults to 1 for runs or 3 for comparisons. `--warmup` accepts 0–10 and defaults to 0.
+The planned suites except `pipeline` also accept `--backend wasm`. Use `--workload` for a single dataset or sweep. `--iterations` accepts 1–100 and defaults to 1 for runs or 3 for comparisons. `--warmup` accepts 0–10 and defaults to 0.
 
 ### Environment profiles
 
@@ -134,7 +162,7 @@ Simulation applies explicit `--network`, `--disk`, `--memory-mib` and sweep valu
 
 ### Inputs and limits
 
-- **Datasets** `notes-10`, `notes-1k`, `notes-10k`, `notes-50k`, `notes-100k` contain 4 KiB Markdown files. `mixed` contains 240 notes and one 8 MiB attachment. `attachments` contains a single 8 MiB file. Single edits, offline batches and moves require notes. Priority, offline, move and resume need more than 10 files.
+- **Datasets** `notes-10`, `notes-1k`, `notes-10k`, `notes-50k`, `notes-100k` contain 4 KiB Markdown files. `mixed` contains 240 notes and one 8 MiB attachment. `attachments` contains a single 8 MiB file. `blocks` has one 32 MiB binary with a distinct offset marker every 64 KiB so repeated content cannot collapse the transfer. `blocks-note` adds one 4 KiB note. Single edits, offline batches and moves require notes. Priority, offline, move and resume need more than 10 files.
 - **Networks** use MiB/s. `local` adds no latency, with a 1 GiB/s simulated link. `broadband` uses 20 ms RTT and 20 up / 100 down. `satellite` uses 600 ms and 20 up / 100 down. `mobile` uses 120 ms and 2 up / 10 down. `unstable` uses 40 ms and 2 → 0.5 → 4 in each direction at 0, 1 and 2.5 seconds.
 - **Simulated disks** use stat/read/write latency in ms and shared bandwidth in MiB/s. `memory` uses 0/0/0 and 4096, `fast` uses 0.05/0.2/0.5 and 500, `slow` uses 0.5/4/8 and 40.
 - **Simulation policy** accepts `--concurrency` 1–32, `--batch-size` 1–256, `--memory-mib` 32–1024 and `--readers` 1–8 (up to 64 for scan and offline). Defaults are 32, 32, 512 and 8. These are ceilings. The memory limit applies to runtime admission, while fixtures and the remote consume additional process memory. The adaptive scheduler can use less. `--batch-size 1` disables direct-block batching. Use `--batch-size 256` to model the current server advertisement. The client still caps each batch at 100 items and enforces its frame byte limit. Sweep one option with `--sweep readers=1,2,4,8` on `--workload initial-scan`.

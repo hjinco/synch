@@ -20,6 +20,10 @@ fn idle(client: &Client) {
         client.stages().unwrap().pipeline_usage(),
         Default::default()
     );
+    assert_eq!(
+        client.budget().scheduling_snapshot().unwrap().transport,
+        Default::default()
+    );
     let usage = client.budget().usage();
     assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
 }
@@ -61,8 +65,8 @@ fn a_new_note_can_commit_before_the_first_manifest_block() {
 }
 
 #[test]
-fn a_note_resuming_planning_commits_between_manifest_blocks_in_the_same_push() {
-    assert_eq!(blocks_before_note(true), 1);
+fn a_note_resuming_planning_can_also_commit_before_the_first_manifest_block() {
+    assert_eq!(blocks_before_note(true), 0);
 }
 
 fn blocks_before_note(resume: bool) -> usize {
@@ -174,12 +178,16 @@ fn cancellation_keeps_a_detached_put_charged_until_the_host_finishes() {
     let stages = client.stages().unwrap();
     let mut push = Box::pin(queue.push(vec![], || false));
     assert!(push.as_mut().now_or_never().is_none());
-    assert!(server.late_body.borrow().is_some());
+    let sent = server.late_body.borrow().as_ref().unwrap().0.len() as u64;
+    let demand = || client.budget().scheduling_snapshot().unwrap().transport;
+    assert!(sent > 0);
+    assert_eq!((demand().queued, demand().in_flight), (0, sent));
     let free = block_on(stages.request(0, work(Stage::ReadAndHash))).unwrap();
     drop(free);
     stages.invalidate();
     assert!(run_ready(push).is_err());
     assert_eq!(stages.pipeline_usage().protected, 1);
+    assert_eq!((demand().queued, demand().in_flight), (0, sent));
     assert!(client.budget().usage().retained > 0.);
     assert!(server.commits.borrow().is_empty());
     assert_eq!(client.0.cursor.get(), 0);
@@ -939,9 +947,13 @@ fn cancelled_download_keeps_every_contributing_buffer_until_the_host_finishes() 
     let mut pull = Box::pin(queue.pull(None));
     server.wait_for_body(pull.as_mut());
     assert_eq!(*server.get_batches.borrow(), [2]);
+    let demand = || reader.budget().scheduling_snapshot().unwrap().transport;
+    let limit = 6 + 2 * (128 + 8);
+    assert_eq!((demand().queued, demand().in_flight), (0, limit));
     reader.stages().unwrap().invalidate();
     assert!(run_ready(pull).is_err());
     let usage = reader.budget().usage();
+    assert_eq!((demand().queued, demand().in_flight), (0, limit));
     assert!(usage.retained >= 2. * 2. * (128. + 8. + 6.));
     assert!(reader.writer().files.borrow().is_empty());
     assert_eq!(reader.0.cursor.get(), 0);
@@ -1109,4 +1121,390 @@ fn a_recovery_deferred_after_listing_leaves_a_gap_until_the_next_pull() {
     assert_eq!(reader.writer().files.borrow()["notes/750.md"], b"ok");
     assert_eq!(reader.writer().files.borrow().len(), 800);
     idle(&reader);
+}
+
+#[test]
+fn a_retained_root_put_does_not_block_a_manifest_seal() {
+    let server = Rc::<Server>::default();
+    let client = desktop(&server);
+    let budget = client.budget();
+    server.retain_root.set(true);
+    client.push(0, &manifests::sample()).unwrap();
+    let size = server.late_body.borrow().as_ref().unwrap().0.len() as u64;
+    assert_eq!(
+        budget.scheduling_snapshot().unwrap().transport.in_flight,
+        size
+    );
+    assert_eq!(budget.scheduling_snapshot().unwrap().active.http, 1);
+    assert_eq!(server.commits.borrow().len(), 1);
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+#[test]
+fn a_detached_get_keeps_the_explicit_permit_after_session_invalidation() {
+    let server = Rc::default();
+    Client::new(&server).push(0, b"note").unwrap();
+    server.page(33, true);
+    let client = mobile(&server);
+    let queue = client.queue();
+    server.stall_get.set(true);
+    let mut pull = Box::pin(queue.pull(None));
+    server.wait_for_body(pull.as_mut());
+    let size = server.late_body.borrow().as_ref().unwrap().0.len() as u64;
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(pull).is_err());
+    let snapshot = client.budget().scheduling_snapshot().unwrap();
+    assert_eq!(snapshot.active.http, 1);
+    assert_eq!(snapshot.transport.in_flight, size);
+    assert_eq!(client.0.cursor.get(), 0);
+    assert!(client.writer().files.borrow().is_empty());
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+fn desktop(server: &Rc<Server>) -> Client {
+    let budget = ByteBudget::adaptive(
+        crate::memory::ResourceProfile::ObsidianDesktop,
+        None,
+        Default::default(),
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = Client::with_budget(server, budget);
+    client.0.upload_limit.set(u32::MAX.into());
+    client
+}
+
+#[test]
+fn waiting_for_put_can_prepare_one_successor_without_advancing_the_journal() {
+    for parallel in [false, true] {
+        let server = Rc::default();
+        let client = if parallel {
+            desktop(&server)
+        } else {
+            mobile(&server)
+        };
+        let source = manifests::sample();
+        client.edit(&source);
+        server.page(0, false);
+        server.stall_put.set(true);
+        let queue = client.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        server.wait_for_body(push.as_mut());
+        let demand = || client.budget().scheduling_snapshot().unwrap().transport;
+        if parallel {
+            run_ready(std::future::poll_fn(|cx| {
+                assert!(push.as_mut().poll(cx).is_pending());
+                if demand().queued > 0 {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            }));
+        }
+        let first = server.late_body.borrow().as_ref().unwrap().0.len() as u64;
+        let framed = source.len() as u64 + 2 * sync_content::v3::OVERHEAD as u64;
+        assert_eq!(demand().in_flight, first);
+        assert_eq!(demand().queued, if parallel { framed - first } else { 0 });
+        assert_eq!(
+            client.budget().scheduling_snapshot().unwrap().active.http,
+            1
+        );
+        let stages = client.stages().unwrap();
+        assert_eq!(stages.pipeline_usage().bulk, if parallel { 2 } else { 1 });
+        let key = (
+            id(2).to_string(),
+            client.state().dirty.unwrap().mutation_id,
+            "cursor".into(),
+        );
+        let cursor: Value = serde_json::from_str(&client.0.tables.uploads.borrow()[&key]).unwrap();
+        assert_eq!(cursor["remaining"], 2);
+        assert_eq!(cursor["last"]["size"], first);
+        assert!(server.manifest.writes.borrow().is_empty());
+        stages.invalidate();
+        assert!(run_ready(push).is_err());
+        assert_eq!((demand().queued, demand().in_flight), (0, first));
+        assert_eq!(stages.pipeline_usage().bulk, 1);
+        assert!(server.commits.borrow().is_empty());
+        assert_eq!(client.0.cursor.get(), 0);
+        drop(server.late_body.take());
+        idle(&client);
+    }
+}
+
+#[test]
+fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
+    for failure in [true, false] {
+        let server = Rc::default();
+        let client = desktop(&server);
+        let bytes = manifests::sample();
+        client.write(&bytes);
+        server.pause_put.arm();
+        if failure {
+            server.manifest.fail_range_at.set(2);
+        }
+        server.lose_put.set(true);
+        let engine = client.blocks();
+        let mut push = Box::pin(engine.push(id(2), PATH, 0, FileDigest::of(&bytes)));
+        run_ready(std::future::poll_fn(|cx| {
+            assert!(push.as_mut().poll(cx).is_pending());
+            if server.manifest.range_reads.get() == 2 {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        }));
+        if !failure {
+            client.0.excluded.borrow_mut().push(PATH.into());
+        }
+        server.pause_put.resume();
+        // Even if preparation failed first, status and a byte-identical
+        // retry of the first PUT must finish before we see its error.
+        let expected = if failure {
+            "Range read failed"
+        } else {
+            "Excluded block path"
+        };
+        assert_eq!(run_ready(push), Err(expected.into()));
+        assert_eq!(*server.manifest.writes.borrow(), ["block"]);
+        assert!(server.commits.borrow().is_empty());
+        assert!(!server.cancelled.get());
+        idle(&client);
+
+        client.0.excluded.borrow_mut().clear();
+        client.push(0, &bytes).unwrap();
+        assert_eq!(
+            *server.manifest.writes.borrow(),
+            ["block", "block", "manifest"]
+        );
+        assert_eq!(server.commits.borrow().len(), 1);
+        idle(&client);
+    }
+}
+
+#[test]
+fn only_a_new_immutable_plan_skips_copying_reused_ranges() {
+    for (snapshot, resume, reads) in [(true, false, 1), (true, true, 2), (false, false, 2)] {
+        let server = Rc::default();
+        let client = desktop(&server);
+        if !snapshot {
+            client.0.upload_limit.set(u64::MAX);
+        }
+        let mut bytes = manifests::sample();
+        client.push(0, &bytes).unwrap();
+        assert_eq!(server.manifest.range_reads.replace(0), 2);
+        *bytes.last_mut().unwrap() ^= 1;
+        if resume {
+            server.manifest.lose_declaration.set(true);
+            assert!(client.push(1, &bytes).is_err());
+        }
+        client.push(1, &bytes).unwrap();
+        assert_eq!(server.manifest.range_reads.get(), reads);
+        idle(&client);
+    }
+}
+
+#[test]
+fn exclusion_during_the_only_fresh_put_stops_before_the_manifest() {
+    let server = Rc::default();
+    let client = desktop(&server);
+    let mut source = manifests::sample();
+    client.push(0, &source).unwrap();
+    server.manifest.range_reads.set(0);
+    server.manifest.writes.borrow_mut().clear();
+    server.pause_put.arm();
+    source[0] ^= 1;
+    client.write(&source);
+    let engine = client.blocks();
+    let mut push = Box::pin(engine.push(id(2), PATH, 1, FileDigest::of(&source)));
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(push.as_mut().poll(cx).is_pending());
+        if server.pause_put.waiting.get() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    assert_eq!(server.status.borrow()["missingCount"], 2);
+    client.0.excluded.borrow_mut().push(PATH.into());
+    server.pause_put.resume();
+    assert_eq!(run_ready(push), Err("Excluded block path".into()));
+    assert_eq!(server.manifest.range_reads.get(), 1);
+    assert_eq!(*server.manifest.writes.borrow(), ["block"]);
+    assert_eq!(server.status.borrow()["phase"], "open");
+    assert_eq!(server.commits.borrow().len(), 1);
+    idle(&client);
+}
+
+fn wait_for_reordered_block(server: &Server, mut task: std::pin::Pin<&mut impl Future>) {
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(task.as_mut().poll(cx).is_pending());
+        if server.pause_block.waiting.get() && server.manifest.requests.borrow().len() == 2 {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+}
+
+#[test]
+fn a_missing_or_cancelled_head_discards_prefetched_blocks_and_the_private_stage() {
+    for cancel in [true, false] {
+        let server = Rc::default();
+        let bytes = manifests::sample();
+        Client::new(&server).push(0, &bytes).unwrap();
+        let reader = desktop(&server);
+        let remote = server.remote();
+        let engine = reader.blocks();
+        server.pause_block.arm();
+        let mut pull = Box::pin(engine.install(&remote));
+        wait_for_reordered_block(&server, pull.as_mut());
+        if cancel {
+            reader.stages().unwrap().invalidate();
+            assert!(run_ready(pull).is_err());
+            server.pause_block.resume();
+        } else {
+            server.manifest.fail_at.set(3);
+            server.pause_block.resume();
+            assert_eq!(run_ready(pull), Err("interrupted".into()));
+        }
+        assert_eq!(server.manifest.appends.get(), 0);
+        assert!(server.manifest.lease.borrow().is_none());
+        assert!(reader.writer().files.borrow().is_empty());
+        idle(&reader);
+
+        let retry = desktop(&server);
+        retry.0.next.set(900);
+        reader.0.tables.reopen_into(&retry.0.tables);
+        run_ready(retry.blocks().install(&remote)).unwrap();
+        assert_eq!(retry.writer().files.borrow()[PATH], bytes);
+        assert!(server.manifest.lease.borrow().is_none());
+        idle(&retry);
+    }
+}
+
+#[test]
+fn congestion_stops_prefetch_until_the_current_manifest_head_is_consumed() {
+    let server = Rc::default();
+    let bytes = manifests::sample();
+    Client::new(&server).push(0, &bytes).unwrap();
+    let reader = desktop(&server);
+    let budget = reader.budget();
+    let engine = reader.blocks();
+    let remote = server.remote();
+    budget.http_congested(reader.now());
+    server.pause_block.arm();
+    let mut pull = Box::pin(engine.install(&remote));
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(pull.as_mut().poll(cx).is_pending());
+        if server.pause_block.waiting.get() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    let snapshot = budget.scheduling_snapshot().unwrap();
+    assert_eq!(snapshot.pipeline.bulk, 1);
+    assert!(snapshot.transport.in_flight > 0);
+    assert_eq!(
+        snapshot.transport.download_window,
+        snapshot.transport.in_flight
+    );
+    assert_eq!(server.manifest.requests.borrow().len(), 1);
+    assert!(reader.writer().files.borrow().is_empty());
+    server.pause_block.resume();
+    run_ready(pull).unwrap();
+    assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+    assert_eq!(server.manifest.requests.borrow().len(), 3);
+    idle(&reader);
+}
+
+#[test]
+fn out_of_order_gets_keep_the_prefix_private_and_recheck_local_ownership() {
+    for edit in [false, true] {
+        let server = Rc::default();
+        let bytes = manifests::sample();
+        Client::new(&server).push(0, &bytes).unwrap();
+        let reader = desktop(&server);
+        let remote = server.remote();
+        let engine = reader.blocks();
+        server.pause_block.arm();
+        let mut pull = Box::pin(engine.install(&remote));
+        wait_for_reordered_block(&server, pull.as_mut());
+        let snapshot = reader.budget().scheduling_snapshot().unwrap();
+        assert_eq!(snapshot.pipeline.bulk, 2);
+        assert_eq!(snapshot.active.http, 1);
+        assert!(snapshot.transport.in_flight > 0);
+        assert_eq!(server.manifest.appends.get(), 0);
+        assert!(reader.writer().files.borrow().is_empty());
+        assert_eq!(reader.0.cursor.get(), 0);
+        if edit {
+            reader.write(b"concurrent edit");
+        }
+        server.pause_block.resume();
+        let result = run_ready(pull);
+        assert_eq!(server.manifest.appends.get(), 2);
+        if edit {
+            assert!(result.is_err());
+            assert_eq!(reader.writer().files.borrow()[PATH], b"concurrent edit");
+        } else {
+            result.unwrap();
+            assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+        }
+        assert!(server.manifest.lease.borrow().is_none());
+        idle(&reader);
+    }
+}
+
+#[test]
+fn parallel_gets_share_a_confirmed_renewal_and_release_a_failed_lease_once() {
+    for lost in [false, true] {
+        let server = Rc::default();
+        let bytes = manifests::sample();
+        Client::new(&server).push(0, &bytes).unwrap();
+        let reader = desktop(&server);
+        let remote = server.remote();
+        let engine = reader.blocks();
+        server.age_after_members.set(true);
+        server.pause_renewal.arm();
+        server.fail_renewal.set(lost);
+        let mut pull = Box::pin(engine.install(&remote));
+        let framed = bytes.len() as u64 + 2 * sync_content::v3::OVERHEAD as u64;
+        run_ready(std::future::poll_fn(|cx| {
+            assert!(pull.as_mut().poll(cx).is_pending());
+            if server.pause_renewal.waiting.get()
+                && reader
+                    .budget()
+                    .scheduling_snapshot()
+                    .unwrap()
+                    .transport
+                    .queued
+                    == framed
+            {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        }));
+        let snapshot = reader.budget().scheduling_snapshot().unwrap();
+        assert_eq!(snapshot.active.http, 1);
+        assert_eq!(snapshot.transport.in_flight, 0);
+        assert_eq!(server.manifest.requests.borrow().len(), 1);
+        server.pause_renewal.resume();
+        let result = run_ready(pull);
+        if lost {
+            assert_eq!(result, Err("lost lease renewal".into()));
+            assert_eq!(server.manifest.requests.borrow().len(), 1);
+            assert!(reader.writer().files.borrow().is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(server.manifest.renewals.get(), 1);
+            assert_eq!(server.manifest.requests.borrow().len(), 3);
+            assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+        }
+        assert!(server.manifest.lease.borrow().is_none());
+        idle(&reader);
+    }
 }

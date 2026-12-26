@@ -70,7 +70,7 @@ describe("continuous push", () => {
     [1013, "sync paused for vault repair", "sync_paused"],
     [4409, "replacement", "local_vault_replaced"],
     [1013, "shared sync paused", "sharing_suspended"],
-  ] as const)("reports %s once and keeps the edit when the socket closes between PUT attempts", async (code, reason, expected) => {
+  ] as const)("keeps the edit and reports close %i (%j) as %s once between PUT attempts", async (code, reason, expected) => {
     const { store, deps } = await fixture(1);
     const pending = await store.listDirtyEntries();
     const commit = vi.fn();

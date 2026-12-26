@@ -49,7 +49,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .schedule
             .map(|s| s.borrow_mut().take_saves())
             .unwrap_or_default();
-        let mut drain = push::Drain::new(priority, saves, paused);
+        let mut drain = Drain::new(priority, saves, paused);
         loop {
             self.check()?;
             let read = drain.read(should_yield());
@@ -386,6 +386,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Publication::Deferred
             }
             Err(e) if H::server_code(&e).as_deref() == Some("quota_exceeded") => {
+                self.blocks.stop_for_quota();
                 return Ok(Event::Quota);
             }
             Err(e) => return Err(e),

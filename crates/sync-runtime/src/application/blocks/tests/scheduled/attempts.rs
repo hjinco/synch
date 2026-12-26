@@ -181,11 +181,39 @@ fn a_new_direct_file_only_needs_the_two_live_digest_checks() {
         if length <= MIN_BLOCK {
             assert!(matches!(root, Some(ContentRef::Block(_))));
             assert_eq!(timing.read_and_hash.calls, 2);
+            assert_eq!(server.manifest.range_reads.get(), 0);
         } else {
             assert_eq!(timing.read_and_hash.calls, 3);
         }
         assert_eq!(client.budget().usage().reserved, 0.);
     }
+}
+
+#[test]
+fn compact_seals_combine_cpu_work_without_skipping_live_reads() {
+    let stages = |length: usize, snapshot: bool| {
+        let server = Rc::default();
+        let client = Client::with_budget(&server, pricing::mobile(64 << 20));
+        if snapshot {
+            client.0.upload_limit.set(u32::MAX.into());
+        }
+        draft(&client, &vec![32; length]);
+        client.budget().enable_metrics();
+        let report = crate::test_support::run_ready(client.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(server.manifest.range_reads.get(), usize::from(!snapshot));
+        let timing = client.budget().metrics().unwrap().stage_timings.unwrap();
+        assert_eq!(timing.read_and_hash.calls, 2);
+        (timing.cpu.calls, timing.disk.calls)
+    };
+    let limit = crate::application::blocks::pricing::BATCH_BYTES as usize;
+    let snapshot = stages(limit, true);
+    let ranges = stages(limit, false);
+    let split = stages(limit + 1, true);
+    assert_eq!(stages(0, true), snapshot);
+    assert_eq!(snapshot.0 + 2, split.0);
+    assert_eq!(snapshot.0, ranges.0);
+    assert_eq!(snapshot.1 + 1, ranges.1);
 }
 
 #[test]

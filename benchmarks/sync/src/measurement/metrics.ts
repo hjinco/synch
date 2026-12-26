@@ -89,6 +89,7 @@ export class SyncMetrics {
         peakProtectedPayloads: scheduling.peakProtectedPayloads,
         peakWaitingPayloads: scheduling.peakWaitingPayloads,
         targetChanges: scheduling.targetChanges,
+        ...(scheduling.handoffs !== undefined && { handoffs: scheduling.handoffs }),
       };
     }
     if (stageTimings) {

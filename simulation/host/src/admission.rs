@@ -1,9 +1,41 @@
 //! Each restart has a fresh resource ledger. Check both of them, then combine
 //! counts and durations while keeping the high-water mark of each resource.
 use crate::{Device, Result};
+use serde_json::Value;
 use sync_runtime::memory::AdmissionMetrics;
 
-pub fn checked(device: &Device) -> Result<AdmissionMetrics> {
+// Keep the ledgers separate until reporting. Old checkouts have no
+// handoffs field. Even when present, it may predate the current host.
+pub struct Ledgers {
+    initial: AdmissionMetrics,
+    resumed: Vec<AdmissionMetrics>,
+}
+
+impl Ledgers {
+    pub fn append(&mut self, next: Self) {
+        self.resumed.push(next.initial);
+        self.resumed.extend(next.resumed);
+    }
+
+    pub fn report(self) -> Value {
+        let mut combined = self.initial;
+        let mut handoffs = 0_u64;
+        for next in self.resumed {
+            if let Some(schedule) = next.scheduling {
+                let fields = serde_json::to_value(schedule).unwrap();
+                handoffs = handoffs.saturating_add(fields["handoffs"].as_u64().unwrap_or_default());
+            }
+            merge(&mut combined, next);
+        }
+        let mut report = serde_json::to_value(combined).unwrap();
+        if let Some(first) = report["scheduling"]["handoffs"].as_u64() {
+            report["scheduling"]["handoffs"] = first.saturating_add(handoffs).into();
+        }
+        report
+    }
+}
+
+pub fn checked(device: &Device) -> Result<Ledgers> {
     let metrics = device.budget.metrics().ok_or("Missing admission metrics")?;
     let limit = device
         .budget
@@ -22,10 +54,13 @@ pub fn checked(device: &Device) -> Result<AdmissionMetrics> {
     {
         return Err("Admission leak or unaccounted resource overage".into());
     }
-    Ok(metrics)
+    Ok(Ledgers {
+        initial: metrics,
+        resumed: Vec::new(),
+    })
 }
 
-pub fn merge(a: &mut AdmissionMetrics, b: AdmissionMetrics) {
+fn merge(a: &mut AdmissionMetrics, b: AdmissionMetrics) {
     a.peak_charged = a.peak_charged.max(b.peak_charged);
     a.peak_retained = a.peak_retained.max(b.peak_retained);
     a.peak_pending = a.peak_pending.max(b.peak_pending);
@@ -44,7 +79,7 @@ pub fn merge(a: &mut AdmissionMetrics, b: AdmissionMetrics) {
         x.peak_bulk_payloads = x.peak_bulk_payloads.max(y.peak_bulk_payloads);
         x.peak_protected_payloads = x.peak_protected_payloads.max(y.peak_protected_payloads);
         x.peak_waiting_payloads = x.peak_waiting_payloads.max(y.peak_waiting_payloads);
-        x.target_changes += y.target_changes;
+        x.target_changes = x.target_changes.saturating_add(y.target_changes);
     }
     if let Some(y) = b.stage_timings {
         let x = a.stage_timings.get_or_insert_default();
@@ -76,4 +111,42 @@ pub fn merge(a: &mut AdmissionMetrics, b: AdmissionMetrics) {
         x.peak_read_bytes = x.peak_read_bytes.max(y.peak_read_bytes);
         x.window_changes += y.window_changes;
     }
+}
+
+#[test]
+fn merge_counts_all_handoffs_across_restarts() {
+    let sample = |count| {
+        let mut initial = AdmissionMetrics::default();
+        let scheduling = initial.scheduling.get_or_insert_default();
+        scheduling.handoffs = count;
+        scheduling.target_changes = 1;
+        scheduling.peak_cpu_jobs = count;
+        Ledgers {
+            initial,
+            resumed: Vec::new(),
+        }
+    };
+    let mut combined = sample(3);
+    let mut restarts = sample(5);
+    restarts.append(sample(2));
+    combined.append(restarts);
+    let report = combined.report();
+    let scheduling = &report["scheduling"];
+    assert_eq!(scheduling["handoffs"], 10);
+    assert_eq!(scheduling["targetChanges"], 3);
+    assert_eq!(scheduling["peakCpuJobs"], 5);
+}
+
+#[test]
+fn restart_after_an_idle_ledger_reports_only_observed_activity() {
+    let empty = || Ledgers {
+        initial: AdmissionMetrics::default(),
+        resumed: Vec::new(),
+    };
+    assert!(empty().report().get("scheduling").is_none());
+    let mut first = empty();
+    let mut next = empty();
+    next.initial.scheduling.get_or_insert_default().handoffs = 7;
+    first.append(next);
+    assert_eq!(first.report()["scheduling"]["handoffs"], 7);
 }

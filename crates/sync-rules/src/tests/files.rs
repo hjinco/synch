@@ -286,7 +286,8 @@ const AT: LocalTime = LocalTime {
 };
 
 #[test]
-fn conflict_copy_names_insert_the_marker_before_the_final_extension() {
+fn conflict_copy_names_preserve_the_final_extension_and_map_back_to_the_original() {
+    let files = rules().file_rules;
     for (path, first) in [
         ("note.md", "note.sync-conflict-20260102-030405.md"),
         (
@@ -302,11 +303,13 @@ fn conflict_copy_names_insert_the_marker_before_the_final_extension() {
         ),
         ("한글/a.b.MD", "한글/a.b.sync-conflict-20260102-030405.MD"),
     ] {
-        assert_eq!(
-            conflict_copy_names(path, AT).next().as_deref(),
-            Some(first),
-            "{path}"
-        );
+        let copies: Vec<_> = conflict_copy_names(path, AT).take(3).collect();
+        assert_eq!(copies.len(), 3, "{path}");
+        assert_eq!(copies[0], first, "{path}");
+        for copy in copies {
+            assert_eq!(conflict_original(&copy).as_deref(), Some(path), "{copy}");
+            assert!(!files.includes(&copy, ""), "{copy}");
+        }
     }
     let late = LocalTime {
         year: 2026,
@@ -325,23 +328,6 @@ fn conflict_copy_names_insert_the_marker_before_the_final_extension() {
             "note.sync-conflict-20261231-235958-3.md",
         ]
     );
-}
-
-#[test]
-fn every_generated_conflict_copy_maps_back_to_its_original() {
-    for path in [
-        "note.md",
-        "Folder/note.en.md",
-        "a.tar.gz",
-        "noext",
-        ".hidden",
-        "한글/a.b.MD",
-    ] {
-        for copy in conflict_copy_names(path, AT).take(3) {
-            assert_eq!(conflict_original(&copy).as_deref(), Some(path), "{copy}");
-            assert!(!rules().file_rules.includes(&copy, ""), "{copy}");
-        }
-    }
 }
 
 #[test]

@@ -128,6 +128,7 @@ impl Uploads {
         assert!((2..=self.max_items()).contains(&count));
         self.requests.borrow_mut().push(count);
         let mut offset = 6 + 108 * count;
+        client.0.server.pause_note.check().await;
         let fault = self.fault.take();
         let mut results = vec![];
         for i in 0..count {
@@ -254,6 +255,62 @@ fn queue(client: &Client) -> queue::Queue<'_, Client, Memory, Client> {
     queue
 }
 
+#[track_caller]
+fn wait_for_commits(
+    server: &Server,
+    mut task: std::pin::Pin<&mut impl Future>,
+    expected: usize,
+    max_polls: usize,
+) {
+    for _ in 0..max_polls {
+        assert!(task.as_mut().now_or_never().is_none());
+        if server.commits.borrow().len() == expected {
+            return;
+        }
+    }
+    assert_eq!(server.commits.borrow().len(), expected);
+}
+
+#[test]
+fn a_single_note_rechecks_upload_permission_after_the_commit_journal_write() {
+    use crate::test_support::faults::Point;
+    for excluded in [false, true] {
+        let server = Rc::default();
+        let client = uploader(&server, 1);
+        let queue = queue(&client);
+        let faults = &client.0.tables.faults;
+        faults.pause(Point::EntryStored, 3);
+        let mut work = Box::pin(queue.push(vec![], || false));
+        assert!(work.as_mut().now_or_never().is_none());
+        faults.assert_paused(Point::EntryStored);
+        let pending = client.state();
+        assert!(pending.committing());
+        if excluded {
+            client.0.excluded.borrow_mut().push("batch/2.md".into());
+        } else {
+            server.deny_upload.set(true);
+        }
+        faults.resume();
+        let result = run_ready(work);
+        assert!(server.commits.borrow().is_empty());
+        assert!(result.is_err());
+        assert_eq!(client.state(), pending);
+        assert_eq!(client.0.cursor.get(), 32);
+        assert!(client.budget().is_idle());
+    }
+}
+
+#[test]
+fn a_single_note_does_not_yield_to_an_empty_batch() {
+    let server = Rc::default();
+    let client = uploader(&server, 1);
+    let result = run_ready(queue(&client).push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(server.batch_turns.get(), 0);
+    assert_eq!(client.budget().usage().reserved, 0.);
+}
+
 #[test]
 fn fresh_blocks_commit_after_seal_or_identity_bound_receipt() {
     for fault in [None, Some("pending"), Some("receipt")] {
@@ -267,6 +324,9 @@ fn fresh_blocks_commit_after_seal_or_identity_bound_receipt() {
         );
         assert_eq!(result.mutations_pushed, 3);
         assert_eq!(*server.batch_put.requests.borrow(), [3]);
+        if fault.is_none() {
+            assert_eq!(*server.batch_put.commits.borrow(), [3]);
+        }
         assert_eq!(server.commits.borrow().len(), 3);
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(server.puts.get(), 0);
@@ -340,6 +400,120 @@ fn open_batch_item_waits_for_recovery_and_does_not_block_sealed_peers() {
 }
 
 #[test]
+fn a_batch_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Batch);
+}
+
+#[test]
+fn a_single_put_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Put);
+}
+
+#[test]
+fn a_commit_quota_stop_prevents_the_prepared_manifest_successor() {
+    check_manifest_quota_stop(Quota::Commit);
+}
+
+#[test]
+fn a_batch_commit_quota_stop_preserves_sealed_siblings_and_stops_the_manifest() {
+    check_manifest_quota_stop(Quota::BatchCommit);
+}
+
+#[test]
+fn quota_is_rechecked_after_obtaining_fresh_credentials_for_a_manifest_put() {
+    check_manifest_quota_stop(Quota::Refresh);
+}
+
+enum Quota {
+    Batch,
+    Put,
+    Commit,
+    BatchCommit,
+    Refresh,
+}
+
+fn check_manifest_quota_stop(source: Quota) {
+    let server = Rc::default();
+    let client = uploader_with_budget(
+        &server,
+        0,
+        ByteBudget::adaptive(
+            crate::memory::ResourceProfile::ObsidianDesktop,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap(),
+    );
+    add_draft(&client, 2, PATH, &manifests::sample());
+    add_draft(&client, 3, "batch/3.md", &[3]);
+    let grouped = matches!(source, Quota::Batch | Quota::BatchCommit);
+    server.batch_put.enabled.set(grouped);
+    if grouped {
+        for n in 4..6 {
+            add_draft(&client, n, &format!("batch/{n}.md"), &[n as u8]);
+        }
+    }
+    server.refresh_put.set(matches!(source, Quota::Refresh));
+    match source {
+        Quota::Batch => server.batch_put.fault.set(Some("pending_quota")),
+        Quota::Put | Quota::Refresh => server.reject_note.set(Some("quota_exceeded")),
+        Quota::Commit | Quota::BatchCommit => server.reject_once.set(Some("quota_exceeded")),
+    }
+    let queue = queue(&client);
+    server.pause_put.arm();
+    server.pause_note.arm();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(push.as_mut().poll(cx).is_pending());
+        let transport = client.budget().scheduling_snapshot().unwrap().transport;
+        if server.pause_put.waiting.get() && server.pause_note.waiting.get() && transport.queued > 0
+        {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    server.pause_note.resume();
+    run_ready(std::future::poll_fn(|cx| {
+        assert!(push.as_mut().poll(cx).is_pending());
+        if queue.blocks.quota_exceeded() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }));
+    server.pause_put.resume();
+    let result = run_ready(push).unwrap();
+    assert!(matches!(
+        result.stop_reason,
+        Some(crate::scheduler::StopReason::StorageQuotaExceeded)
+    ));
+    if matches!(source, Quota::Refresh) {
+        assert!(server.manifest.writes.borrow().is_empty());
+    } else {
+        assert_eq!(*server.manifest.writes.borrow(), ["block"]);
+    }
+    match source {
+        Quota::Commit => assert_eq!(*server.commits.borrow(), [json!(id(3))]),
+        Quota::BatchCommit => {
+            assert_eq!(server.commits.borrow().len(), 3);
+            assert_eq!(result.mutations_pushed, 2);
+        }
+        _ => assert!(server.commits.borrow().is_empty()),
+    }
+    assert_eq!(client.budget().usage().reserved, 0.);
+    let key = (
+        id(2).to_string(),
+        client.state().dirty.unwrap().mutation_id,
+        "cursor".into(),
+    );
+    let cursor: Value = serde_json::from_str(&client.0.tables.uploads.borrow()[&key]).unwrap();
+    assert_eq!(cursor["remaining"], 2);
+}
+
+#[test]
 fn quota_stops_admission_and_only_sealed_items_can_commit() {
     let server = Rc::default();
     let client = uploader(&server, 3);
@@ -401,26 +575,20 @@ fn stalled_batch_keeps_all_payloads_until_detached_io_exits() {
     let mut work = Box::pin(queue.push(vec![], || false));
     server.wait_for_body(work.as_mut());
     let bytes = server.late_body.borrow().as_ref().unwrap().0.len();
+    let demand = || client.budget().scheduling_snapshot().unwrap().transport;
+    assert_eq!((demand().queued, demand().in_flight), (0, bytes as u64));
     client.stages().unwrap().invalidate();
     assert!(run_ready(work).is_err());
     assert!(client.budget().usage().retained >= 2. * bytes as f64);
+    assert_eq!((demand().queued, demand().in_flight), (0, bytes as u64));
     assert!(server.commits.borrow().is_empty());
     drop(server.late_body.take());
+    assert_eq!(demand(), Default::default());
     assert_eq!(client.budget().usage().reserved, 0.);
     assert_eq!(
         client.stages().unwrap().pipeline_usage(),
         Default::default()
     );
-}
-
-#[test]
-fn prepared_files_share_a_commit_after_persisting_their_own_journals() {
-    let server = Rc::default();
-    let client = uploader(&server, 3);
-    let result = run_ready(queue(&client).push(vec![], || false)).unwrap();
-    assert_eq!(result.mutations_pushed, 3);
-    assert_eq!(*server.batch_put.commits.borrow(), [3]);
-    assert_eq!(server.commits.borrow().len(), 3);
 }
 
 #[test]
@@ -476,12 +644,7 @@ fn invalidation_before_commit_reply_preserves_all_exact_ids() {
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut work = Box::pin(queue.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 3 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 3, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [3]);
     client.stages().unwrap().invalidate();
     assert!(run_ready(work).is_err());
@@ -506,12 +669,7 @@ fn a_stalled_source_check_cannot_delay_verified_peers_or_publish_a_late_edit() {
     server.batch_put.stall_check.set(true);
     let q = queue(&client);
     let mut work = Box::pin(q.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 2 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 2, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [2]);
     assert!(!server.commits.borrow().contains(&json!(id(4))));
     assert!(
@@ -632,12 +790,7 @@ fn a_stalled_metadata_batch_holds_no_payload_and_cancellation_keeps_the_journals
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut work = Box::pin(queue.push(vec![], || false));
-    for _ in 0..12 {
-        assert!(work.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 3 {
-            break;
-        }
-    }
+    wait_for_commits(&server, work.as_mut(), 3, 12);
     assert_eq!(*server.batch_put.commits.borrow(), [3]);
     assert_eq!(queue.blocks.waiting_metadata(), 3);
     assert_eq!(client.budget().usage().reserved, 0.);
@@ -683,13 +836,7 @@ fn a_stalled_rename_does_not_hold_back_the_end_of_a_large_folder_move() {
     server.batch_put.commit_fault.set(Some("stall"));
     let queue = queue(&client);
     let mut push = Box::pin(queue.push(vec![], || false));
-    for _ in 0..512 {
-        assert!(push.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 517 {
-            break;
-        }
-    }
-    assert_eq!(server.commits.borrow().len(), 517);
+    wait_for_commits(&server, push.as_mut(), 517, 512);
     assert_eq!(server.puts.get(), 0);
     assert!(server.batch_put.requests.borrow().is_empty());
     assert!(server.batch_put.commits.borrow().iter().all(|&n| n <= 100));
@@ -713,13 +860,7 @@ fn a_mixed_folder_does_not_wait_for_unrelated_uploads_to_send_the_last_rename() 
     server.batch_put.commit_fault.set(Some("stall_two"));
     let queue = queue(&client);
     let mut push = Box::pin(queue.push(vec![], || false));
-    for _ in 0..512 {
-        assert!(push.as_mut().now_or_never().is_none());
-        if server.commits.borrow().len() == 211 {
-            break;
-        }
-    }
-    assert_eq!(server.commits.borrow().len(), 211);
+    wait_for_commits(&server, push.as_mut(), 211, 512);
     assert!(server.batch_put.commits.borrow().len() >= 3);
     assert_eq!(server.puts.get(), 0);
     assert!(server.batch_put.requests.borrow().is_empty());

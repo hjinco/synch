@@ -14,7 +14,7 @@ fn a_same_size_or_larger_save_during_disk_io_reaches_other_devices() -> Result<(
         })?;
         world.push(0)?;
         world.pull_all()?;
-        assert_eq!(world.files(1)["a.md"], bytes);
+        world.expect_files(&[("a.md", bytes)])?;
     }
     Ok(())
 }
@@ -37,8 +37,8 @@ fn a_scan_cannot_pair_new_bytes_with_an_old_stat_before_the_watcher_runs() -> Re
         })?;
         world.push(0)?;
         world.pull_all()?;
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
-        assert_eq!(world.files(1).get("a.md").map(Vec::as_slice), save);
+        let expected = save.map(|bytes| ("a.md", bytes));
+        world.expect_files(expected.as_slice())?;
     }
     Ok(())
 }
@@ -62,12 +62,7 @@ fn a_concurrent_save_does_not_hide_another_new_file_from_the_scan() -> Result<()
     assert_eq!(world.files(0)["b.md"], b"new");
     world.push(0)?;
     world.pull_all()?;
-    assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
-    assert_eq!(world.files(1)["b.md"], b"new");
-    assert_eq!(
-        world.devices[1].vault.file("a.md")?.bytes.as_slice(),
-        b"after save"
-    );
+    world.expect_files(&[("a.md", b"after save"), ("b.md", b"new")])?;
     Ok(())
 }
 
@@ -87,8 +82,7 @@ fn a_reopened_device_recovers_a_missed_save_even_if_startup_is_cancelled() -> Re
         world.clock.run(device.sync(upload))?;
         world.push(0)?;
         world.pull_all()?;
-        assert_eq!(world.files(1)["note.md"], b"changed");
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        world.expect_files(&[("note.md", b"changed")])?;
     }
     Ok(())
 }
@@ -116,9 +110,9 @@ fn returning_an_untracked_save_with_the_same_stat_keeps_the_verified_edit() -> R
         world.rename(0, "temp.md", "note.md")?;
         world.push(0)?;
         world.pull_all()?;
-        assert_eq!(world.files(1)["note.md"], b"other", "pending={pending}");
-        assert_eq!(world.verify_store(1)?["note.md"], original);
-        assert_eq!(world.verify_store(0)?, world.verify_store(1)?);
+        world
+            .expect_histories(&[("note.md", b"other", &original)])
+            .map_err(|e| format!("pending={pending}: {e}"))?;
     }
     Ok(())
 }

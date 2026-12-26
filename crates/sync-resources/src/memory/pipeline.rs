@@ -1,8 +1,11 @@
 //! Bound speculative work before a host reads any bytes. A payload keeps
 //! its place across stages, including time spent waiting for an HTTP slot.
+use super::schedule::Turn;
 use super::{
-    ContentReservation, Hold, Kind, Policy, Purpose, SchedulingTargets, Stage, StageQueue, Work,
+    Budget, ContentReservation, Hold, Kind, Policy, Purpose, ResourceUsage, SchedulingTargets,
+    Stage, StageQueue, Work,
     schedule::Descriptor,
+    transport::{BatchMember, Ticket, Transport},
 };
 use std::{
     cell::{Cell, RefMut},
@@ -23,18 +26,21 @@ pub struct PipelineUsage {
 type Signal = Cell<Option<Waker>>;
 
 #[derive(Default)]
-struct Listeners(Vec<Weak<Signal>>);
+struct Listeners<T>(Vec<(Weak<Signal>, T)>);
 
-impl Listeners {
-    fn listen(&mut self) -> Rc<Signal> {
-        self.0.retain(|weak| weak.strong_count() != 0);
+impl<T> Listeners<T> {
+    fn listen(&mut self, interest: T) -> Rc<Signal> {
+        self.0.retain(|(weak, _)| weak.strong_count() != 0);
         let signal = Rc::new(Signal::default());
-        self.0.push(Rc::downgrade(&signal));
+        self.0.push((Rc::downgrade(&signal), interest));
         signal
     }
 
-    fn notify(&mut self, wake: &mut Vec<Waker>) {
-        self.0.retain(|weak| {
+    fn notify(&mut self, wake: &mut Vec<Waker>, ready: impl Fn(&T) -> bool) {
+        self.0.retain(|(weak, interest)| {
+            if !ready(interest) {
+                return weak.strong_count() != 0;
+            }
             let Some(signal) = weak.upgrade() else {
                 return false;
             };
@@ -47,22 +53,20 @@ impl Listeners {
 #[derive(Default)]
 pub(super) struct Flow {
     pub usage: PipelineUsage,
+    pub transport: Transport,
     batched_notes: u64,
     batched_bulk: u64,
-    space: Listeners,
-    cancellation: Listeners,
+    space: Listeners<ResourceUsage>,
+    cancellation: Listeners<()>,
 }
 
 impl Flow {
-    pub fn room(&self, targets: SchedulingTargets) -> bool {
-        self.usage.waiting < targets.lookahead
-    }
-
     pub(super) fn window(&self, targets: SchedulingTargets) -> u64 {
         (targets.file_window() + self.batched_notes + self.batched_bulk)
             .min(targets.max_batch_window())
     }
 
+    #[inline]
     pub fn remaining(&self, request: &Descriptor, targets: SchedulingTargets) -> u64 {
         if request.policy.bulk() {
             // Only another small attachment may use a parked transfer's place.
@@ -108,7 +112,6 @@ impl Flow {
     }
 
     pub fn acquire(&mut self, policy: Policy) {
-        self.usage.waiting -= 1;
         *self.count(policy) += 1;
     }
 
@@ -116,13 +119,38 @@ impl Flow {
         *self.count(policy) -= 1;
     }
 
-    pub fn notify_space(&mut self, wake: &mut Vec<Waker>) {
-        self.space.notify(wake);
+    pub fn notify_space(&mut self, wake: &mut Vec<Waker>, permits: Option<ResourceUsage>) {
+        self.space
+            .notify(wake, |cost| permits.is_none_or(|free| cost.fits(free)));
     }
 
     pub fn notify_all(&mut self, wake: &mut Vec<Waker>) {
-        self.notify_space(wake);
-        self.cancellation.notify(wake);
+        self.notify_space(wake, None);
+        self.cancellation.notify(wake, |_| true);
+    }
+}
+
+/// Drop before awaiting a grant. Cancellation of a parked producer
+/// must wake its successor even when no other capacity changes.
+struct Parked<'a, B, E> {
+    queue: &'a StageQueue<B, E>,
+    turn: Turn,
+}
+
+impl<B, E> Drop for Parked<'_, B, E> {
+    fn drop(&mut self) {
+        let wake = {
+            let mut budget = self.queue.budget.inner.borrow_mut();
+            let schedule = budget.schedule.as_mut().unwrap();
+            if !schedule.producers.depart(&self.turn) {
+                return;
+            }
+            // This turn may have deferred a standalone or a continuation.
+            budget.drain()
+        };
+        for waker in wake {
+            waker.wake();
+        }
     }
 }
 
@@ -137,6 +165,7 @@ pub struct Pipeline<'a, B, E> {
     batched: Cell<bool>,
     reservation: ContentReservation<B, E>,
     send: Hold,
+    ticket: Ticket,
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
@@ -167,7 +196,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
 
     /// Pause the source after a declined offer. Recheck this exact work
     /// even if other producers filled the lookahead before the first poll.
-    /// No descriptor, buffer or stage permit is queued by this wait.
+    /// The descriptor stays here. This wait holds no buffer or permit.
     pub async fn wait_for_space(
         &self,
         generation: u64,
@@ -176,30 +205,33 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
     ) -> Result<(), E> {
         self.check(generation)?;
         let work = self.price(work, send_bytes)?;
-        self.wait_for_payload(generation, work, self.policy(work))
-            .await
+        let parked = self.park(work, self.policy(work))?;
+        self.wait_for_turn(generation, &parked.turn).await
     }
 
-    async fn wait_for_payload(&self, generation: u64, work: Work, policy: Policy) -> Result<(), E> {
-        let bytes = self
-            .budget
-            .inner
-            .borrow()
+    fn park(&self, work: Work, policy: Policy) -> Result<Parked<'_, B, E>, E> {
+        let mut budget = self.budget.inner.borrow_mut();
+        let bytes = budget
             .validate_request(work.bytes as f64, policy)
             .map_err(self.budget.invalid)?;
-        let mut candidate = Descriptor {
+        let schedule = budget.schedule.as_mut().unwrap();
+        let turn = schedule.producers.park(Descriptor {
+            session: self.session,
             bytes,
             policy,
             work: Some(work),
             kind: Kind::Payload,
-            arrival: 0,
-        };
-        let signal = self.flow().space.listen();
+            arrival: schedule.selector.clock(),
+        });
+        Ok(Parked { queue: self, turn })
+    }
+
+    async fn wait_for_turn(&self, generation: u64, turn: &Turn) -> Result<(), E> {
+        let signal = self.flow().space.listen(turn.cost());
         poll_fn(|cx| {
             self.check(generation)?;
             let ledger = self.budget.inner.borrow();
-            candidate.arrival = ledger.schedule.as_ref().unwrap().grants;
-            if ledger.can_enqueue(&candidate) {
+            if ledger.can_enqueue(turn, Some(turn)) {
                 Poll::Ready(Ok(()))
             } else {
                 signal.set(Some(cx.waker().clone()));
@@ -217,7 +249,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         work: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         self.check(generation)?;
-        let signal = self.flow().cancellation.listen();
+        let signal = self.flow().cancellation.listen(());
         let result = {
             let mut run = pin!(work);
             poll_fn(|cx| {
@@ -242,17 +274,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
     ) -> Result<Pipeline<'_, B, E>, E> {
         let reservation = start.ready().await?;
         self.check(generation)?;
-        let send = reservation.hold(send_bytes)?;
-        Ok(Pipeline {
-            queue: self,
-            generation,
-            work,
-            first: Cell::new(Some(reservation.stage_permit(send.clone())?)),
-            running: Cell::new(false),
-            batched: Cell::new(false),
-            reservation,
-            send,
-        })
+        Pipeline::new(self, generation, work, reservation, send_bytes, true)
     }
 
     /// For a multi-step operation already inside `guard`. Keep one
@@ -289,12 +311,21 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         send_bytes: u64,
         policy: Policy,
     ) -> Result<Pipeline<'_, B, E>, E> {
-        loop {
-            if let Some(start) = self.submit(generation, work, policy, Kind::Payload)? {
-                return self.admitted(generation, work, send_bytes, start).await;
+        let start = match self.submit(generation, work, policy, Kind::Payload, None)? {
+            Some(start) => start,
+            None => {
+                let parked = self.park(work, policy)?;
+                loop {
+                    self.wait_for_turn(generation, &parked.turn).await?;
+                    if let Some(start) =
+                        self.submit(generation, work, policy, Kind::Payload, Some(&parked.turn))?
+                    {
+                        break start;
+                    }
+                }
             }
-            self.wait_for_payload(generation, work, policy).await?;
-        }
+        };
+        self.admitted(generation, work, send_bytes, start).await
     }
 
     /// Submit the first stage with a payload-free callback. The work price
@@ -308,7 +339,8 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         process: impl AsyncFnOnce(&mut Pipeline<'_, B, E>) -> Result<T, E>,
     ) -> Result<Option<impl Future<Output = Result<T, E>>>, E> {
         let work = self.price(work, send_bytes)?;
-        let Some(start) = self.submit(generation, work, self.policy(work), Kind::Payload)? else {
+        let Some(start) = self.submit(generation, work, self.policy(work), Kind::Payload, None)?
+        else {
             return Ok(None);
         };
         Ok(Some(async move {
@@ -347,7 +379,143 @@ fn compact_attachment(work: Work) -> bool {
         && work.bytes < (1 << 20)
 }
 
-impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+impl<'a, B: Bytes + Clone + 'static, E: Clone> Pipeline<'a, B, E> {
+    fn new(
+        queue: &'a StageQueue<B, E>,
+        generation: u64,
+        work: Work,
+        reservation: ContentReservation<B, E>,
+        send_bytes: u64,
+        initial_stage: bool,
+    ) -> Result<Self, E> {
+        let send = reservation.hold(send_bytes)?;
+        let first = initial_stage
+            .then(|| reservation.stage_permit(send.clone()))
+            .transpose()?;
+        Ok(Self {
+            queue,
+            generation,
+            work,
+            first: Cell::new(first),
+            running: Cell::new(false),
+            batched: Cell::new(false),
+            reservation,
+            send,
+            ticket: Ticket::default(),
+        })
+    }
+
+    fn active_bytes(&self) -> Result<u64, E> {
+        self.queue.check(self.generation)?;
+        self.reservation
+            .lease
+            .active_bytes()
+            .map_err(self.queue.budget.invalid)
+    }
+
+    /// Reserve another independent block on this session. The parent
+    /// keeps enough memory to finish. A declined request owns no resources
+    /// and must fall back to the parent's serial path without waiting.
+    /// `buffers` excludes the separately pinned host transport copy.
+    pub fn try_block(&self, buffers: u64, send_bytes: u64) -> Result<Option<Self>, E> {
+        self.reserve_block(buffers, send_bytes, None)
+    }
+
+    /// Only a speculative GET may use a fresh download estimate.
+    pub fn try_download(&self, buffers: u64, now: f64) -> Result<Option<Self>, E> {
+        self.reserve_block(buffers, 0, Some(now))
+    }
+
+    fn reserve_block(
+        &self,
+        buffers: u64,
+        send_bytes: u64,
+        download_at: Option<f64>,
+    ) -> Result<Option<Self>, E> {
+        self.active_bytes()?;
+        if self.reservation.lease.policy != Policy::Bulk {
+            return Ok(None);
+        }
+        let work = self.queue.price(
+            Work {
+                bytes: buffers,
+                priority: super::Priority::Bulk,
+                purpose: Purpose::Other,
+                ..self.work
+            },
+            send_bytes,
+        )?;
+        let budget = &self.queue.budget;
+        let Some(lease) = Budget::try_block(&budget.inner, work.bytes, download_at) else {
+            return Ok(None);
+        };
+        let reservation = ContentReservation {
+            lease,
+            budget: budget.clone(),
+        };
+        Self::new(
+            self.queue,
+            self.generation,
+            work,
+            reservation,
+            send_bytes,
+            false,
+        )
+        .map(Some)
+    }
+
+    /// Track one payload from preparation through HTTP completion. The
+    /// returned hold owns the demand across retries. Drop it before issuing
+    /// an unrelated request. This never authorizes additional allocations.
+    pub fn queue_transfer(&self, bytes: u64) -> Result<Hold, E> {
+        if bytes > self.active_bytes()? || bytes == 0 {
+            return Err((self.queue.budget.invalid)(
+                "Transfer exceeds the pipeline reservation.",
+            ));
+        }
+        let transport = self.queue.flow().transport.clone();
+        self.ticket
+            .queue(transport, bytes, self.send.clone())
+            .map_err(self.queue.budget.invalid)
+    }
+
+    /// Charge a share of the assembled frame and its host copy. A
+    /// cancelled offer releases its queued bytes and transfer guard.
+    pub fn batch_member(&self, cost: u64, header: u64, guard: Hold) -> Result<BatchMember, E> {
+        self.active_bytes()?;
+        let copies = cost
+            .checked_add(header)
+            .and_then(|n| n.checked_mul(2))
+            .filter(|_| cost != 0)
+            .ok_or_else(|| (self.queue.budget.invalid)("Invalid batch member size."))?;
+        let buffers = self.reservation.hold(copies)?;
+        Ok(BatchMember::new(
+            self.queue.flow().transport.clone(),
+            (self.queue.session, self.generation),
+            cost,
+            header,
+            Hold::retain((buffers, guard)),
+        ))
+    }
+
+    /// Register a complete frame for the leader's next HTTP stage.
+    pub fn queue_batch<'m>(
+        &self,
+        bytes: u64,
+        members: impl IntoIterator<Item = &'m mut BatchMember>,
+    ) -> Result<Hold, E> {
+        self.active_bytes()?;
+        let transport = self.queue.flow().transport.clone();
+        self.ticket
+            .batch(
+                transport,
+                (self.queue.session, self.generation),
+                bytes,
+                members,
+            )
+            .map_err(self.queue.budget.invalid)
+    }
+
     /// A protected note priced for a small transfer and its metadata.
     pub fn compact_note(&self) -> bool {
         !self.bulk()
@@ -398,9 +566,13 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
     }
 
     async fn continuation(&self, work: Work) -> Result<Hold, E> {
-        self.queue
+        self.active_bytes()?;
+        let permit = self
+            .queue
             .continuation(self.generation, work, self.send.clone())
-            .await
+            .await?;
+        self.active_bytes()?;
+        Ok(permit)
     }
 
     /// Control work needed to finish this payload, such as lease renewal.
@@ -422,11 +594,22 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
         stage: Stage,
         run: impl AsyncFnOnce(&ContentReservation<B, E>, Hold) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.queue.check(self.generation)?;
+        self.active_bytes()?;
         if self.running.replace(true) {
             return Err((self.queue.budget.invalid)("Overlapping pipeline stages."));
         }
         let _running = Running(&self.running);
+        if stage == Stage::Http
+            && let Some(returned) = self.ticket.prior()
+        {
+            self.queue
+                .guard(self.generation, async {
+                    returned.wait().await;
+                    Ok(())
+                })
+                .await?;
+            self.active_bytes()?;
+        }
         let permit = if let Some(permit) = self.first.take() {
             if stage != self.work.stage {
                 return Err((self.queue.budget.invalid)(
@@ -449,6 +632,13 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
                 ..self.work
             })
             .await?
+        };
+        let permit = if stage == Stage::Http {
+            self.ticket
+                .dispatch(permit)
+                .map_err(self.queue.budget.invalid)?
+        } else {
+            permit
         };
         let result = permit.scope(run(&self.reservation, permit.clone())).await;
         drop(permit);

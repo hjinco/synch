@@ -167,7 +167,7 @@ fn explore(
     let mut retry_worker = keep_going;
     let mut remaining = seeds.clone();
     let mut stopped = None;
-    'range: while let Some(seed) = remaining.next() {
+    'range: for seed in remaining.by_ref() {
         if (seed - seeds.start()).is_multiple_of(500) {
             println!("Running from seed {seed}");
         }

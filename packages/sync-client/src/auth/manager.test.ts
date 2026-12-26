@@ -225,14 +225,14 @@ describe("AuthManager", () => {
     expect(getAuthenticatedUser).not.toHaveBeenCalled();
   });
 
-  it("keeps a stored token and asks for sign-in again when the server does not return a session", async () => {
+  it.each([
+    ["missing session", async () => null],
+    ["HTTP 401", async () => { throw new Error("session lookup failed with status 401"); }],
+  ] as const)("keeps the stored token and requests sign-in again after %s", async (_, getAuthenticatedUser) => {
     await sessionTokenStore.write("stale-token");
-    const manager = createManager({
-      sessionTokenStore,
-      authClient: { getAuthenticatedUser: vi.fn(async () => null) },
-    });
+    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
 
-    await manager.initialize();
+    expect(await manager.initialize()).toEqual({ kind: "rejected" });
 
     expect(manager.hasAuthenticatedSession()).toBe(false);
     expect(manager.getAuthSessionToken()).toBe("stale-token");
@@ -240,43 +240,23 @@ describe("AuthManager", () => {
     await expect(sessionTokenStore.read()).resolves.toBe("stale-token");
   });
 
-  it("keeps a stored token and asks for sign-in again when session lookup fails", async () => {
-    await sessionTokenStore.write("expired-token");
-    const manager = createManager({
-      sessionTokenStore,
-      authClient: {
-        getAuthenticatedUser: vi.fn(async () => {
-          throw new Error("session lookup failed with status 401");
-        }),
-      },
-    });
-
-    await manager.initialize();
-
-    expect(manager.hasAuthenticatedSession()).toBe(false);
-    expect(manager.getAuthSessionToken()).toBe("expired-token");
-    expect(manager.getAuthStatus()).toEqual({ state: "needs_relogin" });
-    await expect(sessionTokenStore.read()).resolves.toBe("expired-token");
-  });
-
-  it("keeps a stored token pending when session lookup fails offline", async () => {
+  it("keeps a stored token pending after a network failure and verifies it on refresh", async () => {
     await sessionTokenStore.write("offline-token");
-    const manager = createManager({
-      sessionTokenStore,
-      authClient: {
-        getAuthenticatedUser: vi.fn(async () => {
-          throw new Error("Failed to fetch");
-        }),
-      },
-    });
+    const getAuthenticatedUser = vi.fn(async () => testUser).mockRejectedValueOnce(new Error("Failed to fetch"));
+    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
 
-    await manager.initialize();
-
+    expect(await manager.initialize()).toEqual({ kind: "pending_network" });
     expect(manager.hasAuthenticatedSession()).toBe(false);
     expect(manager.getReadiness()).toEqual({ state: "pending_network", token: "offline-token" });
     expect(manager.getAuthSessionToken()).toBe("offline-token");
     expect(manager.getAuthStatus()).toEqual({ state: "pending_network" });
     await expect(sessionTokenStore.read()).resolves.toBe("offline-token");
+
+    await expect(manager.refreshReadiness()).resolves.toEqual({ state: "verified", token: "offline-token" });
+    expect(getAuthenticatedUser).toHaveBeenCalledTimes(2);
+    expect(manager.hasAuthenticatedSession()).toBe(true);
+    expect(manager.getReadiness()).toEqual({ state: "verified", token: "offline-token" });
+    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "user@example.com" });
   });
 
   it("does not look up the stored session while the device is offline", async () => {
@@ -309,23 +289,6 @@ describe("AuthManager", () => {
     reply.resolve(testUser);
     expect(await pending).toEqual([{ state: "anonymous" }, { state: "anonymous" }]);
     expect(manager.hasAuthenticatedSession()).toBe(false);
-  });
-
-  it("verifies a pending offline token when readiness refresh succeeds", async () => {
-    await sessionTokenStore.write("recover-token");
-    const getAuthenticatedUser = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("Failed to fetch"))
-      .mockResolvedValueOnce(testUser);
-    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
-
-    await manager.initialize();
-    await expect(manager.refreshReadiness()).resolves.toEqual({ state: "verified", token: "recover-token" });
-
-    expect(getAuthenticatedUser).toHaveBeenCalledTimes(2);
-    expect(manager.hasAuthenticatedSession()).toBe(true);
-    expect(manager.getReadiness()).toEqual({ state: "verified", token: "recover-token" });
-    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "user@example.com" });
   });
 
   it("reopens the active device authorization instead of starting another one", async () => {

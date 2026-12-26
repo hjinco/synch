@@ -75,20 +75,13 @@ test("first publication accepts an explicitly missing latest tag", () => {
 	assert.equal(attempt(apiFix, { status: 1, stderr }).execute(), "promoted");
 });
 
-test("ambiguous or unrelated missing manifests cannot replace latest", () => {
-	for (const stderr of ["manifest unknown: manifest unknown", "MANIFEST_UNKNOWN", `ERROR: ${image}:other: not found`]) {
-		const result = attempt(apiFix, { status: 1, stderr });
-		assert.throws(result.execute, /Cannot inspect latest/);
-		assert.deepEqual(result.creates, []);
-	}
-});
-
-test("registry authentication and network failures do not overwrite latest", () => {
-	for (const stderr of ["401 Unauthorized", "403 Forbidden", "TLS handshake timeout", "500 Internal Server Error"]) {
-		const result = attempt(apiFix, { status: 1, stderr });
-		assert.throws(result.execute, /Cannot inspect latest/);
-		assert.deepEqual(result.creates, []);
-	}
+test.each([
+	"manifest unknown: manifest unknown", "MANIFEST_UNKNOWN", `ERROR: ${image}:other: not found`,
+	"401 Unauthorized", "403 Forbidden", "TLS handshake timeout", "500 Internal Server Error",
+])("does not overwrite latest on inspection error: %s", (stderr) => {
+	const result = attempt(apiFix, { status: 1, stderr });
+	assert.throws(result.execute, /Cannot inspect latest/);
+	assert.deepEqual(result.creates, []);
 });
 
 test("missing or invalid published metadata fails closed", () => {

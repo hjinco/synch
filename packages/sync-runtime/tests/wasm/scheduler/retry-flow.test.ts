@@ -108,7 +108,7 @@ describe("server pause terminal handling", () => {
     new SyncRealtimeError("sync_paused", "paused"),
   ];
 
-  it.for(errors)("passes the original token error to the pause callback", async (error, { sync }) => {
+  it.for(errors)("passes the original $name ($code) from token lookup to the pause callback", async (error, { sync }) => {
     const onTerminalStop = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
     const loop = await sync.create({

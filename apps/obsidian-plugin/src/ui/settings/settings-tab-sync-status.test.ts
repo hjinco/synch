@@ -84,18 +84,6 @@ describe("SynchSettingTab sync status", () => {
     expect(buttonTexts()).toContain(t("sync.disconnect"));
   });
 
-  it("places authentication below sync after sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
-
-    expect(getSettingNames()).toEqual([
-      t("sync.label"),
-      t("subscription.label"),
-      t("authentication"),
-      t("diagnostics.groupHeading"),
-      t("diagnostics.header"),
-    ]);
-  });
-
   it("shows sync progress when entries are syncing", () => {
     openConnectedSettingsTab({
       getSyncState: () => "syncing",
@@ -491,15 +479,19 @@ describe("SynchSettingTab sync status", () => {
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
-  it("shows remote storage usage below the sync status when available", () => {
-    openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 });
+  it.each([
+    ["with a rounded percentage", 24_300_000, 50_000_000, "24.3 MB / 50 MB (49%)", 49],
+    ["just below the warning threshold", 79, 100, "79 B / 100 B (79%)", 79],
+    ["without a quota", 24_300_000, 0, "24.3 MB", 0],
+  ] as const)("shows normal storage usage %s", (_, storageUsedBytes, storageLimitBytes, usage, percent) => {
+    openStorageSettings({ storageUsedBytes, storageLimitBytes });
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.up_to_date")} 100% - 12 / 12`,
     );
-    expect(getSettingDescriptions()[1]).toBe("24.3 MB / 50 MB (49%)");
-    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([49]);
+    expect(getSettingDescriptions()[1]).toBe(usage);
+    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([percent]);
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
   });
 
@@ -578,18 +570,6 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingDescriptions()[1]).toBe(t("storage.needsMore"));
     expect(getProgressBarComponents()[0]?.value).toBe(0);
     expect(getSettingClasses()[1]).toContain("synch-storage-needs-more");
-    expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-  });
-
-  it("shows unlimited remote storage usage without a zero-byte limit", () => {
-    openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 0 });
-
-    expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.up_to_date")} 100% - 12 / 12`,
-    );
-    expect(getSettingDescriptions()[1]).toBe("24.3 MB");
-    expect(getProgressBarComponents()[0]?.value).toBe(0);
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
   });
 

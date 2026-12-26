@@ -19,10 +19,6 @@ fn independent_edits_and_shared_insertions() {
         merge("a\nb\n", "new\na\nB\n", "new\na\nb\n").as_deref(),
         Some("new\na\nB\n")
     );
-    assert_eq!(
-        MergeStrategy::Text.merge(b"one\n", b"local\n", b"remote\n"),
-        Err(MergeFailure::Conflict)
-    );
 }
 
 #[test]

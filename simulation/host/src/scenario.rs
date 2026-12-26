@@ -12,10 +12,12 @@ pub enum Workload {
     Reopen,
     InitialScan,
     InitialPull,
+    SharedPull,
     InitialPush,
     SinglePush,
     SinglePull,
     Priority,
+    AttachmentSave,
     Offline,
     Move,
     Resume,
@@ -35,7 +37,15 @@ impl Entry {
     // a fresh ephemeral vault key and the production nonce source.
     pub fn bytes(&self, edited: bool) -> Vec<u8> {
         if self.path.ends_with(".bin") {
-            return vec![37; self.size];
+            let mut bytes = vec![37; self.size];
+            if self.path == "blocks.bin" {
+                const PAGE_BYTES: usize = 64 * 1024;
+                let (pages, _) = bytes.as_chunks_mut::<PAGE_BYTES>();
+                for (index, page) in pages.iter_mut().enumerate() {
+                    page[..4].copy_from_slice(&((index * PAGE_BYTES) as u32).to_le_bytes());
+                }
+            }
+            return bytes;
         }
         let mut bytes = format!("# Note {}\n", self.seed).into_bytes();
         bytes.resize(self.size, if edited { b'y' } else { b'x' });
@@ -60,11 +70,12 @@ pub struct Catalog {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Dataset {
     pub fixture: String,
     pub notes: usize,
     pub attachments: usize,
+    pub attachment_bytes: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -110,6 +121,7 @@ pub enum Role {
     Source,
     Client,
     Receiver,
+    Peer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -118,6 +130,7 @@ pub enum Trigger {
     OneThird,
     Spread,
     FirstNote,
+    FirstUpload,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -172,7 +185,9 @@ impl Workload {
         let mut entries = Vec::with_capacity(data.notes + data.attachments);
         let mixed = data.attachments > 0 && data.notes > 0;
         if data.attachments > 0 {
-            let path = if mixed {
+            let path = if data.attachment_bytes.is_some() {
+                "blocks.bin"
+            } else if mixed {
                 "000-attachment.bin"
             } else {
                 "attachment.bin"
@@ -180,7 +195,7 @@ impl Workload {
             entries.push(Entry {
                 path: path.into(),
                 seed: 0,
-                size: CATALOG.attachment_bytes,
+                size: data.attachment_bytes.unwrap_or(CATALOG.attachment_bytes),
             });
         }
         for seed in 0..data.notes {
@@ -211,6 +226,10 @@ impl Workload {
             || self.changes(entries.len()) > entries.len()
             || (matches!(recipe.trigger, Some(Trigger::OneThird | Trigger::Spread))
                 && entries.len() < 100)
+            || (recipe.trigger == Some(Trigger::FirstUpload)
+                && (entries.len() != 2
+                    || entries[0].path != "blocks.bin"
+                    || !entries[1].path.ends_with(".md")))
             || (recipe.expect == Expected::Foreground && entries.len() < 2)
             || (matches!(
                 recipe.expect,
@@ -258,11 +277,20 @@ mod tests {
 
     #[test]
     fn shared_catalog_defines_explicit_clients_actions_devices_and_oracles() {
-        assert_eq!(CATALOG.workloads.len(), 12);
+        assert_eq!(CATALOG.workloads.len(), 14);
         for (work, recipe) in &CATALOG.workloads {
             assert!(recipe.devices.contains(&Role::Client));
             assert!(!recipe.measure.is_empty() && !recipe.clients.is_empty());
-            assert_eq!(recipe.saves != 0, recipe.trigger == Some(Trigger::Spread));
+            assert_eq!(
+                recipe.saves != 0,
+                matches!(recipe.trigger, Some(Trigger::Spread | Trigger::FirstUpload))
+            );
+            if *work == Workload::AttachmentSave {
+                assert!(work.entries("blocks").is_err());
+                assert!(work.entries("notes-1k").is_err());
+                assert_eq!(work.entries("blocks-note").unwrap().len(), 2);
+                continue;
+            }
             if recipe.clients.contains(&Client::Simulation) {
                 let entries = work.entries("notes-1k").unwrap();
                 let target = (recipe.expect == Expected::Foreground).then_some(3);

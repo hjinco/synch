@@ -10,6 +10,7 @@ members = [
     "crates/sync-core",
     "crates/sync-platform",
     "crates/sync-resources",
+    "crates/sync-scheduler",
     "crates/sync-content",
     "crates/sync-merge",
     "crates/sync-rules",

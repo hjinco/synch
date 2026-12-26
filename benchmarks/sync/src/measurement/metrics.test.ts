@@ -13,7 +13,7 @@ describe("local admission measurements", () => {
       admissionGrants: 4, admissionWaits: 5, admissionCancellations: 0, cacheEvictions: 6,
       scheduling: {
         peakCpuJobs: 1, peakDiskReads: 2, peakHttpRequests: 3, peakBulkHttpRequests: 2,
-        peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 4, targetChanges: 0,
+        peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 4, targetChanges: 0, handoffs: 3,
       },
       local: { scanFiles: 3, scanBytes: 100, scanReadMs: 1, scanDigestMs: 2, cpuChanges: 1, diskChanges: 0 },
       planning: { calls: 3, bytes: 100, discardedBytes: 5, peakReadBytes: 50, windowChanges: 1 },

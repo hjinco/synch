@@ -280,8 +280,9 @@ fn jitter_is_replayable_and_setup_does_not_shift_the_seed() {
         c.run(c.request(0, 0));
         c.elapsed()
     };
-    assert_eq!(timing(73), timing(73));
-    assert_ne!(timing(73), timing(74));
+    let baseline = timing(73);
+    assert_eq!(timing(73), baseline);
+    assert_ne!(timing(74), baseline);
 }
 
 #[test]

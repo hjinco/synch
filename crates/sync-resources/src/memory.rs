@@ -6,10 +6,12 @@ pub use adaptive::HttpSample;
 mod profile;
 pub use profile::{ResourceLimits, ResourceProfile};
 mod schedule;
-use schedule::{Kind, Schedule, Waiter};
+use schedule::{Kind, Schedule, Waiter, Waiting};
 pub use schedule::{Priority, Purpose, ResourceUsage, Stage, Work};
 mod targets;
 pub use targets::{SchedulingSnapshot, SchedulingTargets};
+mod transport;
+pub use transport::{BatchMember, BlockSlot, TransportUsage};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
 mod tuning;
@@ -17,11 +19,9 @@ pub use tuning::{LocalMetrics, LocalTuning, PlanningMetrics, PlanningReads};
 mod local;
 pub use local::LocalStages;
 mod stages;
-pub use stages::{StageGrant, StageQueue};
+pub use stages::{Completion, StageGrant, StageOutcome, StageQueue};
 mod admission;
 use admission::{Lease, SharedBudget};
-mod waiting;
-use waiting::Waiting;
 mod buffer;
 pub use buffer::{Charged, Hold};
 mod shared;
@@ -83,6 +83,7 @@ enum Mode {
 }
 
 impl Policy {
+    #[inline]
     fn bulk(self) -> bool {
         matches!(self, Self::Bulk | Self::Exclusive)
     }
@@ -133,6 +134,8 @@ pub struct StageTimings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SchedulingMetrics {
+    /// Zero-byte continuations admitted without creating a waiting ticket.
+    pub handoffs: u64,
     pub peak_cpu_jobs: u64,
     pub peak_disk_reads: u64,
     pub peak_http_requests: u64,

@@ -132,60 +132,32 @@ describe("R2BlobObjectStorage", () => {
 		});
 	});
 
-	it("reports a matching streamed upload", async () => {
+	it.each([
+		{
+			scenario: "a matching upload", body: "hello", declared: 5, stored: 5,
+			expected: { size: 5, sizeMismatch: false },
+		},
+		{
+			scenario: "a different size reported by R2", body: "hello", declared: 5, stored: 4,
+			expected: { size: 4, sizeMismatch: true },
+		},
+		{
+			scenario: "an oversized body", body: "hello", declared: 4, stored: 5,
+			expected: { size: 0, sizeMismatch: true },
+		},
+		{
+			scenario: "a short body", body: "hell", declared: 5, stored: 4,
+			expected: { size: 0, sizeMismatch: true },
+		},
+	])("reports the streamed size and mismatch flag for $scenario", async ({ body, declared, stored, expected }) => {
 		const bucket = {
-			put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
-				await new Response(body).arrayBuffer();
-				return { size: 5 };
-			}),
+			async put(_key: string, stream: ReadableStream<Uint8Array>) {
+				await new Response(stream).arrayBuffer();
+				return { size: stored };
+			},
 		};
 		const storage = new R2BlobObjectStorage(bucket as unknown as R2Bucket);
-		await expect(storage.upload("vault-1/blob-1", streamOf("hello"), 5)).resolves.toEqual({
-			size: 5,
-			sizeMismatch: false,
-		});
-	});
-
-	it("reports the actual size from a native R2 upload", async () => {
-		const bucket = {
-			put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
-				await new Response(body).arrayBuffer();
-				return { size: 4 };
-			}),
-		};
-		const storage = new R2BlobObjectStorage(bucket as unknown as R2Bucket);
-
-		await expect(
-			storage.upload("vault-1/blob-1", streamOf("hello"), 5),
-		).resolves.toEqual({ size: 4, sizeMismatch: true });
-	});
-
-	it("stops an oversized body at the native fixed length", async () => {
-		const bucket = {
-			put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
-				await new Response(body).arrayBuffer();
-				return { size: 5 };
-			}),
-		};
-		const storage = new R2BlobObjectStorage(bucket as unknown as R2Bucket);
-
-		await expect(
-			storage.upload("vault-1/blob-1", streamOf("hello"), 4),
-		).resolves.toEqual({ size: 0, sizeMismatch: true });
-	});
-
-	it("reports a short body as a size mismatch", async () => {
-		const bucket = {
-			put: vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
-				await new Response(body).arrayBuffer();
-				return { size: 4 };
-			}),
-		};
-		const storage = new R2BlobObjectStorage(bucket as unknown as R2Bucket);
-
-		await expect(
-			storage.upload("vault-1/blob-1", streamOf("hell"), 5),
-		).resolves.toEqual({ size: 0, sizeMismatch: true });
+		await expect(storage.upload("vault-1/blob-1", streamOf(body), declared)).resolves.toEqual(expected);
 	});
 
 	it("propagates an unrelated R2 upload failure", async () => {

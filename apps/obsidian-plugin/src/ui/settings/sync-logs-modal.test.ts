@@ -154,8 +154,11 @@ describe("SyncLogsModal", () => {
 
     // Search narrows rows and updates visible match count.
     const searchInput = contentEl.querySelector<HTMLInputElement>(".synch-logs-search-input")!;
+    const clearSearch = contentEl.querySelector<HTMLButtonElement>(".synch-logs-search-clear")!;
+    expect(clearSearch.classList.contains("is-hidden")).toBe(true);
     searchInput.value = "Roadmap";
     searchInput.dispatchEvent(new window.Event("input"));
+    expect(clearSearch.classList.contains("is-hidden")).toBe(false);
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
     expect(contentEl.querySelector(".synch-logs-count")?.textContent).toBe("1 matching of 3");
 
@@ -165,17 +168,22 @@ describe("SyncLogsModal", () => {
     const errorsBtn = filterButtons.find((btn) => btn.textContent === t("diagnostics.filterErrors"))!;
     const filesBtn = filterButtons.find((btn) => btn.textContent === t("diagnostics.filterFiles"))!;
 
+    expect(warningsBtn.getAttribute("aria-pressed")).toBe("false");
     warningsBtn.click();
+    expect(warningsBtn.getAttribute("aria-pressed")).toBe("true");
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(0);
     expect(contentEl.querySelector(".synch-logs-no-matches")?.textContent).toBe(t("diagnostics.noMatches"));
 
     // Clear search and verify Warnings filter shows only warning row.
-    contentEl.querySelector<HTMLButtonElement>(".synch-logs-search-clear")!.click();
+    clearSearch.click();
+    expect(document.activeElement).toBe(searchInput);
+    expect(clearSearch.classList.contains("is-hidden")).toBe(true);
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
     expect(contentEl.querySelector(".synch-log-badge")?.textContent).toBe("WARN");
 
     // Errors filter shows only error row.
     errorsBtn.click();
+    expect(warningsBtn.getAttribute("aria-pressed")).toBe("false");
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
     expect(contentEl.querySelector(".synch-log-badge")?.textContent).toBe("ERROR");
 
@@ -192,6 +200,10 @@ describe("SyncLogsModal", () => {
     onTestFinished(() => { vi.useRealTimers(); });
 
     const listeners = new Set<() => void>();
+    const flushUpdates = () => {
+      for (const listener of listeners) listener();
+      vi.advanceTimersByTime(50);
+    };
     const records: SyncDiagnosticRecord[] = [
       makeRecord({ timestamp: "2026-12-20T14:21:00.000Z", event: "session_started", details: { pluginVersion: "0.8.2" } }),
       makeRecord({ timestamp: "2026-12-20T14:21:10.000Z", event: "file_sync_completed", details: { path: "A.md" } }),
@@ -225,8 +237,7 @@ describe("SyncLogsModal", () => {
       makeRecord({ timestamp: "2026-12-20T14:22:01.000Z", event: "file_sync_completed", details: { path: "B.md" } }),
       makeRecord({ timestamp: "2026-12-20T14:22:02.000Z", event: "file_sync_failed", level: "error", details: { path: "C.md", reason: "offline" } }),
     );
-    for (const listener of listeners) listener();
-    vi.advanceTimersByTime(50);
+    flushUpdates();
 
     expect(listEl.scrollTop).toBe(100);
     expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(2);
@@ -241,11 +252,20 @@ describe("SyncLogsModal", () => {
     const retained = listEl.children[1];
     records.shift();
     records.push(makeRecord({ event: "file_sync_completed", details: { path: "D.md" } }));
-    for (const listener of listeners) listener();
-    vi.advanceTimersByTime(50);
+    flushUpdates();
     expect(listEl.children).toHaveLength(4);
     expect(listEl.firstElementChild).toBe(retained);
     expect(listEl.lastElementChild?.textContent).toContain("D.md");
+
+    // Clearing a paused log must reset pause before new rows arrive.
+    contentEl.querySelector<HTMLButtonElement>(".synch-logs-pause-btn")!.click();
+    records.length = 0;
+    flushUpdates();
+    expect(contentEl.querySelector(".synch-diagnostics-empty")?.textContent).toBe(t("diagnostics.empty"));
+    records.push(makeRecord());
+    flushUpdates();
+    expect(contentEl.querySelectorAll(".synch-log-row")).toHaveLength(1);
+    expect(contentEl.querySelector(".synch-logs-pause-btn")?.getAttribute("aria-pressed")).toBe("false");
 
     modal.close();
   });
@@ -293,6 +313,9 @@ describe("SyncLogsModal", () => {
     // Click Copy logs -> copies formatted diagnostic text.
     await findLatestButton(t("diagnostics.copy"))?.click();
     expect(writeText).toHaveBeenCalledWith(fullText);
+    vi.stubGlobal("navigator", {});
+    await findLatestButton(t("diagnostics.copy"))?.click();
+    expect(getNotices().at(-1)?.message).toBe(t("diagnostics.copyFailed"));
 
     expect(getOpenModals()).toHaveLength(1);
     await findLatestButton(t("close"))?.click();

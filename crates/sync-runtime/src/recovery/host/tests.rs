@@ -600,14 +600,11 @@ fn recovery_copies_keep_one_staged_write_identity_across_attempts() {
         reservation: host.reservation.clone(),
     };
     let bytes = b"partial".to_vec();
-    let operation = |hash: &str| {
-        let copy = run(files.copy("note", "note.md", 1_000.0, (hash, &bytes))).unwrap();
-        copy.operation
-    };
+    let stage = |hash: &str| run(files.copy("note", "note.md", 1_000.0, (hash, &bytes))).unwrap();
 
-    assert_eq!(operation("h1"), operation("h1"));
-    assert_ne!(operation("h1"), operation("h2"));
-    let copy = run(files.copy("note", "note.md", 1_000.0, ("h1", &bytes))).unwrap();
+    let copy = stage("h1");
+    assert_eq!(copy.operation, stage("h1").operation);
+    assert_ne!(copy.operation, stage("h2").operation);
     assert!(run(copy.save()).unwrap());
     let saved = "note.sync-conflict-20260102-030405.md";
     assert_eq!(

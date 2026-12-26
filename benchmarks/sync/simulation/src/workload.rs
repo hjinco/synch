@@ -5,7 +5,7 @@ use replay::Step;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, future::poll_fn, task::Poll, time::Instant};
-use sync_runtime::{local::events::Change, memory::AdmissionMetrics};
+use sync_runtime::local::events::Change;
 use sync_simulation_host::{
     BodyTraffic, Config as HostConfig, Device, RemoteKind, Result, Simulation, admission, digest,
 };
@@ -158,6 +158,38 @@ fn prepare(input: &Input, simulation: &Simulation) -> Result<(Device, Option<Dev
     Ok((simulation.restart(&device)?, verifier))
 }
 
+async fn save(device: &Device, entry: &Entry) -> Result<()> {
+    device.vault.put(&entry.path, entry.bytes(false));
+    device
+        .stats()
+        .borrow_mut()
+        .edits
+        .insert(entry.path.clone(), device.clock.elapsed());
+    device.observe(&entry.path, Change::Create).await
+}
+
+async fn attachment_save(device: &Device, note: &Entry) -> Result<()> {
+    let mut push = Box::pin(device.drain(true));
+    // Observe the first binary PUT while it is outstanding. Do not rely on
+    // a timer or the file completion callback, both can miss the transfer.
+    poll_fn(|cx| {
+        if let Poll::Ready(result) = push.as_mut().poll(cx) {
+            return Poll::Ready(result.and(Err("Upload finished before foreground save".into())));
+        }
+        let stats = device.stats().borrow();
+        if stats.upload_requests == 0 {
+            Poll::Pending
+        } else if stats.upload_requests == 1 && stats.uploaded_bytes == 0 {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Ready(Err("Missed first attachment PUT".into()))
+        }
+    })
+    .await?;
+    futures_util::future::try_join(save(device, note), push).await?;
+    finish_saves(device).await
+}
+
 async fn priority(device: &Device, entries: &[Entry], count: usize) -> Result<()> {
     let background = entries.len() - count;
     let saves = async {
@@ -173,17 +205,18 @@ async fn priority(device: &Device, entries: &[Entry], count: usize) -> Result<()
                 }
             })
             .await;
-            device.vault.put(&entry.path, entry.bytes(false));
-            device
-                .stats()
-                .borrow_mut()
-                .edits
-                .insert(entry.path.clone(), device.clock.elapsed());
-            device.observe(&entry.path, Change::Create).await?;
+            save(device, entry).await?;
         }
         Ok::<_, sync_simulation_host::Error>(())
     };
     futures_util::future::try_join(device.drain(true), saves).await?;
+    finish_saves(device).await
+}
+
+// A watcher can queue a save after the running window's last probe,
+// especially if an exclusive snapshot delayed its admission. Deliver
+// that turn once inside the measurement, never during verification.
+async fn finish_saves(device: &Device) -> Result<()> {
     if !device.stats().borrow().edits.is_empty() {
         device.drain(true).await?;
     }
@@ -231,6 +264,9 @@ async fn measure(
             }
             Action::Pull => device.drain(false).await?,
             Action::Push => device.drain(true).await?,
+            Action::PriorityPush if recipe.trigger == Some(Trigger::FirstUpload) => {
+                attachment_save(device, &entries[1]).await?
+            }
             Action::PriorityPush if recipe.trigger == Some(Trigger::Spread) => {
                 priority(device, entries, recipe.saves).await?
             }
@@ -266,7 +302,7 @@ fn report(
     device: &Device,
     work: Workload,
     total: f64,
-    admission: AdmissionMetrics,
+    admission: admission::Ledgers,
     injected: bool,
 ) -> Result<Value> {
     let counters = device.stats().borrow();
@@ -314,7 +350,7 @@ fn report(
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    let resource = serde_json::to_value(admission).unwrap();
+    let resource = admission.report();
     metrics
         .as_object_mut()
         .unwrap()
@@ -354,7 +390,7 @@ fn run_actions(
     input: &Input,
     simulation: &Simulation,
     device: &mut Device,
-) -> Result<AdmissionMetrics> {
+) -> Result<admission::Ledgers> {
     let workload = input.config.workload;
     let actions = &workload.recipe().measure;
     let split = actions
@@ -375,7 +411,7 @@ fn run_actions(
             &input.entries,
             &actions[split + 1..],
         ))?;
-        admission::merge(&mut counters, admission::checked(device)?);
+        counters.append(admission::checked(device)?);
     }
     Ok(counters)
 }
@@ -410,6 +446,9 @@ fn execute_once(
         let (device, verifier) = prepare(input, &simulation)?;
         (device, verifier, None)
     };
+    let peer = (workload == Workload::SharedPull)
+        .then(|| simulation.join_shared(&device))
+        .transpose()?;
     let checkpoint = config
         .fault
         .map(|_| Checkpoint::new(input, &simulation, &device))
@@ -421,10 +460,22 @@ fn execute_once(
     let started = Instant::now();
     let mut edited = None;
     let mut fired = None;
+    let mut pull_times = None;
     let admission = if let Some(fault) = config.fault {
         let (at, counters) = fault.run(input, &simulation, &mut device, steps)?;
         fired = Some(at);
         counters
+    } else if let Some(other) = &peer {
+        let pull = async |client: &Device| -> Result<f64> {
+            measure(client, workload, entries, &workload.recipe().measure).await?;
+            Ok(client.clock.elapsed())
+        };
+        pull_times = Some(
+            device
+                .clock
+                .run(futures_util::future::try_join(pull(&device), pull(other)))?,
+        );
+        admission::checked(&device)?
     } else if let Some(edit) = &foreground {
         edited = Some(device.clock.run(edit.measure(&device, entries))?);
         admission::checked(&device)?
@@ -491,6 +542,17 @@ fn execute_once(
             &expected,
             workload.recipe().expect == Expected::Pending,
         )?;
+        if let Some(peer) = peer {
+            verify(&peer, &expected, false)?;
+            let count = peer.stats().borrow().completed.len();
+            if count != changed {
+                return Err("Missing shared peer completions".into());
+            }
+            let (primary, secondary) = pull_times.ok_or("Missing shared pull timing")?;
+            metrics["primaryPullMs"] = json!(primary);
+            metrics["peerPullMs"] = json!(secondary);
+            metrics["peerFilesApplied"] = json!(count);
+        }
         if workload.uploads() {
             let reader = match verifier {
                 Some(reader) => reader,

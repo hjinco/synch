@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 sync-platform = { path = "../sync-platform" }
+sync-scheduler = { path = "../sync-scheduler" }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

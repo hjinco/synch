@@ -15,27 +15,13 @@ function buildApp() {
 }
 
 describe("blob transfer routes", () => {
-	it("rejects a blob id that could traverse into another vault", async () => {
+	it.each([
+		{ reason: "cross-vault traversal", vaultId: testId("vault-1"), blobId: "..%2Fvault-2%2Fsecret-blob" },
+		{ reason: "a vault id containing a path separator", vaultId: "vault-1%2Fvault-2", blobId: testId("blob-1") },
+		{ reason: "a non-UUID blob id", vaultId: testId("vault"), blobId: "not-a-uuid" },
+	])("rejects $reason before storage access", async ({ vaultId, blobId }) => {
 		const { app, downloadBlob } = buildApp();
-		const response = await app.request(
-			`/v1/vaults/${testId("vault-1")}/blobs/..%2Fvault-2%2Fsecret-blob`,
-		);
-		expect(response.status).toBe(400);
-		expect(downloadBlob.downloadBlob).not.toHaveBeenCalled();
-	});
-
-	it("rejects a vault id containing a path separator", async () => {
-		const { app, downloadBlob } = buildApp();
-		const response = await app.request(
-			`/v1/vaults/vault-1%2Fvault-2/blobs/${testId("blob-1")}`,
-		);
-		expect(response.status).toBe(400);
-		expect(downloadBlob.downloadBlob).not.toHaveBeenCalled();
-	});
-
-	it("rejects non-UUID keys before storage access", async () => {
-		const { app, downloadBlob } = buildApp();
-		const response = await app.request(`/v1/vaults/${testId("vault")}/blobs/not-a-uuid`);
+		const response = await app.request(`/v1/vaults/${vaultId}/blobs/${blobId}`);
 		expect(response.status).toBe(400);
 		expect(downloadBlob.downloadBlob).not.toHaveBeenCalled();
 	});

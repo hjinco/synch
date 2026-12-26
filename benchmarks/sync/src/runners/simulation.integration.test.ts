@@ -40,6 +40,30 @@ for (const workload of ["reopen", "initial-scan", "single-push", "single-pull", 
   });
 }
 
+it("verifies both replicas under one shared request limit", async () => {
+  const [result] = await verified("--workload", "shared-pull", "--dataset", "notes-1k", "--concurrency", "2");
+  expect(result.filesApplied).toBe(1000);
+  expect(result.peerFilesApplied).toBe(1000);
+  expect(result.scheduling!.peakHttpRequests).toBeLessThanOrEqual(2);
+  expect(result.primaryPullMs).toBeGreaterThan(0);
+  expect(result.peerPullMs).toBeGreaterThan(0);
+});
+
+it("uses only the primary session duration for primary throughput", async () => {
+  const [sample] = await verified("--workload", "shared-pull", "--dataset", "blocks", "--network", "local",
+    "--memory-mib", "32", "--concurrency", "1");
+  expect(sample.primaryPullMs!).toBeLessThan(sample.peerPullMs!);
+  expect(sample.effectiveMiBPerSec).toBeCloseTo(32 * 1000 / sample.primaryPullMs!, 6);
+  expect(sample.filesPerSec).toBeCloseTo(1000 / sample.primaryPullMs!, 6);
+});
+
+it("saves one note during a multi-block upload", async () => {
+  const [result] = await verified("--workload", "attachment-save", "--dataset", "blocks-note");
+  expect(result.filesApplied).toBe(2);
+  expect(result.priorityEdits).toBe(1);
+  expect(result.vaultCopyBytes).toBeGreaterThan(0);
+});
+
 it("reports an interruption, then all installations over a changing link", async () => {
   const [result] = await verified("--workload", "resume", "--dataset", "mixed", "--network", "unstable");
   expect(result.interruptedAt).toBeGreaterThanOrEqual(80);
@@ -163,6 +187,12 @@ it("exports an interrupted pull without payloads and reconciles work with the tr
     const invalid = structuredClone(report);
     invalid.scenarios[0].samples[0].trace!.criticalMs = sample.metrics!.virtualMs! + 1;
     expect(() => renderReport(invalid)).toThrow("Invalid");
+    expect(sample.trace!.diskBusyMs).toBeGreaterThan(0);
+    expect(sample.trace!.networkBusyMs).toBeGreaterThan(0);
+    expect(sample.trace!.ioOverlapMs).toBeGreaterThan(0);
+    const overlap = structuredClone(report);
+    overlap.scenarios[0].samples[0].trace!.ioOverlapMs = sample.trace!.diskBusyMs! + 1;
+    expect(() => validateReport(overlap)).toThrow("Invalid");
     const json = await readFile(output, "utf8");
     expect(json).not.toMatch(/\.md|\.bin|vault|password|token|secret|credential|content|ciphertext|[a-z0-9]{32}/i);
     type Event = { ph: string; name: string; pid: number; cat: string; args: { state: string; bytes: number; active?: number } };

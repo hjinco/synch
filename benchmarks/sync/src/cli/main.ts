@@ -33,7 +33,7 @@ function selection(values: Selection): Pick<BenchmarkOptions, "groups" | "runtim
   const server = values.server ?? values.runtime ?? "self-host";
   const runtime = server === "node" || server === "bun" ? "self-host" : server;
   if (runtime !== "self-host" && runtime !== "cloudflare") throw new Error(`Unknown server: ${runtime}`);
-  const custom = values.env !== undefined || values.backend !== undefined || values.workload !== undefined || ["core", "extended", "scale"].includes(values.suite ?? "");
+  const custom = values.env !== undefined || values.backend !== undefined || values.workload !== undefined || ["core", "pipeline", "extended", "scale"].includes(values.suite ?? "");
   if (custom) {
     if (values.backend && values.client) throw new Error("Choose --backend or --client");
     const backend = values.backend ?? values.client ?? (values.server || values.runtime ? "wasm" : "simulation");

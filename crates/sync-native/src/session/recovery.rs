@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{Datelike, Local, Timelike};
+use chrono::Local;
 use content::Io;
 use sync_content::blob::VerifiedContent;
 use sync_runtime::{
@@ -77,14 +77,7 @@ impl FileIo for Recovery<'_> {
         let t = chrono::DateTime::from_timestamp_millis(ms as i64)
             .ok_or_else(|| invalid("Invalid journal time"))?
             .with_timezone(&Local);
-        Ok(sync_runtime::rules::LocalTime {
-            year: t.year() as u32,
-            month: t.month(),
-            day: t.day(),
-            hour: t.hour(),
-            minute: t.minute(),
-            second: t.second(),
-        })
+        Ok(crate::vault::local_time_from(t))
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>> {
         match self.run.vault.path(path)?.symlink_metadata() {

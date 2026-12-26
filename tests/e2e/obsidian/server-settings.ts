@@ -1,8 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { startServer } from "@synch/sync-testkit/server";
 import type { Screen } from "@e2e-dev/core";
 import type { Device } from "@e2e-dev/mobile";
 import { expect } from "e2e";
-
-const endpoint = "http://127.0.0.1:18787";
 
 export async function checkServerSettings(screen: Screen, reopen: () => Promise<void>, device?: Device) {
   await expect(screen.getByText("Sign in on this device")).toBeVisible();
@@ -15,12 +15,24 @@ export async function checkServerSettings(screen: Screen, reopen: () => Promise<
     await screen.getByRole("button", "Save").tap();
   }
 
-  await save(endpoint + "/");
-  await expect(screen.getByText("Server URL saved.")).toBeVisible();
-  await expect(server).toHaveValue(endpoint);
+  // Saving a custom origin probes the server before persisting the URL.
+  const api = await startServer("self-host");
+  try {
+    const endpoint = api.baseUrl;
+    if (device) {
+      if (!process.env.SYNCH_ANDROID_TEMP) throw new Error("Use the disposable Android emulator");
+      const port = "tcp:" + new URL(endpoint).port;
+      execFileSync("adb", ["reverse", port, port]);
+    }
+    await save(endpoint + "/");
+    await expect(screen.getByText("Server URL saved.")).toBeVisible();
+    await expect(server).toHaveValue(endpoint);
 
-  await save("ftp://127.0.0.1:18787");
-  await expect(screen.getByText(/Server settings could not be saved/)).toBeVisible();
-  await reopen();
-  await expect(server).toHaveValue(endpoint);
+    await save(endpoint.replace("http:", "ftp:"));
+    await expect(screen.getByText(/Server settings could not be saved/)).toBeVisible();
+    await reopen();
+    await expect(server).toHaveValue(endpoint);
+  } finally {
+    await api.close();
+  }
 }

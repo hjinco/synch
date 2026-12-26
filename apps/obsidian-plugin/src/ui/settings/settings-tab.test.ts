@@ -770,16 +770,6 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
-  it("hides the sign-in button and shows sign out when already signed in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
-
-    const labels = buttonTexts();
-    expect(labels).not.toContain(t("auth.signInOnThisDevice"));
-    expect(labels).not.toContain(t("auth.openSignInAgain"));
-    expect(labels).not.toContain(t("cancel"));
-    expect(labels).toContain(t("auth.signOut"));
-  });
-
   // Obsidian's declarative settings renderer only keeps the DOM nodes it
   // tracks: after each render pass the group's children are reset to the
   // definitions' settingEls, so content rendered outside the provided row
@@ -834,7 +824,6 @@ describe("SynchSettingTab", () => {
     const definitions = tab.getSettingDefinitions();
     const names = flattenDefinitions(definitions).map((item) => "name" in item ? item.name : item.heading);
 
-    expect(definitions.length).toBeGreaterThan(0);
     expect(names).toEqual(
       expect.arrayContaining([
         t("sync.label"),

@@ -413,7 +413,12 @@ mod tests {
     #[test]
     fn strict_fields_for_every_shared_action() {
         let cases: Vec<serde_json::Value> = serde_json::from_str(CASES).unwrap();
+        let mut checked = HashSet::new();
         for example in cases.iter().flat_map(|s| s["actions"].as_array().unwrap()) {
+            // Each operation has one field schema, regardless of how often scenarios use it.
+            if !checked.insert(example["op"].as_str().unwrap()) {
+                continue;
+            }
             let mut extra = example.clone();
             extra["typo"] = json!(true);
             assert!(

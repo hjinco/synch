@@ -9,7 +9,8 @@ use sync_content::v3::Digest;
 use sync_platform::MAX_SAFE_INTEGER;
 use sync_resources::memory::ResourceProfile;
 
-const HEADER: usize = 6;
+/// Shared framing in addition to each item's individual cost.
+pub const HEADER: usize = 6;
 const DESCRIPTOR: usize = 108;
 const RECORD: usize = 8;
 const MAX_CODE: usize = 128;
