@@ -207,7 +207,7 @@ export function buildSynchSettingDefinitions(
       name: t("storage.label"),
       render: (setting) => {
         host.setStorageRowControls(
-          populateStorageStatusSetting(setting, host.app, controller, requestRefresh),
+          populateStorageStatusSetting(setting, controller),
         );
       },
     });

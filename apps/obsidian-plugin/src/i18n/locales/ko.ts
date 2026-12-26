@@ -207,12 +207,9 @@ export const ko = {
     "storage.approaching": ({ usage }: { usage: string }) => `저장 공간 한도에 가까워짐: ${usage}`,
     "storage.askAdminToUpgrade": "조직 관리자에게 저장 공간 업그레이드를 요청하세요.",
     "storage.checking": "저장 공간 사용량 확인 중...",
-    "storage.deletedFiles": "삭제된 파일",
     "storage.label": "저장 공간",
     "storage.needsMore": "동기화하려면 저장 용량이 더 필요합니다.",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — 동기화하려면 저장 용량이 더 필요합니다.`,
-    "storage.openSettings": "Synch 설정 열기",
-    "storage.resumeSync": "동기화 재개",
     "storage.warning": ({ usage }: { usage: string }) => `저장 공간 거의 가득 참: ${usage}`,
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>
       `${plan}. 현재 결제 기간은 ${periodEnd}에 종료됩니다.`,

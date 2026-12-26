@@ -364,14 +364,13 @@ describe("live region announcements across plugin surfaces", () => {
       getStorageDisplayState: () => storageDisplayState,
       getApiBaseUrl: () => "https://api.synch.run",
       getOrganizationRole: () => "owner",
-      getSubscriptionStatus: () => ({ state: "idle" }),
-      ensureSubscriptionStatusCheck: async () => {},
     } as unknown as SynchSettingsController;
 
     const syncSetting = new Setting({} as HTMLElement);
     const syncControls = populateSyncStatusSetting(syncSetting, controller);
     const storageSetting = new Setting({} as HTMLElement);
-    const storageControls = populateStorageStatusSetting(storageSetting, new App(), controller);
+    const addStorageButton = vi.spyOn(storageSetting, "addButton");
+    const storageControls = populateStorageStatusSetting(storageSetting, controller);
 
     const [syncPolite, storagePolite] = getLiveRegions("polite");
     expect(syncPolite?.text).toBe("");
@@ -404,6 +403,11 @@ describe("live region announcements across plugin surfaces", () => {
     expect(getLiveRegions("polite")[1]?.text).toBe(
       `${t("storage.label")}: ${t("storage.warning", { usage: "95 B / 100 B (95%)" })}`,
     );
+
+    storageStatus = { storageUsedBytes: 100, storageLimitBytes: 100 };
+    storageDisplayState = "needs_more_storage";
+    storageControls.refreshStorageStatus();
+    expect(addStorageButton).not.toHaveBeenCalled();
 
     // Cleanup removes live region nodes.
     syncControls.dispose();

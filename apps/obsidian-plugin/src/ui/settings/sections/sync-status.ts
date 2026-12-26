@@ -1,5 +1,4 @@
-import { App, ButtonComponent, Notice, setIcon, Setting } from "obsidian";
-import { isStorageFullStatus } from "../../../adapters/storage-warning";
+import { Notice, setIcon, Setting } from "obsidian";
 import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
@@ -18,7 +17,6 @@ import {
   isBillingManagerRole,
   shouldShowSyncSpinner,
 } from "../format";
-import { openDeletedFilesModal } from "./remote-vault";
 import {
   BlockedFileWarningControls,
   ProgressBarControl,
@@ -162,15 +160,9 @@ export function populateSyncStatusSetting(
 
 export function populateStorageStatusSetting(
   storageSetting: Setting,
-  app: App,
   controller: SynchSettingsController,
-  refresh: RefreshSettings = () => {},
 ): StorageRowSettingControls {
   let storageProgressBar: ProgressBarControl | null = null;
-  let actionButtons: ButtonComponent[] = [];
-  let resumeButton: ButtonComponent | null = null;
-  let actionSignature = "";
-
   const formatRowDescription = (
     storageStatus: SynchStorageStatus | null,
     storageDisplayState: SynchStorageDisplayState,
@@ -185,115 +177,6 @@ export function populateStorageStatusSetting(
     return base;
   };
 
-  const syncActionButtons = (
-    storageStatus: SynchStorageStatus | null,
-    storageDisplayState: SynchStorageDisplayState,
-  ): void => {
-    const showActions = storageDisplayState !== "normal";
-    const isOfficialCloud =
-      getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
-    const canManageBilling =
-      showActions &&
-      isOfficialCloud &&
-      isBillingManagerRole(controller.getOrganizationRole());
-    const subscription = controller.getSubscriptionStatus();
-    const billingAction = !canManageBilling
-      ? "none"
-      : subscription.state === "loaded" && subscription.active
-        ? "manage"
-        : "upgrade";
-    const showDeletedFiles = showActions;
-    const showResumeSync =
-      storageDisplayState === "needs_more_storage" ||
-      (showActions && !controller.isSyncEnabled());
-    const cannotResume = !storageStatus || isStorageFullStatus(storageStatus);
-    const showRefresh = storageDisplayState === "needs_more_storage" && !controller.isSyncEnabled();
-
-    if (canManageBilling && subscription.state === "idle") {
-      void controller.ensureSubscriptionStatusCheck();
-    }
-
-    const nextSignature = `${billingAction}:${showDeletedFiles}:${showResumeSync}:${showRefresh}`;
-    if (nextSignature !== actionSignature) {
-      for (const button of actionButtons) {
-        button.buttonEl.remove();
-      }
-      actionButtons = [];
-      resumeButton = null;
-      actionSignature = nextSignature;
-
-      if (billingAction === "manage") {
-        storageSetting.addButton((button) => {
-          button
-            .setButtonText(t("subscription.manage"))
-            .onClick(() => {
-              controller.openBillingManagementPage();
-            });
-          actionButtons.push(button);
-        });
-      } else if (billingAction === "upgrade") {
-        storageSetting.addButton((button) => {
-          button
-            .setButtonText(t("subscription.upgrade"))
-            .setCta()
-            .onClick(() => {
-              controller.openUpgradePage();
-            });
-          actionButtons.push(button);
-        });
-      }
-
-      if (showDeletedFiles) {
-        storageSetting.addButton((button) => {
-          button
-            .setButtonText(t("storage.deletedFiles"))
-            .onClick(() => {
-              openDeletedFilesModal(app, controller, refresh);
-            });
-          actionButtons.push(button);
-        });
-      }
-
-      if (showRefresh) {
-        storageSetting.addButton((button) => {
-          button.setButtonText(t("refresh")).onClick(async () => {
-            button.setDisabled(true);
-            try {
-              await controller.refreshPausedStorage();
-            } finally {
-              button.setDisabled(false);
-            }
-          });
-          actionButtons.push(button);
-        });
-      }
-
-      if (showResumeSync) {
-        storageSetting.addButton((button) => {
-          button
-            .setButtonText(t("storage.resumeSync"))
-            .setDisabled(cannotResume)
-            .onClick(async () => {
-              try {
-                if (controller.isSyncEnabled()) {
-                  await controller.syncNow();
-                } else {
-                  await controller.setSyncEnabled(true);
-                }
-              } catch {
-                new Notice(t("error.autoSyncResume"));
-              }
-            });
-          actionButtons.push(button);
-          resumeButton = button;
-        });
-      }
-      return;
-    }
-
-    resumeButton?.setDisabled(cannotResume);
-  };
-
   const storageStatus = controller.getStorageStatus();
   const storageDisplayState = controller.getStorageDisplayState();
   storageSetting
@@ -304,7 +187,6 @@ export function populateStorageStatusSetting(
       progressBar.setValue(storageStatus ? getStoragePercent(storageStatus) : 0);
     });
   applyStorageDisplayState(storageSetting, storageDisplayState);
-  syncActionButtons(storageStatus, storageDisplayState);
   const announcer = new LiveRegionAnnouncer(storageSetting.settingEl);
   let lastAnnouncedDisplayState = storageDisplayState;
 
@@ -321,7 +203,6 @@ export function populateStorageStatusSetting(
         nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
       );
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
-      syncActionButtons(nextStorageStatus, nextStorageDisplayState);
       if (nextStorageDisplayState !== lastAnnouncedDisplayState) {
         lastAnnouncedDisplayState = nextStorageDisplayState;
         announcer.polite(`${t("storage.label")}: ${nextDescription}`);

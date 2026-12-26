@@ -5,18 +5,15 @@ import {
   buttonTexts,
   dispatchCreatedElementEvent,
   findButton,
-  findLatestButton,
   getButtonComponents,
   getCreatedElements,
   getDropdownComponents,
   getExtraButtonComponents,
   getNotices,
-  getOpenModals,
   getProgressBarComponents,
   getSettingClasses,
   getSettingDescriptions,
   getSettingNames,
-  getToggleComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
@@ -513,15 +510,10 @@ describe("SynchSettingTab sync status", () => {
     expect(getProgressBarComponents()[0]?.value).toBe(79);
     expect(getSettingClasses()[1]).not.toContain("synch-storage-approaching");
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-    expect(buttonTexts()).not.toContain(t("storage.deletedFiles"));
   });
 
-  it("shows an approaching warning with inline Upgrade and Deleted files actions at 80 percent", async () => {
-    const openUpgradePage = vi.fn();
-    openConnectedSettingsTab({
-      getStorageStatus: () => ({ storageUsedBytes: 24_000_000, storageLimitBytes: 30_000_000 }),
-      openUpgradePage,
-    });
+  it("shows an approaching warning at 80 percent", () => {
+    openStorageSettings({ storageUsedBytes: 24_000_000, storageLimitBytes: 30_000_000 });
 
     expect(getSettingDescriptions()[1]).toBe(
       t("storage.approaching", { usage: "24 MB / 30 MB (80%)" }),
@@ -529,13 +521,6 @@ describe("SynchSettingTab sync status", () => {
     expect(getProgressBarComponents()[0]?.value).toBe(80);
     expect(getSettingClasses()[1]).toContain("synch-storage-approaching");
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-    const upgradeButton = findButton(t("subscription.upgrade"));
-    expect(upgradeButton?.cta).toBe(true);
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("storage.resumeSync"))).toBeUndefined();
-
-    await upgradeButton?.click();
-    expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
   it("warns when remote storage is at least 95 percent full", () => {
@@ -551,7 +536,7 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingClasses()[1]).not.toContain("synch-storage-approaching");
   });
 
-  it("keeps exact usage visible and renders inline recovery controls when over quota", () => {
+  it("keeps exact usage and the original sync start button when over quota", () => {
     openConnectedSettingsTab({
       getOrganizationRole: () => "admin",
       isSyncEnabled: () => false,
@@ -564,61 +549,10 @@ describe("SynchSettingTab sync status", () => {
     expect(getProgressBarComponents()[0]?.value).toBe(100);
     expect(getSettingClasses()[1]).toContain("synch-storage-needs-more");
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-    expect(findButton(t("subscription.upgrade"))?.cta).toBe(true);
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
+    expect(findButton(t("sync.start"))).toBeDefined();
   });
 
-  it("refreshes storage status after purging deleted files and activates Resume sync below limit", async () => {
-    let storageStatus = { storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 };
-    const watchStorageStatus = vi.fn();
-    const setSyncEnabled = vi.fn(async () => {});
-    const deletedFile = { entryId: "entry-1", path: "large.pdf", revision: 2, deletedAt: 1_700_000_000_000 };
-    const purgeDeletedFiles = vi.fn(async () => {
-      storageStatus = { storageUsedBytes: 24_000_000, storageLimitBytes: 30_000_000 };
-      return { purged: 1, failures: [] };
-    });
-
-    openConnectedSettingsTab({
-      isSyncEnabled: () => false,
-      getStorageStatus: () => storageStatus,
-      getStorageDisplayState: () => "needs_more_storage",
-      watchStorageStatus,
-      setSyncEnabled,
-      listDeletedFiles: vi.fn(async () => ({
-        files: [deletedFile],
-        hasMore: false,
-        nextBefore: null,
-      })),
-      purgeDeletedFiles,
-    });
-
-    expect(findLatestButton(t("storage.resumeSync"))?.disabled).toBe(true);
-
-    await findLatestButton(t("storage.deletedFiles"))?.click();
-    await nextTask();
-    expect(getOpenModals()).toHaveLength(1);
-
-    await getToggleComponents().at(-1)?.change(true);
-    const purgePromise = findLatestButton(t("deleted.purgeSelectedCount", { count: 1 }))?.click();
-    await nextTask();
-    await findLatestButton(t("deleted.purgeSelected"))?.click();
-    await purgePromise;
-    await nextTask();
-
-    expect(purgeDeletedFiles).toHaveBeenCalledWith([deletedFile]);
-    expect(watchStorageStatus).not.toHaveBeenCalled();
-    expect(getSettingDescriptions()).toContain(
-      t("storage.needsMoreWithUsage", { usage: "24 MB / 30 MB (80%)" }),
-    );
-
-    const resumeButton = findLatestButton(t("storage.resumeSync"));
-    expect(resumeButton?.disabled).toBe(false);
-    await resumeButton?.click();
-    expect(setSyncEnabled).toHaveBeenCalledWith(true);
-  });
-
-  it("shows exact usage and Deleted files without billing buttons on self-hosted servers", () => {
+  it("shows exact usage without billing buttons on self-hosted servers", () => {
     openConnectedSettingsTab({
       getApiBaseUrl: () => "https://self-hosted.example.com",
       getStorageStatus: () => ({ storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 }),
@@ -628,11 +562,9 @@ describe("SynchSettingTab sync status", () => {
       t("storage.needsMoreWithUsage", { usage: "30.4 MB / 30 MB (101%)" }),
     );
     expect(findButton(t("subscription.upgrade"))).toBeUndefined();
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
   });
 
-  it("shows exact usage, Deleted files, and an admin upgrade note for non-billing members", () => {
+  it("shows exact usage and an admin upgrade note for non-billing members", () => {
     openConnectedSettingsTab({
       getOrganizationRole: () => "member",
       getStorageStatus: () => ({ storageUsedBytes: 30_400_000, storageLimitBytes: 30_000_000 }),
@@ -642,98 +574,6 @@ describe("SynchSettingTab sync status", () => {
       `${t("storage.needsMoreWithUsage", { usage: "30.4 MB / 30 MB (101%)" })} ${t("storage.askAdminToUpgrade")}`,
     );
     expect(findButton(t("subscription.upgrade"))).toBeUndefined();
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
-  });
-
-  it("shows inline recovery controls when storage is near limit or needs more storage", async () => {
-    const openUpgradePage = vi.fn(() => {});
-    const listDeletedFiles = vi.fn(async () => ({ files: [], hasMore: false, nextBefore: null }));
-    openConnectedSettingsTab({
-      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
-      getStorageDisplayState: () => "needs_more_storage",
-      getApiBaseUrl: () => "https://api.synch.run",
-      getOrganizationRole: () => "owner",
-      getSubscriptionStatus: () => ({
-        state: "loaded",
-        planId: "free",
-        billingInterval: null,
-        active: false,
-        planName: "Free",
-        status: "free",
-        cancelAtPeriodEnd: false,
-        periodEnd: null,
-      }),
-      openUpgradePage,
-      listDeletedFiles,
-    });
-
-    const deletedFilesButton = findButton(t("storage.deletedFiles"));
-    const upgradeButton = findButton(t("subscription.upgrade"));
-    expect(deletedFilesButton).toBeDefined();
-    expect(upgradeButton).toBeDefined();
-
-    await upgradeButton?.click();
-    expect(openUpgradePage).toHaveBeenCalledTimes(1);
-
-    await deletedFilesButton?.click();
-    await nextTask();
-    expect(listDeletedFiles).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows Manage subscription instead of Upgrade for active official cloud owners near limit", async () => {
-    const openBillingManagementPage = vi.fn(() => {});
-    openConnectedSettingsTab({
-      getStorageStatus: () => ({ storageUsedBytes: 95, storageLimitBytes: 100 }),
-      getStorageDisplayState: () => "near_limit",
-      getApiBaseUrl: () => "https://api.synch.run",
-      getOrganizationRole: () => "owner",
-      getSubscriptionStatus: () => ({
-        state: "loaded",
-        planId: "plus",
-        billingInterval: "monthly",
-        active: true,
-        planName: "Plus",
-        status: "active",
-        cancelAtPeriodEnd: false,
-        periodEnd: null,
-      }),
-      openBillingManagementPage,
-    });
-
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
-    const manageButton = findButton(t("subscription.manage"));
-    expect(manageButton).toBeDefined();
-
-    await manageButton?.click();
-    expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
-  });
-
-  it("hides billing recovery controls on self-hosted servers while keeping Deleted files", () => {
-    openConnectedSettingsTab({
-      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
-      getStorageDisplayState: () => "needs_more_storage",
-      getApiBaseUrl: () => "https://sync.example.com",
-      getOrganizationRole: () => "owner",
-    });
-
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
-    expect(findButton(t("subscription.manage"))).toBeUndefined();
-  });
-
-  it("hides billing recovery controls for non-billing organization members while keeping Deleted files", () => {
-    openConnectedSettingsTab({
-      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
-      getStorageDisplayState: () => "needs_more_storage",
-      getApiBaseUrl: () => "https://api.synch.run",
-      getOrganizationRole: () => "member",
-    });
-
-    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
-    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
-    expect(findButton(t("subscription.manage"))).toBeUndefined();
   });
 
   it("shows server_paused sync state with a Retry connection button", async () => {
@@ -754,18 +594,13 @@ describe("SynchSettingTab sync status", () => {
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
   });
 
-  it("allows a fresh usage check before resuming with no quota snapshot", async () => {
-    const refreshPausedStorage = vi.fn(async () => {});
+  it("shows the quota warning without a usage snapshot", () => {
     openConnectedSettingsTab({
-      refreshPausedStorage,
       isSyncEnabled: () => false,
       getStorageStatus: () => null,
       getStorageDisplayState: () => "needs_more_storage",
     });
 
-    expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
-    await findButton(t("refresh"))?.click();
-    expect(refreshPausedStorage).toHaveBeenCalledOnce();
     expect(getSettingDescriptions()[1]).toBe(t("storage.needsMore"));
     expect(getProgressBarComponents()[0]?.value).toBe(0);
     expect(getSettingClasses()[1]).toContain("synch-storage-needs-more");

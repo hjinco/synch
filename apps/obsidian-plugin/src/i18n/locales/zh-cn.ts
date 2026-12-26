@@ -213,12 +213,9 @@ export const zhCn = {
     "storage.approaching": ({ usage }: { usage: string }) => `存储空间接近上限：${usage}`,
     "storage.askAdminToUpgrade": "请联系组织管理员升级存储空间。",
     "storage.checking": "正在检查存储使用量...",
-    "storage.deletedFiles": "已删除文件",
     "storage.label": "存储",
     "storage.needsMore": "同步需要更多存储空间。",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — 同步需要更多存储空间。`,
-    "storage.openSettings": "打开 Synch 设置",
-    "storage.resumeSync": "恢复同步",
     "storage.warning": ({ usage }: { usage: string }) => `存储空间即将用尽：${usage}`,
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>
       `${plan}。当前周期将于 ${periodEnd} 结束。`,

@@ -213,12 +213,9 @@ export const zhTw = {
     "storage.approaching": ({ usage }: { usage: string }) => `儲存空間接近上限：${usage}`,
     "storage.askAdminToUpgrade": "請聯絡組織管理員升級儲存空間。",
     "storage.checking": "正在檢查儲存使用量...",
-    "storage.deletedFiles": "已刪除檔案",
     "storage.label": "儲存空間",
     "storage.needsMore": "同步需要更多儲存空間。",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — 同步需要更多儲存空間。`,
-    "storage.openSettings": "開啟 Synch 設定",
-    "storage.resumeSync": "恢復同步",
     "storage.warning": ({ usage }: { usage: string }) => `儲存空間即將用盡：${usage}`,
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>
       `${plan}。目前週期將於 ${periodEnd} 結束。`,

@@ -215,12 +215,9 @@ export const en = {
     "storage.approaching": ({ usage }: { usage: string }) => `Approaching storage limit: ${usage}`,
     "storage.askAdminToUpgrade": "Ask an organization admin to upgrade storage.",
     "storage.checking": "Checking storage usage...",
-    "storage.deletedFiles": "Deleted files",
     "storage.label": "Storage",
     "storage.needsMore": "More storage is needed to sync.",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — More storage is needed to sync.`,
-    "storage.openSettings": "Open Synch settings",
-    "storage.resumeSync": "Resume sync",
     "storage.warning": ({ usage }: { usage: string }) => `Storage almost full: ${usage}`,
     "storage.quotaExceeded": "Storage quota exceeded. Sync has been paused.",
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>

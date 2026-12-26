@@ -221,12 +221,9 @@ export const de = {
     "storage.approaching": ({ usage }: { usage: string }) => `Speicherlimit bald erreicht: ${usage}`,
     "storage.askAdminToUpgrade": "Bitten Sie einen Organisationsadministrator, den Speicher zu erweitern.",
     "storage.checking": "Speichernutzung wird geprüft...",
-    "storage.deletedFiles": "Gelöschte Dateien",
     "storage.label": "Speicher",
     "storage.needsMore": "Für die Synchronisierung wird mehr Speicher benötigt.",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — Für die Synchronisierung wird mehr Speicher benötigt.`,
-    "storage.openSettings": "Synch-Einstellungen öffnen",
-    "storage.resumeSync": "Synchronisierung fortsetzen",
     "storage.warning": ({ usage }: { usage: string }) => `Speicher fast voll: ${usage}`,
     "storage.quotaExceeded": "Speicherkontingent überschritten. Die Synchronisierung wurde pausiert.",
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>

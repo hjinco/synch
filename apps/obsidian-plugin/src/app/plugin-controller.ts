@@ -7,7 +7,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { checkServerHealth } from "../adapters/server-health";
-import { getDefaultApiBaseUrl, getServerDeployment, parseApiBaseUrlInput } from "../config";
+import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
@@ -73,8 +73,6 @@ import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
 import { getStorageDisplayState as resolveStorageDisplayState, isStorageFullStatus } from "../adapters/storage-warning";
-import { isBillingManagerRole } from "../ui/settings/format";
-import { openSynchSettings } from "../ui/status/status-bar";
 
 // Server blob cleanup normally starts after 30 seconds of inactivity.
 const STORAGE_RECHECK_DELAY_MS = 35_000;
@@ -161,7 +159,7 @@ export class SynchPluginController implements SynchSettingsController {
         if (this.storageIssue !== issue) return;
         void this.refreshPausedStorage();
         this.emitUiEvent({ type: "storage-status-changed" });
-        this.showStorageQuotaExceededNotice();
+        new Notice(t("storage.quotaExceeded"));
       },
     },
     onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
@@ -924,34 +922,6 @@ export class SynchPluginController implements SynchSettingsController {
     new Notice(formatSynchErrorNotice(error, contextKey));
   }
 
-  private showStorageQuotaExceededNotice(): void {
-    const notice = new Notice(t("storage.quotaExceeded"), 0);
-    const actionsEl = notice.messageEl.createDiv({ cls: "synch-notice-actions" });
-    const openSettingsButton = actionsEl.createEl("button", {
-      cls: "synch-notice-action",
-      text: t("storage.openSettings"),
-    });
-    openSettingsButton.setAttribute("type", "button");
-    openSettingsButton.addEventListener("click", () => {
-      openSynchSettings(this.plugin);
-      notice.hide();
-    });
-
-    const isOfficialCloud =
-      getServerDeployment(this.getApiBaseUrl()) === "official_cloud";
-    if (isOfficialCloud && isBillingManagerRole(this.getOrganizationRole())) {
-      const upgradeButton = actionsEl.createEl("button", {
-        cls: "synch-notice-action mod-cta",
-        text: t("subscription.upgrade"),
-      });
-      upgradeButton.setAttribute("type", "button");
-      upgradeButton.addEventListener("click", () => {
-        this.openUpgradePage();
-        notice.hide();
-      });
-    }
-  }
-
   private cancelStorageRecheck(): void {
     if (this.storageRecheck !== undefined) {
       window.clearTimeout(this.storageRecheck);
@@ -959,7 +929,7 @@ export class SynchPluginController implements SynchSettingsController {
     }
   }
 
-  async refreshPausedStorage(afterPurge = false): Promise<void> {
+  private async refreshPausedStorage(afterPurge = false): Promise<void> {
     const vaultId = this.connectedVaultId();
     if (!this.storageIssue || !vaultId || this.isSyncEnabled()) return;
     const signal = this.readinessCoordinator.connectionSignal;

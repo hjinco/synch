@@ -474,19 +474,6 @@
   justify-content: center;
 }
 
-.synch-notice-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-}
-
-.synch-notice-action {
-  font-size: var(--font-ui-small);
-  height: auto;
-  padding: 0.3rem 0.65rem;
-}
-
 .synch-storage-warning .setting-item-control progress::-webkit-progress-value {
   background-color: var(--text-warning);
 }

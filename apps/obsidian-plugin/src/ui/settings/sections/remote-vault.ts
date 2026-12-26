@@ -68,7 +68,7 @@ export function addVaultDisconnectButton(
     );
 }
 
-export function openDeletedFilesModal(
+function openDeletedFilesModal(
   app: App,
   controller: SynchSettingsController,
   refresh: RefreshSettings,

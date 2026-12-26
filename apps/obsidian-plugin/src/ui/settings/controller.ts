@@ -52,7 +52,6 @@ export interface SynchSettingsController {
   syncNow(): Promise<void>;
   getStorageStatus(): SynchStorageStatus | null;
   getStorageDisplayState(): SynchStorageDisplayState;
-  refreshPausedStorage(): Promise<void>;
   watchStorageStatus(): void;
   unwatchStorageStatus(): void;
   getRemoteVaultStatusLabel(): string;

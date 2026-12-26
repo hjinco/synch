@@ -213,12 +213,9 @@ export const ja = {
     "storage.approaching": ({ usage }: { usage: string }) => `ストレージ上限に近づいています: ${usage}`,
     "storage.askAdminToUpgrade": "ストレージのアップグレードについては組織の管理者にお問い合わせください。",
     "storage.checking": "ストレージ使用量を確認中...",
-    "storage.deletedFiles": "削除済みファイル",
     "storage.label": "ストレージ",
     "storage.needsMore": "同期するにはストレージ容量がさらに必要です。",
     "storage.needsMoreWithUsage": ({ usage }: { usage: string }) => `${usage} — 同期するにはストレージ容量がさらに必要です。`,
-    "storage.openSettings": "Synch設定を開く",
-    "storage.resumeSync": "同期を再開",
     "storage.warning": ({ usage }: { usage: string }) => `ストレージが残りわずかです: ${usage}`,
     "subscription.canceling": ({ plan, periodEnd }: { plan: string; periodEnd: string }) =>
       `${plan}。現在の期間は${periodEnd}に終了します。`,
