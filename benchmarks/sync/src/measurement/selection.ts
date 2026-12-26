@@ -3,6 +3,7 @@ export const benchmarkSelection = {
   getSyncFileRules: () => ({
     includeImages: true, includeAudio: true, includeVideos: true, includePdf: true,
     includeOtherFiles: true, excludedFolders: [], includedHiddenFolders: [],
+    excludedPatterns: [],
   }),
   getVaultConfigSyncRules: () => ({
     enabled: false, mainSettings: true, appearance: true, themesAndSnippets: true,
