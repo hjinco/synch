@@ -384,7 +384,16 @@ export const de = {
     "error.vaultRestore": "Vault-Wiederherstellung fehlgeschlagen",
     "conflict.viewName": "Konflikte",
     "conflict.header": "Sync-Konflikte",
+    "vault.openVersionHistory": "Versionsverlauf öffnen",
+    "vault.versionHistoryDesc": "Frühere Versionen der aktiven Notiz prüfen und wiederherstellen.",
+    "conflict.banner": "Synchronisierungskonflikt",
+    "conflict.openOriginal": "Original öffnen",
+    "conflict.compare": "Vergleichen und zusammenführen",
+    "conflict.restoreOriginal": "Original wiederherstellen",
+    "conflict.unsaved": "Speichere die Änderungen an beiden Dateien, bevor du den Konflikt löst.",
     "conflict.openPane": "Konfliktansicht öffnen",
+    "conflict.settingsCount": ({ count }: { count: number }) => `${count} ungelöste Konfliktkopie${count === 1 ? "" : "n"}`,
+    "conflict.settingsEmpty": "Keine ungelösten Konfliktkopien.",
     "conflict.empty": "Keine Konfliktkopien gefunden. Synch speichert Konfliktkopien im selben Ordner wie die Originaldateien.",
     "conflict.loading": "Konfliktkopien werden gesucht...",
     "conflict.count": ({ count }: { count: number }) => `${count} Konfliktkopie${count === 1 ? "" : "n"}`,
@@ -394,11 +403,37 @@ export const de = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `Kopie ${copySize} · Original ${originalSize}`,
     "conflict.keepOriginal": "Original behalten",
     "conflict.keepCopy": "Kopie behalten",
+    "conflict.keepBoth": "Beides behalten",
     "conflict.merge": "Automatisch zusammenführen",
+    "conflict.applyMerged": "Zusammengeführtes Ergebnis anwenden",
+    "conflict.previewMerged": "Vorschau anzeigen",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `Abschnitt ${index} · Zeile ${startLine}`
+        : `Abschnitt ${index} · Zeilen ${startLine}–${endLine}`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `${chosen} von ${total} ${total === 1 ? "Abschnitt" : "Abschnitten"} ausgewählt`,
     "conflict.mergeUnavailable": "Beide Versionen schreiben dieselben Zeilen um und können daher nicht automatisch zusammengeführt werden. Bitte eine Version wählen.",
     "conflict.mergeAvailable": "Diese Kopie ergänzt das Original nur, daher kann sie sicher zusammengeführt werden.",
+    "conflict.selectAll": "Alle auswählen",
+    "conflict.selectFile": ({ name }: { name: string }) => `${name} auswählen`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count} ausgewählt`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `Original behalten (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `Kopie behalten (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `Original für ${count} ausgewählte${count === 1 ? "n Konflikt" : " Konflikte"} behalten und ${count === 1 ? "die Konfliktkopie" : "die Konfliktkopien"} verwerfen?`,
+    "conflict.selectOneCopyPerOriginal": "Wähle pro Originaldatei nur eine Konfliktkopie aus.",
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `${count} ausgewählte ${count === 1 ? "Originaldatei" : "Originaldateien"} durch ${count === 1 ? "ihre Konfliktkopie" : "ihre Konfliktkopien"} ersetzen?`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "Konflikt" : "Konflikte"} aufgelöst.`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `${resolved} ${resolved === 1 ? "Konflikt" : "Konflikte"} aufgelöst. ${skipped} übersprungen: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "Konflikt" : "Konflikte"}`,
     "conflict.resolve": "Auflösen",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `Original „${path}“ behalten und diese Konfliktkopie verwerfen?`,
+    "conflict.confirmRestore": ({ path }: { path: string }) => `„${path}“ aus dieser Kopie wiederherstellen und die Konfliktkopie entfernen?`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `„${path}“ durch diese Konfliktkopie ersetzen?`,
     "conflict.resolveMerge": ({ path }: { path: string }) => `Beide Versionen in „${path}“ zusammenführen und die Konfliktkopie entfernen?`,
     "conflict.resolveFailed": ({ message }: { message: string }) => `Konflikt konnte nicht aufgelöst werden: ${message}`,

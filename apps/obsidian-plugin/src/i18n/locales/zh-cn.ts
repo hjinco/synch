@@ -383,7 +383,16 @@ export const zhCn = {
     "error.vaultRestore": "Vault 恢复失败",
     "conflict.viewName": "冲突",
     "conflict.header": "同步冲突",
+    "vault.openVersionHistory": "打开版本历史",
+    "vault.versionHistoryDesc": "查看并恢复当前笔记的历史版本。",
+    "conflict.banner": "同步冲突副本",
+    "conflict.openOriginal": "打开原文件",
+    "conflict.compare": "比较并合并",
+    "conflict.restoreOriginal": "恢复原文件",
+    "conflict.unsaved": "请先保存两个文件的更改，再解决冲突。",
     "conflict.openPane": "打开冲突视图",
+    "conflict.settingsCount": ({ count }: { count: number }) => `${count} 个未解决的冲突副本`,
+    "conflict.settingsEmpty": "没有未解决的冲突副本。",
     "conflict.empty": "没有找到冲突副本。冲突副本保存在原文件所在的文件夹中。",
     "conflict.loading": "正在查找冲突副本...",
     "conflict.count": ({ count }: { count: number }) => `${count} 个冲突副本`,
@@ -393,11 +402,37 @@ export const zhCn = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `副本 ${copySize} · 原文件 ${originalSize}`,
     "conflict.keepOriginal": "保留原文件",
     "conflict.keepCopy": "保留副本",
+    "conflict.keepBoth": "保留两者",
     "conflict.merge": "自动合并",
+    "conflict.applyMerged": "应用合并结果",
+    "conflict.previewMerged": "预览合并结果",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `差异块 ${index} · 第 ${startLine} 行`
+        : `差异块 ${index} · 第 ${startLine}–${endLine} 行`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `已选择 ${chosen} / ${total} 处差异`,
     "conflict.mergeUnavailable": "两个版本重写了相同的行，无法自动合并。请选择保留其中一个。",
     "conflict.mergeAvailable": "此副本仅在原文件后追加内容，可以安全合并。",
+    "conflict.selectAll": "全选",
+    "conflict.selectFile": ({ name }: { name: string }) => `选择 ${name}`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `已选择 ${count} 项`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `保留原文件 (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `保留副本 (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `保留所选 ${count} 个冲突的原文件并丢弃其冲突副本？`,
+    "conflict.selectOneCopyPerOriginal": "每个原始文件只能选择一个冲突副本。",
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `用冲突副本替换所选的 ${count} 个原文件？`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `已解决 ${count} 个冲突。`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `已解决 ${resolved} 个冲突，跳过 ${skipped} 个：${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} 个冲突`,
     "conflict.resolve": "解决",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `保留原文件“${path}”并丢弃此冲突副本？`,
+    "conflict.confirmRestore": ({ path }: { path: string }) => `从此副本恢复“${path}”并删除冲突副本吗？`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `用此冲突副本替换“${path}”？`,
     "conflict.resolveMerge": ({ path }: { path: string }) => `将两个版本合并到“${path}”并删除冲突副本？`,
     "conflict.resolveFailed": ({ message }: { message: string }) => `无法解决冲突：${message}`,

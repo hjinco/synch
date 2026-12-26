@@ -27,6 +27,7 @@ import {
   SYNCH_CONFLICT_VIEW_TYPE,
   SynchConflictView,
 } from "./ui/conflicts/conflict-view";
+import { registerConflictFileActions } from "./ui/conflicts/conflict-file-actions";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
@@ -131,6 +132,7 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
+      registerConflictFileActions(this, controller);
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();
@@ -261,6 +263,7 @@ export default class SynchPlugin extends Plugin {
    * the vault once per file.
    */
   private registerConflictViewEvents(controller: SynchPluginController): void {
+    controller.refreshConflictCount();
     const refresh = (file: TAbstractFile, oldPath?: string) => {
       controller.refreshConflictViews(file instanceof TFile
         ? [file.path, ...(oldPath ? [oldPath] : [])]
@@ -288,7 +291,11 @@ export default class SynchPlugin extends Plugin {
 
   private handleUiEvent(event: SynchUiEvent): void {
     this.settingsTab?.handleUiEvent(event);
-    if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
+    if (
+      event.type === "sync-status-changed" ||
+      event.type === "storage-status-changed" ||
+      event.type === "conflict-count-changed"
+    ) {
       this.refreshStatusIndicators();
     }
     if (event.type === "blocked-file-changed") {

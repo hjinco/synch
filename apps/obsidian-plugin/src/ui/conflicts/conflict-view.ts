@@ -9,8 +9,13 @@ import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { LiveRegionAnnouncer } from "../live-region";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
-import { ConflictPreviewModal } from "./conflict-preview-modal";
-import type { ConflictPreview } from "./conflict-preview";
+import { openConflictComparison } from "./conflict-comparison";
+import {
+  snapshotForBulk,
+  type BulkConflictSnapshot,
+  type ConflictPreview,
+  type ConflictSnapshot,
+} from "./conflict-preview";
 
 export const SYNCH_CONFLICT_VIEW_TYPE = "synch-conflict-view";
 
@@ -22,7 +27,7 @@ export interface ConflictViewController {
   resolveConflict(
     copyPath: string,
     action: ConflictAction,
-    preview: ConflictPreview,
+    preview: ConflictSnapshot,
   ): Promise<void>;
   hideConflict(copyPath: string): void;
 }
@@ -38,9 +43,11 @@ export class SynchConflictView extends ItemView {
   private requestId = 0;
   private loading = false;
   private conflicts: SynchConflictFile[] = [];
+  private readonly selectedPaths = new Set<string>();
   private refreshTimer: number | null = null;
   private closed = false;
   private resolving = false;
+  private previewingCopyPath: string | null = null;
   private loadError: string | null = null;
   private refreshButton: HTMLButtonElement | null = null;
   private restoreRefreshFocus = false;
@@ -118,15 +125,26 @@ export class SynchConflictView extends ItemView {
       // user opens a comparison, including whether automatic merge is possible.
       this.loadError = null;
       this.conflicts = conflicts;
+      this.pruneSelection();
     } catch (error) {
       if (requestId !== this.requestId) return;
 
       this.conflicts = [];
+      this.selectedPaths.clear();
       this.loadError = error instanceof Error ? error.message : String(error);
     } finally {
       if (requestId === this.requestId) {
         this.loading = false;
         this.render();
+      }
+    }
+  }
+
+  private pruneSelection(): void {
+    const valid = new Set(this.conflicts.map((conflict) => conflict.copyPath));
+    for (const path of this.selectedPaths) {
+      if (!valid.has(path)) {
+        this.selectedPaths.delete(path);
       }
     }
   }
@@ -161,9 +179,14 @@ export class SynchConflictView extends ItemView {
           return;
         }
 
+        this.renderSelectAll(root);
+
         const list = root.createDiv({ cls: "synch-conflict-list" });
         for (const conflict of this.conflicts) {
           this.renderRow(list, conflict);
+        }
+        if (this.selectedPaths.size > 0) {
+          this.renderBulkBar(root);
         }
         if (!this.loading) {
           this.announcer?.polite(t("conflict.count", { count: this.conflicts.length }));
@@ -171,6 +194,7 @@ export class SynchConflictView extends ItemView {
       },
       {
         rowSelector: ".synch-conflict-row",
+        scrollSelector: ".synch-conflict-list",
         fallbackSelector: `[${FOCUS_KEY_ATTR}="conflict:refresh"]`,
       },
     );
@@ -209,19 +233,65 @@ export class SynchConflictView extends ItemView {
     this.refreshButton = refresh;
   }
 
+  private renderSelectAll(root: HTMLElement): void {
+    const row = root.createEl("label", { cls: "synch-conflict-select-all" });
+    const checkbox = row.createEl("input", {
+      cls: "synch-conflict-checkbox",
+      attr: { type: "checkbox" },
+    });
+    const selectedCount = this.selectedPaths.size;
+    checkbox.checked = this.conflicts.length > 0 && selectedCount === this.conflicts.length;
+    checkbox.indeterminate = selectedCount > 0 && selectedCount < this.conflicts.length;
+    checkbox.disabled = this.loading || this.resolving;
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        for (const conflict of this.conflicts) {
+          this.selectedPaths.add(conflict.copyPath);
+        }
+      } else {
+        this.selectedPaths.clear();
+      }
+      this.render();
+    });
+    row.createSpan({ text: t("conflict.selectAll") });
+  }
+
   /**
    * One copy per row, named by the file the user knows (the original) rather
    * than the long `.sync-conflict-*` name; the copy's own path stays available
    * in the tooltip. Only actions that cannot lose content are offered here.
    */
   private renderRow(container: HTMLElement, conflict: SynchConflictFile): void {
+    const selected = this.selectedPaths.has(conflict.copyPath);
     const row = container.createDiv({ cls: "synch-conflict-row" });
     if (!conflict.originalExists) row.addClass("is-missing-original");
+    if (selected) row.addClass("is-selected");
 
-    const top = row.createDiv({ cls: "synch-conflict-row-top" });
+    const fileName = basename(conflict.originalPath);
+    const checkbox = row.createEl("input", {
+      cls: "synch-conflict-checkbox synch-conflict-row-checkbox",
+      attr: {
+        type: "checkbox",
+        "aria-label": t("conflict.selectFile", { name: fileName }),
+      },
+    });
+    checkbox.setAttribute(FOCUS_KEY_ATTR, `conflict:select:${conflict.copyPath}`);
+    checkbox.checked = selected;
+    checkbox.disabled = this.loading || this.resolving;
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        this.selectedPaths.add(conflict.copyPath);
+      } else {
+        this.selectedPaths.delete(conflict.copyPath);
+      }
+      this.render();
+    });
+
+    const body = row.createDiv({ cls: "synch-conflict-row-body" });
+    const top = body.createDiv({ cls: "synch-conflict-row-top" });
     const name = createNativeButton(top, {
       ariaLabel: conflict.originalPath,
-      text: basename(conflict.originalPath),
+      text: fileName,
       cls: "synch-conflict-row-name",
       tooltip: `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`,
       onClick: () => {
@@ -236,6 +306,7 @@ export class SynchConflictView extends ItemView {
       icon: "x",
       tooltip: t("conflict.dismissHint"),
       onClick: () => {
+        this.selectedPaths.delete(conflict.copyPath);
         this.controller.hideConflict(conflict.copyPath);
         void this.refresh();
       },
@@ -244,9 +315,9 @@ export class SynchConflictView extends ItemView {
 
     const location = [parentPath(conflict.originalPath), formatConflictTime(conflict.modifiedAt)]
       .filter((part): part is string => Boolean(part));
-    row.createDiv({ text: location.join(" · "), cls: "synch-conflict-row-meta" });
+    body.createDiv({ text: location.join(" · "), cls: "synch-conflict-row-meta" });
     if (conflict.originalSize !== null) {
-      row.createDiv({
+      body.createDiv({
         text: t("conflict.sizeDifference", {
           copySize: formatBytes(conflict.copySize),
           originalSize: formatBytes(conflict.originalSize),
@@ -256,27 +327,54 @@ export class SynchConflictView extends ItemView {
     }
 
     if (!conflict.originalExists) {
-      row.createDiv({
+      body.createDiv({
         text: t("conflict.originalMissing"),
         cls: "synch-conflict-row-warning",
       });
     }
 
-    const actions = row.createDiv({ cls: "synch-conflict-row-actions" });
-    const resolveButton = this.addButton(actions, `${t("conflict.resolve")}…`, () => this.openPreview(conflict));
+    const isPreviewing = this.previewingCopyPath === conflict.copyPath;
+    const actions = body.createDiv({ cls: "synch-conflict-row-actions" });
+    const resolveButton = this.addButton(
+      actions,
+      isPreviewing ? t("preview.loading") : `${t("conflict.resolve")}…`,
+      () => this.openPreview(conflict),
+    );
+    if (isPreviewing) {
+      resolveButton.disabled = true;
+    }
     resolveButton.setAttribute(FOCUS_KEY_ATTR, `conflict:resolve:${conflict.copyPath}`);
+  }
+
+  private renderBulkBar(root: HTMLElement): void {
+    const count = this.selectedPaths.size;
+    const footer = root.createDiv({ cls: "synch-conflict-bulk-bar" });
+    footer.createDiv({
+      cls: "synch-conflict-bulk-count",
+      text: t("conflict.selectedCount", { count }),
+    });
+    const actions = footer.createDiv({ cls: "synch-conflict-bulk-actions" });
+    this.addButton(
+      actions,
+      t("conflict.keepOriginalCount", { count }),
+      () => this.applyBulkAction("keep-original"),
+    );
+    this.addButton(
+      actions,
+      t("conflict.keepCopyCount", { count }),
+      () => this.applyBulkAction("keep-copy"),
+    );
   }
 
   private addButton(
     container: HTMLElement,
     label: string,
     onClick: () => void | Promise<void>,
-    primary = false,
   ): HTMLButtonElement {
     return createNativeButton(container, {
       ariaLabel: label,
       text: label,
-      cls: primary ? "synch-conflict-action mod-cta" : "synch-conflict-action",
+      cls: "synch-conflict-action",
       disabled: this.loading || this.resolving,
       onClick: () => {
         void onClick();
@@ -293,32 +391,78 @@ export class SynchConflictView extends ItemView {
     }
   }
 
-  /** Asks for confirmation, then applies one resolution to the vault. */
-  private async applyAction(
-    conflict: SynchConflictFile,
-    action: ConflictAction,
-    preview: ConflictPreview,
-  ): Promise<void> {
-    const path = conflict.originalPath;
-    const [question, done] = action === "keep-original"
-      ? [t("conflict.resolveKeepOriginal", { path }), t("conflict.resolvedKeepOriginal")]
-      : action === "keep-copy"
-        ? [t("conflict.resolveKeepCopy", { path }), t("conflict.resolvedKeepCopy")]
-        : [t("conflict.resolveMerge", { path }), t("conflict.resolvedMerge")];
-    if (!(await openConfirmModal(this.app, question, t("conflict.resolve")))) return;
+  private async applyBulkAction(action: "keep-original" | "keep-copy"): Promise<void> {
+    const selected = this.conflicts.filter((conflict) => this.selectedPaths.has(conflict.copyPath));
+    if (selected.length === 0) return;
+
+    if (action === "keep-copy" && new Set(selected.map((item) => item.originalPath)).size < selected.length) {
+      new Notice(t("conflict.selectOneCopyPerOriginal"));
+      return;
+    }
 
     this.resolving = true;
     this.render();
+    const prepared: Array<{ conflict: SynchConflictFile; snapshot: BulkConflictSnapshot }> = [];
+    const failures: Array<{ path: string; message: string }> = [];
+    const recordFailure = (conflict: SynchConflictFile, error: unknown) => {
+      failures.push({
+        path: conflict.originalPath,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    };
+    let resolved = 0;
     try {
-      await this.controller.resolveConflict(conflict.copyPath, action, preview);
-      new Notice(done);
+      // Freeze the entire batch before confirmation, including absent originals.
+      for (const conflict of selected) {
+        if (this.closed) return;
+        try {
+          const preview = await this.controller.previewConflict(conflict.copyPath);
+          prepared.push({ conflict, snapshot: await snapshotForBulk(preview) });
+        } catch (error) {
+          recordFailure(conflict, error);
+        }
+      }
+
+      if (this.closed) return;
+      const count = prepared.length;
+      if (count > 0) {
+        const question = action === "keep-original"
+          ? t("conflict.bulkConfirmKeepOriginal", { count })
+          : t("conflict.bulkConfirmKeepCopy", { count });
+        const confirmLabel = action === "keep-original"
+          ? t("conflict.keepOriginalCount", { count })
+          : t("conflict.keepCopyCount", { count });
+        if (!(await openConfirmModal(this.app, question, confirmLabel)) || this.closed) return;
+      }
+
+      for (const { conflict, snapshot } of prepared) {
+        try {
+          await this.controller.resolveConflict(conflict.copyPath, action, snapshot);
+          this.selectedPaths.delete(conflict.copyPath);
+          resolved += 1;
+        } catch (error) {
+          recordFailure(conflict, error);
+        }
+      }
+
+      if (failures.length === 0) {
+        new Notice(t("conflict.bulkResolved", { count: resolved }));
+      } else {
+        const details = failures
+          .slice(0, 5)
+          .map((failure) => `${failure.path} (${failure.message})`)
+          .join("; ");
+        const suffix = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
+        new Notice(
+          t("conflict.bulkSummary", {
+            resolved,
+            skipped: failures.length,
+            details: `${details}${suffix}`,
+          }),
+        );
+      }
+
       await this.refresh();
-    } catch (error) {
-      new Notice(
-        t("conflict.resolveFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
     } finally {
       this.resolving = false;
       if (!this.closed) this.render();
@@ -326,21 +470,31 @@ export class SynchConflictView extends ItemView {
   }
 
   private async openPreview(conflict: SynchConflictFile): Promise<void> {
+    if (this.previewingCopyPath !== null || this.resolving) {
+      return;
+    }
+
+    this.previewingCopyPath = conflict.copyPath;
+    this.render();
     try {
-      const preview = await this.controller.previewConflict(conflict.copyPath);
-      new ConflictPreviewModal(this.app, {
-        conflict,
-        preview,
-        onChoose: (action) => {
-          void this.applyAction(conflict, action, preview);
+      await openConflictComparison(this.app, this.controller, conflict, {
+        active: () => !this.closed,
+        setResolving: (value) => {
+          this.resolving = value;
+          if (!this.closed) this.render();
         },
-      }).open();
-    } catch (error) {
-      new Notice(
-        t("conflict.resolveFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+        resolved: async () => {
+          this.selectedPaths.delete(conflict.copyPath);
+          await this.refresh();
+        },
+      });
+    } finally {
+      if (this.previewingCopyPath === conflict.copyPath) {
+        this.previewingCopyPath = null;
+      }
+      if (!this.closed) {
+        this.render();
+      }
     }
   }
 }

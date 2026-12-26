@@ -45,7 +45,7 @@ import { SynchRemoteVaultController } from "../ui/remote-vault/remote-vault-cont
 import { SynchVersionHistoryController } from "../ui/version-history/version-history-controller";
 import { SynchConflictController } from "../ui/conflicts/conflict-controller";
 import type { ConflictAction } from "../ui/conflicts/conflict-files";
-import type { ConflictPreview } from "../ui/conflicts/conflict-preview";
+import type { ConflictPreview, ConflictSnapshot } from "../ui/conflicts/conflict-preview";
 import type { SynchUiEvent } from "../ui/ui-events";
 import type { HistoryRequestSource, VersionHistoryViewState } from "../ui/version-history/version-history-view";
 import type {
@@ -126,16 +126,16 @@ export class SynchPluginController implements SynchSettingsController {
       notifyError: (error, phase) => {
         this.notifyError(error, getErrorContextKeyForPhase(phase));
       },
-      formatSyncConflictNotice: (event) => {
-        if (event.reason === "remote_path_collision" && event.conflictPath) {
-          return t("sync.pathCollision", { path: event.conflictPath });
+      formatSyncConflictNotice: (event, hideNotice) => {
+        if (!event.conflictPath) {
+          return t("sync.conflictRemoteKept", { path: event.originalPath });
         }
 
-        if (event.op === "upsert" && event.conflictPath) {
-          return t("sync.conflictLocalSaved", { path: event.conflictPath });
-        }
-
-        return t("sync.conflictRemoteKept", { path: event.originalPath });
+        this.conflictController.queueCountRefresh();
+        const text = event.reason === "remote_path_collision"
+          ? t("sync.pathCollision", { path: event.conflictPath })
+          : t("sync.conflictLocalSaved", { path: event.conflictPath });
+        return this.buildSyncConflictNoticeFragment(text, hideNotice);
       },
       formatRollbackDetectedNotice: (event) =>
         t("sync.rollbackDetected", { path: event.path ?? event.entryId }),
@@ -173,6 +173,7 @@ export class SynchPluginController implements SynchSettingsController {
     },
     onVaultUnavailable: () => this.clearStorageIssue(),
     onStop: () => {
+      this.conflictController.stop();
       this.cancelStorageRecheck();
       this.storageIssue = null;
       this.vaultSettingsService.clear();
@@ -196,7 +197,12 @@ export class SynchPluginController implements SynchSettingsController {
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
     refreshUi: () => this.refreshUi(),
   });
-  private readonly conflictController = new SynchConflictController({ plugin: this.plugin });
+  private readonly conflictController = new SynchConflictController({
+    plugin: this.plugin,
+    onConflictCountChange: () => {
+      this.emitUiEvent({ type: "conflict-count-changed" });
+    },
+  });
   private readonly remoteVaultController = new SynchRemoteVaultController({
     plugin: this.plugin,
     remoteVaultManager: this.remoteVaultManager,
@@ -801,6 +807,14 @@ export class SynchPluginController implements SynchSettingsController {
     await this.conflictController.openPane();
   }
 
+  getConflictCount(): number {
+    return this.conflictController.getConflictCount();
+  }
+
+  refreshConflictCount(): number {
+    return this.conflictController.refreshConflictCount();
+  }
+
   refreshConflictViews(paths?: readonly string[]): void {
     this.conflictController.refreshViews(paths);
   }
@@ -818,7 +832,7 @@ export class SynchPluginController implements SynchSettingsController {
     return await this.conflictController.previewConflict(copyPath);
   }
 
-  async resolveConflict(copyPath: string, action: ConflictAction, preview: ConflictPreview): Promise<void> {
+  async resolveConflict(copyPath: string, action: ConflictAction, preview: ConflictSnapshot): Promise<void> {
     await this.conflictController.resolveConflict(copyPath, action, preview);
   }
 
@@ -904,6 +918,30 @@ export class SynchPluginController implements SynchSettingsController {
     }
 
     this.refreshUi();
+  }
+
+  private buildSyncConflictNoticeFragment(
+    text: string,
+    hideNotice?: () => void,
+  ): string | DocumentFragment {
+    if (typeof createFragment !== "function") {
+      return text;
+    }
+
+    return createFragment((fragment) => {
+      const container = fragment.createDiv({ cls: "synch-conflict-notice" });
+      container.createDiv({ cls: "synch-conflict-notice-message", text });
+      const actions = container.createDiv({ cls: "synch-conflict-notice-actions" });
+      const button = actions.createEl("button", {
+        cls: "mod-cta synch-conflict-notice-button",
+        text: t("conflict.openPane"),
+        attr: { type: "button" },
+      });
+      button.addEventListener("click", () => {
+        hideNotice?.();
+        void this.openConflictPane();
+      });
+    });
   }
 
   private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {

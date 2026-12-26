@@ -35,7 +35,7 @@ describe("conflict comparison snapshots", () => {
   it("uses captured missing-original contents and availability, even if list metadata is stale", () => {
     const { modal, vault } = openModal(preview(null, "captured copy\n"));
     expect(getCreatedElementTexts()).toContain("captured copy\n");
-    expect(buttonTexts()).toEqual(["Keep copy"]);
+    expect(buttonTexts()).toEqual(["Restore original"]);
     expect(vault.readBinary).not.toHaveBeenCalled();
     modal.onClose();
   });

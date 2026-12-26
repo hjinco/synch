@@ -179,4 +179,34 @@ describe("SynchStatusBar", () => {
       expect(item.getAttribute("data-synch-storage-state")).toBe(warning);
     },
   );
+
+  it("displays a clickable conflict count badge and clears it at zero", () => {
+    const plugin = createStatusPlugin();
+    let conflictCount = 3;
+    const state = createState("up_to_date", 100, { getConflictCount: () => conflictCount });
+    const bar = new SynchStatusBar(plugin, state);
+    bar.initialize();
+
+    const item = plugin.addedStatusBarItems[0];
+    const badge = item.querySelector(".synch-status-bar-conflicts") as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toBe("3 conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("3");
+    expect(item.classList.contains("synch-status-has-conflicts")).toBe(true);
+
+    badge.click();
+    expect(state.openConflictPane).toHaveBeenCalledOnce();
+    expect(plugin.openedSettings).toEqual([]);
+
+    conflictCount = 1;
+    bar.refresh();
+    expect(badge.textContent).toBe("1 conflict");
+
+    conflictCount = 0;
+    bar.refresh();
+    expect(item.querySelector(".synch-status-bar-conflicts")).toBeNull();
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
+    expect(item.classList.contains("synch-status-has-conflicts")).toBe(false);
+    expect(item.children).toHaveLength(1);
+  });
 });

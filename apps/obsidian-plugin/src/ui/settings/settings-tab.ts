@@ -11,6 +11,7 @@ import {
   type SynchSettingDefinitionsHost,
 } from "./setting-definitions";
 import type {
+  ConflictRowSettingControls,
   StorageRowSettingControls,
   SyncRowSettingControls,
 } from "./sections";
@@ -19,6 +20,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private signInButton: ButtonComponent | null = null;
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
+  private conflictRowControls: ConflictRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
   private isRetryingConnection = false;
@@ -62,6 +64,7 @@ export class SynchSettingTab extends PluginSettingTab {
     this.syncRowControls = null;
     this.storageRowControls?.dispose();
     this.storageRowControls = null;
+    this.conflictRowControls = null;
   }
 
   /**
@@ -85,6 +88,9 @@ export class SynchSettingTab extends PluginSettingTab {
         return;
       case "blocked-file-changed":
         this.syncRowControls?.refreshBlockedFileWarning();
+        return;
+      case "conflict-count-changed":
+        this.conflictRowControls?.refreshConflictCount();
         return;
     }
   }
@@ -115,6 +121,9 @@ export class SynchSettingTab extends PluginSettingTab {
       },
       setStorageRowControls: (controls) => {
         this.storageRowControls = controls;
+      },
+      setConflictRowControls: (controls) => {
+        this.conflictRowControls = controls;
       },
     };
   }

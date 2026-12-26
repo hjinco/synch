@@ -31,7 +31,7 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
-it("refreshes status indicators only for sync and storage events", () => {
+it("refreshes status indicators only for sync, storage, and conflict count events", () => {
   const plugin = createPlugin();
   const handleUiEvent = vi.fn();
   const queueRefresh = vi.fn();
@@ -59,6 +59,11 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
+
+  plugin["handleUiEvent"]({ type: "conflict-count-changed" });
+  expect(desktop).toHaveBeenCalledTimes(3);
+  expect(mobile).toHaveBeenCalledTimes(3);
+  expect(handleUiEvent).toHaveBeenLastCalledWith({ type: "conflict-count-changed" });
 });
 
 it("wires file-open, active-leaf-change, and layout-change to version history refresh handlers", () => {
@@ -108,6 +113,7 @@ async function loadPlugin({
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
     on: vi.fn(),
     getLeavesOfType: () => [],
+    iterateAllLeaves: vi.fn(),
     ensureSideLeaf: vi.fn(),
   };
   const vault = createTestPlugin().app.vault;

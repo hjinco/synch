@@ -315,6 +315,8 @@ export const en = {
     "vault.passwordSequence": "Password cannot be a simple sequence.",
     "vault.passwordPlaceholder": "Enter vault password",
     "vault.showPassword": "Show password",
+    "vault.openVersionHistory": "Open version history",
+    "vault.versionHistoryDesc": "Inspect and restore previous versions of the active note.",
     "vault.viewDeletedFiles": "View deleted files",
     "vault.deletedFilesDesc": "Review synced files that were deleted from this vault.",
     "vault.disconnected": ({ label }: { label: string }) => `Vault ${label} disconnected from this device.`,
@@ -358,7 +360,14 @@ export const en = {
     "version.viewHistory": "View version history",
     "conflict.viewName": "Conflicts",
     "conflict.header": "Sync conflicts",
+    "conflict.banner": "Sync conflict copy",
+    "conflict.openOriginal": "Open original",
+    "conflict.compare": "Compare and merge",
+    "conflict.restoreOriginal": "Restore original",
+    "conflict.unsaved": "Save changes to both files before resolving the conflict.",
     "conflict.openPane": "Open conflict view",
+    "conflict.settingsCount": ({ count }: { count: number }) => `${count} unresolved conflict ${count === 1 ? "copy" : "copies"}`,
+    "conflict.settingsEmpty": "No unresolved conflict copies.",
     "conflict.empty": "No conflict copies found. Synch saves conflict copies next to the original files.",
     "conflict.loading": "Looking for conflict copies...",
     "conflict.count": ({ count }: { count: number }) => `${count} conflict ${count === 1 ? "copy" : "copies"}`,
@@ -368,11 +377,37 @@ export const en = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `Copy ${copySize} · original ${originalSize}`,
     "conflict.keepOriginal": "Keep original",
     "conflict.keepCopy": "Keep copy",
+    "conflict.keepBoth": "Keep both",
     "conflict.merge": "Merge automatically",
+    "conflict.applyMerged": "Apply merged result",
+    "conflict.previewMerged": "Preview merged",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `Hunk ${index} · Line ${startLine}`
+        : `Hunk ${index} · Lines ${startLine}–${endLine}`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `${chosen} of ${total} ${total === 1 ? "hunk" : "hunks"} chosen`,
     "conflict.mergeUnavailable": "The two versions rewrite the same lines, so they cannot be combined automatically. Choose one to keep.",
     "conflict.mergeAvailable": "This copy only adds to the original, so it can be combined safely.",
+    "conflict.selectAll": "Select all",
+    "conflict.selectFile": ({ name }: { name: string }) => `Select ${name}`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count} selected`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `Keep original (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `Keep copy (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `Keep the original for ${count} selected ${count === 1 ? "conflict" : "conflicts"} and discard ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+    "conflict.selectOneCopyPerOriginal": "Select only one conflict copy per original file.",
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `Replace ${count} selected ${count === 1 ? "original" : "originals"} with ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `Resolved ${count} ${count === 1 ? "conflict" : "conflicts"}.`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `Resolved ${resolved} ${resolved === 1 ? "conflict" : "conflicts"}. ${skipped} skipped: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "conflict" : "conflicts"}`,
     "conflict.resolve": "Resolve",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `Keep the original “${path}” and discard this conflict copy?`,
+    "conflict.confirmRestore": ({ path }: { path: string }) => `Restore “${path}” from this copy and remove the conflict copy?`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `Replace “${path}” with this conflict copy?`,
     "conflict.resolveMerge": ({ path }: { path: string }) => `Merge both versions into “${path}” and remove the conflict copy?`,
     "conflict.resolveFailed": ({ message }: { message: string }) => `Conflict could not be resolved: ${message}`,

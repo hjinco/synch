@@ -134,4 +134,37 @@ describe("SynchMobileStatusIndicator", () => {
 
     expect(root.contains(item)).toBe(false);
   });
+
+  it("shows a conflict count badge, opens conflict view on click, and hides at zero", () => {
+    let conflictCount = 2;
+    let warning = false;
+    const state = createState("up_to_date", 100, {
+      getConflictCount: () => conflictCount,
+      getStorageDisplayState: () => warning ? "near_limit" : "normal",
+    });
+    const { item, plugin, indicator } = renderIndicator(state);
+
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("2");
+    expect(item.querySelector(".synch-mobile-status-indicator-badge")?.textContent).toBe("2");
+    expect(item.children[0].getAttribute("data-icon")).toBe("git-merge");
+
+    item.click();
+    expect(state.openConflictPane).toHaveBeenCalledOnce();
+    expect(plugin.openedSettings).toEqual([]);
+
+    warning = true;
+    indicator.refresh();
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+    item.click();
+    expect(getOpenedMenus()).toHaveLength(1);
+    expect(state.openConflictPane).toHaveBeenCalledOnce();
+
+    warning = false;
+    conflictCount = 0;
+    indicator.refresh();
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
+    expect(item.querySelector(".synch-mobile-status-indicator-badge")).toBeNull();
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
+  });
 });

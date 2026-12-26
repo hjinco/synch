@@ -22,6 +22,7 @@ import {
   populateServerUrlSetting,
   populateStorageStatusSetting,
   populateSubscriptionSetting,
+  populateSyncConflictsSetting,
   populateSyncDiagnosticsSetting,
   populateSyncPausedSetting,
   populateSyncStatusSetting,
@@ -29,7 +30,9 @@ import {
   addVaultDisconnectButton,
   populateRemoteVaultSetting,
   populateVaultManageSetting,
+  populateVersionHistorySetting,
   type ApiBaseUrlSettingOptions,
+  type ConflictRowSettingControls,
   type StorageRowSettingControls,
   type SyncRowSettingControls,
 } from "./sections";
@@ -59,6 +62,7 @@ export interface SynchSettingDefinitionsHost {
   requestRefresh(): void;
   setSyncRowControls(controls: SyncRowSettingControls | null): void;
   setStorageRowControls(controls: StorageRowSettingControls | null): void;
+  setConflictRowControls(controls: ConflictRowSettingControls | null): void;
 }
 
 /**
@@ -273,11 +277,23 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  definitions.push({
-    name: t("deleted.header"),
-    aliases: [t("vault.viewDeletedFiles")],
-    render: (setting) => populateDeletedFilesSetting(setting, host.app, controller, requestRefresh),
-  });
+  definitions.push(
+    {
+      name: t("conflict.header"),
+      aliases: [t("conflict.openPane")],
+      render: (setting) => host.setConflictRowControls(populateSyncConflictsSetting(setting, controller)),
+    },
+    {
+      name: t("version.header"),
+      aliases: [t("vault.openVersionHistory")],
+      render: (setting) => populateVersionHistorySetting(setting, controller),
+    },
+    {
+      name: t("deleted.header"),
+      aliases: [t("vault.viewDeletedFiles")],
+      render: (setting) => populateDeletedFilesSetting(setting, host.app, controller, requestRefresh),
+    },
+  );
 
   definitions.push({
     type: "group",

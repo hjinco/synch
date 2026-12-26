@@ -10,3 +10,7 @@ export interface StorageRowSettingControls {
   refreshStorageStatus(): void;
   dispose(): void;
 }
+
+export interface ConflictRowSettingControls {
+  refreshConflictCount(): void;
+}

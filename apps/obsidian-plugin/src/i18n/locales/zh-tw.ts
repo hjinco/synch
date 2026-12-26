@@ -383,7 +383,16 @@ export const zhTw = {
     "error.vaultRestore": "Vault 還原失敗",
     "conflict.viewName": "衝突",
     "conflict.header": "同步衝突",
+    "vault.openVersionHistory": "開啟版本記錄",
+    "vault.versionHistoryDesc": "檢視並還原目前筆記的歷史版本。",
+    "conflict.banner": "同步衝突副本",
+    "conflict.openOriginal": "開啟原始檔案",
+    "conflict.compare": "比較並合併",
+    "conflict.restoreOriginal": "還原原始檔案",
+    "conflict.unsaved": "請先儲存兩個檔案的變更，再解決衝突。",
     "conflict.openPane": "開啟衝突檢視器",
+    "conflict.settingsCount": ({ count }: { count: number }) => `${count} 個未解決的衝突副本`,
+    "conflict.settingsEmpty": "沒有未解決的衝突副本。",
     "conflict.empty": "沒有找到衝突副本。衝突副本會儲存在原始檔案所在的資料夾中。",
     "conflict.loading": "正在尋找衝突副本...",
     "conflict.count": ({ count }: { count: number }) => `${count} 個衝突副本`,
@@ -393,11 +402,37 @@ export const zhTw = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `副本 ${copySize} · 原檔案 ${originalSize}`,
     "conflict.keepOriginal": "保留原檔案",
     "conflict.keepCopy": "保留副本",
+    "conflict.keepBoth": "保留兩者",
     "conflict.merge": "自動合併",
+    "conflict.applyMerged": "套用合併結果",
+    "conflict.previewMerged": "預覽合併結果",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `差異區塊 ${index} · 第 ${startLine} 行`
+        : `差異區塊 ${index} · 第 ${startLine}–${endLine} 行`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `已選擇 ${chosen} / ${total} 處差異`,
     "conflict.mergeUnavailable": "兩個版本重寫了相同的行，無法自動合併。請選擇保留其中一個。",
     "conflict.mergeAvailable": "此副本僅在原檔案後追加內容，可以安全合併。",
+    "conflict.selectAll": "全選",
+    "conflict.selectFile": ({ name }: { name: string }) => `選擇 ${name}`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `已選擇 ${count} 項`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `保留原檔案 (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `保留副本 (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `保留所選 ${count} 個衝突的原檔案並捨棄其衝突副本？`,
+    "conflict.selectOneCopyPerOriginal": "每個原始檔案只能選取一個衝突副本。",
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `以衝突副本取代所選的 ${count} 個原檔案？`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `已解決 ${count} 個衝突。`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `已解決 ${resolved} 個衝突，略過 ${skipped} 個：${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} 個衝突`,
     "conflict.resolve": "解決",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `保留原檔案「${path}」並捨棄此衝突副本？`,
+    "conflict.confirmRestore": ({ path }: { path: string }) => `要從此副本還原「${path}」並移除衝突副本嗎？`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `以此衝突副本取代「${path}」？`,
     "conflict.resolveMerge": ({ path }: { path: string }) => `將兩個版本合併到「${path}」並刪除衝突副本？`,
     "conflict.resolveFailed": ({ message }: { message: string }) => `無法解決衝突：${message}`,

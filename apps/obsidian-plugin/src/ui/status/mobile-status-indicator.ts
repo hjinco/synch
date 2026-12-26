@@ -1,5 +1,6 @@
 import { setIcon, type Plugin } from "obsidian";
 
+import { t } from "../../i18n";
 import {
   setSyncStateClass,
   updateStatusAttributes,
@@ -10,6 +11,8 @@ import { openSynchStatusMenu } from "./status-menu";
 export class SynchMobileStatusIndicator {
   private indicator: HTMLElement | null = null;
   private icon: HTMLElement | null = null;
+  private conflictsOnly = false;
+  private conflictBadge: HTMLElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
@@ -33,12 +36,17 @@ export class SynchMobileStatusIndicator {
       if (!this.indicator) {
         return;
       }
+      if (this.conflictsOnly) {
+        void this.state.openConflictPane();
+        return;
+      }
       openSynchStatusMenu(this.plugin, this.state, this.indicator);
     });
     this.plugin.register(() => {
       this.indicator?.remove();
       this.indicator = null;
       this.icon = null;
+      this.conflictBadge = null;
     });
     this.refresh();
   }
@@ -48,12 +56,34 @@ export class SynchMobileStatusIndicator {
       return;
     }
 
-    const { state, hasStorageWarning, icon } = updateStatusAttributes(this.indicator, this.state);
-    const shouldHide = !hasStorageWarning && (state === "up_to_date" || state === "not_ready");
+    const { state, hasStorageWarning, icon, conflictCount } = updateStatusAttributes(
+      this.indicator,
+      this.state,
+    );
+    const hasConflicts = conflictCount > 0;
+    const isIdleState = state === "up_to_date" || state === "not_ready";
+    const shouldHide = !hasStorageWarning && !hasConflicts && isIdleState;
     this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
     setSyncStateClass(this.indicator, hasStorageWarning ? null : state);
+    this.conflictsOnly = !hasStorageWarning && isIdleState && hasConflicts;
     if (this.icon) {
-      setIcon(this.icon, icon);
+      setIcon(this.icon, this.conflictsOnly ? "git-merge" : icon);
+    }
+
+    if (this.conflictsOnly) {
+      this.indicator.setAttribute("aria-label", t("conflict.badge", { count: conflictCount }));
+    }
+
+    if (hasConflicts) {
+      if (!this.conflictBadge) {
+        this.conflictBadge = this.indicator.createSpan({
+          cls: "synch-mobile-status-indicator-badge",
+        });
+      }
+      this.conflictBadge.setText(String(conflictCount));
+    } else if (this.conflictBadge) {
+      this.conflictBadge.remove();
+      this.conflictBadge = null;
     }
   }
 }
