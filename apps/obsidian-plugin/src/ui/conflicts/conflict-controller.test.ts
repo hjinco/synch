@@ -448,7 +448,8 @@ describe("SynchConflictController listing", () => {
     expect(await controller.listConflicts()).toHaveLength(1);
     controller.hideConflict(copyPath);
     expect(await controller.listConflicts()).toHaveLength(0);
-    // Hiding does not touch the file.
+    // Dismissal affects the list. Explicitly opening the file still allows comparison.
+    expect((await controller.previewConflict(copyPath)).copy).toBe("b\n");
     expect(vault.files.has(copyPath)).toBe(true);
   });
 

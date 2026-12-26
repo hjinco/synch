@@ -266,6 +266,7 @@ describe("SynchConflictView accessible native buttons", () => {
 
     pending.resolve(displayed);
     await pending.promise;
+    await Promise.resolve();
     expect(showComparison).toHaveBeenCalledOnce();
     expect(buttons()[0].disabled).toBe(false);
     expect(buttons()[0].textContent).toBe(`${t("conflict.resolve")}…`);
@@ -280,6 +281,7 @@ describe("SynchConflictView accessible native buttons", () => {
     const resolve = () => view.contentEl.querySelector<HTMLButtonElement>(".synch-conflict-action")!;
     resolve().click();
     expect(resolve().disabled).toBe(true);
+    await Promise.resolve();
     await Promise.resolve();
     expect(resolve().disabled).toBe(false);
     expect(getNotices().at(-1)?.message).toBe(t("conflict.resolveFailed", { message: "Disk busy" }));

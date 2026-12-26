@@ -16,7 +16,7 @@ import type { ConflictAction } from "./conflict-files";
 import type { ConflictPreview, ConflictFileSnapshot } from "./conflict-preview";
 
 export interface ConflictPreviewModalOptions {
-  conflict: SynchConflictFile;
+  conflict: Pick<SynchConflictFile, "originalPath" | "copyPath">;
   preview: ConflictPreview;
   /** Called after the modal closes with the side the user chose. */
   onChoose: (action: ConflictAction) => void;
@@ -319,7 +319,7 @@ export class ConflictPreviewModal extends ConfirmationModal {
     if (preview.originalFile) {
       this.addChoice(t("conflict.keepOriginal"), "keep-original");
     }
-    this.addChoice(t("conflict.keepCopy"), "keep-copy");
+    this.addChoice(preview.originalFile ? t("conflict.keepCopy") : t("conflict.restoreOriginal"), "keep-copy");
     if (preview.originalFile && preview.merged !== null) {
       this.addChoice(t("conflict.merge"), "merge", true);
     }

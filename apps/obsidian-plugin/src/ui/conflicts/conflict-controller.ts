@@ -154,6 +154,7 @@ export class SynchConflictController implements ConflictViewController {
     if (!displayedPreview) {
       throw new Error("Open the conflict comparison before resolving.");
     }
+    if ("kind" in displayedPreview && this.hidden.has(copyPath)) throw filesChanged();
     const originalPath = this.originalPathFor(copyPath);
     if (
       displayedPreview.copyFile.path !== copyPath ||
@@ -308,7 +309,7 @@ export class SynchConflictController implements ConflictViewController {
   private originalPathFor(copyPath: string): string {
     const originalPath = getConflictOriginalPath(copyPath);
     if (
-      !originalPath || this.hidden.has(copyPath) ||
+      !originalPath ||
       copyPath.split("/").some((part) => part.startsWith(".")) ||
       !(this.deps.plugin.app.vault.getAbstractFileByPath(copyPath) instanceof TFile)
     ) {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 export const vaultName = "SynchTest";
 
-export type VaultMode = "settings" | "sync";
+export type VaultMode = "settings" | "sync" | "conflict";
 
 export function createVault(parent: string, mode: VaultMode): string {
   const vault = join(parent, vaultName);
@@ -11,6 +11,8 @@ export function createVault(parent: string, mode: VaultMode): string {
   const config = join(vault, ".obsidian");
   const plugin = join(config, "plugins", "synch");
   mkdirSync(plugin, { recursive: true });
+  // Native context menus are outside the Electron test window.
+  if (mode === "conflict") writeFileSync(join(config, "app.json"), JSON.stringify({ nativeMenus: false }));
   for (const name of ["main.js", "manifest.json", "styles.css"]) {
     copyFileSync(new URL(`../../../apps/obsidian-plugin/dist/${name}`, import.meta.url), join(plugin, name));
   }

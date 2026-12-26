@@ -634,6 +634,15 @@ export class ItemView {
   constructor(public leaf: WorkspaceLeaf) {}
 }
 
+export class FileView extends ItemView {
+  file: TFile | null = null;
+}
+
+export class TextFileView extends FileView {
+  data = "";
+  getViewData(): string { return this.data; }
+}
+
 export class MockSettingElement extends MockElement {
   ariaBusy: string | null = null;
   classes: string[] = [];

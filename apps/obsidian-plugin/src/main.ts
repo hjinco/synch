@@ -27,6 +27,7 @@ import {
   SYNCH_CONFLICT_VIEW_TYPE,
   SynchConflictView,
 } from "./ui/conflicts/conflict-view";
+import { registerConflictFileActions } from "./ui/conflicts/conflict-file-actions";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
@@ -131,6 +132,7 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
+      registerConflictFileActions(this, controller);
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();

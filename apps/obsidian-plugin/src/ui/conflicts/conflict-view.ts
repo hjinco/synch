@@ -9,7 +9,7 @@ import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { LiveRegionAnnouncer } from "../live-region";
 import { FOCUS_KEY_ATTR, withPreservedFocus } from "../focus";
-import { ConflictPreviewModal } from "./conflict-preview-modal";
+import { openConflictComparison } from "./conflict-comparison";
 import {
   snapshotForBulk,
   type BulkConflictSnapshot,
@@ -391,48 +391,6 @@ export class SynchConflictView extends ItemView {
     }
   }
 
-  /** Asks for confirmation for whole-file actions, or applies a custom hunk merge in one step. */
-  private async applyAction(
-    conflict: SynchConflictFile,
-    action: ConflictAction,
-    preview: ConflictPreview,
-  ): Promise<void> {
-    const isCustomMerge = typeof action === "object" && action.type === "merge-custom";
-    const path = conflict.originalPath;
-    const done = action === "keep-original"
-      ? t("conflict.resolvedKeepOriginal")
-      : action === "keep-copy"
-        ? t("conflict.resolvedKeepCopy")
-        : t("conflict.resolvedMerge");
-
-    if (!isCustomMerge) {
-      const question = action === "keep-original"
-        ? t("conflict.resolveKeepOriginal", { path })
-        : action === "keep-copy"
-          ? t("conflict.resolveKeepCopy", { path })
-          : t("conflict.resolveMerge", { path });
-      if (!(await openConfirmModal(this.app, question, t("conflict.resolve")))) return;
-    }
-
-    this.resolving = true;
-    this.render();
-    try {
-      await this.controller.resolveConflict(conflict.copyPath, action, preview);
-      this.selectedPaths.delete(conflict.copyPath);
-      new Notice(done);
-      await this.refresh();
-    } catch (error) {
-      new Notice(
-        t("conflict.resolveFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    } finally {
-      this.resolving = false;
-      if (!this.closed) this.render();
-    }
-  }
-
   private async applyBulkAction(action: "keep-original" | "keep-copy"): Promise<void> {
     const selected = this.conflicts.filter((conflict) => this.selectedPaths.has(conflict.copyPath));
     if (selected.length === 0) return;
@@ -519,25 +477,17 @@ export class SynchConflictView extends ItemView {
     this.previewingCopyPath = conflict.copyPath;
     this.render();
     try {
-      const preview = await this.controller.previewConflict(conflict.copyPath);
-      if (this.closed) {
-        return;
-      }
-      new ConflictPreviewModal(this.app, {
-        conflict,
-        preview,
-        onChoose: (action) => {
-          void this.applyAction(conflict, action, preview);
+      await openConflictComparison(this.app, this.controller, conflict, {
+        active: () => !this.closed,
+        setResolving: (value) => {
+          this.resolving = value;
+          if (!this.closed) this.render();
         },
-      }).open();
-    } catch (error) {
-      if (!this.closed) {
-        new Notice(
-          t("conflict.resolveFailed", {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
+        resolved: async () => {
+          this.selectedPaths.delete(conflict.copyPath);
+          await this.refresh();
+        },
+      });
     } finally {
       if (this.previewingCopyPath === conflict.copyPath) {
         this.previewingCopyPath = null;

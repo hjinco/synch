@@ -113,6 +113,7 @@ async function loadPlugin({
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
     on: vi.fn(),
     getLeavesOfType: () => [],
+    iterateAllLeaves: vi.fn(),
     ensureSideLeaf: vi.fn(),
   };
   const vault = createTestPlugin().app.vault;

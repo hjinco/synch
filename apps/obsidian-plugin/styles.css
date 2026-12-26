@@ -2010,3 +2010,43 @@ button.synch-conflict-hunk-choice.is-selected {
   margin: 0;
   padding: 0.25rem;
 }
+
+.synch-conflict-banner {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3) var(--size-4-4);
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small);
+}
+
+.synch-conflict-banner-info {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.synch-conflict-banner-info strong {
+  color: var(--text-normal);
+}
+
+.synch-conflict-banner-info svg {
+  color: var(--text-accent);
+}
+
+.synch-conflict-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+/* Phone navigation floats over the note instead of taking up layout space. */
+.is-phone .synch-conflict-banner {
+  margin-top: calc(max(var(--safe-area-inset-top, env(safe-area-inset-top)), 24px) + 72px);
+}
