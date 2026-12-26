@@ -23,19 +23,14 @@ import {
   type RemotePresenceCaret,
   type RemotePresenceSelection,
 } from "./presence-editor";
-import type { PresenceRelay, PresenceUpdatedPush } from "./presence-relay";
+import type { PluginPresence, PresenceRelay, PresenceUpdatedPush } from "./presence-relay";
 
 const PUBLISH_THROTTLE_MS = 400;
 
 export interface SynchPresenceHost {
   hasAuthenticatedSession(): boolean;
   hasConnectedRemoteVault(): boolean;
-  getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>>;
-  getPresencePath(entryId: string): Promise<string | null>;
-  setPresenceWatch(entryIds: string[] | null): void;
-  updatePresence(entryId: string, selection: PresenceSelection): void;
-  clearPresence(): void;
-  setPresenceRelay(relay: PresenceRelay | null): void;
+  readonly presence: PluginPresence;
 }
 
 export class SynchOpenFilePresence implements PresenceRelay {
@@ -59,7 +54,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
   ) {}
 
   initialize(): void {
-    this.host.setPresenceRelay(this);
+    this.host.presence.setRelay(this);
     this.plugin.registerEditorExtension(
       createSynchPresenceEditorExtension(() => {
         this.handleLocalPresenceChange();
@@ -92,7 +87,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       }),
     );
     this.plugin.register(() => {
-      this.host.setPresenceRelay(null);
+      this.host.presence.setRelay(null);
       this.stop();
     });
     void this.syncSession();
@@ -168,7 +163,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
           this.watchDirty = false;
           const workspace = this.plugin.app.workspace as unknown as PresenceWorkspace;
           const paths = collectOpenMarkdownPresencePaths(workspace);
-          const ids = paths.length ? await this.host.getPresenceEntryIds(paths) : [];
+          const ids = paths.length ? await this.host.presence.entryIds(paths) : [];
           if (this.watchRefresh !== refresh || !this.shouldRun()) return;
           if (this.watchDirty) continue;
           this.applyPresenceWatch(ids);
@@ -228,10 +223,10 @@ export class SynchOpenFilePresence implements PresenceRelay {
           // An older lookup must not overwrite the new active ID.
           void this.syncPresenceWatch();
         }
-        this.host.updatePresence(update.entryId, update.selection);
+        this.host.presence.update(update.entryId, update.selection);
         this.activeEntryId = update.entryId;
       } else {
-        this.host.clearPresence();
+        this.host.presence.clear();
       }
     } catch {
       // Keep sync running even if a presence publish fails.
@@ -247,7 +242,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     if (this.started) {
       this.started = false;
       this.publishEmpty();
-      this.host.setPresenceWatch(null);
+      this.host.presence.watch(null);
     }
     this.watchedEntryIds.clear();
     this.invalidateRoster();
@@ -259,7 +254,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       return;
     }
     try {
-      this.host.clearPresence();
+      this.host.presence.clear();
     } catch {
       // Disconnect will still clear this session on the server.
     }
@@ -279,7 +274,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       return null;
     }
 
-    const [entryId] = await this.host.getPresenceEntryIds([file.path]);
+    const [entryId] = await this.host.presence.entryIds([file.path]);
     if (!entryId) {
       return null;
     }
@@ -318,7 +313,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       this.render();
     }
     // Rust deduplicates successful sends and retries a failed watch on the next refresh.
-    this.host.setPresenceWatch(ids);
+    this.host.presence.watch(ids);
     return changed;
   }
 
@@ -333,7 +328,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     rosterGeneration: number,
     token: symbol,
   ): Promise<void> {
-    const path = await this.host.getPresencePath(update.entryId);
+    const path = await this.host.presence.path(update.entryId);
     if (rosterGeneration !== this.rosterGeneration ||
         this.peerRequestTokens.get(update.presenceId)?.token !== token) return;
     this.peerRequestTokens.delete(update.presenceId);

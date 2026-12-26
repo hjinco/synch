@@ -1,10 +1,7 @@
-import type { PresenceUpdatedPush } from "@synch/sync-runtime";
+import type { SyncPresence, SyncPresenceEvents } from "@synch/sync-runtime";
 
-export type { PresenceUpdatedPush };
+export type { PresenceUpdatedPush, SyncPresenceEvents as PresenceRelay } from "@synch/sync-runtime";
 
-export interface PresenceRelay {
-  onUpdated(update: PresenceUpdatedPush): void;
-  onCleared(presenceId: string): void;
-  onAvailabilityChanged(enabled: boolean): void;
-  onReset(): void;
+export interface PluginPresence extends SyncPresence {
+  setRelay(relay: SyncPresenceEvents | null): void;
 }

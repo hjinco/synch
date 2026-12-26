@@ -25,11 +25,11 @@ it.each(["function", "constructor"])("loads the embedded module once on first %s
   const decode = trackWasmDecoding();
   const { isImagePath } = await import("@synch/sync-runtime/rules");
   const { SyncRuntime } = await import("@synch/sync-runtime");
-  const { testPlatform } = await import("../support/platform");
+  const { testRuntimeDeps } = await import("../support/platform");
   expect(decode).not.toHaveBeenCalled();
 
   if (first === "function") expect(isImagePath("photo.png")).toBe(true);
-  const runtime = new SyncRuntime(testPlatform());
+  const runtime = new SyncRuntime(testRuntimeDeps());
   await runtime.dispose();
   expect(isImagePath("note.md")).toBe(false);
   expect(decode).toHaveBeenCalledTimes(1);

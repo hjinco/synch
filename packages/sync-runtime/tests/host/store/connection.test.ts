@@ -2,11 +2,11 @@ import { createDeferred } from "../../support/clock/deferred";
 import { describe, expect, it, vi } from "bun:test";
 import { SyncRuntime } from "@synch/sync-runtime";
 import { createTestSyncStore } from "@synch/sync-runtime/testing";
-import { testPlatform } from "../../support/platform";
+import { testRuntimeDeps } from "../../support/platform";
 
 describe("vault attachment", () => {
   it("reserves the first binding and preserves the local ID and cursor on reopen", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore(undefined, null);
     const close = vi.spyOn(store, "close");
     const first = runtime.attachVault(store, "  remote-a  ");
@@ -26,7 +26,7 @@ describe("vault attachment", () => {
   });
 
   it("preserves the write error, releases the failed handle and allows retry", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore(undefined, null);
     const failure = new Error("write failed");
     vi.spyOn(store, "writeSyncConnection").mockRejectedValueOnce(failure);
@@ -40,7 +40,7 @@ describe("vault attachment", () => {
   });
 
   it("hands the store to a queued caller when the first binding fails", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore(undefined, null);
     const close = vi.spyOn(store, "close");
     vi.spyOn(store, "writeSyncConnection").mockRejectedValueOnce(new Error("write failed"));
@@ -54,7 +54,7 @@ describe("vault attachment", () => {
   });
 
   it("does not persist a binding cancelled while reading the local ID", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore(undefined, null);
     const controller = new AbortController();
     vi.spyOn(store, "readLocalVaultId").mockImplementationOnce(async () => {
@@ -68,7 +68,7 @@ describe("vault attachment", () => {
   });
 
   it("rejects malformed remote IDs without closing the active store", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore();
     const close = vi.spyOn(store, "close");
     await runtime.attachVault(store, "vault-1");
@@ -79,7 +79,7 @@ describe("vault attachment", () => {
   });
 
   it("never exposes a store whose initial progress read failed", async () => {
-    const runtime = new SyncRuntime(testPlatform());
+    const runtime = new SyncRuntime(testRuntimeDeps());
     const store = createTestSyncStore();
     const close = vi.spyOn(store, "close");
     vi.spyOn(store, "countSyncProgress").mockRejectedValueOnce(new Error("counts failed"));
@@ -91,7 +91,9 @@ describe("vault attachment", () => {
 
   it.each(["abort", "close", "dispose"] as const)("discards late progress after %s", async action => {
     const publish = vi.fn();
-    const runtime = new SyncRuntime(testPlatform({ setSyncProgress: publish }));
+    const deps = testRuntimeDeps();
+    deps.events.setSyncProgress = publish;
+    const runtime = new SyncRuntime(deps);
     const store = createTestSyncStore();
     const close = vi.spyOn(store, "close");
     const controller = new AbortController();

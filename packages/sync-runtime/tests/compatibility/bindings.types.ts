@@ -3,13 +3,21 @@ import type { SyncEngine } from "../../src/engine";
 import type { SyncRuntime as TestRuntime } from "../wasm/bindings.js";
 
 type Assert<T extends true> = T;
-type Commands = "startAutoSync" | "resumeAutoSync" | "stopAutoSync" | "syncNow" | "hasInFlightSync";
+type RuntimeCommands = {
+  start: SyncEngine["startAutoSync"];
+  resume: SyncEngine["resumeAutoSync"];
+  pause(): void;
+  stop(): void;
+  syncNow: SyncEngine["syncNow"];
+  hasInFlightSync: SyncEngine["hasInFlightSync"];
+};
 type Internal =
   | "reconcileOnce" | "syncOnce" | "hasPendingMutations" | "notifyLocalChange"
   | "startTransfers" | "stopTransfers" | "transferNow" | "waitForTransfers";
 
-// The public facade and both Wasm builds agree on the full sync commands.
-export type EngineCoversCommands = Assert<SyncEngine extends Pick<SyncRuntime, Commands> ? true : false>;
+// The facade selects the stop scope and both Wasm builds retain the same commands.
+export type RuntimeCoversCommands = Assert<SyncRuntime extends RuntimeCommands ? true : false>;
+export type StopHasNoScope = Assert<Parameters<SyncRuntime["stop"]> extends [] ? true : false>;
 export type TestEngineCoversProduction = Assert<TestRuntime extends SyncEngine ? true : false>;
 
 // Tests can step through individual scans and transfers without publishing them.

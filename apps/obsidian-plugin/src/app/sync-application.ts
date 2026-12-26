@@ -116,21 +116,27 @@ export class ObsidianSyncApplication {
       compatibility: this.updates,
       notify: deps.notify,
       runtime: {
-        getApiBaseUrl,
-        getSyncFileRules: () => this.getSyncFileRules(),
-        getVaultConfigSyncRules: () => this.settings.getSnapshot().vaultConfigSync,
-        getSyncIntervalMs: () => this.settings.getSnapshot().syncIntervalMs,
-        getConflictPolicy: () => this.settings.getSnapshot().conflictPolicy,
         transport,
-        getSyncToken: () => this.getSyncTokenForActiveRemoteVault(),
-        invalidateSyncToken: () => this.clearSyncTokenState(),
-        getRemoteVaultKey: () => {
-          const session = this.vault.getActiveSession();
-          if (!session) throw new Error("Vault session is not loaded.");
-          return session.remoteVaultKey;
+        access: {
+          getApiBaseUrl,
+          getSyncToken: () => this.getSyncTokenForActiveRemoteVault(),
+          invalidateSyncToken: () => this.clearSyncTokenState(),
         },
-        immutableRuleSnapshots: true,
-        hasActiveRemoteVaultSession: () => this.vault.getActiveSession() !== null,
+        rules: {
+          getSyncFileRules: () => this.getSyncFileRules(),
+          getVaultConfigSyncRules: () => this.settings.getSnapshot().vaultConfigSync,
+          getConflictPolicy: () => this.settings.getSnapshot().conflictPolicy,
+          immutableRuleSnapshots: true,
+        },
+        session: {
+          getSyncIntervalMs: () => this.settings.getSnapshot().syncIntervalMs,
+          getRemoteVaultKey: () => {
+            const session = this.vault.getActiveSession();
+            if (!session) throw new Error("Vault session is not loaded.");
+            return session.remoteVaultKey;
+          },
+          hasActiveRemoteVaultSession: () => this.vault.getActiveSession() !== null,
+        },
       },
       hasConnectedRemoteVault: () => this.vault.hasConnectedRemoteVault(),
       hasAuthenticatedSession: () => this.hasAuthenticatedSession(),

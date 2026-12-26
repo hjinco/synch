@@ -11,7 +11,7 @@ import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
-import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
+import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
 import { ObsidianSyncApplication } from "./sync-application";
@@ -69,8 +69,6 @@ import type {
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
 import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
-
-import type { PresenceRelay } from "../ui/presence/presence-relay";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
 
@@ -190,7 +188,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly startup = this.application.startup;
   private readonly versionHistoryController = new SynchVersionHistoryController({
     plugin: this.plugin,
-    syncController: this.syncController,
+    history: this.syncController.history,
     isSyncEnabled: () => this.isSyncEnabled(),
     getSyncFileRules: () => this.getSyncFileRules(),
     hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
@@ -577,37 +575,7 @@ export class SynchPluginController implements SynchSettingsController {
     return this.settingsStore.getSnapshot().apiBaseUrl;
   }
 
-  async getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>> {
-    try {
-      return await this.syncController.getPresenceEntryIds(paths);
-    } catch {
-      return paths.map(() => null);
-    }
-  }
-
-  async getPresencePath(entryId: string): Promise<string | null> {
-    try {
-      return await this.syncController.getPresencePath(entryId);
-    } catch {
-      return null;
-    }
-  }
-
-  setPresenceRelay(relay: PresenceRelay | null): void {
-    this.syncController.setPresenceRelay(relay);
-  }
-
-  setPresenceWatch(entryIds: string[] | null): void {
-    this.syncController.setPresenceWatch(entryIds);
-  }
-
-  updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.syncController.updatePresence(entryId, selection);
-  }
-
-  clearPresence(): void {
-    this.syncController.clearPresence();
-  }
+  get presence() { return this.syncController.presence; }
 
   getSyncFileRules(): SyncFileRules {
     return this.application.getSyncFileRules();
@@ -988,14 +956,14 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   private async updateSyncFileRules(changes: Partial<SyncFileRules>): Promise<void> {
-    await this.syncController.updateDeviceFileRules(async (onChange) => {
+    await this.syncController.rules.update(async ({ invalidate }) => {
       const changed = await this.settingsStore.updateFileRules(
-        changes, this.configDir(), onChange,
+        changes, this.configDir(), invalidate,
       );
-      if (!changed) return false;
-      if (this.isSyncEnabled()) return true;
+      if (!changed) return "unchanged";
+      if (this.isSyncEnabled()) return "changed";
       this.syncController.stopAutoSyncAndMarkPaused();
-      return false;
+      return "paused";
     });
   }
 
@@ -1012,7 +980,7 @@ export class SynchPluginController implements SynchSettingsController {
       return;
     }
 
-    await this.syncController.reconcileAfterFileRuleChange();
+    await this.syncController.rules.reconcile();
   }
 
   private async collectSelectableHiddenFolders(
