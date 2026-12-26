@@ -230,6 +230,32 @@ fn requeue_after_path_release_preserves_the_v3_edit_base() {
 }
 
 #[test]
+fn pending_base_survives_restart_without_duplicate_fields() {
+    let store = Memory::default();
+    let base = block();
+    apply(&store, json!({"upsert":{"entry":base}})).unwrap();
+    let edit = pending_edit(&base);
+    apply(&store, json!({"markDirty":{"mutation":edit}})).unwrap();
+    let record = store.get(ENTRY).unwrap();
+    let saved = json!(record);
+    for key in [
+        "pendingBaseRevision",
+        "pendingBaseV3",
+        "pendingBaseBlobId",
+        "pendingBaseHash",
+        "pendingUsesBase",
+    ] {
+        assert!(saved.get(key).is_none(), "{key}");
+    }
+    let reopened: Record = serde_json::from_value(saved).unwrap();
+    reopened.validate_v3().unwrap();
+    let pending = reopened.pending().unwrap();
+    assert_eq!(pending.base_revision, 41);
+    assert_eq!(pending.base_v3, record.base_v3);
+    assert_eq!(pending.base_hash, record.base_hash);
+}
+
+#[test]
 fn pending_tombstone_keeps_the_edit_base_through_remote_updates_and_restart() {
     let store = Memory::default();
     apply(&store, json!({"applyRemote":block()})).unwrap();
@@ -253,7 +279,7 @@ fn pending_tombstone_keeps_the_edit_base_through_remote_updates_and_restart() {
     assert!(pending.context().is_none());
     apply(&reopened, json!({"clearMutation":MUTATION})).unwrap();
     let row = reopened.get(ENTRY).unwrap();
-    assert!(row.pending_v3.is_none() && row.pending_base_v3.is_none() && !row.dirty);
+    assert!(row.pending_v3.is_none() && !row.dirty);
     assert_eq!(row.base_v3, row.remote_v3);
     let mut deleted = moved;
     deleted["v3"] = delete["v3"].clone();
@@ -407,13 +433,7 @@ fn a_legacy_upsert_cannot_erase_a_v3_edit_on_a_legacy_base() {
 
 #[test]
 fn an_explicit_null_is_not_a_missing_legacy_field() {
-    for field in [
-        "localV3",
-        "remoteV3",
-        "baseV3",
-        "pendingBaseV3",
-        "pendingV3",
-    ] {
+    for field in ["localV3", "remoteV3", "baseV3", "pendingV3"] {
         let mut row = json!({"entryId":ENTRY});
         row[field] = Value::Null;
         assert!(serde_json::from_value::<Record>(row).is_err(), "{field}");

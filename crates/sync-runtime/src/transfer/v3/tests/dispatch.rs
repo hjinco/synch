@@ -29,7 +29,6 @@ fn create(phase: Option<UploadPhase>) -> (StateRow, RemoteRow) {
         pending_mutation_id: Some(id(4).to_string()),
         pending_op: Some(Operation::Upsert),
         pending_status: Some(Status::Pending),
-        pending_base_revision: Some(0),
         pending_v3: Some(info.clone()),
         pending_hash: Some(hash.clone()),
         pending_encrypted_metadata: Some(WIRE.into()),

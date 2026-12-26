@@ -856,7 +856,7 @@ fn omitted_conflict_refresh_queues_one_copy_against_a_fresh_identity() {
         .unwrap();
     let record = b.0.tables.get(&copy.entry_id).unwrap();
     assert_ne!(copy.entry_id, id(2).to_string());
-    assert_eq!(record.pending_base_revision, Some(0));
+    assert_eq!(record.pending().unwrap().base_revision, 0);
     assert_eq!(
         record.pending_hash,
         Some(digest(&FileDigest::of(b"mine").sha256))

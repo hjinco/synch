@@ -125,7 +125,28 @@ describe("DexieSyncStore", () => {
     }
   });
 
-  it("persists v3 roots, key rotations and the pending edit base without rewriting v2 records", async () => {
+  it("leaves conflicting or incomplete legacy edit bases untouched", async () => {
+    const store = await openTestStore();
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    onTestFinished(() => db.close());
+    const old = {
+      ...createEmptyEntryRecord("note"), dirty: true, pendingMutationId: "edit",
+      pendingStatus: "pending", pendingOp: "upsert", pendingEncryptedMetadata: "sealed", pendingCreatedAt: 1,
+      baseRevision: 3, baseBlobId: "blob", baseHash: "hash",
+      pendingBaseRevision: 3, pendingBaseBlobId: "blob", pendingBaseHash: "hash",
+    } as const;
+    for (const change of [
+      { pendingBaseRevision: 1 }, { pendingBaseRevision: null }, { pendingBaseBlobId: "other" },
+      { pendingBaseHash: "other" }, { pendingBaseV3: { metadataKeyVersion: 1 } },
+    ]) {
+      const row = { ...old, ...change };
+      await db.table("entries").put(row);
+      await expect(store.getDirtyEntryMutation("note")).rejects.toThrow("inconsistent legacy edit base");
+      expect(await db.entries.get("note")).toEqual(row);
+    }
+  });
+
+  it.each(["shared", "legacy"])("reopens a %s v3 edit base across key rotation without rewriting v2 records", async format => {
     const plugin = createPlugin();
     const store = await createDexieSyncStore(plugin);
     const entryId = "00000000-0000-4000-8000-00000000000b";
@@ -156,6 +177,19 @@ describe("DexieSyncStore", () => {
     await applyRemoteState(store, { entryId, path: "new.md", revision: 42, hash, v3: manifest, blobId: null, deleted: false, updatedAt: 4 });
     await store.close();
 
+    const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
+    onTestFinished(() => db.close());
+    const stored = await db.entries.get(entryId);
+    expect(stored).toMatchObject({ dirty: true, baseRevision: 41, baseV3 });
+    for (const key of ["pendingBaseRevision", "pendingBaseV3", "pendingBaseBlobId", "pendingBaseHash"]) {
+      expect(stored).not.toHaveProperty(key);
+    }
+    if (format === "legacy") {
+      // Earlier plugins persisted a separate copy. Property order is irrelevant.
+      await db.table("entries").update(entryId, {
+        pendingBaseRevision: 41, pendingBaseV3: { contentRef: baseV3.contentRef, ...stored!.baseV3 },
+      });
+    }
     const reopened = await createDexieSyncStore(plugin);
     onTestFinished(() => reopened.close());
     const installing = (after = "") => reopened.readEntries([{ installing: { after, limit: 1 } }]);
@@ -168,12 +202,23 @@ describe("DexieSyncStore", () => {
     expect(await reopened.listDirtyEntries()).toEqual([mutation]);
     await reopened.scanEntries("reconcile", json => {
       const record = JSON.parse(json).find((row: { entryId: string }) => row.entryId === entryId);
-      expect(record).toMatchObject({ remoteV3: manifest, localV3: v3, pendingV3: v3, pendingBaseV3: baseV3 });
+      expect(record).toMatchObject({ remoteV3: manifest, localV3: v3, pendingV3: v3, baseV3, baseRevision: 41 });
+      expect(record).not.toHaveProperty("pendingBaseV3");
+      expect(record).not.toHaveProperty("pendingBaseRevision");
     });
     await expect(markEntryDirty(reopened, { ...mutation, blobId: "ambiguous" })).rejects.toThrow();
     await expect(markEntryDirty(reopened, { ...mutation, v3: { ...v3, metadataKeyVersion: 8 } })).rejects.toThrow();
     expect(await reopened.listDirtyEntries()).toEqual([mutation]);
-    await clearDirtyEntryByMutationId(reopened, mutation.mutationId);
+    if (format === "legacy") {
+      expect(await db.entries.get(entryId)).toHaveProperty("pendingBaseRevision", 41);
+    }
+    const next = { ...mutation, mutationId: crypto.randomUUID() };
+    await markEntryDirty(reopened, next);
+    expect(await reopened.listDirtyEntries()).toEqual([next]);
+    const rewritten = await db.entries.get(entryId);
+    expect(rewritten).not.toHaveProperty("pendingBaseRevision");
+    expect(rewritten).not.toHaveProperty("pendingBaseV3");
+    await clearDirtyEntryByMutationId(reopened, next.mutationId);
     const [[cleared]] = await reopened.readEntries([{ id: entryId }]);
     expect(cleared).not.toHaveProperty("pendingV3");
     expect(cleared).not.toHaveProperty("pendingBaseV3");
@@ -464,7 +509,7 @@ describe("DexieSyncStore", () => {
     await old.table("entries").bulkPut(reasons.map((pendingBlockedReason, index) => ({
       ...createEmptyEntryRecord(String(index)), dirty: true, pendingMutationId: "edit-" + index,
       pendingOp: "upsert", pendingStatus: "blocked", pendingBlockedReason,
-      pendingEncryptedMetadata: "ciphertext", pendingCreatedAt: index, pendingBaseRevision: 1,
+      pendingEncryptedMetadata: "ciphertext", pendingCreatedAt: index, baseRevision: 1, pendingBaseRevision: 1,
       pendingBlockedEncryptedSizeBytes: 100, pendingBlockedMaxFileSizeBytes: 50,
     })));
     old.close();
@@ -500,7 +545,7 @@ describe("DexieSyncStore", () => {
     await old.table("blobs").put({ ...blob, role: "base", refEntryId: "note" });
     await old.table("entries").put({
       ...createEmptyEntryRecord("note"), dirty: true, pendingMutationId: "edit", pendingOp: "delete",
-      pendingStatus: "blocked", pendingBaseRevision: 1,
+      pendingStatus: "blocked", baseRevision: 1, pendingBaseRevision: 1,
       pendingCreatedAt: 2, pendingEncryptedMetadata: "ciphertext",
     });
     old.close();

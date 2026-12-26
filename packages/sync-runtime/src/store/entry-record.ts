@@ -49,10 +49,6 @@ export interface EntryRecord {
   pendingOp?: PendingMutationOp | null;
   pendingStatus?: PendingMutationStatus | null;
   pendingBlockedReason?: PendingMutationBlockedReason | null;
-  pendingBaseRevision?: number | null;
-  pendingBaseV3?: RevisionInfo;
-  pendingBaseBlobId?: string | null;
-  pendingBaseHash?: string | null;
   pendingV3?: RevisionInfo;
   pendingBlobId?: string | null;
   pendingHash?: string | null;

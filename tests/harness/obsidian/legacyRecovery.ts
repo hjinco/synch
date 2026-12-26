@@ -142,7 +142,7 @@ export function legacyRecovery({ setup, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(1);
     await peer.runtime.reconcileOnce();
     expect(await peer.store.readEntries(["all"])).toMatchObject([[{
-      pendingOp: "upsert", pendingBaseRevision: 1, pendingBaseHash: hash(original),
+      pendingOp: "upsert", baseRevision: 1, baseHash: hash(original),
       localHash: hash(saved), remoteRevision: 1,
     }]]);
   });

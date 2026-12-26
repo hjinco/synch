@@ -77,7 +77,7 @@ it("matches the persisted Rust record and omits absent IndexedDB keys", async ()
   const { countEntryProgress } = await import("@synch/sync-runtime/store");
   type EntryRecord = ReturnType<typeof createEmptyEntryRecord>;
   expectTypeOf(stored).toMatchTypeOf<EntryRecord>();
-  type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3" | "pendingBaseV3";
+  type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3";
   expectTypeOf<keyof EntryRecord>().toEqualTypeOf<Exclude<keyof typeof stored, "legacy"> | "localPathKey" | OptionalV3>();
   expect(countEntryProgress([stored]).totalEntries).toBe(1);
   // Legacy stores wrote null for every absent pending field.

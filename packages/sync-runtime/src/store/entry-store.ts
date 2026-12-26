@@ -23,15 +23,14 @@ const remote = [...remotePaths, "remoteRevision", "remoteBlobId", "remoteHash", 
 const local = [
   "localKnown", "localPath", "localV3", "localBlobId", "localHash", "localDeleted", "localUpdatedAt", "localMtime", "localSize",
 ] as const;
-// Only reconciliation needs to detect and validate v3 edit bases.
-const v3BaseFields = ["baseV3", "baseRevision", "baseDeleted", "baseBlobId", "baseHash"] as const;
+// Reconciliation validates v3 revisions and resolves shared edit bases.
+const baseFields = ["baseV3", "baseRevision", "baseDeleted", "baseBlobId", "baseHash"] as const;
 // These optional fields default to None in Rust. Keep V3 fields separate:
 // a present but null revision must still fail validation.
 const nullablePending = [
-  "pendingMutationId", "pendingOp", "pendingStatus", "pendingBaseRevision", "pendingBaseBlobId",
-  "pendingBaseHash", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
+  "pendingMutationId", "pendingOp", "pendingStatus", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
 ] as const;
-const withoutPending: (keyof EntryRecord)[] = [...remote, ...local, "dirty", "pendingV3", "pendingBaseV3"];
+const withoutPending: (keyof EntryRecord)[] = [...remote, ...local, "dirty", "pendingV3"];
 const scanFields = {
   remotePaths: [...remotePaths],
   remote: [...remote],
@@ -43,7 +42,7 @@ const scanFields = {
 // for the full Rust decoder, including explicit null v3 fields.
 function hasPairedContent(row: EntryRecord): boolean {
   if (typeof row.entryId !== "string" || !Number.isSafeInteger(row.remoteRevision) ||
-      row.dirty !== false || row.pendingV3 !== undefined || row.pendingBaseV3 !== undefined ||
+      row.dirty !== false || row.pendingV3 !== undefined ||
       row.localKnown !== true || row.remoteKnown !== true || row.localDeleted !== false || row.remoteDeleted !== false ||
       typeof row.localPath !== "string" || row.localPath !== row.remotePath ||
       typeof row.localHash !== "string" || row.localHash !== row.remoteHash || row.localBlobId !== row.remoteBlobId ||
@@ -95,14 +94,14 @@ export abstract class EntryStore implements SyncEntryTables {
     // A JSON property list also filters nested fields. Preserve complete
     // revision objects for Rust to reject unexpected or conflicting data.
     const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined
-      || r.pendingV3 !== undefined || r.pendingBaseV3 !== undefined
-      || (fields === "reconcile" && r.baseV3 !== undefined));
+      || r.pendingV3 !== undefined
+      || (fields === "reconcile" && (r.baseV3 !== undefined || r.dirty)));
     if (!nested) return JSON.stringify(rows, keys);
     const projected = rows.map(row => {
       const result: Record<string, unknown> = {};
       for (const key of keys) result[key] = row[key];
-      if (fields === "reconcile" && row.baseV3 !== undefined) {
-        for (const key of v3BaseFields) result[key] = row[key];
+      if (fields === "reconcile" && (row.baseV3 !== undefined || row.dirty)) {
+        for (const key of baseFields) result[key] = row[key];
       }
       return result;
     });

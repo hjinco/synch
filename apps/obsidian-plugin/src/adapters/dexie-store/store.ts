@@ -21,6 +21,7 @@ import {
   PROGRESS_SNAPSHOT_VERSION,
   SyncDexieDatabase,
   indexEntry,
+  readEntry,
   syncStoreDbName,
 } from "./database";
 import { invalidatePages, scanPages, visitEntries } from "./scan-pages";
@@ -51,6 +52,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   constructor(private readonly localVaultId: string) {
     super();
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
+    this.db.entries.hook("reading", readEntry);
   }
 
   openPlanScratch() {

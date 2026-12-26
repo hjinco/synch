@@ -26,8 +26,8 @@ function records(length: number) {
 function pending(entryId: string): EntryRecord {
   return {
     ...clean(entryId), dirty: true, pendingMutationId: "mutation-" + entryId,
-    pendingOp: "upsert", pendingStatus: "pending", pendingBaseRevision: 1,
-    pendingBaseBlobId: entryId, pendingBaseHash: "hash", pendingBlobId: "upload-" + entryId,
+    pendingOp: "upsert", pendingStatus: "pending", baseRevision: 1,
+    baseBlobId: entryId, baseHash: "hash", pendingBlobId: "upload-" + entryId,
     pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-" + entryId, pendingCreatedAt: 2.25,
   };
 }
@@ -336,7 +336,7 @@ describe("Dexie reconcile pages", () => {
       expect(rows.map(row => Array.isArray(row) ? row[0] : row.entryId)).toEqual(expected);
       expect(rows[0]).toMatchObject({
         dirty: true, pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
-        pendingBaseRevision: 1, pendingBaseBlobId: "0000", pendingBaseHash: "hash",
+        baseRevision: 1, baseBlobId: "0000", baseHash: "hash",
         pendingBlobId: "upload-0000", pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-0000",
         pendingCreatedAt: 2.25,
       });

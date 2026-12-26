@@ -306,12 +306,14 @@ impl Record {
             || self.local_v3.is_some()
             || self.base_v3.is_some()
             || self.pending_v3.is_some()
-            || self.pending_base_v3.is_some()
     }
 
     /// Old rows may be partial. Validate the new fields only where a v3
     /// revision is present. Authentication still happens at the crypto boundary.
     pub fn validate_v3(&self) -> Result<(), Invalid> {
+        if self.dirty && self.base_v3.is_some() && self.pending_v3.is_none() {
+            return Err(Invalid("Missing pending v3 revision".into()));
+        }
         if !self.has_v3() {
             return Ok(());
         }
@@ -349,23 +351,8 @@ impl Record {
             }
             check(info, &self.base_blob_id, &self.base_hash, self.base_deleted)?;
         }
-        if let Some(info) = &self.pending_base_v3 {
-            if self.pending_v3.is_none() || self.pending_base_revision.is_none_or(|n| n == 0) {
-                return Err(invalid("Missing pending v3 revision"));
-            }
-            check(
-                info,
-                &self.pending_base_blob_id,
-                &self.pending_base_hash,
-                info.content_ref.is_none(),
-            )?;
-        }
         if let Some(info) = &self.pending_v3 {
-            if !self.has_pending()
-                || self
-                    .pending_base_revision
-                    .is_none_or(|n| n >= MAX_SAFE_INTEGER)
-            {
+            if !self.has_pending() || self.base_revision >= MAX_SAFE_INTEGER {
                 return Err(invalid("Incomplete v3 mutation"));
             }
             self.pending_mutation_id
@@ -535,13 +522,12 @@ impl StateInput {
         }
         if let Some(mutation) = &self.dirty {
             check_mutation(&self.entry_id, mutation)?;
-            if mutation.v3.is_some()
-                && (mutation.base_revision != self.base.revision
-                    || mutation.base_v3 != self.base.v3
-                    || mutation.base_blob_id != self.base.blob_id
-                    || mutation.base_hash != self.base.hash)
+            if mutation.base_revision != self.base.revision
+                || mutation.base_v3 != self.base.v3
+                || mutation.base_blob_id != self.base.blob_id
+                || mutation.base_hash != self.base.hash
             {
-                return Err(Invalid("Inconsistent pending v3 snapshot base".into()));
+                return Err(Invalid("Inconsistent pending snapshot base".into()));
             }
         }
         Ok(())

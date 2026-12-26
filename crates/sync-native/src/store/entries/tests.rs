@@ -20,7 +20,6 @@ fn edited_file() -> Record {
         "baseBlobId": "old-blob", "baseDeleted": false,
         "dirty": true, "pendingMutationId": "edit-1", "pendingOp": "upsert",
         "pendingStatus": "blocked", "pendingBlockedReason": "incompatible_path",
-        "pendingBaseRevision": 4, "pendingBaseBlobId": "old-blob", "pendingBaseHash": "old-hash",
         "pendingBlobId": "new-blob", "pendingHash": "new-hash",
         "pendingEncryptedMetadata": "ciphertext", "pendingCreatedAt": 15.5,
         "extension": {"nested": [1, 2]}
@@ -50,7 +49,7 @@ fn columns_round_trip_and_scan_matches_the_runtime_query() {
         extra: Default::default(),
         ..deletion.clone()
     };
-    for record in [blocked, deletion, incomplete] {
+    for record in [blocked, deletion] {
         put(&db, std::slice::from_ref(&record)).unwrap();
         let stored = lookups(&db, &[Lookup::All]).unwrap().pop().unwrap();
         assert_eq!(stored, [empty.clone(), record]);
@@ -64,6 +63,17 @@ fn columns_round_trip_and_scan_matches_the_runtime_query() {
         let actual: Vec<_> = scan(&db).unwrap().into_iter().map(scan_value).collect();
         assert_eq!(actual, expected);
     }
+    assert!(put(&db, &[incomplete]).is_err());
+}
+
+#[test]
+fn native_edits_use_only_the_entry_base() {
+    let db = database();
+    let count: u32 = db.query_row(
+        "SELECT count(*) FROM pragma_table_info('entries') WHERE name GLOB 'pending_base_*' OR name='pending_uses_base'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 0);
 }
 
 #[test]
@@ -285,7 +295,6 @@ fn v3_references_survive_lookups_scans_and_overwrites() {
         ("remote", "manifest", 1, 2000000),
         ("base", "whole", 2, 5),
         ("local", "block", 2, 6),
-        ("pendingBase", "whole", 2, 5),
         ("pending", "block", 2, 6),
     ] {
         value[format!("{prefix}BlobId")] = Value::Null;
@@ -318,7 +327,10 @@ fn v3_references_survive_lookups_scans_and_overwrites() {
     let entry = scanned.pop().unwrap();
     assert_eq!(entry.local.unwrap().v3, record.local_v3);
     assert_eq!(entry.remote.unwrap().v3, record.remote_v3);
-    assert_eq!(entry.dirty.unwrap().v3, record.pending_v3);
+    let dirty = entry.dirty.unwrap();
+    assert_eq!(dirty.v3, record.pending_v3);
+    assert_eq!(dirty.base_revision, record.base_revision);
+    assert_eq!(found[0][0].pending().unwrap().base_v3, record.base_v3);
     let legacy = Record {
         entry_id: id.into(),
         ..edited_file()
@@ -360,6 +372,8 @@ fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
     let verify = |store: &Store| {
         let db = store.db();
         assert_eq!(store.identity().unwrap().2, 17);
+        let scanned = scan(db).unwrap().pop().unwrap();
+        assert_eq!(scan_value(scanned)["dirty"]["baseRevision"], 4);
         let (counts, dirty) = store.progress().unwrap();
         assert_eq!(
             (counts.completed_entries, counts.total_entries, dirty),

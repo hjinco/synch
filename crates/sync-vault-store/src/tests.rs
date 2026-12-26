@@ -20,11 +20,10 @@ fn compact_records_reopen_legacy_nulls_and_preserve_unknown_fields() {
         serde_json::from_value::<Record>(written.clone()).unwrap(),
         record
     );
-    // The legacy fixture names all eleven nullable pending fields.
     let fields = stored.as_object_mut().unwrap();
     let before = fields.len();
     fields.retain(|key, value| !key.starts_with("pending") || !value.is_null());
-    assert_eq!(before - fields.len(), 11);
+    assert_eq!(before - fields.len(), 8);
     // Integral floats serialize with a fraction, which JSON.parse reads as the same number.
     assert_eq!(written["localUpdatedAt"], json!(0.0));
     written["localUpdatedAt"] = json!(0);
@@ -86,9 +85,35 @@ fn applies_local_state_and_pending_mutations() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(!row.dirty && row.pending_mutation_id.is_none() && row.pending_base_revision.is_none());
+    assert!(!row.dirty && row.pending_mutation_id.is_none());
     // The base stays where the cleared mutation left it.
     assert_eq!(row.base_revision, 1);
+}
+
+#[test]
+fn a_shared_pending_base_requires_an_explicit_revision_even_for_a_draft() {
+    let store = Memory::default();
+    apply(&store, json!({"markDirty":{"mutation":mutation("a")}})).unwrap();
+    let mut saved = json!(store.get("a").unwrap());
+    saved.as_object_mut().unwrap().remove("baseRevision");
+    assert!(serde_json::from_value::<Record>(saved.clone()).is_err());
+    saved["baseRevision"] = json!(0);
+    saved["baseBlobId"] = Value::Null;
+    saved["baseHash"] = Value::Null;
+    let draft: Record = serde_json::from_value(saved).unwrap();
+    assert_eq!(draft.pending().unwrap().base_revision, 0);
+    // Legacy projections omit the base entirely.
+    let projected: Record = serde_json::from_value(json!({"entryId":"a"})).unwrap();
+    assert_eq!(projected.base_revision, 0);
+}
+
+#[test]
+fn rejects_a_snapshot_that_would_silently_rebase_an_edit() {
+    let state: StateInput = serde_json::from_value(json!({
+        "entryId":"a", "base":remote("a", "a.md", 3), "dirty":mutation("a")
+    }))
+    .unwrap();
+    assert!(state.validate_v3_entry().is_err());
 }
 
 #[test]

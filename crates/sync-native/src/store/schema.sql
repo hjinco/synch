@@ -27,9 +27,6 @@ CREATE TABLE entries (
     pending_op TEXT CHECK(pending_op IN ('upsert','delete')),
     pending_status TEXT CHECK(pending_status IN ('pending','blocked')),
     pending_blocked_reason TEXT,
-    pending_base_revision INTEGER,
-    pending_base_blob_id TEXT,
-    pending_base_hash TEXT,
     pending_blob_id TEXT,
     pending_hash TEXT,
     pending_encrypted_metadata TEXT,
@@ -41,8 +38,7 @@ CREATE TABLE entries (
     remote_v3 TEXT,
     base_v3 TEXT,
     local_v3 TEXT,
-    pending_v3 TEXT,
-    pending_base_v3 TEXT
+    pending_v3 TEXT
 );
 CREATE UNIQUE INDEX local_path ON entries(local_path_key) WHERE local_path_key IS NOT NULL;
 CREATE UNIQUE INDEX remote_path ON entries(remote_path_key) WHERE remote_path_key IS NOT NULL;

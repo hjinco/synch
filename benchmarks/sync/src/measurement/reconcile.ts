@@ -147,7 +147,7 @@ async function verifyEntries(store: ScanStore, fixture: Fixture, reopen: boolean
       continue;
     }
     if (!row.dirty || !row.pendingMutationId || mutations.has(row.pendingMutationId) ||
-        !row.pendingEncryptedMetadata || row.pendingBaseRevision !== 0 ||
+        !row.pendingEncryptedMetadata || row.baseRevision !== 0 ||
         row.pendingStatus !== "pending" || row.pendingOp !== "upsert" || row.pendingHash !== row.localHash) {
       throw new Error("Incorrect pending mutation after reconcile");
     }

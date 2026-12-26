@@ -40,7 +40,6 @@ impl LocalSnapshot {
             if row.dirty != row.has_pending()
                 || row.dirty
                     && (row.pending_status != Some(Status::Pending)
-                        || row.pending_base_revision != Some(row.base_revision)
                         || (row.pending_op == Some(Operation::Delete)) != row.local_deleted
                         || row.pending_hash != row.local_hash)
             {
@@ -238,7 +237,7 @@ mod tests {
         check(|a, _| a.pending_mutation_id = None);
         check(|a, _| a.pending_hash = Some(digest(b"first")));
         check(|a, _| a.dirty = false);
-        check(|a, _| a.pending_base_revision = Some(0));
+        check(|a, _| a.base_revision = 0);
         Ok(())
     }
 

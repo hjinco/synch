@@ -23,6 +23,39 @@ const entriesV8 = "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pend
 // A sparse index keeps each incremental pull independent of vault size.
 type IndexedEntry = EntryRecord & { installingId?: string };
 
+type LegacyEntryBase = {
+  pendingBaseRevision?: number | null;
+  pendingBaseV3?: EntryRecord["baseV3"];
+  pendingBaseBlobId?: string | null;
+  pendingBaseHash?: string | null;
+};
+
+// RevisionInfo and its content reference can have different property orders.
+function sameRevision(a: unknown, b: unknown, depth = 2): boolean {
+  if (a === b) return true;
+  if (!depth || !a || !b || typeof a !== "object" || typeof b !== "object" ||
+      Array.isArray(a) || Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  const otherKeys = Object.keys(b);
+  return keys.length === otherKeys.length && keys.every(key =>
+    otherKeys.includes(key) && sameRevision(Reflect.get(a, key), Reflect.get(b, key), depth - 1));
+}
+
+// Released plugins wrote both copies from the same mutation. Only strip
+// duplicates on the IndexedDB read copy, leaving the original intact on error.
+export function readEntry(row: EntryRecord & LegacyEntryBase): EntryRecord {
+  if (!row || !("pendingBaseRevision" in row || "pendingBaseV3" in row ||
+      "pendingBaseBlobId" in row || "pendingBaseHash" in row)) return row;
+  const { pendingBaseRevision, pendingBaseV3, pendingBaseBlobId, pendingBaseHash, ...entry } = row;
+  const matches = row.dirty
+    ? pendingBaseRevision != null && pendingBaseRevision === row.baseRevision &&
+      (pendingBaseBlobId ?? null) === row.baseBlobId && (pendingBaseHash ?? null) === row.baseHash &&
+      sameRevision(pendingBaseV3, row.baseV3)
+    : pendingBaseRevision == null && pendingBaseV3 === undefined && pendingBaseBlobId == null && pendingBaseHash == null;
+  if (!matches) throw new Error("Invalid sync entry batch: inconsistent legacy edit base");
+  return entry;
+}
+
 function installing(row: EntryRecord): boolean {
   return row.remoteKnown && row.remoteV3 != null && row.remoteRevision > row.baseRevision;
 }

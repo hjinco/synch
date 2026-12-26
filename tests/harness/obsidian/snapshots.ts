@@ -403,7 +403,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(log).toMatch(/check="content" expectedMtime=\d+ actualMtime=\d+/);
     expect(log).not.toContain("retry_scheduled");
     const [rows] = await store.readEntries(["all"]);
-    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, pendingBaseRevision: 0 });
+    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, baseRevision: 0 });
     expect(rows.find(row => row.localPath === "other.md")).toMatchObject({ baseRevision: 1, dirty: false });
     restore();
     expect((await runtime.syncOnce(undefined)).complete).toBe(true);
@@ -450,7 +450,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(device.errors).toEqual([]);
     const [rows] = await store.readEntries(["all"]);
     expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1, dirty: false });
-    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, pendingBaseRevision: 0 });
+    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, baseRevision: 0 });
     vault.adapter.readBytes = read;
     expect((await runtime.syncOnce(undefined)).complete).toBe(true);
     expect(await store.listDirtyEntries(10)).toEqual([]);

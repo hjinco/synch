@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Error, Result};
 use rusqlite::{Connection, Row, params};
 use sync_content::Operation;
 use sync_runtime::local::reconcile::Entry;
@@ -12,8 +12,8 @@ macro_rules! scan_columns {
     local_known, local_path, local_blob_id, local_hash,
     local_deleted, local_updated_at, local_mtime, local_size,
     dirty, pending_mutation_id, pending_op, pending_status,
-    pending_base_revision, pending_blob_id, pending_hash, pending_encrypted_metadata,
-    pending_created_at, remote_v3, local_v3, pending_v3, pending_base_v3, pending_base_blob_id, pending_base_hash"
+    pending_blob_id, pending_hash, pending_encrypted_metadata, pending_created_at,
+    remote_v3, local_v3, pending_v3"
     };
 }
 
@@ -63,10 +63,19 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
     let mut stmt = db.prepare_cached(concat!(
         "SELECT ",
         scan_columns!(),
-        ", base_v3 IS NOT NULL AS base_is_v3 FROM entries ORDER BY id"
+        ", base_v3 IS NOT NULL AS base_is_v3,
+        CASE WHEN dirty THEN base_revision END AS base_revision,
+        CASE WHEN dirty THEN base_v3 END AS base_v3,
+        CASE WHEN dirty THEN base_blob_id END AS base_blob_id,
+        CASE WHEN dirty THEN base_hash END AS base_hash,
+        CASE WHEN dirty THEN base_deleted END AS base_deleted
+        FROM entries ORDER BY id"
     ))?;
     let rows = stmt.query_map([], |row| {
-        let record = read_scan_fields(row)?;
+        let mut record = read_scan_fields(row)?;
+        if record.dirty {
+            read_base(row, &mut record)?;
+        }
         record
             .validate_v3()
             .map_err(|e| conversion_error(row, "id", e.0.into()))?;
@@ -80,6 +89,7 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
 // Share the record mapper and the runtime's pending-mutation completeness rules
 // between full lookups and the narrower reconciliation query.
 fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
+    let dirty = row.get(16)?;
     Ok(Record {
         entry_id: row.get(0)?,
         remote_known: row.get(1)?,
@@ -97,7 +107,7 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
         local_updated_at: row.get(13)?,
         local_mtime: row.get(14)?,
         local_size: row.get(15)?,
-        dirty: row.get(16)?,
+        dirty,
         pending_mutation_id: row.get(17)?,
         pending_op: match row.get::<_, Option<String>>(18)?.as_deref() {
             None => None,
@@ -123,19 +133,24 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
                 ));
             }
         },
-        pending_base_revision: row.get(20)?,
-        pending_blob_id: row.get(21)?,
-        pending_hash: row.get(22)?,
-        pending_encrypted_metadata: row.get(23)?,
-        pending_created_at: row.get(24)?,
-        remote_v3: revision_info(row, 25)?,
-        local_v3: revision_info(row, 26)?,
-        pending_v3: revision_info(row, 27)?,
-        pending_base_v3: revision_info(row, 28)?,
-        pending_base_blob_id: row.get(29)?,
-        pending_base_hash: row.get(30)?,
+        pending_blob_id: row.get(20)?,
+        pending_hash: row.get(21)?,
+        pending_encrypted_metadata: row.get(22)?,
+        pending_created_at: row.get(23)?,
+        remote_v3: revision_info(row, 24)?,
+        local_v3: revision_info(row, 25)?,
+        pending_v3: revision_info(row, 26)?,
         ..Record::default()
     })
+}
+
+fn read_base(row: &Row<'_>, record: &mut Record) -> rusqlite::Result<()> {
+    record.base_revision = row.get("base_revision")?;
+    record.base_blob_id = row.get("base_blob_id")?;
+    record.base_hash = row.get("base_hash")?;
+    record.base_deleted = row.get("base_deleted")?;
+    record.base_v3 = revision_info(row, row.as_ref().column_index("base_v3")?)?;
+    Ok(())
 }
 
 fn revision_info(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Box<RevisionInfo>>> {
@@ -166,14 +181,11 @@ fn conversion_error(
 }
 
 fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
+    let mut record = read_scan_fields(row)?;
+    read_base(row, &mut record)?;
     Ok(Record {
         base_path: row.get("base_path")?,
-        base_revision: row.get("base_revision")?,
-        base_blob_id: row.get("base_blob_id")?,
-        base_hash: row.get("base_hash")?,
-        base_deleted: row.get("base_deleted")?,
         pending_blocked_reason: row.get("pending_blocked_reason")?,
-        base_v3: revision_info(row, row.as_ref().column_index("base_v3")?)?,
         remote_path_key: row.get("remote_path_key")?,
         local_path_key: row.get("local_path_key")?,
         extra: row
@@ -183,7 +195,7 @@ fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
             })
             .transpose()?
             .unwrap_or_default(),
-        ..read_scan_fields(row)?
+        ..record
     })
 }
 
@@ -243,6 +255,9 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
 pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
     let mut statement = db.prepare_cached(include_str!("upsert.sql"))?;
     for r in records {
+        if r.dirty && !r.has_pending() {
+            return Err(Error::Local("Incomplete native pending edit".into()));
+        }
         let extra = (!r.extra.is_empty())
             .then(|| serde_json::to_string(&r.extra))
             .transpose()?;
@@ -281,9 +296,6 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             op,
             status,
             r.pending_blocked_reason,
-            r.pending_base_revision,
-            r.pending_base_blob_id,
-            r.pending_base_hash,
             r.pending_blob_id,
             r.pending_hash,
             r.pending_encrypted_metadata,
@@ -298,10 +310,6 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             r.base_v3.as_ref().map(serde_json::to_string).transpose()?,
             r.local_v3.as_ref().map(serde_json::to_string).transpose()?,
             r.pending_v3
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-            r.pending_base_v3
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,

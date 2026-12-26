@@ -72,12 +72,12 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
       expect(row.pendingEncryptedMetadata).toBeTruthy();
       if (row.localPath !== "new.md") {
         expect(row.baseV3).toBeDefined();
-        expect(row.pendingBaseRevision).toBe(1);
-        expect(row.pendingBaseV3).toEqual(row.baseV3);
+        expect(row).not.toHaveProperty("pendingBaseRevision");
+        expect(row.baseRevision).toBe(1);
         expect(row.pendingV3).toBeDefined();
       }
     }
-    expect(rows.find(r => r.localPath === "new.md")).toMatchObject({ pendingBaseRevision: 0, pendingHash: digest(encode("last")) });
+    expect(rows.find(r => r.localPath === "new.md")).toMatchObject({ baseRevision: 0, pendingHash: digest(encode("last")) });
     expect(rows.find(r => r.localPath === "edit.md")?.pendingHash).toBe(digest(encode("final")));
     const moved = rows.find(r => r.localPath === "moved.md")!;
     expect(moved.basePath).toBe("move.md");

@@ -104,11 +104,8 @@ fn metadata_only_rename_cannot_reuse_an_unavailable_content_key() {
     b.change(Some(("moved.md", b"initial")));
     save_pending(&b, KeyVersion::MIN, other());
     let mut row = b.0.tables.get(&id(2).to_string()).unwrap();
-    for info in [
-        &mut row.base_v3,
-        &mut row.remote_v3,
-        &mut row.pending_base_v3,
-    ] {
+    assert!(row.has_pending());
+    for info in [&mut row.base_v3, &mut row.remote_v3] {
         info.as_mut().unwrap().content_key_version = Some(other());
     }
     let op = Op::Restore(vec![(row.entry_id.clone(), Some(row.clone()))]);

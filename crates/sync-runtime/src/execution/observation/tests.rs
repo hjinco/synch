@@ -128,9 +128,8 @@ fn restored_records_keep_private_markers_and_opaque_legacy_requests() {
     assert_eq!(record(&row).pending, Pending::Partial);
     assert!(record(&row).restore_intent);
     row.pending_status = Some(Status::Pending);
-    row.pending_base_revision = Some(4);
+    row.base_revision = 4;
     row.pending_hash.clone_from(&row.local_hash);
-    row.pending_base_hash.clone_from(&row.base_hash);
     row.pending_encrypted_metadata = Some("metadata".into());
     row.pending_created_at = Some(1.);
     for (marker, queued, deleted_after) in [

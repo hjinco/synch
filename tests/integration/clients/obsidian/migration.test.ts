@@ -47,7 +47,12 @@ async function migration(entries: typeof rows, accepted?: typeof rows[number]) {
       }
     });
     expect(await peer.store.getCursor()).toBe(entries.length);
-    expect<object[][]>(await peer.store.readEntries(["all"])).toEqual([entries]);
+    const [loaded] = await peer.store.readEntries(["all"]);
+    const expected = entries.map(({ pendingBaseRevision, pendingBaseBlobId, pendingBaseHash, ...row }) => {
+      expect([pendingBaseRevision, pendingBaseBlobId, pendingBaseHash]).toEqual([row.baseRevision, row.baseBlobId, row.baseHash]);
+      return row;
+    });
+    expect<object[]>(loaded).toEqual(expected);
     return peer;
   }
   return { writer, upgrade, fresh: () => offlinePeer(base, cookie, false, remote, true) };

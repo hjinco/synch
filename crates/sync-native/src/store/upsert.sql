@@ -5,10 +5,9 @@ INSERT INTO entries (
     base_deleted, local_known, local_path, local_blob_id,
     local_hash, local_deleted, local_updated_at, local_mtime,
     local_size, dirty, pending_mutation_id, pending_op,
-    pending_status, pending_blocked_reason,
-    pending_base_revision, pending_base_blob_id, pending_base_hash, pending_blob_id,
-    pending_hash, pending_encrypted_metadata, pending_created_at, remote_path_key,
-    local_path_key, extra, remote_v3, base_v3, local_v3, pending_v3, pending_base_v3
+    pending_status, pending_blocked_reason, pending_blob_id, pending_hash,
+    pending_encrypted_metadata, pending_created_at, remote_path_key, local_path_key,
+    extra, remote_v3, base_v3, local_v3, pending_v3
 ) VALUES (
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7, ?8,
@@ -19,7 +18,7 @@ INSERT INTO entries (
     ?25, ?26, ?27, ?28,
     ?29, ?30, ?31, ?32,
     ?33, ?34, ?35, ?36,
-    ?37, ?38, ?39, ?40, ?41
+    ?37
 ) ON CONFLICT(id) DO UPDATE SET
     remote_known=excluded.remote_known,
     remote_path=excluded.remote_path,
@@ -46,9 +45,6 @@ INSERT INTO entries (
     pending_op=excluded.pending_op,
     pending_status=excluded.pending_status,
     pending_blocked_reason=excluded.pending_blocked_reason,
-    pending_base_revision=excluded.pending_base_revision,
-    pending_base_blob_id=excluded.pending_base_blob_id,
-    pending_base_hash=excluded.pending_base_hash,
     pending_blob_id=excluded.pending_blob_id,
     pending_hash=excluded.pending_hash,
     pending_encrypted_metadata=excluded.pending_encrypted_metadata,
@@ -59,5 +55,4 @@ INSERT INTO entries (
     remote_v3=excluded.remote_v3,
     base_v3=excluded.base_v3,
     local_v3=excluded.local_v3,
-    pending_v3=excluded.pending_v3,
-    pending_base_v3=excluded.pending_base_v3;
+    pending_v3=excluded.pending_v3;

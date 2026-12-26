@@ -112,9 +112,6 @@ impl Device {
         } else {
             Operation::Delete
         });
-        row.pending_base_revision = Some(row.base_revision);
-        row.pending_base_blob_id.clone_from(&row.base_blob_id);
-        row.pending_base_hash.clone_from(&row.base_hash);
         row.pending_blob_id.clone_from(&row.local_blob_id);
         row.pending_hash.clone_from(&row.local_hash);
         row.pending_encrypted_metadata = Some(
