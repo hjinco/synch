@@ -7,6 +7,7 @@
 
 ## Changed
 
+- Check hidden folders and Obsidian settings every minute without scanning the whole vault when they are unchanged. A full check still runs at least every 15 minutes while polling is active.
 - Count time spent reading and checking a note toward the wait for more edits, so slow saves can sync sooner.
 - Upload single notes without waiting for other files to join a batch.
 - Speed up updates to large attachments by reusing verified local blocks that match the new version at the same position.

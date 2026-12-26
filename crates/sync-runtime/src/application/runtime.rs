@@ -424,10 +424,19 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             Command::Poll => {
                 scheduler
                     .track_session(scheduler.poll_sources(host, async || {
+                        use crate::operations::ScanHost;
+                        let epoch = self.session.epoch.get();
                         let watch = scheduler.watch_store();
+                        let version = self.core.version();
+                        if self.core.scanned() && host.scan_io().poll_unchanged().await {
+                            return Ok(None);
+                        }
+                        if !self.session.current(epoch) || self.core.version() != version {
+                            return Ok(None);
+                        }
                         self.scan_files(host, &watch)
                             .await
-                            .map(|scan| (&scan).into())
+                            .map(|scan| Some((&scan).into()))
                     }))
                     .await
             }

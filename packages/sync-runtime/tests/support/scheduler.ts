@@ -8,7 +8,7 @@ import { uploadFixture, type PushDeps } from "./vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../wasm/bindings.js";
-import { attachTestStore, testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
+import { attachTestStore, testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestSelection, type TestVault } from "./platform";
 
 
 export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
@@ -67,7 +67,8 @@ export async function pushNow(runtime: SyncRuntime) {
 }
 
 export type LoopOptions = Partial<LoopHooks> & {
-  poll?: boolean;
+  selection?: TestSelection;
+  configFiles?: SyncEngineDeps["vaultConfigSource"]["listFiles"];
   release?: RuntimeHost["release"];
   scanner?: ScanDeps["scanner"];
   pushDeps?: PushDeps;
@@ -109,7 +110,7 @@ export async function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
-  const { pushDeps, scanner, release, poll, ...overrides } = options;
+  const { pushDeps, scanner, release, selection, configFiles, ...overrides } = options;
   const vault = createVaultAdapter();
   const shared = {
     getRemoteVaultKey: () => TEST_VAULT_KEY,
@@ -122,11 +123,11 @@ export async function createAutoLoop(
   const client = overrides.realtimeClient ?? createRealtimeClient();
   const loop = scheduledRuntime({ ...overrides, realtimeClient: client }, {
     contentRuntime: (pushDeps ?? shared).contentRuntime,
-    ...testSelection({ vaultConfigRules: { enabled: !!poll } }),
+    ...testSelection(selection),
     ...(release && { release }),
     vault: {
       ...push,
-      ...(scanner && listing({ ...shared, scanner })),
+      ...(scanner && listing({ ...shared, scanner }, configFiles)),
       async authorize(direction) {
         if (direction !== "upload") return createToken().vaultId;
         return push.authorize();

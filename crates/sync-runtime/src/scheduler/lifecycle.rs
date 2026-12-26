@@ -168,7 +168,7 @@ impl Drop for Poll<'_> {
 pub async fn poll<E>(
     schedule: &RefCell<Schedule>,
     run: u64,
-    scan: impl AsyncFnOnce() -> Result<Changes, E>,
+    scan: impl AsyncFnOnce() -> Result<Option<Changes>, E>,
 ) -> Result<bool, E> {
     if !schedule.borrow_mut().engine.begin_poll(run) {
         return Ok(false);
@@ -178,7 +178,10 @@ pub async fn poll<E>(
     if !schedule.borrow().is_current(run) {
         return Ok(false);
     }
-    Ok(schedule.borrow_mut().observe(Input::ScanCompleted(result?)) == Command::Changed)
+    // A metadata-only poll must not clear deferred reads from a full scan.
+    Ok(result?.is_some_and(|scan| {
+        schedule.borrow_mut().observe(Input::ScanCompleted(scan)) == Command::Changed
+    }))
 }
 
 #[cfg(test)]

@@ -275,6 +275,11 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(files[0]?.readBytes()).resolves.toEqual(
       new TextEncoder().encode("hidden"),
     );
+    const indexed = vi.spyOn(plugin.app.vault, "getFiles");
+    const read = vi.spyOn(plugin.app.vault.adapter, "readBinary");
+    expect(await adapter.listHiddenFiles()).toMatchObject([{ path: ".assets/nested/file.md", size: 6 }]);
+    expect(indexed).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("rejects a moved indexed file even when its hidden path has a replacement", async () => {

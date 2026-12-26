@@ -55,14 +55,14 @@ impl Clock for Host {
     }
 }
 impl Host {
-    async fn scan(&self) -> Result<lifecycle::Changes> {
+    async fn scan(&self) -> Result<Option<lifecycle::Changes>> {
         self.log("scan");
         self.scan.wait().await;
-        Ok(lifecycle::Changes {
+        Ok(Some(lifecycle::Changes {
             deferred_reads: false,
             upserts: 0,
             deletes: 1,
-        })
+        }))
     }
 }
 impl Control for Host {

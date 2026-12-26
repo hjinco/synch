@@ -178,6 +178,11 @@ type ListingResult<Open, E> = Result<(reconcile::Options, Open), E>;
 #[allow(async_fn_in_trait)]
 pub trait ScanHost: LocalHost<FileStore: SessionStore<Error = Self::Error>> {
     type Listing: reconcile::Scan<Error = Self::Error>;
+    /// Only the background poll can skip reconciliation. A missing baseline
+    /// or uncertain observation must fall through to the regular scan.
+    async fn poll_unchanged(&self) -> bool {
+        false
+    }
     fn prepare_listing(
         &self,
         store: Self::FileStore,

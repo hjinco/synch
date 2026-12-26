@@ -93,6 +93,14 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       }
     }
 
+    for (const file of await this.listHiddenFiles()) {
+      if (!byPath.has(file.path)) byPath.set(file.path, file);
+    }
+    return [...byPath.values()];
+  }
+
+  async listHiddenFiles(): Promise<SyncVaultFile[]> {
+    const byPath = new Map<string, SyncVaultFile>();
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {
       await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
         includeFolder: path => this.isScannableFolder(path),

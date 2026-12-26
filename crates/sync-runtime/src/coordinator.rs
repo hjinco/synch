@@ -4,7 +4,7 @@ mod moves;
 pub(crate) use moves::MoveTarget;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     future::poll_fn,
     rc::{Rc, Weak},
@@ -76,6 +76,7 @@ struct State {
     unclaimed: HashMap<String, HashSet<String>>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
+    polls: Vec<Weak<PollWatch>>,
 }
 
 pub(crate) struct ScannedMove {
@@ -122,7 +123,43 @@ impl<K: PartialEq> Coordinators<K> {
 #[derive(Default, Clone)]
 pub struct Coordinator(Rc<RefCell<State>>);
 
+/// A pull can install a file that disappears again before the next poll.
+/// Remember whether a polled path was locked, without retaining the paths of
+/// every ordinary edit between scans.
+pub struct PollWatch {
+    config_dir: String,
+    changed: Cell<bool>,
+}
+
+impl PollWatch {
+    pub fn changed(&self) -> bool {
+        self.changed.get()
+    }
+
+    fn observe(&self, keys: &HashSet<Key>) {
+        if keys.iter().any(|key| {
+            matches!(key, Key::Path(path) if
+                sync_rules::hidden(path) || path.split('/').next() == Some(self.config_dir.as_str())
+            )
+        }) {
+            self.changed.set(true);
+        }
+    }
+}
+
 impl Coordinator {
+    pub fn watch_poll(&self, config_dir: &str) -> Rc<PollWatch> {
+        let mut state = self.0.borrow_mut();
+        let watch = Rc::new(PollWatch {
+            config_dir: config_dir.to_owned(),
+            changed: Cell::new(false),
+        });
+        watch.observe(&state.active);
+        state.polls.retain(|w| w.strong_count() != 0);
+        state.polls.push(Rc::downgrade(&watch));
+        watch
+    }
+
     pub(crate) fn scanned_deletion(&self, draft: &str, path: &str, hash: &str) -> Option<Id> {
         let state = self.0.borrow();
         let candidate = state.scanned_moves.get(draft)?;
@@ -395,6 +432,13 @@ impl Coordinator {
         for changed in state.watches.iter().filter_map(Weak::upgrade) {
             changed.borrow_mut().extend(guard.keys.iter().cloned());
         }
+        state.polls.retain(|weak| {
+            let Some(poll) = weak.upgrade() else {
+                return false;
+            };
+            poll.observe(&guard.keys);
+            !poll.changed()
+        });
         guard.active = true;
         Some(guard)
     }

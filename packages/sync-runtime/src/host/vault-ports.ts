@@ -43,6 +43,9 @@ export interface SyncVaultPathAliases {
 
 export interface SyncVaultScanner extends FileReads, SyncVaultPathExclusions, SyncVaultPathAliases {
   listFiles(): Promise<SyncVaultFile[]>;
+  /** Opt in to metadata polling. Return the dot-folder subset of listFiles,
+   * without enumerating ordinary files. Settings are listed separately. */
+  listHiddenFiles?(): Promise<SyncVaultFile[]>;
   /** Return the spelling stored on disk. Throw if absence or spelling is uncertain. */
   lookupFile?(path: string): Promise<SyncVaultFile | null>;
   /** Resolve existing path segments even when a download destination is new. */

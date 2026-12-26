@@ -90,7 +90,7 @@ impl Scheduler {
     pub async fn poll_sources<I: Control>(
         &self,
         io: &I,
-        scan: impl AsyncFnOnce() -> Result<lifecycle::Changes, I::Error>,
+        scan: impl AsyncFnOnce() -> Result<Option<lifecycle::Changes>, I::Error>,
     ) {
         let run = self.schedule.borrow().engine.generation();
         let current = self.transfer_current(run);

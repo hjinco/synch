@@ -21,7 +21,12 @@ export type LocalChangeEvent =
 export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
 type Listed = LocalFileStat & { path: string; handle: number };
+interface PollSnapshot {
+  files: Map<string, LocalFileStat>;
+  valid: boolean;
+}
 type ScanIO = LocalReader & {
+  pollSnapshot?: PollSnapshot;
   canSnapshot: boolean;
   deferHash(error: unknown, retrying: boolean): boolean;
   yieldIfNeeded(): Promise<void>;
@@ -76,6 +81,17 @@ function taskYield(intervalMs: number) {
   };
 }
 
+// Keep only metadata, never the read closures (which can retain live TFiles).
+// An indexed copy of a hidden file takes precedence in the full listing.
+function capturePollSnapshot(files: readonly Listed[], settings: readonly Listed[]): PollSnapshot {
+  const snapshot = new Map<string, LocalFileStat>();
+  for (const { path, size, mtime } of files) {
+    if (path.startsWith(".") || path.includes("/.")) snapshot.set(path, { size, mtime });
+  }
+  for (const { path, size, mtime } of settings) snapshot.set(path, { size, mtime });
+  return { files: snapshot, valid: true };
+}
+
 export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFile[]>) {
   const { scanner } = deps;
   return {
@@ -83,7 +99,22 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     lookup: !!scanner.lookupFile,
     hashConcurrency: deps.hashConcurrency,
     scanEvents: deps.diagnostics,
-    async list(): Promise<ScanIO> {
+    async pollUnchanged({ files: previous, valid }: PollSnapshot): Promise<boolean> {
+      if (!valid || !scanner.listHiddenFiles) return false;
+      const hidden = await scanner.listHiddenFiles();
+      const settings = await configFiles?.() ?? [];
+      if (hidden.length + settings.length !== previous.size) return false;
+      const seen = new Set<string>();
+      for (const files of [hidden, settings]) {
+        for (const { path, mtime, size } of files) {
+          const old = previous.get(path);
+          if (!old || old.mtime !== mtime || old.size !== size || seen.has(path)) return false;
+          seen.add(path);
+        }
+      }
+      return true;
+    },
+    async list(polling = false): Promise<ScanIO> {
       const listed = await scanner.listFiles();
       const config = await configFiles?.() ?? [];
       const yieldIfNeeded = taskYield(8);
@@ -99,7 +130,9 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       };
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
+      const pollSnapshot = polling && scanner.listHiddenFiles ? capturePollSnapshot(vaultFiles, settings) : undefined;
       return {
+        pollSnapshot,
         canSnapshot: !!blockReader(scanner),
         deferHash: (error, retrying) => error instanceof SnapshotMismatch && error.defer(retrying),
         yieldIfNeeded,
@@ -110,6 +143,9 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
         },
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);
+          // The lookup can add a missing file, change its spelling or
+          // remove a file from the listing used by reconciliation.
+          if (pollSnapshot && (file || pollSnapshot.files.has(path))) pollSnapshot.valid = false;
           return file ? describe(file) : null;
         },
         async hashListed(handle, limit, times) {

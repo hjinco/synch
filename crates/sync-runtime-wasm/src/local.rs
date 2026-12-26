@@ -328,10 +328,18 @@ pub(crate) struct ScanSource {
     pub(crate) can_snapshot: bool,
     pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
+    pub(crate) poll: Cell<Option<crate::operations::PollSnapshot>>,
 }
 
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
+    fn remember_listing(&self) {
+        self.source
+            .index
+            .poll
+            .replace(self.source.poll.take().filter(|p| !p.watch.changed()));
+    }
+
     fn hash_concurrency(&self, requested: usize) -> usize {
         self.stages.scan_width(requested)
     }
@@ -406,8 +414,12 @@ impl Scan for Scanner {
         self.source.run.engine.recheck_snapshot(path)
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (self.snapshot.is_none() || self.source.can_snapshot)
-            && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
+        let allowed = (self.snapshot.is_none() || self.source.can_snapshot)
+            && self.can_snapshot(upload_purpose(&file.path), file.stat.size);
+        if !allowed {
+            self.source.poll.take();
+        }
+        allowed
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
