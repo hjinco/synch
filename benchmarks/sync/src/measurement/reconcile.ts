@@ -141,12 +141,12 @@ async function verifyEntries(store: ScanStore, fixture: Fixture, reopen: boolean
       throw new Error("Unexpected local path or hash after reconcile");
     }
     if (reopen) {
-      if (row.dirty || row.pendingMutationId || row.remoteHash !== row.localHash || row.remotePath !== path) {
+      if (row.pendingStatus != null || row.pendingMutationId || row.remoteHash !== row.localHash || row.remotePath !== path) {
         throw new Error("Unexpected changes to a clean entry");
       }
       continue;
     }
-    if (!row.dirty || !row.pendingMutationId || mutations.has(row.pendingMutationId) ||
+    if (row.pendingStatus !== "pending" || !row.pendingMutationId || mutations.has(row.pendingMutationId) ||
         !row.pendingEncryptedMetadata || row.baseRevision !== 0 ||
         row.pendingStatus !== "pending" || row.pendingOp !== "upsert" || row.pendingHash !== row.localHash) {
       throw new Error("Incorrect pending mutation after reconcile");

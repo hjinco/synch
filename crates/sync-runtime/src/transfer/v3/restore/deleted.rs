@@ -62,7 +62,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Deleted file key is unavailable"));
         }
         if self.coordinator.recovery_pending(&entry.entry_id)
-            || record.dirty
+            || record.is_dirty()
             || record.has_pending()
             || record.local_known && !record.local_deleted
         {

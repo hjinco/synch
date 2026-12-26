@@ -11,7 +11,7 @@ macro_rules! scan_columns {
     remote_blob_id, remote_hash, remote_deleted, remote_updated_at,
     local_known, local_path, local_blob_id, local_hash,
     local_deleted, local_updated_at, local_mtime, local_size,
-    dirty, pending_mutation_id, pending_op, pending_status,
+    pending_mutation_id, pending_op, pending_status,
     pending_blob_id, pending_hash, pending_encrypted_metadata, pending_created_at,
     remote_v3, local_v3, pending_v3"
     };
@@ -64,16 +64,16 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
         "SELECT ",
         scan_columns!(),
         ", base_v3 IS NOT NULL AS base_is_v3,
-        CASE WHEN dirty THEN base_revision END AS base_revision,
-        CASE WHEN dirty THEN base_v3 END AS base_v3,
-        CASE WHEN dirty THEN base_blob_id END AS base_blob_id,
-        CASE WHEN dirty THEN base_hash END AS base_hash,
-        CASE WHEN dirty THEN base_deleted END AS base_deleted
+        CASE WHEN pending_status IS NOT NULL THEN base_revision END AS base_revision,
+        CASE WHEN pending_status IS NOT NULL THEN base_v3 END AS base_v3,
+        CASE WHEN pending_status IS NOT NULL THEN base_blob_id END AS base_blob_id,
+        CASE WHEN pending_status IS NOT NULL THEN base_hash END AS base_hash,
+        CASE WHEN pending_status IS NOT NULL THEN base_deleted END AS base_deleted
         FROM entries ORDER BY id"
     ))?;
     let rows = stmt.query_map([], |row| {
         let mut record = read_scan_fields(row)?;
-        if record.dirty {
+        if record.is_dirty() {
             read_base(row, &mut record)?;
         }
         record
@@ -89,7 +89,6 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
 // Share the record mapper and the runtime's pending-mutation completeness rules
 // between full lookups and the narrower reconciliation query.
 fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
-    let dirty = row.get(16)?;
     Ok(Record {
         entry_id: row.get(0)?,
         remote_known: row.get(1)?,
@@ -107,9 +106,8 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
         local_updated_at: row.get(13)?,
         local_mtime: row.get(14)?,
         local_size: row.get(15)?,
-        dirty,
-        pending_mutation_id: row.get(17)?,
-        pending_op: match row.get::<_, Option<String>>(18)?.as_deref() {
+        pending_mutation_id: row.get(16)?,
+        pending_op: match row.get::<_, Option<String>>(17)?.as_deref() {
             None => None,
             Some("upsert") => Some(Operation::Upsert),
             Some("delete") => Some(Operation::Delete),
@@ -121,7 +119,7 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
                 ));
             }
         },
-        pending_status: match row.get::<_, Option<String>>(19)?.as_deref() {
+        pending_status: match row.get::<_, Option<String>>(18)?.as_deref() {
             None => None,
             Some("pending") => Some(Status::Pending),
             Some("blocked") => Some(Status::Blocked),
@@ -133,13 +131,13 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
                 ));
             }
         },
-        pending_blob_id: row.get(20)?,
-        pending_hash: row.get(21)?,
-        pending_encrypted_metadata: row.get(22)?,
-        pending_created_at: row.get(23)?,
-        remote_v3: revision_info(row, 24)?,
-        local_v3: revision_info(row, 25)?,
-        pending_v3: revision_info(row, 26)?,
+        pending_blob_id: row.get(19)?,
+        pending_hash: row.get(20)?,
+        pending_encrypted_metadata: row.get(21)?,
+        pending_created_at: row.get(22)?,
+        remote_v3: revision_info(row, 23)?,
+        local_v3: revision_info(row, 24)?,
+        pending_v3: revision_info(row, 25)?,
         ..Record::default()
     })
 }
@@ -255,7 +253,7 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
 pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
     let mut statement = db.prepare_cached(include_str!("upsert.sql"))?;
     for r in records {
-        if r.dirty && !r.has_pending() {
+        if r.is_dirty() && !r.has_pending() {
             return Err(Error::Local("Incomplete native pending edit".into()));
         }
         let extra = (!r.extra.is_empty())
@@ -291,7 +289,6 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             r.local_updated_at,
             r.local_mtime,
             r.local_size,
-            r.dirty,
             r.pending_mutation_id,
             op,
             status,

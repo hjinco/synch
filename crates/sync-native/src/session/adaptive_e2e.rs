@@ -123,7 +123,7 @@ impl Probe {
                 .await?;
             if note[0]
                 .first()
-                .is_some_and(|row| row.base_revision == 1 && !row.dirty)
+                .is_some_and(|row| row.base_revision == 1 && !row.is_dirty())
             {
                 self.interrupted.set(true);
                 self.budget.cancel(invalid("Cancelled adaptive transfer"));
@@ -161,7 +161,7 @@ impl Run {
                     serde_json::json!({
                         "path": path, "id": row.entry_id, "base": row.base_revision,
                         "remote": row.remote_revision, "v3": row.pending_v3.is_some() || row.base_v3.is_some(),
-                        "dirty": row.dirty || row.has_pending(),
+                        "dirty": row.is_dirty(),
                     })
                 })
                 .collect();

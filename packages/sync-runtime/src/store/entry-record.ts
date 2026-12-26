@@ -43,7 +43,6 @@ export interface EntryRecord {
   localMtime: number | null;
   localSize: number | null;
 
-  dirty: boolean;
   // New writes omit absent pending fields. Older stores can return explicit nulls.
   pendingMutationId?: string | null;
   pendingOp?: PendingMutationOp | null;

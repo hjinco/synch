@@ -20,7 +20,7 @@ pub(crate) fn record(row: &sync_vault_store::Record) -> admission::Record {
         restore_intent: row.restore_intent().is_some(),
         pending: if row.has_pending() {
             admission::Pending::Complete
-        } else if row.dirty {
+        } else if row.is_dirty() || row.pending_mutation_id.is_some() || row.pending_op.is_some() {
             admission::Pending::Partial
         } else {
             admission::Pending::Clean

@@ -73,7 +73,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     const [rows] = await store.readEntries(["all"]);
     expect(rows).toHaveLength(3);
     expect(rows.map(row => row.localPath)).toEqual(expect.arrayContaining(["note.md", path, "large.png"]));
-    expect(rows.every(row => !row.dirty)).toBe(true);
+    expect(rows.every(row => row.pendingStatus == null)).toBe(true);
     expect(await vault.adapter.exists("large.png")).toBe(true);
     const metrics = runtime.admissionMetrics()!;
     expect(metrics.peakChargedBytes).toBeGreaterThanOrEqual(bulk);
@@ -93,8 +93,10 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(device.errors).toEqual([]);
     expect(vault.reads.some(read => read.size === 3 * MiB)).toBe(true);
     const [rows] = await store.readEntries(["all"]);
-    expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1, dirty: false });
-    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: false, baseRevision: 1, baseHash: hash(new Uint8Array(3 * MiB)) });
+    expect(rows.find(row => row.localPath === "note.md")?.pendingStatus).toBeUndefined();
+    expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1 });
+    expect(rows.find(row => row.localPath === path)?.pendingStatus).toBeUndefined();
+    expect(rows.find(row => row.localPath === path)).toMatchObject({ baseRevision: 1, baseHash: hash(new Uint8Array(3 * MiB)) });
     expect(await vault.adapter.getFileSize(path)).toBe(3 * MiB);
   });
 
@@ -403,8 +405,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     expect(log).toMatch(/check="content" expectedMtime=\d+ actualMtime=\d+/);
     expect(log).not.toContain("retry_scheduled");
     const [rows] = await store.readEntries(["all"]);
-    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, baseRevision: 0 });
-    expect(rows.find(row => row.localPath === "other.md")).toMatchObject({ baseRevision: 1, dirty: false });
+    expect(rows.find(row => row.localPath === path)).toMatchObject({ pendingStatus: "pending", baseRevision: 0 });
+    expect(rows.find(row => row.localPath === "other.md")?.pendingStatus).toBeUndefined();
+    expect(rows.find(row => row.localPath === "other.md")).toMatchObject({ baseRevision: 1 });
     restore();
     expect((await runtime.syncOnce(undefined)).complete).toBe(true);
     const peer = await setup(undefined, { remote });
@@ -449,8 +452,9 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await runtime.syncOnce(undefined);
     expect(device.errors).toEqual([]);
     const [rows] = await store.readEntries(["all"]);
-    expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1, dirty: false });
-    expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, baseRevision: 0 });
+    expect(rows.find(row => row.localPath === "note.md")?.pendingStatus).toBeUndefined();
+    expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1 });
+    expect(rows.find(row => row.localPath === path)).toMatchObject({ pendingStatus: "pending", baseRevision: 0 });
     vault.adapter.readBytes = read;
     expect((await runtime.syncOnce(undefined)).complete).toBe(true);
     expect(await store.listDirtyEntries(10)).toEqual([]);
@@ -493,7 +497,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     }
     await edit;
     expect(vault.reads).toEqual([{ api: "adapter", size: changed.length }]);
-    expect(await store.readEntries(["all"])).toMatchObject([[{ pendingHash: hash(changed), dirty: true }]]);
+    expect(await store.readEntries(["all"])).toMatchObject([[{ pendingHash: hash(changed), pendingStatus: "pending" }]]);
     expect((await runtime.syncOnce(undefined)).complete).toBe(true);
     const peer = await setup(undefined, { remote });
     await peer.runtime.pullOnlyOnce();
@@ -508,7 +512,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await runtime.reconcileOnce();
     expect(vault.reads.map(read => read.size)).toEqual([3, changed.length]);
     const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ pendingHash: hash(changed), dirty: true }]);
+    expect(rows).toMatchObject([{ pendingHash: hash(changed), pendingStatus: "pending" }]);
   });
 
   it("does not infer a deletion if the file disappears during a scan", async () => {
@@ -519,7 +523,8 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     vault.duringNextRead(() => vault.remove(path));
     expect(await runtime.reconcileOnce()).toMatchObject({ filesQueuedForDelete: 0, filesQueuedForUpsert: 0 });
     const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ dirty: false, baseRevision: 1, baseDeleted: false }]);
+    expect(rows[0].pendingStatus).toBeUndefined();
+    expect(rows).toMatchObject([{ baseRevision: 1, baseDeleted: false }]);
     expect(await store.listDirtyEntries(10)).toEqual([]);
   });
 
@@ -538,7 +543,8 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
       expect((await runtime.syncOnce(undefined)).complete).toBe(true);
     }
     const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(changed), dirty: false }]);
+    expect(rows[0].pendingStatus).toBeUndefined();
+    expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(changed) }]);
     expect(await vault.adapter.readBytes(path)).toEqual(changed);
   });
 
@@ -552,7 +558,8 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
       expect(runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBe(8 * MiB + 3 * 33);
       expect(runtime.admissionMetrics()?.peakLegacyOverageBytes).toBe(0);
       const [rows] = await store.readEntries(["all"]);
-      expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(bytes), dirty: false }]);
+      expect(rows[0].pendingStatus).toBeUndefined();
+      expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(bytes) }]);
     });
   } else {
     it("installs a large v2 envelope through the Obsidian adapter and checks the live file", async () => {

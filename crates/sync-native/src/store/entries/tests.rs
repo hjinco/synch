@@ -18,7 +18,7 @@ fn edited_file() -> Record {
         "remoteDeleted": false, "remoteUpdatedAt": 13.75,
         "basePath": "old.md", "baseRevision": 4, "baseHash": "old-hash",
         "baseBlobId": "old-blob", "baseDeleted": false,
-        "dirty": true, "pendingMutationId": "edit-1", "pendingOp": "upsert",
+        "pendingMutationId": "edit-1", "pendingOp": "upsert",
         "pendingStatus": "blocked", "pendingBlockedReason": "incompatible_path",
         "pendingBlobId": "new-blob", "pendingHash": "new-hash",
         "pendingEncryptedMetadata": "ciphertext", "pendingCreatedAt": 15.5,
@@ -70,7 +70,7 @@ fn columns_round_trip_and_scan_matches_the_runtime_query() {
 fn native_edits_use_only_the_entry_base() {
     let db = database();
     let count: u32 = db.query_row(
-        "SELECT count(*) FROM pragma_table_info('entries') WHERE name GLOB 'pending_base_*' OR name='pending_uses_base'",
+        "SELECT count(*) FROM pragma_table_info('entries') WHERE name GLOB 'pending_base_*' OR name IN ('pending_uses_base','dirty')",
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(count, 0);

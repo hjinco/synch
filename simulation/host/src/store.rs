@@ -267,7 +267,7 @@ impl Store {
         let id = db.local.get(path)?;
         let record = db.entries.get(id)?;
         (record.base_revision > 0
-            && !record.dirty
+            && !record.is_dirty()
             && !record.has_pending()
             && record.local_path.as_deref() == Some(path)
             && record.remote_path.as_deref() == Some(path)
@@ -553,13 +553,13 @@ impl Store {
         for row in db.entries.values() {
             if row.remote_deleted
                 && row.base_deleted
-                && !row.dirty
+                && !row.is_dirty()
                 && !row.has_pending()
                 && row.local_path_key.is_none()
             {
                 continue;
             }
-            if row.dirty
+            if row.is_dirty()
                 || row.has_pending()
                 || row.local_path != row.remote_path
                 || row.local_hash != row.remote_hash

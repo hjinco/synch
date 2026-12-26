@@ -248,7 +248,7 @@ impl<'r> Side<'r> {
             || !ownership::rotation_source(&state, local)
             || state.merge_output().is_some()
             || record.entry_id != head.entry_id
-            || record.dirty != state.dirty.is_some()
+            || record.is_dirty() != state.dirty.is_some()
             || state.base.revision == 0
             || state.base.revision >= head.revision
             || state.base.v3.is_none()

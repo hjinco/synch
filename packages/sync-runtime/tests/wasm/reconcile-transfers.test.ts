@@ -19,7 +19,7 @@ function transfer(i: number, queued: boolean) {
     ...createEmptyEntryRecord(entryId),
     localKnown: true, localPath: path, localPathKey: path, localHash: hash, localV3: v3,
     localSize: 4, localMtime: 2, localDeleted: false,
-    dirty: true, pendingMutationId: mutation, pendingCreatedAt: 1, pendingHash: hash,
+    pendingMutationId: mutation, pendingCreatedAt: 1, pendingHash: hash,
     pendingOp: "upsert" as const, pendingStatus: "pending" as const, pendingV3: v3,
     pendingEncryptedMetadata: JSON.stringify({
       version: 2, keyVersion: 1, nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA==",

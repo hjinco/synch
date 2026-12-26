@@ -383,7 +383,9 @@ export function history({ setup, baseUrl }: Context) {
     expect(commits(next)).toEqual(commits(b));
     expect(next.device.network.uploads).toHaveLength(0);
     expect(await next.vault.adapter.readBytes(name)).toEqual(current);
-    expect(await next.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 2, dirty: false }]]);
+    const [[restored]] = await next.store.readEntries(["all"]);
+    expect(restored.pendingStatus).toBeUndefined();
+    expect(restored).toMatchObject({ baseRevision: 2 });
     expect(await next.store.getCursor()).toBe(2);
     expect(await next.store.deferredFiles.list()).toEqual([]);
   });
@@ -424,7 +426,8 @@ export function history({ setup, baseUrl }: Context) {
       for (const client of [a, b]) {
         expect(await client.vault.adapter.readBytes(name)).toEqual(merged);
         const [rows] = await client.store.readEntries(["all"]);
-        expect(rows).toMatchObject([{ baseRevision: count + 2, baseHash: hash(merged), dirty: false }]);
+        expect(rows[0].pendingStatus).toBeUndefined();
+        expect(rows).toMatchObject([{ baseRevision: count + 2, baseHash: hash(merged) }]);
         expect(await client.store.deferredFiles.list()).toEqual([]);
       }
     },
@@ -448,7 +451,7 @@ export function history({ setup, baseUrl }: Context) {
     await sender.runtime.syncOnce(undefined);
     await peer.runtime.syncOnce(undefined);
     const [pending] = await peer.store.readEntries(["all"]);
-    expect(pending).toMatchObject([{ dirty: true, baseRevision: 1, baseHash: hash(base), localHash: hash(mine) }]);
+    expect(pending).toMatchObject([{ pendingStatus: "pending", baseRevision: 1, baseHash: hash(base), localHash: hash(mine) }]);
     await peer.close();
     const next = await setup(undefined, peer);
     await next.runtime.syncOnce(undefined);

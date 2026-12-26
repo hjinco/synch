@@ -44,7 +44,7 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
     await pending;
     expect(vault.reads).toEqual([path]);
     const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ dirty: true, baseRevision: 1, pendingV3: expect.any(Object) }]);
+    expect(rows).toMatchObject([{ pendingStatus: "pending", baseRevision: 1, pendingV3: expect.any(Object) }]);
     expect(device.runtime.admissionMetrics()?.stageTimings?.readAndHash.calls).toBe(2);
     expect(device.runtime.admissionMetrics()?.stageTimings?.cpu.calls).toBeGreaterThan(0);
     vault.seedFile("oversized.png", new Uint8Array(11 * 1024 ** 2));

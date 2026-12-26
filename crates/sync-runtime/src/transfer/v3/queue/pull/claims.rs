@@ -127,7 +127,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         && row.remote_deleted
                         && row.remote_revision == row.base_revision
                         && marker.revision > row.base_revision
-                        && !row.dirty
+                        && !row.is_dirty()
                         && clean_tombstone(&row.state());
                 }
                 row.base_path.as_deref().is_some_and(|p| p != path)

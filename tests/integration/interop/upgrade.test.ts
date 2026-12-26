@@ -80,7 +80,7 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   await old.runtime.reconcileOnce();
   const [pending] = await old.store.readEntries(["all"]);
   expect(pending).toHaveLength(2);
-  expect(pending.every(row => row.dirty && !row.pendingV3)).toBe(true);
+  expect(pending.every(row => row.pendingStatus === "pending" && !row.pendingV3)).toBe(true);
   const fileId = pending.find(row => row.localPath === "large.png")!.entryId;
   const previousProcess = server.processId;
   await server.upgrade();
@@ -109,7 +109,7 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   expect(interrupted.complete).toBe(false);
   expect(reconnect.device.errors).toContain(stop);
   const [[journal]] = await reconnect.store.readEntries([{ id: fileId }]);
-  expect(journal).toMatchObject({ dirty: true, baseRevision: 0, pendingV3: { contentRef: { rootKind: "manifest" } } });
+  expect(journal).toMatchObject({ pendingStatus: "pending", baseRevision: 0, pendingV3: { contentRef: { rootKind: "manifest" } } });
   const mutation = journal.pendingMutationId;
   if (!mutation) throw new Error("Interrupted upload lost its mutation ID");
   expect(journal).toMatchObject({ v3UploadAttempt: { operation: mutation, partition: 1 } });
@@ -147,7 +147,7 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
       expect(row).not.toHaveProperty("v3UploadAttempt");
     }
     expect(rows.map(row => ({
-      path: row.localPath, id: row.entryId, base: row.baseRevision, remote: row.remoteRevision, v3: !!row.baseV3, dirty: row.dirty,
+      path: row.localPath, id: row.entryId, base: row.baseRevision, remote: row.remoteRevision, v3: !!row.baseV3, dirty: row.pendingStatus != null,
     })).sort((a, b) => a.id.localeCompare(b.id))).toEqual(expected);
     for (const [name, content] of [["note.md", "offline edit"], ["cli.md", "new on CLI"]]) {
       expect(await native.text(name)).toBe(content);

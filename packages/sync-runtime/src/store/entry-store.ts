@@ -30,7 +30,7 @@ const baseFields = ["baseV3", "baseRevision", "baseDeleted", "baseBlobId", "base
 const nullablePending = [
   "pendingMutationId", "pendingOp", "pendingStatus", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
 ] as const;
-const withoutPending: (keyof EntryRecord)[] = [...remote, ...local, "dirty", "pendingV3"];
+const withoutPending: (keyof EntryRecord)[] = [...remote, ...local, "pendingV3"];
 const scanFields = {
   remotePaths: [...remotePaths],
   remote: [...remote],
@@ -42,7 +42,7 @@ const scanFields = {
 // for the full Rust decoder, including explicit null v3 fields.
 function hasPairedContent(row: EntryRecord): boolean {
   if (typeof row.entryId !== "string" || !Number.isSafeInteger(row.remoteRevision) ||
-      row.dirty !== false || row.pendingV3 !== undefined ||
+      row.pendingV3 !== undefined ||
       row.localKnown !== true || row.remoteKnown !== true || row.localDeleted !== false || row.remoteDeleted !== false ||
       typeof row.localPath !== "string" || row.localPath !== row.remotePath ||
       typeof row.localHash !== "string" || row.localHash !== row.remoteHash || row.localBlobId !== row.remoteBlobId ||
@@ -86,7 +86,7 @@ export abstract class EntryStore implements SyncEntryTables {
   protected encodePage(fields: EntryScanFields, rows: EntryRecord[], paired: boolean): string {
     // Keep the full projection for mixed pages, including partial edits.
     const compact = fields === "reconcile" && rows.every(row =>
-      !row.dirty && nullablePending.every(key => row[key] == null));
+      nullablePending.every(key => row[key] == null));
     if (paired && compact && rows.length && rows.every(hasPairedContent)) {
       return JSON.stringify({ paired: rows.map(pair) });
     }
@@ -95,12 +95,12 @@ export abstract class EntryStore implements SyncEntryTables {
     // revision objects for Rust to reject unexpected or conflicting data.
     const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined
       || r.pendingV3 !== undefined
-      || (fields === "reconcile" && (r.baseV3 !== undefined || r.dirty)));
+      || (fields === "reconcile" && (r.baseV3 !== undefined || r.pendingStatus != null)));
     if (!nested) return JSON.stringify(rows, keys);
     const projected = rows.map(row => {
       const result: Record<string, unknown> = {};
       for (const key of keys) result[key] = row[key];
-      if (fields === "reconcile" && (row.baseV3 !== undefined || row.dirty)) {
+      if (fields === "reconcile" && (row.baseV3 !== undefined || row.pendingStatus != null)) {
         for (const key of baseFields) result[key] = row[key];
       }
       return result;

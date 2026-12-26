@@ -74,7 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let Some(&original) = expected.get(&row.entry_id) else {
                     return Ok(None);
                 };
-                if row.state() != *original || row.dirty != original.dirty.is_some() {
+                if row.state() != *original || row.is_dirty() != original.dirty.is_some() {
                     return Ok(None);
                 }
                 verified.push(vec![original]);

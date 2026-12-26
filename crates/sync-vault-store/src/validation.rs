@@ -311,7 +311,10 @@ impl Record {
     /// Old rows may be partial. Validate the new fields only where a v3
     /// revision is present. Authentication still happens at the crypto boundary.
     pub fn validate_v3(&self) -> Result<(), Invalid> {
-        if self.dirty && self.base_v3.is_some() && self.pending_v3.is_none() {
+        if !self.is_dirty() && (self.pending_mutation_id.is_some() || self.pending_op.is_some()) {
+            return Err(Invalid("Missing pending status".into()));
+        }
+        if self.is_dirty() && self.base_v3.is_some() && self.pending_v3.is_none() {
             return Err(Invalid("Missing pending v3 revision".into()));
         }
         if !self.has_v3() {
@@ -384,7 +387,7 @@ impl Record {
     pub(super) fn validate_replacement(&self, old: &Self) -> Result<(), Invalid> {
         let downgrades = (old.remote_v3.is_some() && self.remote_known && self.remote_v3.is_none())
             || (old.local_v3.is_some() && self.local_known && self.local_v3.is_none())
-            || (old.pending_v3.is_some() && self.dirty && self.pending_v3.is_none())
+            || (old.pending_v3.is_some() && self.is_dirty() && self.pending_v3.is_none())
             || (old.base_v3.is_some() && self.base_revision > 0 && self.base_v3.is_none());
         if downgrades {
             return Err(Invalid(

@@ -101,7 +101,6 @@ impl Device {
             .or(row.base_path.as_deref())
             .ok_or("Missing legacy name")?;
         let mutation = self.next_id().to_string();
-        row.dirty = true;
         row.pending_mutation_id = Some(mutation.clone());
         row.extra
             .insert("queuedV2MutationId".into(), mutation.into());

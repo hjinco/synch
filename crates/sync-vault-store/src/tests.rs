@@ -85,9 +85,30 @@ fn applies_local_state_and_pending_mutations() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(!row.dirty && row.pending_mutation_id.is_none());
+    assert!(!row.is_dirty() && row.pending_mutation_id.is_none());
     // The base stays where the cleared mutation left it.
     assert_eq!(row.base_revision, 1);
+}
+
+#[test]
+fn status_alone_protects_pending_and_blocked_edits_on_restart() {
+    for status in ["pending", "blocked"] {
+        let store = Memory::default();
+        let mut edit = mutation("a");
+        edit["status"] = json!(status);
+        if status == "blocked" {
+            edit["blockedReason"] = json!("incompatible_path");
+        }
+        apply(&store, json!({"markDirty":{"mutation":edit}})).unwrap();
+        let saved = json!(store.get("a").unwrap());
+        assert!(saved.get("dirty").is_none());
+        assert_eq!(saved["pendingStatus"], status);
+        let mut row: Record = serde_json::from_value(saved).unwrap();
+        assert!(row.is_dirty() && row.has_pending());
+        row.pending_status = None;
+        assert!(!row.has_pending());
+        assert!(row.validate_v3().is_err());
+    }
 }
 
 #[test]
@@ -176,13 +197,13 @@ fn distinguishes_an_absent_mutation_from_null() {
         json!({"reconcile": [{"entryId": "a", "local": local("a", "a.md")}]}),
     )
     .unwrap();
-    assert!(store.get("a").unwrap().dirty);
+    assert!(store.get("a").unwrap().is_dirty());
     apply(
         &store,
         json!({"reconcile": [{"entryId": "a", "dirty": null}]}),
     )
     .unwrap();
-    assert!(!store.get("a").unwrap().dirty);
+    assert!(!store.get("a").unwrap().is_dirty());
 }
 
 #[test]
@@ -344,7 +365,7 @@ fn later_changes_see_earlier_ones_and_unchanged_records_are_not_written() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(row.local_known && row.dirty);
+    assert!(row.local_known && row.is_dirty());
     let plan = Plan::new(serde_json::from_value(json!({"ensure": "a"})).unwrap());
     let writes = plan.decide(vec![vec![row]], vec![]).unwrap().unwrap();
     assert_eq!(writes, Writes::default());
@@ -395,7 +416,7 @@ fn clears_one_side_and_deletes_records_without_the_other() {
     apply(&store, json!({"clearLocal": "b"})).unwrap();
     assert!(store.get("b").is_some());
     apply(&store, json!({"clearMutation": "m-b"})).unwrap();
-    assert!(!store.get("b").unwrap().dirty);
+    assert!(!store.get("b").unwrap().is_dirty());
 }
 
 #[test]
@@ -484,7 +505,7 @@ fn upsert_replaces_the_record_and_keeps_a_local_spelling() {
     )
     .unwrap();
     let row = store.get("a").unwrap();
-    assert!(!row.dirty);
+    assert!(!row.is_dirty());
     assert_eq!(
         (row.remote_path.as_deref(), row.local_path.as_deref()),
         (Some("A.md"), Some("a.md"))

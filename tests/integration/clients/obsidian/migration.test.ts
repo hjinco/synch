@@ -48,7 +48,8 @@ async function migration(entries: typeof rows, accepted?: typeof rows[number]) {
     });
     expect(await peer.store.getCursor()).toBe(entries.length);
     const [loaded] = await peer.store.readEntries(["all"]);
-    const expected = entries.map(({ pendingBaseRevision, pendingBaseBlobId, pendingBaseHash, ...row }) => {
+    const expected = entries.map(({ dirty, pendingBaseRevision, pendingBaseBlobId, pendingBaseHash, ...row }) => {
+      expect(dirty).toBe(row.pendingStatus != null);
       expect([pendingBaseRevision, pendingBaseBlobId, pendingBaseHash]).toEqual([row.baseRevision, row.baseBlobId, row.baseHash]);
       return row;
     });

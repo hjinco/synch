@@ -161,7 +161,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && (blocks.host.config_path(path)? != rules::ConfigPath::Enabled
                 || record
                     .as_ref()
-                    .is_some_and(|r| r.dirty || r.base_path.as_deref() != Some(path)))
+                    .is_some_and(|r| r.is_dirty() || r.base_path.as_deref() != Some(path)))
         {
             return Ok(false);
         }
@@ -175,7 +175,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && !settings_only
             && let Some(record) = record
                 .as_ref()
-                .filter(|r| r.dirty || r.has_pending_install())
+                .filter(|r| r.is_dirty() || r.has_pending_install())
             && !Box::pin(self.reconcile_pending(
                 record,
                 &row,

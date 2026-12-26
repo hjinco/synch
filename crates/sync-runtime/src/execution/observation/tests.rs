@@ -122,7 +122,6 @@ fn restored_records_keep_private_markers_and_opaque_legacy_requests() {
     use sync_vault_store::Status;
     let mut row = indexed();
     row.set_restore_intent("sealed request".into());
-    row.dirty = true;
     row.pending_op = Some(sync_content::Operation::Upsert);
     row.pending_mutation_id = Some("pre-upgrade".into());
     assert_eq!(record(&row).pending, Pending::Partial);

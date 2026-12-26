@@ -25,7 +25,6 @@ fn create(phase: Option<UploadPhase>) -> (StateRow, RemoteRow) {
         local_deleted: false,
         local_v3: Some(info.clone()),
         local_hash: Some(hash.clone()),
-        dirty: true,
         pending_mutation_id: Some(id(4).to_string()),
         pending_op: Some(Operation::Upsert),
         pending_status: Some(Status::Pending),

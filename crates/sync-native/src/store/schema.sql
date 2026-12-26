@@ -22,7 +22,6 @@ CREATE TABLE entries (
     local_updated_at REAL NOT NULL,
     local_mtime REAL,
     local_size REAL,
-    dirty INTEGER NOT NULL,
     pending_mutation_id TEXT,
     pending_op TEXT CHECK(pending_op IN ('upsert','delete')),
     pending_status TEXT CHECK(pending_status IN ('pending','blocked')),

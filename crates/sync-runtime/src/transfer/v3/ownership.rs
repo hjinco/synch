@@ -303,13 +303,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let deleted = clean_tombstone(s);
             // A move can durably release its source before publication.
             let detached =
-                r.has_pending_install() && !r.dirty && (!r.local_known || rotated_payload(s));
+                r.has_pending_install() && !r.is_dirty() && (!r.local_known || rotated_payload(s));
             let names = [
                 r.local_path.as_deref().filter(|_| !deleted),
                 r.remote_path.as_deref().filter(|_| !r.remote_deleted),
                 r.base_path.as_deref().filter(|_| !deleted && !detached),
             ];
-            if r.dirty && !r.has_pending()
+            if r.is_dirty() && !r.has_pending()
                 || names.into_iter().flatten().any(|p| !paths.contains(&p))
             {
                 return Err(H::invalidated(TransferChange::PathOwner));

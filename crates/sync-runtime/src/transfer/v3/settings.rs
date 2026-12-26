@@ -45,7 +45,7 @@ async fn candidates<T: PullStore>(store: &T, rules: &PathRules) -> Result<Vec<St
         .tables()
         .scan(ScanFields::Reconcile, |r| {
             if !r.remote_known
-                || r.dirty
+                || r.is_dirty()
                 || (r.local_known
                     && r.local_deleted == r.remote_deleted
                     && r.local_hash == r.remote_hash

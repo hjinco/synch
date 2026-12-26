@@ -123,7 +123,7 @@ impl<E> Prepared<E> {
     pub(super) fn clean_path(&self, version: KeyVersion) -> Option<&str> {
         let target = self.target.as_ref().ok()?.as_ref()?;
         if let Some(row) = &self.record
-            && (row.dirty
+            && (row.is_dirty()
                 || row.has_pending_install()
                 || !target.clean_update(&row.state(), version))
         {

@@ -313,7 +313,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         if self.coordinator.recovery_pending(&entry.entry_id)
             || !record.local_known
-            || record.dirty
+            || record.is_dirty()
             || record.has_pending()
             || record.base_revision != entry.revision
             || record.base_path.as_deref() != Some(path)

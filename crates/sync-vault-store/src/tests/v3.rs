@@ -131,7 +131,7 @@ fn stale_scan_cannot_clear_a_v3_edit_on_a_legacy_base() {
     .unwrap();
     assert_eq!(ask(&store, json!({"dirty":ENTRY}))["mutationId"], ID);
     apply(&store, json!({"clearMutation":ID})).unwrap();
-    assert!(!store.get(ENTRY).unwrap().dirty);
+    assert!(!store.get(ENTRY).unwrap().is_dirty());
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn required_whole_base_uses_the_v3_root_id_and_digest() {
             .borrow_mut()
             .insert(ID.into(), Some("ab".repeat(32)));
         apply(&store, op).unwrap();
-        assert!(store.get(ENTRY).unwrap().dirty);
+        assert!(store.get(ENTRY).unwrap().is_dirty());
     }
 }
 
@@ -279,7 +279,7 @@ fn pending_tombstone_keeps_the_edit_base_through_remote_updates_and_restart() {
     assert!(pending.context().is_none());
     apply(&reopened, json!({"clearMutation":MUTATION})).unwrap();
     let row = reopened.get(ENTRY).unwrap();
-    assert!(row.pending_v3.is_none() && !row.dirty);
+    assert!(row.pending_v3.is_none() && !row.is_dirty());
     assert_eq!(row.base_v3, row.remote_v3);
     let mut deleted = moved;
     deleted["v3"] = delete["v3"].clone();
@@ -400,7 +400,7 @@ fn queued_edits_must_match_a_known_base_before_changing_its_path() {
     let row = store.get(ENTRY).unwrap();
     assert_eq!(row.base_revision, 42);
     assert_eq!(row.base_path.as_deref(), Some("b.md"));
-    assert!(!row.dirty);
+    assert!(!row.is_dirty());
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn a_legacy_upsert_cannot_erase_a_v3_edit_on_a_legacy_base() {
     );
     assert_eq!(store.get(ENTRY).unwrap(), before);
     apply(&store, json!({"clearMutation":MUTATION})).unwrap();
-    assert!(!store.get(ENTRY).unwrap().dirty);
+    assert!(!store.get(ENTRY).unwrap().is_dirty());
 }
 
 #[test]

@@ -226,7 +226,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !self.read_only
             && let Some(row) = record
                 .as_ref()
-                .filter(|r| r.dirty || r.has_pending_install())
+                .filter(|r| r.is_dirty() || r.has_pending_install())
         {
             if !self
                 .ready_after_flush(entry, seq, batch, deferred, run)
@@ -346,7 +346,7 @@ fn live_plan(
     plan::Live {
         base,
         managed,
-        pending: record.is_some_and(|row| row.dirty || row.has_pending_install()),
+        pending: record.is_some_and(|row| row.is_dirty() || row.has_pending_install()),
         capture_source: base == Base::Moved
             && capture()
             && record.is_some_and(|r| r.base_v3.is_some() && r.local_path == r.base_path),

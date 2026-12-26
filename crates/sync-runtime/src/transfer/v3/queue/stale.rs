@@ -80,7 +80,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.blocks.planned_row(&row.entry_id, &decision);
         let (entry, path, before) = match decision {
             Decision::Continue => {
-                if record.has_pending_install() && record.dirty == state.dirty.is_some() {
+                if record.has_pending_install() && record.is_dirty() == state.dirty.is_some() {
                     return self.refresh_source(&state, row, download, replay).await;
                 }
                 return Ok(true);

@@ -831,7 +831,14 @@ fn a_save_after_page_planning_invalidates_an_absent_row() {
     );
     assert!(saved.get());
     assert_eq!(reader.writer().files.borrow()[path], b"local save");
-    assert!(reader.0.tables.get(&id(101).to_string()).unwrap().dirty);
+    assert!(
+        reader
+            .0
+            .tables
+            .get(&id(101).to_string())
+            .unwrap()
+            .is_dirty()
+    );
     assert_eq!(reader.0.cursor.get(), 0);
     idle(&reader);
 }

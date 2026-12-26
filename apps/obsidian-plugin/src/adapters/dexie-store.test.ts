@@ -144,9 +144,15 @@ describe("DexieSyncStore", () => {
       await expect(store.getDirtyEntryMutation("note")).rejects.toThrow("inconsistent legacy edit base");
       expect(await db.entries.get("note")).toEqual(row);
     }
+    for (const change of [{ dirty: false }, { pendingStatus: null }]) {
+      const row = { ...old, ...change };
+      await db.table("entries").put(row);
+      await expect(store.getDirtyEntryMutation("note")).rejects.toThrow("inconsistent legacy pending status");
+      expect(await db.entries.get("note")).toEqual(row);
+    }
   });
 
-  it.each(["shared", "legacy"])("reopens a %s v3 edit base across key rotation without rewriting v2 records", async format => {
+  it.each(["shared", "shared with dirty", "legacy"])("reopens a %s v3 edit base across key rotation without rewriting v2 records", async format => {
     const plugin = createPlugin();
     const store = await createDexieSyncStore(plugin);
     const entryId = "00000000-0000-4000-8000-00000000000b";
@@ -180,14 +186,17 @@ describe("DexieSyncStore", () => {
     const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
     onTestFinished(() => db.close());
     const stored = await db.entries.get(entryId);
-    expect(stored).toMatchObject({ dirty: true, baseRevision: 41, baseV3 });
+    expect(stored).toMatchObject({ pendingStatus: "pending", baseRevision: 41, baseV3 });
+    expect(stored).not.toHaveProperty("dirty");
     for (const key of ["pendingBaseRevision", "pendingBaseV3", "pendingBaseBlobId", "pendingBaseHash"]) {
       expect(stored).not.toHaveProperty(key);
     }
-    if (format === "legacy") {
+    if (format === "shared with dirty") {
+      await db.table("entries").update(entryId, { dirty: true });
+    } else if (format === "legacy") {
       // Earlier plugins persisted a separate copy. Property order is irrelevant.
       await db.table("entries").update(entryId, {
-        pendingBaseRevision: 41, pendingBaseV3: { contentRef: baseV3.contentRef, ...stored!.baseV3 },
+        dirty: true, pendingBaseRevision: 41, pendingBaseV3: { contentRef: baseV3.contentRef, ...stored!.baseV3 },
       });
     }
     const reopened = await createDexieSyncStore(plugin);
@@ -216,6 +225,8 @@ describe("DexieSyncStore", () => {
     await markEntryDirty(reopened, next);
     expect(await reopened.listDirtyEntries()).toEqual([next]);
     const rewritten = await db.entries.get(entryId);
+    expect(rewritten).toHaveProperty("pendingStatus", "pending");
+    expect(rewritten).not.toHaveProperty("dirty");
     expect(rewritten).not.toHaveProperty("pendingBaseRevision");
     expect(rewritten).not.toHaveProperty("pendingBaseV3");
     await clearDirtyEntryByMutationId(reopened, next.mutationId);
@@ -744,7 +755,8 @@ describe("DexieSyncStore", () => {
     const cleanStore = await createDexieSyncStore(plugin);
     onTestFinished(() => cleanStore.close());
     const [[clean]] = await cleanStore.readEntries([{ id: entryId }]);
-    expect(clean).toMatchObject({ dirty: false, baseRevision: 3, localPath: "Notes/beta.md" });
+    expect(clean).not.toHaveProperty("dirty");
+    expect(clean).toMatchObject({ baseRevision: 3, localPath: "Notes/beta.md" });
     expect(Object.keys(clean).filter(key => key.startsWith("pending"))).toEqual([]);
     expect(await cleanStore.getDirtyEntryMutation(entryId)).toBeNull();
     expect(await cleanStore.countSyncProgress()).toEqual({ completedEntries: 1, totalEntries: 1 });

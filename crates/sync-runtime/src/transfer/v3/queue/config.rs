@@ -305,7 +305,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut current = None;
         let mut draft = None;
         for record in rows.into_iter().flatten() {
-            if record.dirty && !record.has_pending()
+            if record.is_dirty() && !record.has_pending()
                 || [
                     record.local_path.as_deref(),
                     record.remote_path.as_deref(),

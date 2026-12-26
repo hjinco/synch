@@ -68,7 +68,7 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     const [rows] = await local.store.readEntries(["all"]);
     expect(rows).toHaveLength(4);
     for (const row of rows) {
-      expect(row.dirty).toBe(true);
+      expect(row.pendingStatus).toBe("pending");
       expect(row.pendingEncryptedMetadata).toBeTruthy();
       if (row.localPath !== "new.md") {
         expect(row.baseV3).toBeDefined();

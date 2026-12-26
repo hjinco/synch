@@ -55,7 +55,6 @@ pub struct Record {
     pub local_mtime: Option<f64>,
     pub local_size: Option<f64>,
 
-    pub dirty: bool,
     // Older records store explicit nulls. Both forms decode to None.
     // Keep the nullable fields of the mutation itself unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -110,7 +109,7 @@ impl<'de> Deserialize<'de> for Record {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut row = Record::deserialize(d)?;
         if row.base_revision == missing_revision() {
-            if row.dirty {
+            if row.is_dirty() {
                 return Err(serde::de::Error::missing_field("baseRevision"));
             }
             row.base_revision = 0;
@@ -305,7 +304,6 @@ impl Record {
             local_updated_at: 0.0,
             local_mtime: None,
             local_size: None,
-            dirty: false,
             pending_mutation_id: None,
             pending_op: None,
             pending_status: None,
@@ -330,15 +328,19 @@ impl Record {
         self.remote_known && self.remote_v3.is_some() && self.remote_revision > self.base_revision
     }
 
+    /// Both queued and blocked edits protect the local base.
+    pub fn is_dirty(&self) -> bool {
+        self.pending_status.is_some()
+    }
+
     /// A complete pending mutation. Partial pending fields are ignored.
     pub fn has_pending(&self) -> bool {
-        self.dirty
+        self.is_dirty()
             && self
                 .pending_mutation_id
                 .as_deref()
                 .is_some_and(|id| !id.is_empty())
             && self.pending_op.is_some()
-            && self.pending_status.is_some()
             && self.pending_encrypted_metadata.is_some()
             && self.pending_created_at.is_some()
     }
@@ -356,7 +358,6 @@ impl Record {
     pub(super) fn clear_pending(&mut self) {
         self.extra.remove(Self::QUEUED_BLOCK);
         self.extra.remove(Self::UPLOAD_ATTEMPT);
-        self.dirty = false;
         self.pending_mutation_id = None;
         self.pending_op = None;
         self.pending_status = None;
@@ -371,7 +372,6 @@ impl Record {
     fn set_pending_fields(&mut self, mutation: &Mutation) {
         self.extra.remove(Self::UPLOAD_ATTEMPT);
         let blocked = mutation.status == Some(Status::Blocked);
-        self.dirty = true;
         self.pending_mutation_id = Some(mutation.mutation_id.clone());
         self.pending_op = Some(mutation.op);
         self.pending_status = Some(if blocked {

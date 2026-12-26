@@ -23,7 +23,8 @@ const entriesV8 = "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pend
 // A sparse index keeps each incremental pull independent of vault size.
 type IndexedEntry = EntryRecord & { installingId?: string };
 
-type LegacyEntryBase = {
+type LegacyEntryFields = {
+  dirty?: boolean;
   pendingBaseRevision?: number | null;
   pendingBaseV3?: EntryRecord["baseV3"];
   pendingBaseBlobId?: string | null;
@@ -43,11 +44,16 @@ function sameRevision(a: unknown, b: unknown, depth = 2): boolean {
 
 // Released plugins wrote both copies from the same mutation. Only strip
 // duplicates on the IndexedDB read copy, leaving the original intact on error.
-export function readEntry(row: EntryRecord & LegacyEntryBase): EntryRecord {
-  if (!row || !("pendingBaseRevision" in row || "pendingBaseV3" in row ||
-      "pendingBaseBlobId" in row || "pendingBaseHash" in row)) return row;
-  const { pendingBaseRevision, pendingBaseV3, pendingBaseBlobId, pendingBaseHash, ...entry } = row;
-  const matches = row.dirty
+export function readEntry(row: EntryRecord & LegacyEntryFields): EntryRecord {
+  if (!row) return row;
+  const hasLegacyBase = "pendingBaseRevision" in row || "pendingBaseV3" in row ||
+    "pendingBaseBlobId" in row || "pendingBaseHash" in row;
+  if (!hasLegacyBase && !("dirty" in row)) return row;
+  const { dirty, pendingBaseRevision, pendingBaseV3, pendingBaseBlobId, pendingBaseHash, ...entry } = row;
+  const pending = row.pendingStatus != null;
+  if (dirty !== undefined && dirty !== pending) throw new Error("Invalid sync entry batch: inconsistent legacy pending status");
+  if (!hasLegacyBase) return entry;
+  const matches = pending
     ? pendingBaseRevision != null && pendingBaseRevision === row.baseRevision &&
       (pendingBaseBlobId ?? null) === row.baseBlobId && (pendingBaseHash ?? null) === row.baseHash &&
       sameRevision(pendingBaseV3, row.baseV3)

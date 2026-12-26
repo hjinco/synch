@@ -37,8 +37,9 @@ impl LocalSnapshot {
                 return Err(format!("duplicate local identity {id}").into());
             }
             row.validate_v3()?;
-            if row.dirty != row.has_pending()
-                || row.dirty
+            let pending = row.is_dirty();
+            if pending != row.has_pending()
+                || pending
                     && (row.pending_status != Some(Status::Pending)
                         || (row.pending_op == Some(Operation::Delete)) != row.local_deleted
                         || row.pending_hash != row.local_hash)
@@ -46,10 +47,10 @@ impl LocalSnapshot {
                 return Err(format!("inconsistent pending edit for {id}").into());
             }
             if !row.local_known || row.local_deleted {
-                if row.local_path_key.is_some() || row.dirty && !row.local_known {
+                if row.local_path_key.is_some() || pending && !row.local_known {
                     return Err(format!("invalid deleted owner {id}").into());
                 }
-                if row.dirty {
+                if pending {
                     snapshot.deletes.insert(id);
                 }
                 continue;
@@ -58,7 +59,7 @@ impl LocalSnapshot {
             if row.local_path_key.as_ref() != Some(&path) {
                 return Err(format!("wrong local path key for {path}").into());
             }
-            if !row.dirty
+            if !pending
                 && (row.base_path.as_ref() != Some(&path) || row.local_hash != row.base_hash)
             {
                 return Err(format!("unrecorded local change at {path}").into());
@@ -68,7 +69,7 @@ impl LocalSnapshot {
                 hash: row.local_hash.ok_or("missing local digest")?,
                 mtime: row.local_mtime,
                 size: row.local_size,
-                pending: row.dirty,
+                pending,
             };
             if snapshot.files.insert(path.clone(), file).is_some() {
                 return Err(format!("duplicate local owner for {path}").into());
@@ -225,7 +226,7 @@ mod tests {
         let check = |change: fn(&mut Record, &Record)| {
             let mut rows = records.clone();
             let (a, b) = rows.split_at_mut(1);
-            assert!(a[0].dirty);
+            assert!(a[0].is_dirty());
             change(&mut a[0], &b[0]);
             assert!(LocalSnapshot::from_records(rows).is_err());
         };
@@ -236,7 +237,7 @@ mod tests {
         });
         check(|a, _| a.pending_mutation_id = None);
         check(|a, _| a.pending_hash = Some(digest(b"first")));
-        check(|a, _| a.dirty = false);
+        check(|a, _| a.pending_status = None);
         check(|a, _| a.base_revision = 0);
         Ok(())
     }
