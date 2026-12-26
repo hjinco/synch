@@ -44,19 +44,20 @@ export interface EntryRecord {
   localSize: number | null;
 
   dirty: boolean;
-  pendingMutationId: string | null;
-  pendingOp: PendingMutationOp | null;
-  pendingStatus: PendingMutationStatus | null;
-  pendingBlockedReason: PendingMutationBlockedReason | null;
-  pendingBaseRevision: number | null;
+  // New writes omit absent pending fields. Older stores can return explicit nulls.
+  pendingMutationId?: string | null;
+  pendingOp?: PendingMutationOp | null;
+  pendingStatus?: PendingMutationStatus | null;
+  pendingBlockedReason?: PendingMutationBlockedReason | null;
+  pendingBaseRevision?: number | null;
   pendingBaseV3?: RevisionInfo;
-  pendingBaseBlobId: string | null;
-  pendingBaseHash: string | null;
+  pendingBaseBlobId?: string | null;
+  pendingBaseHash?: string | null;
   pendingV3?: RevisionInfo;
-  pendingBlobId: string | null;
-  pendingHash: string | null;
-  pendingEncryptedMetadata: string | null;
-  pendingCreatedAt: number | null;
+  pendingBlobId?: string | null;
+  pendingHash?: string | null;
+  pendingEncryptedMetadata?: string | null;
+  pendingCreatedAt?: number | null;
 
   /**
    * Unique lookup keys for the currently visible (non-deleted) paths.

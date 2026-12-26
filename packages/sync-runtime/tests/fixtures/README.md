@@ -104,7 +104,8 @@ for the exact FastCDC inputs and [v3.json](v3.json) for the packed page digest.
 
 [entry-record.json](entry-record.json) is shared by the Rust serialization test
 and the TypeScript binding test. The remote path has an index key. The absent
-local path has no key. Rust preserves the unknown legacy field on round trips.
+local path has no key. Rust preserves the unknown legacy field on round trips
+and omits the old null pending fields when rewriting the record.
 
 ## Replication
 

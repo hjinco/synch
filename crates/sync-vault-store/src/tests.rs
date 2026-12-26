@@ -8,14 +8,23 @@ use serde_json::{Value, json};
 type Memory = fixture::Memory<()>;
 
 #[test]
-fn records_keep_the_stored_layout_and_unknown_fields() {
-    let stored: Value = serde_json::from_str(include_str!(
+fn compact_records_reopen_legacy_nulls_and_preserve_unknown_fields() {
+    let mut stored: Value = serde_json::from_str(include_str!(
         "../../../packages/sync-runtime/tests/fixtures/entry-record.json"
     ))
     .unwrap();
     let record: Record = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(record.extra["legacy"], json!([1]));
     let mut written = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Record>(written.clone()).unwrap(),
+        record
+    );
+    // The legacy fixture names all eleven nullable pending fields.
+    let fields = stored.as_object_mut().unwrap();
+    let before = fields.len();
+    fields.retain(|key, value| !key.starts_with("pending") || !value.is_null());
+    assert_eq!(before - fields.len(), 11);
     // Integral floats serialize with a fraction, which JSON.parse reads as the same number.
     assert_eq!(written["localUpdatedAt"], json!(0.0));
     written["localUpdatedAt"] = json!(0);

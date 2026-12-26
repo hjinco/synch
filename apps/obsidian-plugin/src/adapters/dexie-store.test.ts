@@ -695,6 +695,14 @@ describe("DexieSyncStore", () => {
     await clearDirtyEntryByMutationId(reopenedStore, "mutation-1");
     expect(await reopenedStore.listDirtyEntries()).toEqual([]);
     await reopenedStore.close();
+
+    const cleanStore = await createDexieSyncStore(plugin);
+    onTestFinished(() => cleanStore.close());
+    const [[clean]] = await cleanStore.readEntries([{ id: entryId }]);
+    expect(clean).toMatchObject({ dirty: false, baseRevision: 3, localPath: "Notes/beta.md" });
+    expect(Object.keys(clean).filter(key => key.startsWith("pending"))).toEqual([]);
+    expect(await cleanStore.getDirtyEntryMutation(entryId)).toBeNull();
+    expect(await cleanStore.countSyncProgress()).toEqual({ completedEntries: 1, totalEntries: 1 });
   });
 
   it("lists pending mutations by indexed queue order and clears by mutation id", async () => {
@@ -715,7 +723,12 @@ describe("DexieSyncStore", () => {
       });
     }
 
-    expect((await store.listDirtyEntries(2)).map((entry) => entry.mutationId)).toEqual([
+    const [[deleted]] = await store.readEntries([{ id: "entry-early" }]);
+    expect(deleted).not.toHaveProperty("pendingBlobId");
+    expect(deleted).not.toHaveProperty("pendingHash");
+    const firstPage = await store.listDirtyEntries(2);
+    expect(firstPage[0]).toMatchObject({ op: "delete", blobId: null, hash: null });
+    expect(firstPage.map((entry) => entry.mutationId)).toEqual([
       "mutation-early",
       "mutation-middle",
     ]);

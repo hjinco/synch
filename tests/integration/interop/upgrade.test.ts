@@ -143,7 +143,7 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
     for (const row of rows) {
       expect(row.localPath).toBe(row.remotePath);
       expect(row.localPath).toBe(row.basePath);
-      expect(row.pendingMutationId).toBeNull();
+      expect(row).not.toHaveProperty("pendingMutationId");
       expect(row).not.toHaveProperty("v3UploadAttempt");
     }
     expect(rows.map(row => ({

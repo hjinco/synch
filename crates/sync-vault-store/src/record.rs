@@ -55,10 +55,17 @@ pub struct Record {
     pub local_size: Option<f64>,
 
     pub dirty: bool,
+    // Older records store explicit nulls. Both forms decode to None.
+    // Keep the nullable fields of the mutation itself unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_mutation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_op: Option<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_status: Option<Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_blocked_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_base_revision: Option<u64>,
     #[serde(
         default,
@@ -66,7 +73,9 @@ pub struct Record {
         skip_serializing_if = "Option::is_none"
     )]
     pub pending_base_v3: Option<Box<RevisionInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_base_blob_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_base_hash: Option<String>,
     #[serde(
         default,
@@ -74,9 +83,13 @@ pub struct Record {
         skip_serializing_if = "Option::is_none"
     )]
     pub pending_v3: Option<Box<RevisionInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_blob_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_encrypted_metadata: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_created_at: Option<f64>,
 
     /// Unique lookup keys for visible paths. Absent keys are omitted so that

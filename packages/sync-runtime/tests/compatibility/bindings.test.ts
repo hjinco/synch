@@ -80,7 +80,9 @@ it("matches the persisted Rust record and omits absent IndexedDB keys", async ()
   type OptionalV3 = "remoteV3" | "baseV3" | "localV3" | "pendingV3" | "pendingBaseV3";
   expectTypeOf<keyof EntryRecord>().toEqualTypeOf<Exclude<keyof typeof stored, "legacy"> | "localPathKey" | OptionalV3>();
   expect(countEntryProgress([stored]).totalEntries).toBe(1);
-  const columns = Object.keys(stored).filter(key => key !== "legacy" && key !== "remotePathKey");
+  // Legacy stores wrote null for every absent pending field.
+  const columns = Object.keys(stored).filter(key =>
+    key !== "legacy" && key !== "remotePathKey" && !key.startsWith("pending"));
   const empty = createEmptyEntryRecord("a");
   expect(Object.keys(empty).sort()).toEqual(columns.sort());
   expect(empty).not.toHaveProperty("remotePathKey");
