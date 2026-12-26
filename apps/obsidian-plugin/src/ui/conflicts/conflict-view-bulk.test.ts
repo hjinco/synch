@@ -93,6 +93,19 @@ describe("SynchConflictView bulk actions and keyboard controls", () => {
     vi.restoreAllMocks();
   });
 
+  it("preserves list scroll position through row and select-all changes", async () => {
+    const { view, root } = createDomView([conflictA, conflictB]);
+    await view.refresh();
+    const list = () => root.querySelector<HTMLElement>(".synch-conflict-list")!;
+    list().scrollTop = 500;
+    const checkbox = root.querySelector<HTMLInputElement>(".synch-conflict-row-checkbox")!;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event("change"));
+    expect(list().scrollTop).toBe(500);
+    selectAll(root);
+    expect(list().scrollTop).toBe(500);
+  });
+
   it("requires one copy per original only when replacing originals", async () => {
     const older = { ...conflictA, copyPath: "Projects/Roadmap.sync-conflict-20261219-001.md" };
     const { view, root, controller, runConfirmedBatch } = createDomView([conflictA, older]);

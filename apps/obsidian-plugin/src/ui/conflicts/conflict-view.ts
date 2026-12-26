@@ -194,6 +194,7 @@ export class SynchConflictView extends ItemView {
       },
       {
         rowSelector: ".synch-conflict-row",
+        scrollSelector: ".synch-conflict-list",
         fallbackSelector: `[${FOCUS_KEY_ATTR}="conflict:refresh"]`,
       },
     );

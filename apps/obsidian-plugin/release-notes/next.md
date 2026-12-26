@@ -21,6 +21,7 @@
 - Show the Subscription settings row to organization admins as well as owners, and when signed into official cloud before a vault is connected.
 - Check organization vault limits before opening the Create vault password and backup flow, showing a limit dialog with a direct Upgrade link on official cloud when at capacity.
 - Localize backend sync and vault policy errors across all 6 supported languages (`en`, `ko`, `ja`, `de`, `zh-tw`, `zh-cn`).
+- Keep the conflict list at the same scroll position when selecting files.
 - Add a loading state and duplicate-click guard on **Resolve…** while conflict previews load.
 
 ## Fixed
