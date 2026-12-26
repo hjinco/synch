@@ -15,6 +15,8 @@ jobs:
         with:
           cache-scope: root-api
       - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
+      # Finish rustup installation before rust-cache probes the toolchain concurrently.
+      - run: rustc -vV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false

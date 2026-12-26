@@ -51,6 +51,9 @@ jobs:
           cache-scope: root-api
       - run: pnpm install --frozen-lockfile --filter . --filter @synch/api...
         id: dependencies
+      # Finish rustup installation before rust-cache probes the toolchain concurrently.
+      - run: rustc -vV
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
