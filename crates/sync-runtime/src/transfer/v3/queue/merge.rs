@@ -4,6 +4,7 @@
 use super::{changes::Action, *};
 use sync_core::planner::pull::merge::{Evidence, Merge, Prepare, Result as Decision};
 use sync_merge::{MergeFailure, MergeStrategy};
+use sync_resources::transfer::Direction;
 
 mod recovery;
 
@@ -40,8 +41,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             Prepare::ReadHistory(path) => path,
         };
-        blocks.admit(source, false).await?;
-        blocks.admit(path, false).await?;
+        blocks.admit(source, Direction::Download).await?;
+        blocks.admit(path, Direction::Download).await?;
         let Some(base) = blocks
             .find_version(
                 remote.entry_id,
@@ -126,7 +127,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let _guard = attempt.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in paths {
-            attempt.admit(name, false).await?;
+            attempt.admit(name, Direction::Download).await?;
         }
         let owner = attempt.ownership(remote.entry_id, &paths).await?;
         if attempt.coordinator.recovery_pending(&state.entry_id)
@@ -233,8 +234,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 journal.remote = Some(row.clone());
                 attempt.persist(Some(old), journal.clone().into()).await?;
             }
-            attempt.admit(live, false).await?;
-            attempt.admit(path, false).await?;
+            attempt.admit(live, Direction::Download).await?;
+            attempt.admit(path, Direction::Download).await?;
             if !attempt
                 .still_owns_files(&journal, &paths, &[source, path])
                 .await?
@@ -284,7 +285,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .draft_edit(&mut aligned, remote.entry_id, path, local_file)
                 .await?;
             let mutation = aligned.dirty.as_ref().map(|p| p.mutation_id.clone());
-            attempt.admit(path, true).await?;
+            attempt.admit(path, Direction::Upload).await?;
             if !attempt
                 .still_owns_files(&journal, &paths, &[source, path])
                 .await?
@@ -308,7 +309,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             journal = moved;
         }
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         if !host.writes(path).replace_text
             || !attempt
                 .still_owns_files(&journal, &paths, &[source, path])
@@ -316,7 +317,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Ok(Some(Action::Defer));
         }
-        attempt.check(path, true)?;
+        attempt.check(path, Direction::Upload)?;
         if attempt
             .stage(ResourceStage::Disk, async {
                 if attempt.coordinator.recovery_pending(&journal.entry_id) {
@@ -349,7 +350,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Ok(Some(Action::Defer));
         }
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         if attempt.coordinator.recovery_pending(&journal.entry_id) {
             return Ok(Some(Action::Defer));
         }

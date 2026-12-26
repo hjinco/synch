@@ -1,5 +1,6 @@
 //! Recovery and restart through the live scheduler and encrypted device pair.
 use super::*;
+use crate::runtime::StopScope;
 
 #[test]
 fn terminal_sync_errors_preserve_pending_edits_until_explicit_restart() {
@@ -128,7 +129,7 @@ fn restarting_inside_a_failure_callback_cancels_obsolete_timers() {
                 a.live.fail_pull.set(Some("offline"));
             }
             let restarted = a.during_callback(on, async |a| {
-                a.engine.stop(&*a, false).unwrap();
+                a.engine.stop(&*a, StopScope::AutoSync).unwrap();
                 a.live.offline.set(false);
                 a.engine.start(&*a).await.unwrap()
             });
@@ -201,7 +202,7 @@ fn paused_upload_from_a_retired_session_cannot_stop_the_restarted_sync() {
         let mut old = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
         assert_eq!(a.remote.uploads.get(), 1);
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         a.engine.start(&a).await.unwrap();
         a.live.fail_upload.set(Some("paused"));
         a.remote.upload_gate.open();

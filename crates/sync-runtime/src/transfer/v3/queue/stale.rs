@@ -148,7 +148,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             Resume::Refresh => {}
         }
-        self.blocks.admit(&path, false).await?;
+        self.blocks.admit(&path, Direction::Download).await?;
         self.blocks.refresh_edit(state, &path, resources).await?;
         Ok(true)
     }

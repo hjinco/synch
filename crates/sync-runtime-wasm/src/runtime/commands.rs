@@ -73,7 +73,7 @@ impl SyncRuntime {
             return Ok(());
         }
         self.engine
-            .stop_auto_sync(&self.run()?, StopScope::stops_all(scope))
+            .stop_auto_sync(&self.run()?, StopScope::decode(scope))
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn drain(&self) -> Promise {

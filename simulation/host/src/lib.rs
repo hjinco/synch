@@ -9,6 +9,7 @@ pub use clock::{
 };
 pub use device::Device;
 pub use remote::RemoteKind;
+pub use session::Request;
 pub use simulation::Simulation;
 pub mod admission;
 mod baseline;

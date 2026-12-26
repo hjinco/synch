@@ -1,6 +1,7 @@
 use super::*;
 use push::payload::Host;
-use sync_content::{ports, transfer::Uploaded, upload::Host as ContentHost};
+use sync_content::{ports, upload::Host as ContentHost};
+use sync_protocol::transport::v2::Uploaded;
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum StatSource {

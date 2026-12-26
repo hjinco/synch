@@ -300,7 +300,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
 /// Pull already holds its byte reservation and observed a disk change directly.
 /// Claim the path before returning, then read under the lock. Watcher suppression
 /// applies only to filesystem notifications caused by our own writes.
-pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
+pub(crate) fn observe_pull<I: Events, S: Store<Error = I::Error>>(
     state: Coordinator,
     store: S,
     io: I,

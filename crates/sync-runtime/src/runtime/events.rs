@@ -101,18 +101,20 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn schedule_transfer(
         &self,
         host: &impl SessionHost<S>,
-        upload: bool,
+        direction: sync_resources::transfer::Direction,
     ) -> Result<(), S::Error> {
         use crate::driver::Work;
+        use sync_resources::transfer::Direction;
         self.start(host).await?;
         let scheduler = &self.session.scheduler;
-        scheduler
-            .schedule
-            .borrow_mut()
-            .queue(if upload { Work::Push } else { Work::Pull });
+        scheduler.schedule.borrow_mut().queue(match direction {
+            Direction::Upload => Work::Push,
+            Direction::Download => Work::Pull,
+        });
         scheduler.run_scheduled(host).await
     }
 
+    #[cfg(feature = "test-support")]
     pub async fn wait_for_transfers(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.session.scheduler.wait_sync(host).await
     }

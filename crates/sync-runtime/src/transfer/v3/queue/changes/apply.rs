@@ -10,6 +10,7 @@ use replacement::Replacement;
 use sync_core::planner::pull::install::{
     Apply as Command, Displaced, Occupied, Replacement as Check,
 };
+use sync_resources::transfer::Direction;
 use sync_vault_io::Writer;
 use sync_vault_store::{RemoteRow, StateRow, Tables};
 
@@ -41,10 +42,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
     ) -> Result<Action, H::Error> {
         (self.check)()?;
         let paths = &self.change.paths;
-        self.blocks.admit(&paths.source, false).await?;
-        self.blocks.admit(&paths.target, false).await?;
+        self.blocks
+            .admit(&paths.source, Direction::Download)
+            .await?;
+        self.blocks
+            .admit(&paths.target, Direction::Download)
+            .await?;
         if paths.base != paths.source && paths.base != paths.target {
-            self.blocks.admit(&paths.base, false).await?;
+            self.blocks.admit(&paths.base, Direction::Download).await?;
         }
         let owner = self
             .blocks
@@ -108,7 +113,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 .is_some_and(|p| dispatch::matches_echo(p, &row, envelope))
         {
             self.blocks
-                .acknowledge(state, row, change.revision.entry_id, false)
+                .acknowledge(state, row, change.revision.entry_id, Direction::Download)
                 .await?;
             return Ok(Action::Done);
         }
@@ -161,7 +166,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             if self.blocks.host.exclusion(name).await?.excluded() {
                 return Ok(Action::Defer);
             }
-            self.blocks.admit(name, false).await?;
+            self.blocks.admit(name, Direction::Download).await?;
             if self.blocks.host.writer().exists(name).await? {
                 let Some(hash) = state.local.as_ref().and_then(|l| l.hash.as_deref()) else {
                     return Ok(Action::Defer);

@@ -6,7 +6,7 @@ mod journal;
 mod put;
 use super::*;
 use collector::{Collector, Limit};
-use http::batch::{self as wire, Direction, Limits};
+use http::batch::{self as wire, Direction as BatchDirection, Limits};
 use sync_resources::memory::BatchMember;
 
 struct Download<H: Host> {
@@ -133,7 +133,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .is_some_and(|l| l.wide_batches())
     }
 
-    pub(super) fn preparation_window(&self, direction: Direction) -> Option<usize> {
+    pub(super) fn preparation_window(&self, direction: BatchDirection) -> Option<usize> {
         let budget = self.host.budget();
         let mut window = budget.preparation_window()?;
         if let Some(batches) = &self.batches {
@@ -144,7 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // Range and sequential sources keep a file handle until the
         // pre-commit source check. Bytes alone cannot bound open handles.
-        if direction == Direction::Put
+        if direction == BatchDirection::Put
             && !matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
         {
             window = window.min(128);
@@ -189,17 +189,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    fn batch_limits(&self, path: &str, direction: Direction) -> Result<Option<Limits>, H::Error> {
+    fn batch_limits(
+        &self,
+        path: &str,
+        direction: BatchDirection,
+    ) -> Result<Option<Limits>, H::Error> {
         let Some(profile) = self.host.budget().resource_profile() else {
             return Ok(None);
         };
         let capabilities = self
             .host
-            .session(path, direction == Direction::Put)?
+            .session(
+                path,
+                match direction {
+                    BatchDirection::Put => Direction::Upload,
+                    BatchDirection::Get => Direction::Download,
+                },
+            )?
             .capabilities;
         let info = match direction {
-            Direction::Get => capabilities.block_get_batch,
-            Direction::Put => capabilities.block_put_batch,
+            BatchDirection::Get => capabilities.block_get_batch,
+            BatchDirection::Put => capabilities.block_put_batch,
         };
         let limits = info.map(|server| Limits::new(direction, server, profile));
         if let Some(batches) = &self.batches {
@@ -223,12 +233,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing batch pipeline"))?
             .queue_batch(bytes as u64, members)?;
-        let upload = body.is_some();
+        let direction = if body.is_some() {
+            Direction::Upload
+        } else {
+            Direction::Download
+        };
         for path in &paths {
-            self.admit(path, upload).await?;
+            self.admit(path, direction).await?;
         }
         self.stage(ResourceStage::Http, async {
-            self.dispatch_http(paths, upload, request, body, Hold::current())
+            self.dispatch_http(paths, direction, request, body, Hold::current())
                 .await
         })
         .await
@@ -247,7 +261,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             cipher_bytes: remote.root_cipher_bytes as usize,
         };
         if let Some(lane) = self.lane()
-            && let Some(limits) = self.batch_limits(path, Direction::Get)?
+            && let Some(limits) = self.batch_limits(path, BatchDirection::Get)?
             && let Some(cost) = limits.cost(get.cipher_bytes)
             // Each grant covers its share of the framed response and host
             // copy. Reserve before enqueueing, including the entire header.
@@ -279,12 +293,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .await?;
             if let Some(body) = result {
-                self.check(path, false)?;
+                self.check(path, Direction::Download)?;
                 return Ok(body);
             }
             // A well-framed per-item transient failure can retry once as a
             // direct GET. A damaged frame or failed authentication cannot.
-            self.admit(path, false).await?;
+            self.admit(path, Direction::Download).await?;
         }
         self.single_get(path, get).await
     }
@@ -297,7 +311,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             get.cipher_bytes,
         )
         .map_err(H::invalid)?;
-        let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
+        let Reply::Ciphertext(bytes) = self.send(path, Direction::Download, request, None).await?
+        else {
             return Err(H::invalid("Expected block ciphertext"));
         };
         self.grant()?.track(bytes)

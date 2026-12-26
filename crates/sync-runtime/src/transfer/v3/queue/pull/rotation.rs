@@ -201,7 +201,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 sides[0].source,
                 cost,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(limit);
@@ -344,7 +344,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         sides: &'s [Side<'_>],
     ) -> Result<Option<Component<&'s StateRow>>, H::Error> {
         for f in sides {
-            self.admit(f.source, false).await?;
+            self.admit(f.source, Direction::Download).await?;
             let writes = self.host.writes(f.source);
             if !writes.remove
                 || !writes.rename
@@ -478,7 +478,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let mut writes = Vec::with_capacity(sides.len());
         for side in sides {
-            self.admit(side.source, false).await?;
+            self.admit(side.source, Direction::Download).await?;
             let carry = follow_up.as_ref().map_or_else(
                 || Some(&side.hash) != side.head.hash.as_ref(),
                 |edits| edits.contains(&observation::entry_id(side.revision.entry_id)),
@@ -508,9 +508,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.host
                 .planned_file(observation::entry_id(file.revision.entry_id), step.into());
             let target = &sides[to];
-            self.admit(target.source, false).await?;
+            self.admit(target.source, Direction::Download).await?;
             if from != to {
-                self.admit(file.source, false).await?;
+                self.admit(file.source, Direction::Download).await?;
             }
             let moved = self
                 .stage(ResourceStage::ReadAndHash, async {

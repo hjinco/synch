@@ -164,7 +164,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(lane) = self.lane() else {
             return Ok(None);
         };
-        let Some(limits) = self.batch_limits(&target.path, Direction::Put)? else {
+        let Some(limits) = self.batch_limits(&target.path, BatchDirection::Put)? else {
             return Ok(None);
         };
         Ok(limits
@@ -230,8 +230,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 bytes = 0;
             }
-            self.admit(source, true).await?;
-            self.admit(path, true).await?;
+            self.admit(source, Direction::Upload).await?;
+            self.admit(path, Direction::Upload).await?;
             group.push(item);
             bytes += size;
         }
@@ -252,9 +252,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if let Some(source) = &item.source
                 && source != &item.path
             {
-                self.check(source, true)?;
+                self.check(source, Direction::Upload)?;
             }
-            self.check(&item.path, true)?;
+            self.check(&item.path, Direction::Upload)?;
             if !self.receipt_valid(item.created_at) {
                 return Err(H::invalid("Reconcile the pending upload revision"));
             }

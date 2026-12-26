@@ -4,6 +4,7 @@ use super::{
     Action, Apply, FileDigest, Host, Plan, Rescan, ResourceStage, Writer, installed, manifest,
     resolved,
 };
+use sync_resources::transfer::Direction;
 use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
@@ -72,7 +73,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             // A previous policy may already have published the copy.
             // Never discard it if the setting changed during a restart.
             let published = if !exists && self.replay {
-                blocks.admit(name, false).await?;
+                blocks.admit(name, Direction::Download).await?;
                 host.writer().exists(name).await?
             } else {
                 false
@@ -88,7 +89,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             return Ok(Action::Defer);
         }
         if let Some(to) = destination {
-            blocks.admit(to, false).await?;
+            blocks.admit(to, Direction::Download).await?;
             if exists && host.writer().exists(to).await? {
                 return Ok(Action::Defer);
             }
@@ -110,9 +111,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let previous = state.remote.clone();
         self.record_head(&mut state, &row, Some(self.limit)).await?;
         (self.check)()?;
-        blocks.admit(&paths.source, false).await?;
+        blocks.admit(&paths.source, Direction::Download).await?;
         if let Some(to) = destination {
-            blocks.admit(to, false).await?;
+            blocks.admit(to, Direction::Download).await?;
         }
         if self.blocked(&state, &row) || !self.supported(&row, exists, destination) {
             return Ok(Action::Defer);
@@ -164,7 +165,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         self.blocks
             .draft_edit(&mut next, self.change.revision.entry_id, path, file)
             .await?;
-        self.blocks.admit(path, true).await?;
+        self.blocks.admit(path, Direction::Upload).await?;
         self.blocks
             .write_block(PushWrite::observed(Some(state), next, false).queue_block())
             .await?;
@@ -211,9 +212,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         }
         blocks
             .stage(ResourceStage::ReadAndHash, async {
-                blocks.admit(&paths.source, false).await?;
+                blocks.admit(&paths.source, Direction::Download).await?;
                 if let Some(to) = destination {
-                    blocks.admit(to, false).await?;
+                    blocks.admit(to, Direction::Download).await?;
                 }
                 if !self.supported(row, exists, destination)
                     || !blocks
@@ -240,7 +241,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 if self.blocked(state, row) {
                     return Ok(false);
                 }
-                blocks.check(&paths.source, false)?;
+                blocks.check(&paths.source, Direction::Download)?;
                 if matches!(self.change.plan, Plan::Conflict { .. })
                     && paths.base != paths.source
                     && paths.source == paths.target

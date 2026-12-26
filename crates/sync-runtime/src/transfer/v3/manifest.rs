@@ -99,10 +99,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let path = &target.path;
         let sealed = self.reopen_upload(target, pending).await?;
         let request = transfer.status(None, None).map_err(H::invalid)?;
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         let mut unfinished = None;
         let phase = upload::journal(pending);
-        let status = match self.send(path, true, request, None).await {
+        let status = match self.send(path, Direction::Upload, request, None).await {
             Err(e) if H::transfer_missing(&e) => Status::Missing,
             Err(e) if H::transfer_closed(&e) => Status::Closed,
             Err(e) => return Err(e),
@@ -114,8 +114,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     }
                     Some("open") if transfer::complete(&status, transfer) => {
                         // The manifest PUT completed before the connection closed.
-                        let Reply::Json(reply) =
-                            self.send(path, true, transfer.seal(), None).await?
+                        let Reply::Json(reply) = self
+                            .send(path, Direction::Upload, transfer.seal(), None)
+                            .await?
                         else {
                             return Err(H::invalid("Missing manifest seal response"));
                         };
@@ -170,7 +171,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             match result {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.send(path, true, transfer.cancel(), None).await?;
+                    self.send(path, Direction::Upload, transfer.cancel(), None)
+                        .await?;
                     return Ok(UploadOutcome::Replan);
                 }
                 Err(error) => {
@@ -245,7 +247,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let lease = lease::Lease::new(
             self,
             path,
-            true,
+            Direction::Upload,
             *reference.root_id(),
             scope.entry,
             base.revision,

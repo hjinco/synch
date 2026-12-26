@@ -39,8 +39,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(false);
             }
         }
-        blocks.admit(original, true).await?;
-        blocks.admit(path, false).await?;
+        blocks.admit(original, Direction::Upload).await?;
+        blocks.admit(path, Direction::Download).await?;
         let writer = blocks.host.writer();
         let slot = match recovery {
             Some(slot) => slot,
@@ -110,7 +110,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 path,
                 cost,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(limit);
@@ -121,8 +121,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         let verified = async |expected: &StateRow| {
             self.check()?;
-            attempt.admit(path, false).await?;
-            attempt.admit(destination, true).await?;
+            attempt.admit(path, Direction::Download).await?;
+            attempt.admit(destination, Direction::Upload).await?;
             if deletion.is_none() {
                 let owners = attempt
                     .read_owners(vec![

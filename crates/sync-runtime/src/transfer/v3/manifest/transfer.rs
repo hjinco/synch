@@ -92,7 +92,8 @@ impl<
             .engine
             .control(
                 ResourceStage::Http,
-                self.engine.execute(&self.target.path, true, &request, None),
+                self.engine
+                    .execute(&self.target.path, Direction::Upload, &request, None),
             )
             .await?
         {
@@ -342,7 +343,7 @@ impl<
     ) -> Result<(), H::Error> {
         // Exclusion can change while an earlier PUT is in flight, even
         // when a reused tail leaves only a page or root to send.
-        lane.admit(&self.target.path, true).await?;
+        lane.admit(&self.target.path, Direction::Upload).await?;
         // A prepared object is still unsent. Keep the last durable
         // cursor intact if another upload already exhausted the quota.
         if let Some(batches) = &lane.batches {
@@ -381,7 +382,12 @@ impl<
             let result = lane
                 .stage(
                     ResourceStage::Http,
-                    lane.execute(&self.target.path, true, &request, retry.bytes.as_deref()),
+                    lane.execute(
+                        &self.target.path,
+                        Direction::Upload,
+                        &request,
+                        retry.bytes.as_deref(),
+                    ),
                 )
                 .await;
             match result {
@@ -447,9 +453,9 @@ impl<
                 (),
                 async |lane, block, (offset, fresh), admission| {
                     if offset != 0 {
-                        lane.boundary(path, true).await?;
+                        lane.boundary(path, Direction::Upload).await?;
                     }
-                    lane.check(path, true)?;
+                    lane.check(path, Direction::Upload)?;
                     let bytes = lane.grant()?.track(
                         lane.stage(ResourceStage::Disk, source.read(offset, block.length))
                             .await?,
@@ -636,7 +642,7 @@ impl<
         if self.journal.remaining() != 0 {
             return Err(H::invalid("Incomplete manifest cursor"));
         }
-        engine.admit(&self.target.path, true).await?;
+        engine.admit(&self.target.path, Direction::Upload).await?;
         let status = self.control(self.upload.seal()).await?;
         if !self.valid(&status) || status["phase"] != "sealed" || !complete(&status, self.upload) {
             return Err(H::invalid("Manifest transfer is not sealed"));

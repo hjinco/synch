@@ -325,7 +325,8 @@ async fn handle(
     }
     if let Command::Close = command {
         if let Some(device) = device.take() {
-            device.run.dispose(false).await?;
+            // Skip the flush on both the bool and DrainMode runtime APIs.
+            device.run.dispose(Default::default()).await?;
         }
         return Ok(Value::Null);
     }

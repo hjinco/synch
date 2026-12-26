@@ -32,6 +32,7 @@ pub trait Lookup: PathFilter {
 }
 pub trait PullStore: SessionStore {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
+    /// Return one slot per requested ID, in order. A missing marker has its own None slot.
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
 
     async fn save(&self, files: &[Marker]) -> Result<(), Self::Error>;
@@ -41,6 +42,33 @@ pub trait PullStore: SessionStore {
         self.save(files).await
     }
     async fn remove(&self, ids: &[String]) -> Result<(), Self::Error>;
+}
+
+/// Presence-only queries avoid materializing full records. A partial response
+/// cannot establish that the remaining entries are safe to upload.
+pub(crate) fn checked_flags(ids: &[String], flags: Vec<bool>) -> Result<Vec<bool>, &'static str> {
+    if flags.len() != ids.len() {
+        return Err("Deferred file lookup returned the wrong number of entries");
+    }
+    Ok(flags)
+}
+
+/// Validate a whole batch before caching it or acting on any path claim.
+pub(crate) fn checked_markers(
+    ids: &[String],
+    markers: Vec<Option<Marker>>,
+) -> Result<Vec<Option<Marker>>, &'static str> {
+    if markers.len() != ids.len() {
+        return Err("Incomplete path claims");
+    }
+    if ids
+        .iter()
+        .zip(&markers)
+        .any(|(id, marker)| marker.as_ref().is_some_and(|m| m.entry_id != *id))
+    {
+        return Err("Mismatched path claim");
+    }
+    Ok(markers)
 }
 
 /// Only a complete check with no pending replays can skip the next marker scan.
@@ -168,15 +196,8 @@ impl DeferredFiles {
         if self.all || ids.is_empty() {
             return Ok(());
         }
-        let files = io.lookup_markers(&ids).await?;
-        if files.len() != ids.len()
-            || ids
-                .iter()
-                .zip(&files)
-                .any(|(id, marker)| marker.as_ref().is_some_and(|m| m.entry_id != *id))
-        {
-            return Err(I::invalid("Missing deferred file lookup."));
-        }
+        let files = checked_markers(&ids, io.lookup_markers(&ids).await?)
+            .map_err(|_| I::invalid("Missing deferred file lookup."))?;
         self.known.extend(ids.into_iter().zip(files));
         Ok(())
     }
@@ -193,6 +214,34 @@ pub(crate) async fn has_newly_included_files<I: SelectionStore>(io: &I) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_presence_requires_one_answer_per_position() {
+        let ids = ["a".into(), "a".into(), "b".into()];
+        assert_eq!(checked_flags(&[], vec![]).unwrap(), Vec::<bool>::new());
+        assert_eq!(
+            checked_flags(&ids, vec![true, true, false]).unwrap(),
+            [true, true, false]
+        );
+        assert!(checked_flags(&ids, vec![true, true]).is_err());
+        assert!(checked_flags(&ids, vec![false; 4]).is_err());
+    }
+
+    #[test]
+    fn marker_lookup_preserves_missing_slots_and_rejects_reordering() {
+        let ids = ["a".into(), "b".into(), "a".into()];
+        let marker = |id: &str| {
+            Some(Marker {
+                entry_id: id.into(),
+                path: "file.md".into(),
+                revision: 1,
+            })
+        };
+        assert!(checked_markers(&ids, vec![marker("a"), None, marker("a")]).is_ok());
+        assert!(checked_markers(&ids, vec![None, None]).is_err());
+        assert!(checked_markers(&ids, vec![None; 4]).is_err());
+        assert!(checked_markers(&ids, vec![marker("a"), marker("a"), marker("b")]).is_err());
+    }
 
     #[test]
     fn marker_cache_is_scoped_to_store_and_version_and_invalidated_by_live_aliases() {

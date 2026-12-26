@@ -18,11 +18,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         journal: StateRow,
         row: RemoteRow,
         entry: Id,
-        upload: bool,
+        direction: Direction,
     ) -> Result<(), H::Error> {
         // An authenticated echo or a receipt on a later head can resolve
         // a rename/delete on pull, before the push queue ever sees it.
-        let metadata_replay = !upload
+        let metadata_replay = direction == Direction::Download
             && journal.dirty.as_ref().is_some_and(|pending| {
                 pending
                     .v3
@@ -85,7 +85,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Ok(file) => file,
             Err(error) => {
                 // Leave the live file untouched and editable by the next scan.
-                self.check(path, upload)?;
+                self.check(path, direction)?;
                 unverified(journal, row).await?;
                 return if self.host.deferred_snapshot(&error) {
                     Ok(())
@@ -94,13 +94,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 };
             }
         };
-        self.check(path, upload)?;
-        self.finish_ack(journal, row, entry, (hash, length), upload)
+        self.check(path, direction)?;
+        self.finish_ack(journal, row, entry, (hash, length), direction)
             .await?;
         // Both names were protected until the receipt was stored. Only skip
         // the follow-up scan if the old name is still vacant after that write.
         if let Some(old) = old_name.filter(|_| !metadata_replay)
-            && self.admit(&old, upload).await.is_ok()
+            && self.admit(&old, direction).await.is_ok()
             && matches!(self.host.writer().exists(&old).await, Ok(false))
         {
             rescan.set(false);
@@ -114,7 +114,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         row: RemoteRow,
         entry: Id,
         (hash, length): (String, u64),
-        upload: bool,
+        direction: Direction,
     ) -> Result<(), H::Error> {
         if length > MAX_FILE {
             return self.persist(Some(journal), installed(row)).await;
@@ -143,7 +143,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.draft_edit(&mut next, entry, path, file).await?;
             vec![PushWrite::observed(Some(journal), next, false).queue_block()]
         };
-        self.admit(path, upload).await?;
+        self.admit(path, direction).await?;
         if !self.write_set(writes).await? {
             return Err(H::invalid("Revision journal changed"));
         }

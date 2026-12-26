@@ -1,7 +1,7 @@
 use super::*;
 use crate::driver::StopReason;
 use crate::transfer::v2::push::whole::payload::fixture::fake;
-use sync_content::transfer::Uploaded;
+use sync_protocol::transport::v2::Uploaded;
 
 #[test]
 fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {

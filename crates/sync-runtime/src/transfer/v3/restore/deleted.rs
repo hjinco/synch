@@ -104,7 +104,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     content_ref: intent.content_ref,
                 };
                 let (_, meta) = self.reopen_restore(target, &intent.wire).await?;
-                self.admit(&meta.path, false).await?;
+                self.admit(&meta.path, Direction::Download).await?;
                 return Ok(Plan::Committed(target));
             }
         }
@@ -125,7 +125,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .ok_or_else(|| H::invalid("Deletion key is unavailable"))?
             .meta
             .path;
-        self.admit(&path, true).await?;
+        self.admit(&path, Direction::Upload).await?;
         let target = |content_ref| Revision {
             entry_id: id,
             revision: base + 1,
@@ -245,7 +245,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             paths: vec![path.clone()],
         };
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         if !self.ownership(id, &[path]).await?.exclusive()
             || self.host.writer().exists(path).await?
         {
@@ -277,7 +277,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let mut requests = Vec::with_capacity(batch.len());
         for item in &batch {
-            self.check(&item.path, true)?;
+            self.check(&item.path, Direction::Upload)?;
             if !self.receipt_valid(item.intent.created_at) {
                 return Err(H::invalid("Restore request expired. Sync before retrying."));
             }

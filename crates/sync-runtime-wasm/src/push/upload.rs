@@ -3,7 +3,8 @@
 use super::service::Io;
 use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
-use sync_content::{crypto::Cipher, transfer::Uploaded, upload::Host as ContentHost};
+use sync_content::{crypto::Cipher, upload::Host as ContentHost};
+use sync_protocol::transport::v2::Uploaded;
 use sync_runtime::transfer::v2::{
     UploadContent,
     push::payload::{Host, SourceInfo},

@@ -1,5 +1,5 @@
 //! A scan and its transfer belong to the same application epoch and store.
-use super::{ApplicationHost, Event, Source, SyncResult, SyncRuntime};
+use super::{ApplicationHost, Event, Source, StopScope, SyncResult, SyncRuntime};
 use crate::{
     SessionStore,
     driver::{StoreWatch, connection::Socket},
@@ -89,7 +89,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
         .await;
         if self.cycles.current(epoch) {
-            self.stop_auto_sync(host, true)?;
+            self.stop_auto_sync(host, StopScope::All)?;
         }
         result
     }

@@ -7,6 +7,7 @@ use crate::{
     session::{Attachment, LocalHost},
     transfer::{PullMode, Work},
 };
+use sync_resources::transfer::Direction;
 
 const NEEDS_PULL: &str = "Restore committed. Sync again to apply it locally.";
 
@@ -18,7 +19,7 @@ pub async fn restore_deleted<H: Session>(
 ) -> Result<Restored, H::Error> {
     let (scope, attachment) = Scope::attach(run, socket, "history restore")?;
     scope.policy.host.replay_files(&attachment).await?;
-    let (vault, host) = scope.open(true).await?;
+    let (vault, host) = scope.open(Direction::Upload).await?;
     let blocks = attachment.blocks(host, vault);
     let cursor = attachment.store.cursor().await?;
     scope.check_files()?;
@@ -63,7 +64,7 @@ pub async fn restore<H: Session>(
 ) -> Result<(), H::Error> {
     let (scope, attachment) = Scope::attach(run, socket, "history restore")?;
     scope.policy.host.replay_files(&attachment).await?;
-    let (vault, host) = scope.open(true).await?;
+    let (vault, host) = scope.open(Direction::Upload).await?;
     let blocks = attachment.blocks(host, vault);
     blocks
         .guarded(Box::pin(blocks.restore(path, entry, version)))
@@ -89,7 +90,7 @@ pub async fn preview<H: Session, R>(
     consume: impl FnOnce(String, Vec<u8>) -> Result<R, H::Error>,
 ) -> Result<R, H::Error> {
     let (scope, attachment) = Scope::attach(run, socket, "version preview")?;
-    let (vault, host) = scope.open(false).await?;
+    let (vault, host) = scope.open(Direction::Download).await?;
     let blocks = attachment.blocks(host, vault);
     blocks
         .guarded(Box::pin(blocks.preview(remote, consume)))

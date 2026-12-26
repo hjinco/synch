@@ -40,7 +40,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if owner.state.as_ref() != Some(state) || !owner.permits(&[source, copy]) {
             return Ok(());
         }
-        blocks.admit(source, false).await?;
+        blocks.admit(source, Direction::Download).await?;
         let path = if old.path == state.base.path && blocks.host.writer().exists(source).await? {
             source
         } else {
@@ -61,7 +61,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 path,
                 bytes,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(limit);
@@ -73,7 +73,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in paths {
-            attempt.admit(name, false).await?;
+            attempt.admit(name, Direction::Download).await?;
         }
         let owner = attempt.ownership(entry, paths).await?;
         let writer = attempt.host.writer();
@@ -100,7 +100,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         else {
             return Ok(());
         };
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         self.check()?;
         attempt
             .commit_move(

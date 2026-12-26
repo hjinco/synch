@@ -1,6 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use sync_content::{ports, transfer::Uploaded, upload::Host as ContentHost};
+use sync_content::{ports, upload::Host as ContentHost};
+use sync_protocol::transport::v2::Uploaded;
 use sync_resources::memory::{
     CiphertextCache as RetryCache, ContentReservation, Hold, Reservation,
 };
@@ -197,7 +198,7 @@ impl push::Host for Upload {
         let path_check = path.to_owned();
         self.context
             .upload(id, path, bytes, (), async move |vault, id, bytes, check| {
-                use sync_content::transfer::UploadFailure;
+                use sync_protocol::transport::v2::UploadFailure;
                 if vault != access.vault {
                     return Err(UploadFailure::Host(invalid("Vault changed during upload")));
                 }

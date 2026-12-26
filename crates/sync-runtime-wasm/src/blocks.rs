@@ -10,6 +10,7 @@ use std::rc::Rc;
 use sync_content::{crypto::Cipher, v3::Id};
 use sync_protocol::realtime::{NegotiatedSession, V3Mutation};
 use sync_resources::memory::{ByteBudget, ContentReservation, Hold};
+use sync_resources::transfer::Direction;
 use sync_runtime::{
     driver::connection::Socket as _,
     execution::publication::{BatchReply, ServerRejection},
@@ -40,11 +41,11 @@ impl blocks::Session for Run {
         &self,
         socket: Socket,
         policy: FileOperation<Run>,
-        upload: bool,
+        direction: Direction,
     ) -> Result<(Id, impl blocks::Host<Error = JsValue>)> {
         let blobs: &BlobFetch = self.vault.as_ref();
         let vault = blobs
-            .vault_id(if upload { "upload" } else { "download" })
+            .vault_id(direction.as_str())
             .await?
             .parse()
             .map_err(invalid)?;
@@ -130,9 +131,9 @@ impl Direct {
         use blocks::{FileTarget as _, Worker as _};
         if let Some(path) = to {
             sync_vault_io::parents(self.writer(), path).await?;
-            self.policy.check_block(path, false)?;
+            self.policy.check_block(path, Direction::Download)?;
         }
-        self.policy.check_block(from, false)?;
+        self.policy.check_block(from, Direction::Download)?;
         self.budget().check()?;
         if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
         {
@@ -218,13 +219,19 @@ impl blocks::Platform for Direct {
         self.policy.check("push")?;
         self.socket.negotiated()
     }
-    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
-        self.policy.check_block(path, upload)?;
+    fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
+        self.policy.check_block(path, direction)?;
         self.socket.negotiated()
     }
-    fn file_completed(&self, upload: bool, path: &str, op: sync_content::Operation, revision: u64) {
+    fn file_completed(
+        &self,
+        direction: Direction,
+        path: &str,
+        op: sync_content::Operation,
+        revision: u64,
+    ) {
         let io = self.primitives();
-        let log = if upload {
+        let log = if direction == Direction::Upload {
             io.upload_log()
         } else {
             io.download_log()

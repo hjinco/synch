@@ -12,6 +12,7 @@ use super::{
     queue::Dispatch,
 };
 use crate::execution::publication::{Reply, ServerRejection};
+use crate::execution::selection::checked_flags;
 use futures_util::{
     FutureExt, StreamExt,
     future::{Either, LocalBoxFuture, select},
@@ -131,19 +132,11 @@ pub(super) trait QueueIo: Upload {
     fn stalled(&self) -> Self::Error;
 }
 
-// Marker positions correspond to the requested IDs. A short reply cannot
-// establish that the remaining files are eligible for upload.
 async fn markers<I: QueueIo>(io: &I, ids: &[String]) -> Result<Vec<bool>, I::Error> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    let flags = io.markers(ids).await?;
-    if flags.len() != ids.len() {
-        return Err(I::invalid(
-            "Deferred file lookup returned the wrong number of entries",
-        ));
-    }
-    Ok(flags)
+    checked_flags(ids, io.markers(ids).await?).map_err(I::invalid)
 }
 
 async fn read<I: QueueIo>(

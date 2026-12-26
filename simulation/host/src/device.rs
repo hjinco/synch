@@ -1,4 +1,4 @@
-use crate::session::Socket;
+use crate::session::{Direction, Socket};
 use crate::{
     Config, Error, Metrics, Result, clock::Clock, remote::Remote, store::Store, vault::Vault,
 };
@@ -261,9 +261,9 @@ impl blocks::Platform for Device {
         transfer.policy.check("push")?;
         transfer.socket.negotiated()
     }
-    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+    fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
         let transfer = self.block_session()?;
-        transfer.policy.check_block(path, upload)?;
+        transfer.policy.check_block(path, direction)?;
         transfer.socket.negotiated()
     }
     #[cfg(feature = "correctness")]
@@ -274,7 +274,7 @@ impl blocks::Platform for Device {
     ) {
         self.clock.planned_file(entry, action);
     }
-    fn file_completed(&self, _: bool, path: &str, _: Operation, _: u64) {
+    fn file_completed(&self, _: Direction, path: &str, _: Operation, _: u64) {
         let mut stats = self.stats().borrow_mut();
         if !stats.track_creates {
             stats.complete(path, self.clock.elapsed());

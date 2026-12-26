@@ -1,6 +1,7 @@
 //! The scheduler chooses a session, work and generation. The protocol
 //! router owns the negotiated adapter for the lifetime of that session.
 use super::{PullMode, Work, dispatch::TransferSession, v2::LegacyTransfers, v3};
+use crate::execution::selection::checked_flags;
 use crate::{
     SessionStore,
     driver::{self, Control, PushResult, connection::Host},
@@ -91,11 +92,7 @@ pub(super) async fn deferred<S: SessionStore>(
     id: &str,
     invalid: impl FnOnce(&'static str) -> S::Error,
 ) -> Result<bool, S::Error> {
-    let flags = store.marked(&[id.into()]).await?;
-    match flags.as_slice() {
-        [marked] => Ok(*marked),
-        _ => Err(invalid(
-            "Deferred file lookup returned the wrong number of entries",
-        )),
-    }
+    let ids = [id.into()];
+    let flags = checked_flags(&ids, store.marked(&ids).await?).map_err(invalid)?;
+    Ok(flags[0])
 }

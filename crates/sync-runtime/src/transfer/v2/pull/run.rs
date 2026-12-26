@@ -40,8 +40,9 @@ pub struct PullRun {
     totals: Totals,
 }
 
-pub struct ResultSummary {
+pub(crate) struct ResultSummary {
     pub cursor: u64,
+    #[cfg(test)]
     pub totals: Totals,
 }
 
@@ -132,6 +133,7 @@ impl PullRun {
         };
         Ok(ResultSummary {
             cursor,
+            #[cfg(test)]
             totals: self.totals.clone(),
         })
     }

@@ -91,7 +91,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(None);
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let Some(size) = self.host.verification_size(path).await? else {
             return Ok(None);
         };
@@ -150,7 +150,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             row.clone(),
             entry,
             (digest(&file.sha256), file.length),
-            true,
+            Direction::Upload,
         )
         .await?;
         Ok(true)
@@ -187,7 +187,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.move_cost(size).is_none_or(|bytes| bytes > reserved) {
             return Ok(None);
         }
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         self.stage(ResourceStage::ReadAndHash, async {
             let hold = self.grant()?.hold(size)?;
             let bytes = match self.host.snapshot(path, size, hold).await {

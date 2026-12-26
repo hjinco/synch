@@ -8,7 +8,7 @@ use sync_resources::memory::Reservation;
 use super::uploads::{PublicationProof, ReadyContent, Transfer};
 use crate::transfer::v2::push::whole::admission::UploadResult;
 use sync_content::blob::{LogicalBytes, WholeV2Sizes};
-use sync_content::transfer::Uploaded;
+use sync_protocol::transport::v2::Uploaded;
 
 /// Size used for admission, plus the observed timestamp when the host has one.
 #[derive(Clone, Copy, Default)]

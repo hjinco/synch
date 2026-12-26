@@ -9,7 +9,7 @@ const LEASE_MS: f64 = 15. * 60_000.;
 pub(super) struct Lease<'a, 't, H: Host, T> {
     pub(super) engine: &'a Blocks<'t, H, T>,
     pub(super) path: &'a str,
-    upload: bool,
+    direction: Direction,
     pub read: http::Read,
     acquire: http::Request,
     // A lost acquire reply still requires release, but cannot authorize
@@ -23,7 +23,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
     pub fn new(
         engine: &'a Blocks<'t, H, T>,
         path: &'a str,
-        upload: bool,
+        direction: Direction,
         root: Id,
         entry: Id,
         revision: u64,
@@ -35,7 +35,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         Ok(Self {
             engine,
             path,
-            upload,
+            direction,
             read,
             acquire: read.acquire(entry, revision).map_err(H::invalid)?,
             requested: Cell::new(false),
@@ -45,7 +45,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
     }
 
     pub(super) fn ensure_active(&self) -> Result<(), H::Error> {
-        self.engine.check(self.path, self.upload)?;
+        self.engine.check(self.path, self.direction)?;
         if !self
             .started
             .get()
@@ -85,7 +85,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                 let sent = engine.host.now();
                 self.requested.set(true);
                 engine
-                    .execute(self.path, self.upload, &self.acquire, None)
+                    .execute(self.path, self.direction, &self.acquire, None)
                     .await?;
                 self.started.set(Some(sent));
                 Ok(())
@@ -112,8 +112,8 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                     if !self.current() {
                         return Ok(None);
                     }
-                    lane.check(self.path, self.upload)?;
-                    lane.execute(self.path, self.upload, &request, None)
+                    lane.check(self.path, self.direction)?;
+                    lane.execute(self.path, self.direction, &request, None)
                         .await
                         .map(Some)
                 })
@@ -150,7 +150,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             let result = release_read(
                 engine.host.clone(),
                 self.path.to_owned(),
-                self.upload,
+                self.direction,
                 self.read,
             )
             .await;
@@ -209,13 +209,13 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
 async fn release_read<H: Host>(
     host: H,
     path: String,
-    upload: bool,
+    direction: Direction,
     read: http::Read,
 ) -> Result<(), H::Error> {
     let check = host.clone();
     read.release()
         .send_held(host.http(), None, Hold::current(), move || {
-            check.session(&path, upload)
+            check.session(&path, direction)
         })
         .await?;
     Ok(())
@@ -227,7 +227,7 @@ impl<H: Host, T> Drop for Lease<'_, '_, H, T> {
             let release = release_read(
                 self.engine.host.clone(),
                 self.path.to_owned(),
-                self.upload,
+                self.direction,
                 self.read,
             );
             self.engine.host.cleanup(async move {

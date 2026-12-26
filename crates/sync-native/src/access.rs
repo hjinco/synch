@@ -268,8 +268,8 @@ impl Access {
         bytes: Vec<u8>,
         hold: Hold,
         check: &dyn Fn() -> Result<()>,
-    ) -> std::result::Result<(), sync_content::transfer::UploadFailure<Error>> {
-        use sync_content::transfer::UploadFailure;
+    ) -> std::result::Result<(), sync_protocol::transport::v2::UploadFailure<Error>> {
+        use sync_protocol::transport::v2::UploadFailure;
         #[cfg(synch_adaptive_e2e)]
         if let Some(probe) = &self.probe {
             probe.upload();

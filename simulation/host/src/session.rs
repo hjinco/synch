@@ -12,6 +12,10 @@ use std::{
     rc::Rc,
 };
 use sync_protocol::realtime::NegotiatedSession;
+#[cfg(not(synch_legacy_direction))]
+pub(crate) use sync_resources::transfer::Direction;
+#[cfg(synch_legacy_direction)]
+pub(crate) type Direction = bool;
 use sync_runtime::{
     SyncRuntime,
     driver::{
@@ -126,11 +130,6 @@ impl Device {
         Ok(())
     }
 
-    pub async fn drain(&self, upload: bool) -> Result<()> {
-        self.transfer(if upload { Request::Push } else { Request::Pull })
-            .await
-    }
-
     pub fn transfer(&self, request: Request) -> impl Future<Output = Result<()>> + '_ {
         Box::pin(async move {
             #[cfg(feature = "correctness")]
@@ -158,6 +157,9 @@ impl Device {
             Request::StartWatching => {
                 if !self.session.watching.get() || !engine.active() {
                     // Seeding may have left a transfer-only connection open.
+                    #[cfg(not(synch_legacy_direction))]
+                    engine.stop_auto_sync(self, runtime::StopScope::All)?;
+                    #[cfg(synch_legacy_direction)]
                     engine.stop_auto_sync(self, true)?;
                     engine.start_watching(self).await?;
                 }
@@ -184,9 +186,15 @@ impl Device {
                 self.check_failure()?;
                 let mut host = self.clone();
                 host.directional = true;
-                engine
-                    .schedule_transfer(&host, matches!(request, Request::Push))
-                    .await?;
+                #[cfg(not(synch_legacy_direction))]
+                let direction = if matches!(request, Request::Push) {
+                    Direction::Upload
+                } else {
+                    Direction::Download
+                };
+                #[cfg(synch_legacy_direction)]
+                let direction = matches!(request, Request::Push);
+                engine.schedule_transfer(&host, direction).await?;
                 true
             }
         };
@@ -466,7 +474,7 @@ impl blocks::Session for Device {
         &self,
         socket: Socket,
         policy: FileOperation<Device>,
-        _: bool,
+        _: Direction,
     ) -> Result<(sync_content::v3::Id, impl blocks::Host<Error = Error>)> {
         connection::Socket::require_protocol(&socket, sync_protocol::realtime::SyncProtocol::V3)?;
         Ok((vault_id(), self.on_socket(socket, policy)))

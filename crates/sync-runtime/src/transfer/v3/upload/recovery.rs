@@ -91,7 +91,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     {
         let path = &target.path;
         if let Some(base) = pending.base.path.as_deref().filter(|&p| p != path) {
-            self.admit(base, true).await?;
+            self.admit(base, Direction::Upload).await?;
             if self.host.writer().exists(base).await? {
                 let owner = self
                     .rename_snapshot(target.revision.entry_id, base, path)
@@ -113,7 +113,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         {
             Ok(source) => source,
             Err(error) => {
-                self.check(path, true)?;
+                self.check(path, Direction::Upload)?;
                 let changed = match self.host.verification_size(path).await? {
                     Some(size) => size != target.file.length,
                     None => !self.host.writer().exists(path).await?,
@@ -147,7 +147,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let sealed = self.reopen_upload(target, snapshot).await?;
         let path = &target.path;
         let request = transfer.status(None, None).map_err(H::invalid)?;
-        let status = match self.send(path, true, request, None).await {
+        let status = match self.send(path, Direction::Upload, request, None).await {
             Err(e) if H::transfer_closed(&e) => BlockStatus::Closed,
             Err(e) if H::transfer_missing(&e) => BlockStatus::Missing,
             Err(e) => return Err(e),
@@ -214,7 +214,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             .ok_or_else(|| H::invalid("Missing upload journal"))?;
         self.verify_edit(target, pending, EditCheck::Recover)
             .await?;
-        self.send(&target.path, true, transfer.cancel(), None)
+        self.send(&target.path, Direction::Upload, transfer.cancel(), None)
             .await?;
         self.verify_edit(target, pending, EditCheck::Recover)
             .await?;
@@ -250,7 +250,10 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<(), H::Error> {
         let path = &target.path;
         let _guard = Coordinator::transfer(self.vault, transfer.transfer).await;
-        match self.send(path, true, transfer.cancel(), None).await {
+        match self
+            .send(path, Direction::Upload, transfer.cancel(), None)
+            .await
+        {
             Ok(_) => {}
             Err(e) if pending.sending() && (H::transfer_missing(&e) || H::transfer_closed(&e)) => {}
             Err(e) => return Err(e),
@@ -267,7 +270,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         if self
             .edit_snapshot(
                 target.revision.entry_id,

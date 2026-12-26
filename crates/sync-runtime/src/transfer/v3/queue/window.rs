@@ -29,7 +29,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 {
     pub(super) async fn run_window<J: Job, F: Future>(
         &self,
-        direction: Direction,
+        direction: BatchDirection,
         stop: &Cell<bool>,
         saves: Option<&crate::driver::SaveSignal>,
         mut pending: VecDeque<J>,

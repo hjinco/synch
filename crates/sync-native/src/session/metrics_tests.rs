@@ -2,6 +2,7 @@ use super::*;
 use crate::{Executor, app_data::AppData};
 use serde_json::Value;
 use sync_resources::memory::{ResourceLimits, ResourceProfile};
+use sync_runtime::runtime::DrainMode;
 
 async fn open(
     root: &std::path::Path,
@@ -44,7 +45,7 @@ async fn default_cli_session_uses_adaptive_scheduling() -> Result<()> {
         snapshot.targets.cpu_jobs,
         std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
     );
-    run.dispose(false).await
+    run.dispose(DrainMode::Skip).await
 }
 
 #[tokio::test]
@@ -78,8 +79,8 @@ async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
         independent.admission_metrics(),
         Some(AdmissionMetrics::default())
     );
-    run.dispose(false).await?;
-    independent.dispose(false).await
+    run.dispose(DrainMode::Skip).await?;
+    independent.dispose(DrainMode::Skip).await
 }
 
 #[tokio::test]
@@ -112,14 +113,14 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
     assert_eq!(budget.usage().reserved, 10.);
     drop(held);
     drop(pending.await?);
-    first.dispose(false).await?;
+    first.dispose(DrainMode::Skip).await?;
     drop(second.live.budget.request_bounded(10).await?);
     let metrics = second.admission_metrics().unwrap();
     assert_eq!(
         (metrics.peak_charged, metrics.grants, metrics.waits),
         (10., 3, 1)
     );
-    second.dispose(false).await?;
+    second.dispose(DrainMode::Skip).await?;
     budget.check()
 }
 
@@ -152,7 +153,7 @@ async fn stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Re
     let stale = a.request(0, work);
     let peer = b.request(0, work);
     assert_eq!(budget.pending(), 2);
-    first.clone().dispose(false).await?;
+    first.clone().dispose(DrainMode::Skip).await?;
     assert_eq!(a.generation(), None);
     assert_eq!(budget.pending(), 1);
     assert!(stale.await.is_err());
@@ -160,7 +161,7 @@ async fn stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Re
     assert_eq!(budget.pending(), 0);
     drop(peer.await?);
     assert_eq!(budget.usage().reserved, 0.);
-    second.dispose(false).await
+    second.dispose(DrainMode::Skip).await
 }
 
 #[tokio::test]
@@ -238,5 +239,5 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
     drop(hold);
     assert!(budget.is_idle());
     drop(list);
-    run.dispose(false).await
+    run.dispose(DrainMode::Skip).await
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::StopScope;
 
 #[test]
 fn manual_sync_joins_initialization_and_waits_for_the_pending_upload() {
@@ -62,7 +63,7 @@ fn restart_waits_for_the_previous_pull_then_uses_the_new_socket() {
         a.download().close();
         let mut old = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         a.engine.start(&a).await.unwrap();
         let mut new = Box::pin(a.engine.session.scheduler.sync_now(&a));
         assert!(new.as_mut().now_or_never().is_none());
@@ -210,7 +211,7 @@ fn a_single_poll_queues_the_deleted_file_and_stop_cancels_the_timer() {
             .unwrap();
         b.pull(PullMode::Scheduled).await.unwrap();
         assert!(b.disk().text(PATH).is_none());
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         assert!(!a.engine.session.scheduler.timers.armed(Timer::Poll));
         a.live.events.take();
         a.engine.tick(&a, interval.clone()).await.unwrap();
@@ -328,7 +329,7 @@ fn abandoning_a_flush_wait_does_not_stop_the_upload_or_close_the_socket() {
         wait.await.unwrap();
         assert!(!a.engine.session.scheduler.sync_busy());
         assert_eq!(socket.closed.get(), 0);
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         assert_eq!(socket.closed.get(), 1);
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
@@ -412,7 +413,7 @@ fn reconnect_from_a_previous_run_cannot_consume_the_new_backoff() {
         a.live.offline.set(true);
         a.start_connected().await.unwrap();
         let old = a.engine.session.scheduler.timers.tick(Timer::Reconnect);
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         a.start_connected().await.unwrap();
         a.live.offline.set(false);
         a.engine.tick(&a, old).await.unwrap();
@@ -485,7 +486,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             assert_eq!(started, 12);
             assert_eq!(a.upload_reads.get(), started + 1);
             if stop {
-                a.engine.stop(&a, false).unwrap();
+                a.engine.stop(&a, StopScope::AutoSync).unwrap();
                 a.remote.upload_gate.open();
                 push.await.unwrap();
                 assert_eq!(a.cursor(), 0);
@@ -759,7 +760,7 @@ fn scheduler_wakes_a_push_when_all_readers_wait_for_an_unrelated_lease() {
             assert_eq!(budget.pending(), 1);
             assert_eq!(a.live.events.take(), ["push"]);
             if stop {
-                a.engine.stop(&a, false).unwrap();
+                a.engine.stop(&a, StopScope::AutoSync).unwrap();
                 pushes.next().await.unwrap().unwrap();
                 assert_eq!(budget.pending(), 0);
                 assert_eq!(a.upload_reads.get(), 0);

@@ -1,13 +1,14 @@
 mod lifetimes;
 mod listener;
-pub use lifetimes::{Abort, Lifetime, Lifetimes};
+pub(crate) use lifetimes::Lifetime;
+pub use lifetimes::{Abort, Lifetimes};
 pub use listener::{Listener, ListenerHost, ListenerState};
 mod isolated;
 mod subscriptions;
 use super::{Clock, Event, Timer, errors, lifecycle};
 use crate::driver::{Scheduler, StoreWatch, queue::SerialQueue};
-pub use isolated::{Events, Isolated, IsolatedSessions};
-pub(crate) use isolated::{check_session, isolated};
+pub use isolated::Events;
+pub(crate) use isolated::{Isolated, IsolatedSessions, check_session, isolated};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},

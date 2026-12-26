@@ -7,7 +7,7 @@ pub trait Abort: Default {
     fn abort(&self);
 }
 
-pub struct Lifetime<S: Socket, A: Abort> {
+pub(crate) struct Lifetime<S: Socket, A: Abort> {
     controller: A,
     sessions: IsolatedSessions<S>,
 }
@@ -51,10 +51,10 @@ impl<S: Socket, A: Abort> Lifetimes<S, A> {
     pub fn signal(&self) -> A::Signal {
         self.auto.borrow().signal()
     }
-    pub fn history(&self) -> Rc<Lifetime<S, A>> {
+    pub(crate) fn history(&self) -> Rc<Lifetime<S, A>> {
         self.history.borrow().clone()
     }
-    pub fn replica(&self) -> Rc<Lifetime<S, A>> {
+    pub(crate) fn replica(&self) -> Rc<Lifetime<S, A>> {
         self.replica.clone()
     }
 
@@ -62,10 +62,10 @@ impl<S: Socket, A: Abort> Lifetimes<S, A> {
     pub fn cancel_auto(&self) {
         self.auto.take().abort();
     }
-    pub fn cancel_history(&self) {
+    pub(crate) fn cancel_history(&self) {
         self.history.take().cancel();
     }
-    pub fn cancel_replica(&self) {
+    pub(crate) fn cancel_replica(&self) {
         self.replica.cancel();
     }
 }

@@ -98,9 +98,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .and_then(|l| l.path.as_deref())
                 .or(state.base.path.as_deref())
         {
-            self.blocks
-                .host
-                .file_completed(true, path, pending.op, pending.base_revision + 1);
+            self.blocks.host.file_completed(
+                Direction::Upload,
+                path,
+                pending.op,
+                pending.base_revision + 1,
+            );
         }
         Ok(result.map_or(Publication::Deferred, |seq| {
             Publication::Sent(seq, pending.op)
@@ -123,7 +126,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .as_deref()
             .filter(|_| !local.deleted)
             .ok_or_else(invalid)?;
-        blocks.admit(path, true).await?;
+        blocks.admit(path, Direction::Upload).await?;
         let expected = self.pending_digest(entry, path, pending).await?;
         self.check()?;
         // A pending metadata commit must not retain the much larger body
@@ -228,7 +231,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .as_ref()
             .ok_or_else(|| H::invalid("Missing queued create"))?;
         let id = pending.entry_id.parse().map_err(H::invalid)?;
-        blocks.admit(path, true).await?;
+        blocks.admit(path, Direction::Upload).await?;
         let expected = self.pending_digest(id, path, pending).await?;
         self.check()?;
         blocks

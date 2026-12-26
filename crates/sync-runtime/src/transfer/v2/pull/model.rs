@@ -83,7 +83,7 @@ impl Entry {
             },
         )
     }
-    pub fn revision_content(&self) -> Result<RevisionContent<'_>, String> {
+    pub(crate) fn revision_content(&self) -> Result<RevisionContent<'_>, String> {
         let s = &self.state;
         // Preserve v2 metadata authentication even if a legacy tombstone
         // included a blob ID. A deletion never supplies reusable content.

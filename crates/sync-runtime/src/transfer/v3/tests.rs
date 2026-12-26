@@ -288,8 +288,8 @@ impl Platform for Client {
             },
         })
     }
-    fn session(&self, _: &str, upload: bool) -> Result<NegotiatedSession, String> {
-        if upload && self.0.server.deny_upload.get() {
+    fn session(&self, _: &str, direction: Direction) -> Result<NegotiatedSession, String> {
+        if direction == Direction::Upload && self.0.server.deny_upload.get() {
             return Err("Upload disabled".into());
         }
         self.cancellation_session()

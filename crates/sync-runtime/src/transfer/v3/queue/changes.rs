@@ -257,7 +257,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .await
                 .map_err(Into::into)?;
             if local.is_none_or(|r| r.entry_id != revision.entry_id.to_string()) {
-                blocks.admit(&path, false).await?;
+                blocks.admit(&path, Direction::Download).await?;
                 if blocks.host.writer().exists(&path).await? {
                     self.hold_edit(revision, path).await?;
                 }
@@ -521,7 +521,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .conflict_keeps_move(&state, &row, &placement.plan)
             .await?;
         if placement.probe_carried_edit(state.remote.as_ref() == Some(&row)) {
-            blocks.admit(&placement.paths.source, false).await?;
+            blocks
+                .admit(&placement.paths.source, Direction::Download)
+                .await?;
             placement.paths.keep_name = host.writer().exists(&placement.paths.source).await?;
         }
         let sync_core::planner::paths::Placement { plan, paths, copy } = placement;

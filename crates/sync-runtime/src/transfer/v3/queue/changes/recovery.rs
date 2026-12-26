@@ -114,7 +114,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Some(size) => size,
                 None => {
                     // Legacy installations can predate size tracking.
-                    blocks.admit(name, false).await?;
+                    blocks.admit(name, Direction::Download).await?;
                     let Some(size) = host.verification_size(name).await? else {
                         return Ok(false);
                     };
@@ -135,7 +135,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .map_or(length.max(previous), |note| note.size);
         // A save can grow the uninstalled draft after the journal commit.
         if state.base.revision == 0 && candidate.is_some() {
-            blocks.admit(path, false).await?;
+            blocks.admit(path, Direction::Download).await?;
             if let Some(size) = host.verification_size(path).await? {
                 required = required.max(size);
             }
@@ -149,14 +149,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     destination,
                     bytes,
                     Purpose::Other,
-                    stages::OperationKind::Metadata { upload: false },
+                    stages::OperationKind::Metadata(Direction::Download),
                 )
                 .await?;
             attempt.host.limit_verification(required);
             let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
             self.check()?;
             for name in &paths {
-                attempt.admit(name, false).await?;
+                attempt.admit(name, Direction::Download).await?;
             }
             // Lock the base and the next head too, but only the source,
             // destination and possible copy participate in this replay.
@@ -386,13 +386,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(false);
         }
         if let Some(name) = candidate {
-            self.admit(name, false).await?;
+            self.admit(name, Direction::Download).await?;
             if !self.host.writes(name).rename || !self.host.fits_verification(name).await? {
                 return Ok(false);
             }
         }
         let _hold = events.hold([destination].into_iter().chain(candidate));
-        self.admit(destination, false).await?;
+        self.admit(destination, Direction::Download).await?;
         let touched = [destination, candidate.unwrap_or(destination)];
         if !self.still_owns_files(state, paths, &touched).await? {
             return Ok(false);

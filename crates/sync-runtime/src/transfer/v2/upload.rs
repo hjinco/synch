@@ -5,9 +5,9 @@ use crate::{
     session::{FileHost, FileOperation, LiveSession},
 };
 use std::rc::Rc;
-use sync_content::transfer::{UploadFailure, Uploaded, v2};
 use sync_platform::Bytes;
 use sync_protocol::realtime::SyncProtocol;
+use sync_protocol::transport::v2::{self, UploadFailure, Uploaded};
 use sync_resources::memory::CiphertextCache as RetryCache;
 use sync_resources::transfer::{Driver, Host};
 

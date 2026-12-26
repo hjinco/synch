@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::StopScope;
 use crate::runtime::{ApplicationHost, Event};
 
 impl ApplicationHost<Rc<replica::Server>> for Device {
@@ -72,7 +73,7 @@ fn one_shot_does_not_transfer_after_stop_or_report_pending_work_as_complete() {
         let (a, _) = pair();
         let result = a
             .engine
-            .sync_once(&a, |_| a.engine.stop(&a, true))
+            .sync_once(&a, |_| a.engine.stop(&a, StopScope::All))
             .await
             .unwrap();
         assert!(!result.complete);
@@ -330,7 +331,7 @@ fn watcher_merges_followups_and_stop_discards_the_queue() {
             let mut last = Box::pin(a.engine.request_reconcile(&a));
             assert!(last.as_mut().now_or_never().is_none());
             if stop {
-                a.engine.stop(&a, true).unwrap();
+                a.engine.stop(&a, StopScope::All).unwrap();
             }
             let mut drained = Box::pin(a.engine.wait_rescans());
             assert!(drained.as_mut().now_or_never().is_none());
@@ -373,7 +374,7 @@ fn stopped_startup_cannot_open_a_connection() {
         a.live.scanning.close();
         let mut first = Box::pin(a.engine.start_auto_sync(&a));
         assert!(first.as_mut().now_or_never().is_none());
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         a.live.scanning.open();
         first.await.unwrap();
         assert_eq!(a.live.opens.get(), 0);
@@ -458,7 +459,7 @@ fn snapshot_retries_cannot_cross_a_stop_store_change_or_periodic_switch() {
         };
 
         let late = schedule();
-        a.engine.stop_auto_sync(&a, true).unwrap();
+        a.engine.stop_auto_sync(&a, StopScope::All).unwrap();
         a.engine.start_auto_sync(&a).await.unwrap();
         ignored(late).await;
 
@@ -535,7 +536,7 @@ fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
         a.live.scanning.close();
         let mut old = Box::pin(a.engine.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         let mut next = Box::pin(a.engine.sync_now(&a));
         assert!(next.as_mut().now_or_never().is_none());
         a.live.scanning.open();
@@ -624,8 +625,8 @@ fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
         let calls = RefCell::new(Vec::new());
         let mut disposal = Box::pin(engine.clone().dispose(
             a,
-            sync_content::transfer::Driver::new(executor.tasks(|| "closed", |_| false)),
-            false,
+            sync_resources::transfer::Driver::new(executor.tasks(|| "closed", |_| false)),
+            crate::runtime::DrainMode::Skip,
             async |_| {
                 assert!(engine.store().is_none());
                 calls.borrow_mut().push("close");
@@ -752,7 +753,7 @@ fn stopped_periodic_timer_cannot_transfer_a_later_edit() {
             .unwrap();
         assert_eq!(a.live.opens.get(), 1);
         let late = a.engine.session.scheduler.timers.tick(Timer::Periodic);
-        a.engine.stop_auto_sync(&a, true).unwrap();
+        a.engine.stop_auto_sync(&a, StopScope::All).unwrap();
         assert!(!a.engine.session.scheduler.timers.armed(Timer::Periodic));
         a.disk().put(PATH, "second");
         a.engine.tick(&a, late).await.unwrap();
@@ -839,7 +840,7 @@ fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
 impl crate::command::CommandHost<Rc<replica::Server>> for Device {
     type Executor = sync_native::LocalTasks<String>;
 
-    fn transfers(&self) -> sync_content::transfer::Driver<Self::Executor> {
+    fn transfers(&self) -> sync_resources::transfer::Driver<Self::Executor> {
         self.session.transfers.clone()
     }
 
@@ -1042,7 +1043,7 @@ fn scan_callbacks_cannot_publish_into_a_restarted_session_on_the_same_store() {
             let (device, _) = pair();
             let a = Rc::new(device);
             let restart = a.during_callback(on, async |a| {
-                a.engine.stop(&*a, true).unwrap();
+                a.engine.stop(&*a, StopScope::All).unwrap();
                 a.engine.start(&*a).await.unwrap()
             });
             let result = a

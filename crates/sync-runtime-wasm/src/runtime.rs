@@ -36,8 +36,12 @@ extern "C" {
 }
 
 impl StopScope {
-    pub(crate) fn stops_all(scope: Option<Self>) -> bool {
-        scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync")
+    pub(crate) fn decode(scope: Option<Self>) -> sync_runtime::runtime::StopScope {
+        use sync_runtime::runtime::StopScope;
+        match scope.and_then(|s| s.as_string()).as_deref() {
+            Some("auto-sync") => StopScope::AutoSync,
+            _ => StopScope::All,
+        }
     }
 }
 

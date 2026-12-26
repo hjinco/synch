@@ -66,8 +66,8 @@ impl Run {
         }));
     }
     #[cfg(feature = "test-support")]
-    pub(crate) fn stop(&self, all: bool) -> Result<(), JsValue> {
-        self.engine.stop(self, all)
+    pub(crate) fn stop(&self, scope: sync_runtime::runtime::StopScope) -> Result<(), JsValue> {
+        self.engine.stop(self, scope)
     }
 }
 

@@ -1,5 +1,6 @@
 use super::{RulesHost, SessionState};
 use crate::execution::selection::SelectionCheck;
+use sync_resources::transfer::Direction;
 use sync_rules::{ConfigPath, Exclusion, Selection};
 
 #[allow(async_fn_in_trait)]
@@ -32,7 +33,7 @@ impl<H: FileHost> FileOperation<H> {
         }
     }
 
-    pub fn tracks_deferred(&self) -> bool {
+    pub(crate) fn tracks_deferred(&self) -> bool {
         self.deferred
     }
 
@@ -50,10 +51,10 @@ impl<H: FileHost> FileOperation<H> {
         Ok(self.host.current_rules()?.rules.config_path(path))
     }
 
-    pub fn check_block(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+    pub fn check_block(&self, path: &str, direction: Direction) -> Result<(), H::Error> {
         let selection = self.select(path, false)?;
         if !selection.included
-            || (!upload && !selection.accept_remote)
+            || (direction == Direction::Download && !selection.accept_remote)
             || matches!(
                 self.config_path(path)?,
                 ConfigPath::Disabled | ConfigPath::Private
@@ -61,7 +62,7 @@ impl<H: FileHost> FileOperation<H> {
         {
             return Err(self.host.changed());
         }
-        if upload {
+        if direction == Direction::Upload {
             self.upload(path)
         } else {
             self.check("block download")
@@ -72,7 +73,7 @@ impl<H: FileHost> FileOperation<H> {
         Ok(self.deferred && self.host.current_rules()?.rules.excluded_by_device(path))
     }
 
-    pub fn excludes_upload(&self, path: &str) -> Result<bool, H::Error> {
+    pub(crate) fn excludes_upload(&self, path: &str) -> Result<bool, H::Error> {
         Ok(self
             .host
             .current_rules()?

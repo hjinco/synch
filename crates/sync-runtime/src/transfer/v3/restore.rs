@@ -272,7 +272,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Err(H::invalid("Invalid restore revision"));
         }
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         // An explicit selection may predate the socket upgrade. V2 never
         // journaled restore requests, so no ordinary edit implies a restore.
         let legacy_selection = version.op == Operation::Upsert && version.content_ref.is_none();
@@ -292,7 +292,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             version
         };
         let meta = self.restore_metadata(id, path, version).await?;
-        self.admit(&meta.path, true).await?;
+        self.admit(&meta.path, Direction::Upload).await?;
         let names = [path, meta.path.as_str()];
         let resources = Resources {
             entries: vec![entry.entry_id.clone()],
@@ -344,14 +344,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 path,
                 cost.bytes,
                 upload_purpose(path),
-                stages::OperationKind::Metadata { upload: true },
+                stages::OperationKind::Metadata(Direction::Upload),
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
         let journal = {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-            attempt.admit(path, true).await?;
-            attempt.admit(&meta.path, true).await?;
+            attempt.admit(path, Direction::Upload).await?;
+            attempt.admit(&meta.path, Direction::Upload).await?;
             if !attempt.still_owned(&state, &names).await?
                 || path != meta.path && attempt.host.writer().exists(&meta.path).await?
                 || !attempt.host.fits_verification(path).await?
@@ -364,8 +364,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             self.journal_restore(record, &intent).await?
         };
-        attempt.admit(path, true).await?;
-        attempt.admit(&meta.path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
+        attempt.admit(&meta.path, Direction::Upload).await?;
         if !attempt.receipt_valid(intent.created_at) {
             return Err(H::invalid("Restore request expired. Sync before retrying."));
         }

@@ -69,7 +69,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if from == path {
             // No path changes. Keep the mutation and its conflict name:
             // the current policy may not use that name, or may exclude it.
-            self.admit(path, true).await?;
+            self.admit(path, Direction::Upload).await?;
             if !self.still_owns_files(state, paths, &[path]).await? {
                 return Ok(None);
             }
@@ -90,7 +90,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             aligned.remote = Some(head.clone());
         }
         self.draft_edit(&mut aligned, entry, path, file).await?;
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         if !self.still_owns_files(state, paths, &[from, path]).await?
             || self.host.writer().exists(from).await?
         {
@@ -132,7 +132,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 path,
                 bytes,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(length);
@@ -145,7 +145,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in paths {
-            attempt.admit(name, false).await?;
+            attempt.admit(name, Direction::Download).await?;
         }
         let entry = state.entry_id.parse().map_err(H::invalid)?;
         let owner = attempt.ownership(entry, paths).await?;
@@ -202,7 +202,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 path,
                 bytes,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(limit);
@@ -214,7 +214,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in paths {
-            attempt.admit(name, false).await?;
+            attempt.admit(name, Direction::Download).await?;
         }
         let host = &attempt.host;
         let entry = state.entry_id.parse().map_err(H::invalid)?;
@@ -286,7 +286,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 if let Some(file) = edit {
                     attempt.draft_edit(&mut next, entry, path, file).await?;
                 }
-                attempt.admit(path, true).await?;
+                attempt.admit(path, Direction::Upload).await?;
                 self.check()?;
                 return attempt
                     .advance(PushWrite::queued_edit(state.clone(), next))
@@ -300,7 +300,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if dirty {
             attempt.draft_edit(&mut next, entry, path, file).await?;
         }
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         self.check()?;
         let write = PushWrite::observed(Some(state.clone()), next, false);
         attempt

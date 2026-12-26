@@ -7,6 +7,7 @@ use crate::{
     session::{Attachment, FileVersion, LocalHost, RulesHost},
     transfer::{PullMode, Work},
 };
+use sync_resources::transfer::Direction;
 
 pub(in crate::transfer) async fn execute<H: Session + ?Sized>(
     host: &H,
@@ -51,8 +52,10 @@ async fn drain<R: Session + ?Sized>(
 ) -> Result<PushResult, R::Error> {
     let engine = run.runtime();
     let files = run.files();
-    let upload = matches!(work, Drain::Transfer(Work::Push { .. }));
-    let phase = if upload { "push" } else { "pull" };
+    let (direction, phase) = match work {
+        Drain::Transfer(Work::Push { .. }) => (Direction::Upload, "push"),
+        Drain::Transfer(Work::Pull(_)) | Drain::Replica(_) => (Direction::Download, "pull"),
+    };
     socket.require_protocol(SyncProtocol::V3)?;
     let policy = if let Drain::Replica(version) = work {
         // A cold replica has no in-memory replay state. It cannot finish
@@ -72,10 +75,11 @@ async fn drain<R: Session + ?Sized>(
         policy
     };
     let scope = Scope::new(run, socket, policy, phase);
-    let (vault, host) = scope.open(upload).await?;
+    let (vault, host) = scope.open(direction).await?;
     let check = || scope.check();
     // Keep every collector scoped to the negotiated socket and this drain.
-    let scheduled = upload || matches!(work, Drain::Transfer(Work::Pull(PullMode::Scheduled)));
+    let scheduled = direction == Direction::Upload
+        || matches!(work, Drain::Transfer(Work::Pull(PullMode::Scheduled)));
     let read_only = matches!(work, Drain::Replica(_));
     let mut blocks = bound.blocks(host, vault);
     if scheduled || read_only {

@@ -15,11 +15,11 @@ pub trait Platform: Clone + 'static {
     fn cipher(&self) -> &Cipher<Self::Crypto>;
     /// Recheck the attached vault and socket for a transfer without a live file.
     fn cancellation_session(&self) -> Result<NegotiatedSession, Self::Error>;
-    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
+    fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession, Self::Error>;
     #[cfg(feature = "test-support")]
     fn planned_file(&self, _entry: sync_core::EntryId, _command: crate::driver::trace::File) {}
     /// Observe completed transfers only after the local entry commits.
-    fn file_completed(&self, _upload: bool, _path: &str, _op: Operation, _revision: u64) {}
+    fn file_completed(&self, _direction: Direction, _path: &str, _op: Operation, _revision: u64) {}
 }
 
 /// Per-attempt resource grants and cooperative scheduling.
@@ -213,7 +213,9 @@ pub trait FileTarget: FileSource + Worker {
         };
         let check = |path: &str| {
             self.budget().check()?;
-            Ok::<_, Self::Error>(self.session(path, false)?.protocol == SyncProtocol::V3)
+            Ok::<_, Self::Error>(
+                self.session(path, Direction::Download)?.protocol == SyncProtocol::V3,
+            )
         };
         if writer.exists(from).await? {
             let applied = if let Some(to) = to {

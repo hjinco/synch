@@ -57,7 +57,7 @@ impl<B: Bytes + 'static> LocalBlocks<B> {
                 .grant()?
                 .allocate(len, || Ok(bytes.copy_range(offset as usize, len as usize)))?,
             Self::Ranges(length) if end <= *length => {
-                lane.admit(path, false).await?;
+                lane.admit(path, Direction::Download).await?;
                 let Some(bytes) = lane
                     .stage(
                         ResourceStage::Disk,

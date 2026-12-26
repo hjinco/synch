@@ -65,7 +65,7 @@ pub trait Writer {
     ) -> Result<String, Self::Error>;
 }
 
-pub enum Edit<'a> {
+pub(crate) enum Edit<'a> {
     Delete,
     Upsert {
         local_path: &'a str,
@@ -75,7 +75,7 @@ pub enum Edit<'a> {
     },
 }
 
-pub struct Prepared {
+pub(crate) struct Prepared {
     pub local: Row,
     pub dirty: Dirty,
     require_base_blob: Option<bool>,
@@ -103,7 +103,7 @@ pub(crate) use v2::ContentPlan;
 /// The edit observed under the entry lock. Its physical spelling may differ
 /// from the path authenticated for the remote revision. No network session
 /// or server-side publication is needed to record an offline edit.
-pub struct EditIntent<'a> {
+pub(crate) struct EditIntent<'a> {
     pub entry_id: &'a str,
     pub remote_path: &'a str,
     pub base: Option<&'a Row>,
@@ -111,7 +111,7 @@ pub struct EditIntent<'a> {
 }
 
 impl EditIntent<'_> {
-    pub async fn prepare<W: Writer>(
+    pub(crate) async fn prepare<W: Writer>(
         self,
         io: &W,
         require_base_blob: Option<bool>,

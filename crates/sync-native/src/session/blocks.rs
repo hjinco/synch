@@ -1,5 +1,6 @@
 use super::*;
 use sync_resources::memory::{ContentReservation, Hold};
+use sync_resources::transfer::Direction;
 mod download;
 use connection::Socket as _;
 use sync_content::{
@@ -33,7 +34,7 @@ impl blocks::Session for Run {
         &self,
         socket: Socket,
         policy: Policy,
-        _: bool,
+        _: Direction,
     ) -> Result<(Id, impl blocks::Host<Error = Error>)> {
         let vault = self.access.vault.parse().map_err(invalid)?;
         Ok((
@@ -67,11 +68,11 @@ impl blocks::Platform for Direct {
         self.policy.check("push")?;
         self.socket.negotiated()
     }
-    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
-        self.policy.check_block(path, upload)?;
+    fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
+        self.policy.check_block(path, direction)?;
         self.socket.negotiated()
     }
-    fn file_completed(&self, _: bool, path: &str, _: sync_content::Operation, revision: u64) {
+    fn file_completed(&self, _: Direction, path: &str, _: sync_content::Operation, revision: u64) {
         if let Some(observer) = &self.policy.host.observer {
             observer.file(
                 path,
@@ -276,8 +277,8 @@ impl blocks::FileTarget for Direct {
     ) -> Result<bool> {
         if let Some(destination) = to {
             sync_vault_io::parents(self.writer(), destination).await?;
-            self.policy.check_block(destination, false)?;
-            self.policy.check_block(from, false)?;
+            self.policy.check_block(destination, Direction::Download)?;
+            self.policy.check_block(from, Direction::Download)?;
         }
         let vault = self.writer().clone();
         let from = from.to_owned();

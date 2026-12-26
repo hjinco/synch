@@ -94,7 +94,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.defer_upload(&resources.entries[0], verified)? {
             return Ok(None);
         }
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         let current = if verified
             && old
                 .as_ref()
@@ -161,7 +161,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut next = deletion.clone().into();
         self.draft_edit(&mut next, id, path, expected).await?;
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         if resources
             .entries
             .iter()
@@ -186,7 +186,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         snapshot: &StateRow,
         check: EditCheck,
     ) -> Result<(), H::Error> {
-        self.admit(&target.path, true).await?;
+        self.admit(&target.path, Direction::Upload).await?;
         if self
             .edit_snapshot(
                 target.revision.entry_id,
@@ -256,7 +256,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         else {
             return self.snapshot(entry, path).await;
         };
-        self.admit(base, true).await?;
+        self.admit(base, Direction::Upload).await?;
         // An unclaimed source invalidates a plan, but must not prevent
         // cancellation or receipt recovery for a known V3 dispatch.
         let recovering = matches!(check, EditCheck::Recover)

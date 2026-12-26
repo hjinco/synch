@@ -2,6 +2,7 @@
 //! The authenticated remote path stays on the base until the queued
 //! rename is acknowledged. A byte change always gets a fresh draft.
 use super::{changes::Action, *};
+use sync_resources::transfer::Direction;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn copy_draft(
@@ -12,7 +13,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         length: u64,
         published: bool,
     ) -> Result<Option<PushWrite>, H::Error> {
-        self.admit(name, true).await?;
+        self.admit(name, Direction::Upload).await?;
         let owner = self.ownership(id, &[name]).await?;
         if !owner.exclusive() || owner.state.is_some() {
             return Ok(None);
@@ -43,7 +44,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let mut reader = self.host.clone();
         reader.limit_verification(length);
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         Ok(reader.fits_verification(path).await?
             && row.hash.as_ref()
                 == Some(
@@ -60,7 +61,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         copy: Option<PushWrite>,
     ) -> Result<Action, H::Error> {
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if row.path.as_deref() == Some(path) {
             self.commit_move(
                 PushWrite::observed(Some(state), installed(row), false),
@@ -70,7 +71,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Ok(Action::Done);
         }
         let next = self.rename_draft(row, path).await?;
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         self.commit_move(
             PushWrite::observed(Some(state), next, false).queue_block(),
             copy,

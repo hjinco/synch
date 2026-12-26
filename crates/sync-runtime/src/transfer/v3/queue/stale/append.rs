@@ -153,7 +153,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     {
                         return Ok(false);
                     }
-                    blocks.admit(path, false).await?;
+                    blocks.admit(path, Direction::Download).await?;
                     return Ok(blocks.host.verification_size(path).await? == Some(digest.length));
                 }
                 paths.push(copy);
@@ -190,7 +190,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 paths.push(name);
             }
             if state.base.path.as_deref() != Some(path) || target != path {
-                blocks.admit(copy, false).await?;
+                blocks.admit(copy, Direction::Download).await?;
                 if blocks.host.writer().exists(copy).await? {
                     // Finishing the old installation clears its index.
                     // A newer head must survive another restart even
@@ -219,7 +219,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && old.path != state.base.path
             && matches!(publication, Publication::Conflict { .. })
         {
-            blocks.admit(source, false).await?;
+            blocks.admit(source, Direction::Download).await?;
             !blocks.host.writer().exists(source).await?
         } else {
             false
@@ -262,14 +262,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     path,
                     bytes,
                     Purpose::Other,
-                    stages::OperationKind::Metadata { upload: false },
+                    stages::OperationKind::Metadata(Direction::Download),
                 )
                 .await?;
             attempt.host.limit_verification(size);
             let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
             self.check()?;
             for name in &paths {
-                attempt.admit(name, false).await?;
+                attempt.admit(name, Direction::Download).await?;
             }
             let owner = attempt.ownership(entry, &paths).await?;
             attempt.check_generation()?;
@@ -344,7 +344,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             next.remote = Some(revision::from_base(&state.base));
         }
         attempt.draft_edit(&mut next, entry, path, file).await?;
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         attempt
             .write_block(PushWrite::observed(Some(state.clone()), next, false).queue_block())
             .await?;

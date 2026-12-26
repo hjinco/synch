@@ -4,7 +4,7 @@ use super::*;
 use futures_util::future::join;
 use std::{cell::RefCell, collections::HashSet};
 
-pub struct PullService<'a, I: ReadStore> {
+pub(crate) struct PullService<'a, I: ReadStore> {
     pub(super) check: Check<'a, I::Error>,
     pub(super) coordinator: crate::execution::coordinator::Coordinator,
     pub(super) io: &'a I,
@@ -117,7 +117,7 @@ impl<I: Planning> PullService<'_, I> {
     }
 }
 impl<I: Workspace> PullService<'_, I> {
-    pub async fn recover_entry_states(&self, ids: Vec<String>) -> Result<(), I::Error> {
+    pub(crate) async fn recover_entry_states(&self, ids: Vec<String>) -> Result<(), I::Error> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -142,7 +142,7 @@ impl<I: Workspace> PullService<'_, I> {
         }
         result
     }
-    pub async fn pull_once(&self) -> Result<ResultSummary, I::Error> {
+    pub(crate) async fn pull_once(&self) -> Result<ResultSummary, I::Error> {
         let io = self.io;
         if !self.options.read_only {
             self.recover_writes().await?

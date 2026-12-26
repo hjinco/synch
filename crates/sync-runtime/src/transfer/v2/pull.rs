@@ -36,7 +36,8 @@ use model::{Adoption, Batch, Entry, Locks, Move, Plan, unique};
 pub use model::{Base, Options, Pending, Rollback, State, StoredEntry};
 use placement::Placement;
 pub use ports::*;
-pub use run::{ResultSummary, Totals};
+#[cfg(test)]
+pub(crate) use run::ResultSummary;
 use sync_content::Metadata;
 pub type Page = crate::execution::listing::Page<State>;
 pub(crate) use service::PullService;

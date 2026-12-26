@@ -112,7 +112,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
         let path = &self.change.paths.source;
         let blocks = self.blocks;
         (self.check)()?;
-        blocks.admit(path, false).await?;
+        blocks.admit(path, Direction::Download).await?;
         if blocks.coordinator.recovery_pending(&draft.entry_id)
             || blocks.coordinator.recovery_pending(&id.to_string())
             || blocks.ownership(id, &[path]).await?.local_draft() != Some(&draft)
@@ -149,7 +149,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(target) = head.path.as_deref() else {
             return Ok(false);
         };
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let changed = state.local.as_ref().and_then(|l| l.hash.as_ref()) != Some(&hash);
         if changed
             && let Some(old) = &state.remote
@@ -158,8 +158,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await?
         {
             let entry = state.entry_id.parse().map_err(H::invalid)?;
-            self.finish_ack(state.clone(), old.clone(), entry, (hash, length), true)
-                .await?;
+            self.finish_ack(
+                state.clone(),
+                old.clone(),
+                entry,
+                (hash, length),
+                Direction::Upload,
+            )
+            .await?;
             return Ok(true);
         }
         if head.deleted || target != path {
@@ -171,7 +177,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             {
                 return Ok(false);
             }
-            self.admit(path, true).await?;
+            self.admit(path, Direction::Upload).await?;
             let local = self.new_draft(fresh, path, file).await?;
             let remote = resolved(state, head, false);
             self.commit_move(

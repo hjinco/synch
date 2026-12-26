@@ -57,7 +57,7 @@ impl SyncRuntime {
         if self.disposed() {
             return Ok(());
         }
-        self.run()?.stop(StopScope::stops_all(scope))
+        self.run()?.stop(StopScope::decode(scope))
     }
     #[wasm_bindgen(js_name=notifyLocalChange)]
     pub fn notify_local(&self) -> Result<(), JsValue> {

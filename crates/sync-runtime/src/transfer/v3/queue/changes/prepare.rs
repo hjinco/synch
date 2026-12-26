@@ -1,6 +1,7 @@
 //! Price the entire change before acquiring path locks or preparing content.
 use super::{Blocks, Change, Host, Payload, Plan, Purpose, SLOT, pricing, stages, upload_purpose};
 use stages::OperationKind;
+use sync_resources::transfer::Direction;
 use sync_vault_store::{RemoteRow, StateRow, Tables};
 
 pub(super) enum Admission {
@@ -23,7 +24,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Some(size) = pricing::previous_length(local) {
             return Ok(Some(size));
         }
-        self.admit(source, false).await?;
+        self.admit(source, Direction::Download).await?;
         self.host.verification_size(source).await
     }
 
@@ -103,7 +104,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             bytes,
             purpose,
             limit,
-            kind: OperationKind::Metadata { upload: false },
+            kind: OperationKind::Metadata(Direction::Download),
             can_verify_ack: verification.is_some(),
         })
     }

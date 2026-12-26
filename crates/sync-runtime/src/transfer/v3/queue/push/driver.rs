@@ -229,7 +229,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         };
         let signal = batch.saves.map(|s| s.borrow_mut().watch_saves());
         self.run_window(
-            Direction::Put,
+            BatchDirection::Put,
             &stop,
             signal.as_deref(),
             jobs,

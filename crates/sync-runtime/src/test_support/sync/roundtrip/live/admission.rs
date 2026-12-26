@@ -1,6 +1,7 @@
 //! Exercise the public runtime queues with independent sockets. Each gate
 //! suspends an actual host call, without relying on timers or executor order.
 use super::*;
+use crate::runtime::StopScope;
 
 fn reattach(device: &Device) {
     let store = device.engine.detach_store().unwrap();
@@ -44,7 +45,7 @@ fn paused_reads_keep_their_order_across_failure_and_auto_start() {
         .unwrap();
         assert_eq!(second.opened.borrow().len(), 1);
         assert_eq!(live.closed.get(), 0);
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         assert_eq!(live.closed.get(), 1);
     }
     .now_or_never()
@@ -71,7 +72,7 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
             }));
             assert!(queued.as_mut().now_or_never().is_none());
             let expected = if cancel {
-                a.engine.stop(&a, true).unwrap();
+                a.engine.stop(&a, StopScope::All).unwrap();
                 assert_eq!(active.closed.get(), 1);
                 "Sync session was stopped."
             } else {
@@ -114,7 +115,7 @@ fn shared_history_discards_a_late_result_without_closing_the_live_socket() {
             "Sync store changed during session."
         );
         assert_eq!(socket.closed.get(), 0);
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         assert_eq!(socket.closed.get(), 1);
     }
     .now_or_never()
@@ -129,7 +130,7 @@ fn a_stopped_handshake_closes_before_paused_history_opens() {
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
         let old = a.engine.links.session().unwrap();
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         let socket = replica::Server::at_cursor(0);
         let mut read = Box::pin(a.with_history(&socket, async |_| {
             assert_eq!(old.closed.get(), 1);
@@ -156,7 +157,8 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         let mut replica = Box::pin(engine.pull_only(a.replica_session(&socket)).unwrap());
         assert!(replica.as_mut().now_or_never().is_none());
         let mut executor = sync_native::Executor::default();
-        let transfers = sync_content::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
+        let transfers =
+            sync_resources::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
         let mut downloads: Vec<_> = (0..9)
             .map(|id| {
                 let mut download = Box::pin(transfers.download((), async move { Ok(vec![id]) }));
@@ -281,7 +283,7 @@ fn detach_cancels_active_and_queued_history_before_opening_the_live_socket() {
         detach.await.unwrap();
         assert_eq!(sent.get(), 1);
         assert_eq!(a.live.opens.get(), 1);
-        a.engine.stop(&a, false).unwrap();
+        a.engine.stop(&a, StopScope::AutoSync).unwrap();
         // History submitted after cancellation belongs to a fresh lifetime.
         a.with_history(&waiting, async |_| Ok(())).await.unwrap();
         assert_eq!(waiting.closed.get(), 1);
@@ -332,7 +334,7 @@ fn stop_during_detach_handshake_never_sends_on_the_retired_socket() {
         );
         assert!(detach.as_mut().now_or_never().is_none());
         let socket = a.engine.links.session().unwrap();
-        a.engine.stop(&a, true).unwrap();
+        a.engine.stop(&a, StopScope::All).unwrap();
         a.live.initializing.open();
         assert_eq!(
             detach.await.unwrap_err(),
@@ -360,7 +362,7 @@ fn stop_or_store_replacement_during_history_handshake_closes_any_late_socket_onc
                 }));
                 assert!(read.as_mut().now_or_never().is_none());
                 let expected = if stop {
-                    a.engine.stop(&a, true).unwrap();
+                    a.engine.stop(&a, StopScope::All).unwrap();
                     "Sync session was stopped."
                 } else {
                     reattach(&a);
@@ -418,7 +420,7 @@ fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
             assert_eq!(a.live.opens.get(), 2);
             assert_eq!(old.closed.get(), 1);
             assert_eq!(history_socket.closed.get(), 0);
-            a.engine.stop(&a, true).unwrap();
+            a.engine.stop(&a, StopScope::All).unwrap();
             assert_eq!(history_socket.closed.get(), 1);
         });
     }
@@ -779,7 +781,7 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
         let a = Rc::new(a);
         let mut executor = sync_native::Executor::default();
         let transfers =
-            sync_content::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
+            sync_resources::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
         if matches!(source, ReadSource::Standalone) {
             assert!(
                 a.engine

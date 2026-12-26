@@ -6,6 +6,7 @@ use crate::{
     ports::TransferHost,
     session::{Attachment, FileOperation},
 };
+use sync_resources::transfer::Direction;
 
 /// Platforms provide block I/O. Drains, settings and history use the same scope.
 #[allow(async_fn_in_trait)]
@@ -14,7 +15,7 @@ pub trait Session: TransferHost<Store: PullStore> {
         &'a self,
         socket: Self::Socket,
         policy: FileOperation<Self::Files<'a>>,
-        upload: bool,
+        direction: Direction,
     ) -> Result<(Id, impl Host<Error = Self::Error>), Self::Error>;
 }
 
@@ -67,12 +68,12 @@ impl<'a, R: Session + ?Sized> Scope<'a, R> {
 
     pub(super) async fn open(
         &self,
-        upload: bool,
+        direction: Direction,
     ) -> Result<(Id, impl Host<Error = R::Error>), R::Error> {
         self.check()?;
         let opened = self
             .run
-            .open_block(self.socket.clone(), self.policy.clone(), upload)
+            .open_block(self.socket.clone(), self.policy.clone(), direction)
             .await?;
         self.check()?;
         Ok(opened)

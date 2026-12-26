@@ -20,7 +20,7 @@ use sync_protocol::realtime::SyncProtocol;
 /// Platform operations for a one-shot replica. The runtime owns admission,
 /// mutation checks, cursor validation and the lifetime of the isolated socket.
 #[allow(async_fn_in_trait)]
-pub trait Replica<T>: Isolated {
+pub(crate) trait Replica<T>: Isolated {
     type Workspace: Workspace<Error = Self::Error>;
 
     /// A v2-only workspace must never decode a v3 listing.

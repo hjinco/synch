@@ -1,7 +1,7 @@
 //! Select the writer once from the authenticated handshake. A retained
 //! whole-file root on a block session is data, never a reason to downgrade.
 mod replica;
-pub use replica::Replica;
+pub(crate) use replica::Replica;
 pub(super) use replica::pull as pull_replica;
 
 use super::{

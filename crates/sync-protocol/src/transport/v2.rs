@@ -1,4 +1,7 @@
 //! HTTP wire format for the v2 whole-file endpoint.
+mod upload;
+pub use upload::{UploadFailure, Uploaded, classify_upload};
+
 use super::segment;
 use serde::Serialize;
 use sync_platform::trim_js;

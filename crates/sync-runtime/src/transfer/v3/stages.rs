@@ -8,7 +8,7 @@ use sync_resources::memory::{Completion, StageOutcome};
 pub(super) enum OperationKind {
     Upload { length: u64, interactive: bool },
     Download { manifest: bool, snapshot: bool },
-    Metadata { upload: bool },
+    Metadata(Direction),
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
@@ -48,13 +48,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Blocks<'_, H, T>, H::Error> {
         let whole = match kind {
             OperationKind::Download { snapshot, .. } => snapshot,
-            OperationKind::Upload { .. } | OperationKind::Metadata { .. } => {
+            OperationKind::Upload { .. } | OperationKind::Metadata(_) => {
                 matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
             }
         };
         let (pipeline, grant, note_queued) = if let Some(queue) = self.host.stages() {
             use OperationKind::*;
-            let upload = matches!(kind, Upload { .. } | Metadata { upload: true });
+            let direction = match kind {
+                Upload { .. } => Direction::Upload,
+                Download { .. } => Direction::Download,
+                Metadata(direction) => direction,
+            };
             let send = match kind {
                 Upload { length, .. } => length.min(MAX_BLOCK as u64) + OVERHEAD as u64,
                 _ => 0,
@@ -88,7 +92,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // Admission can outlive a change of rules or reader capabilities.
             pipeline
                 .stage(work.stage, async |_, _| {
-                    self.timed(work.stage, queued, self.admit(path, upload))
+                    self.timed(work.stage, queued, self.admit(path, direction))
                         .await
                 })
                 .await?;
@@ -237,7 +241,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     // A ready in-memory host can finish every operation in a single poll.
     // Give the rest of the drain a turn with no stage permits held.
-    pub(super) async fn boundary(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+    pub(super) async fn boundary(&self, path: &str, direction: Direction) -> Result<(), H::Error> {
         if self.pipeline.is_some() {
             let yielded = Cell::new(false);
             std::future::poll_fn(|cx| {
@@ -249,7 +253,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
             })
             .await;
-            self.admit(path, upload).await?;
+            self.admit(path, direction).await?;
         }
         Ok(())
     }

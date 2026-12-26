@@ -3,7 +3,7 @@
 use crate::{
     driver::connection::Socket,
     ports::TransferHost,
-    runtime::{ApplicationHost, SyncResult},
+    runtime::{ApplicationHost, DrainMode, SyncResult},
     session::ScanResult,
 };
 use sync_resources::transfer;
@@ -28,7 +28,7 @@ pub async fn sync_once<S: Socket, H: CommandHost<S>>(
     let transfers = host.transfers();
     let release = host.release();
     let closed = runtime
-        .dispose(host, transfers, false, H::close_store, release)
+        .dispose(host, transfers, DrainMode::Skip, H::close_store, release)
         .await;
     let result = result?;
     closed?;

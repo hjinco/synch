@@ -74,7 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 &resources.paths[0],
                 cost,
                 Purpose::Other,
-                stages::OperationKind::Metadata { upload: true },
+                stages::OperationKind::Metadata(Direction::Upload),
             )
             .await?;
         attempt.host.limit_verification(limit);
@@ -88,7 +88,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         for (i, &state) in states.iter().enumerate() {
             let path = &resources.paths[i];
             self.check()?;
-            attempt.admit(path, true).await?;
+            attempt.admit(path, Direction::Upload).await?;
             if blocks.coordinator.recovery_pending(&state.entry_id) {
                 return Err(H::invalidated(TransferChange::PathOwner));
             }
@@ -198,9 +198,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         blocks.commit_moves(updates).await?;
         for ((seq, state), path) in sequences.into_iter().zip(states).zip(&resources.paths) {
             run.rotated(seq);
-            blocks
-                .host
-                .file_completed(true, path, Operation::Upsert, state.base.revision + 1);
+            blocks.host.file_completed(
+                Direction::Upload,
+                path,
+                Operation::Upsert,
+                state.base.revision + 1,
+            );
         }
         (self.report)(progress(run))?;
         if replay {

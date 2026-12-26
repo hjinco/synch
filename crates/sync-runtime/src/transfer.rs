@@ -8,7 +8,8 @@ pub mod v2;
 pub mod v3;
 
 use crate::runtime::activity;
-pub use dispatch::{Replica, pull_session};
+pub(crate) use dispatch::Replica;
+pub use dispatch::pull_session;
 pub use isolated::AuxiliaryHost;
 pub use selection::PullFiles;
 

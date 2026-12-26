@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 use sync_protocol::realtime::Storage;
+use sync_runtime::runtime::DrainMode;
 use sync_runtime::{
     command::{self, CommandHost},
     driver::{
@@ -321,7 +322,7 @@ impl Run {
             None => Ok(()),
         }
     }
-    pub async fn dispose(self, drain: bool) -> Result<()> {
+    pub async fn dispose(self, drain: DrainMode) -> Result<()> {
         self.watcher.take();
         self.engine
             .clone()
@@ -338,7 +339,7 @@ impl Run {
         let result = async { self.pull_only()?.await }.await;
         #[cfg(synch_adaptive_e2e)]
         let probe = self.clone();
-        let closed = self.dispose(false).await;
+        let closed = self.dispose(DrainMode::Skip).await;
         #[cfg(synch_adaptive_e2e)]
         probe.report_admission().await?;
         result.and(closed)?;
@@ -360,7 +361,7 @@ impl Run {
         .await;
         self.watcher.take();
         let stopped = self.engine.stop_watching(&self).await;
-        let closed = self.dispose(true).await;
+        let closed = self.dispose(DrainMode::Flush).await;
         result.and(stopped).and(closed)
     }
 }

@@ -301,7 +301,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Some((job.index, id, job.seq, result))
         };
         self.run_window(
-            Direction::Get,
+            BatchDirection::Get,
             &stop,
             None,
             std::mem::take(batch).into(),

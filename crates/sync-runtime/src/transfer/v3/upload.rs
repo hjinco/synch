@@ -167,7 +167,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         queued: Option<(&StateRow, Body)>,
         interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         if base >= sync_platform::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
@@ -188,7 +188,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                 },
             )
             .await?;
-        attempt.admit(path, true).await?;
+        attempt.admit(path, Direction::Upload).await?;
         if attempt.attempt_cost(path, expected.length, direct) != Some(cost) {
             return Ok(None);
         }
@@ -518,7 +518,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             }
             AfterCheck::RecordCommit | AfterCheck::Replay => {}
         }
-        self.admit(path, true).await?;
+        self.admit(path, Direction::Upload).await?;
         // After this CAS even a lost reply can only be resolved as this
         // exact commit. Older unmarked dispatches are already ambiguous.
         if next == AfterCheck::RecordCommit {
@@ -547,7 +547,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         // A direct commit may bypass the collector. Revalidate after
         // the committing journal write, before submitting to the socket.
-        self.admit(&target.path, true).await?;
+        self.admit(&target.path, Direction::Upload).await?;
         let id = transfer.transfer;
         if !pending
             .dirty
@@ -570,12 +570,12 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         let resources = target.edit_resources(Some(pending));
         if finish(&accepted) == plan::Finish::Acknowledge {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-            self.admit(path, true).await?;
+            self.admit(path, Direction::Upload).await?;
             self.acknowledge(
                 pending.clone(),
                 target.row(self.host.now()),
                 target.revision.entry_id,
-                true,
+                Direction::Upload,
             )
             .await?;
         }
@@ -733,7 +733,8 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
                     Block::Commit => return Ok(UploadState::Sealed),
                     Block::LookupReceipt => return Ok(UploadState::ReceiptLookup),
                     Block::Cancel => {
-                        self.send(path, true, transfer.cancel(), None).await?;
+                        self.send(path, Direction::Upload, transfer.cancel(), None)
+                            .await?;
                         return Ok(UploadState::Cancelled);
                     }
                 }
@@ -802,9 +803,9 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             Outcome::Pending => {
                 // A pending response may still have a live write. Query the
                 // original transfer once and retain the journal if unresolved.
-                self.admit(path, true).await?;
+                self.admit(path, Direction::Upload).await?;
                 let request = transfer.status(None, None).map_err(H::invalid)?;
-                let reply = self.send(path, true, request, None).await?;
+                let reply = self.send(path, Direction::Upload, request, None).await?;
                 if !confirmed(reply, transfer, length) {
                     return Err(H::invalid("Block upload is still pending"));
                 }

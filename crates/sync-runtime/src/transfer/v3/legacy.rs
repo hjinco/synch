@@ -130,7 +130,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 if let Some(queue) = host.stages() {
                     queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
                 }
-                host.session(&name, false)
+                host.session(&name, Direction::Download)
             })
             .await?;
         if !object.verifies(file) {

@@ -90,7 +90,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let proof =
             crate::execution::observation::commit_proof(state, self.vault, mutation, &sealed)
                 .map_err(H::invalid)?;
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let length = info.length.unwrap_or_default();
         let Some(cost) = self.verification_cost(path, length) else {
             return Ok(Receipt::Deferred);
@@ -100,14 +100,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 path,
                 cost.bytes,
                 upload_purpose(path),
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         let names: Vec<_> = resources.paths.iter().map(String::as_str).collect();
         let verify = async || {
             let guard = self.coordinator.acquire(resources, &[]).await.unwrap();
             for name in &names {
-                attempt.admit(name, false).await?;
+                attempt.admit(name, Direction::Download).await?;
             }
             let owner = attempt.ownership(entry, &names).await?;
             attempt.check_generation()?;
@@ -144,7 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     attempt.persist(Some(state.clone()), installed(row)).await?;
                 } else {
                     attempt
-                        .acknowledge(state.clone(), row, entry, false)
+                        .acknowledge(state.clone(), row, entry, Direction::Download)
                         .await?;
                 }
                 let moved = p.hash.as_deref().is_some_and(|hash| {

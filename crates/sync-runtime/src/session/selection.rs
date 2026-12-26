@@ -14,7 +14,7 @@ impl FileSelection {
         }
     }
 
-    pub fn excludes_upload(&self, path: &str, deferred: bool) -> bool {
+    pub(crate) fn excludes_upload(&self, path: &str, deferred: bool) -> bool {
         let policy = self.rules.select(path, false);
         if policy.managed_config {
             !policy.included

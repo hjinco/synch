@@ -232,7 +232,7 @@ where
                 return Ok(false);
             }
             host.budget().check()?;
-            if host.session(path, false)?.protocol != SyncProtocol::V3 {
+            if host.session(path, Direction::Download)?.protocol != SyncProtocol::V3 {
                 return Err(H::invalid("Expected v3 block session"));
             }
             match (comparison, text) {

@@ -14,6 +14,7 @@ mod vault;
 
 pub use connection::SessionHost;
 pub use events::Handshake;
+pub use lifecycle::{DrainMode, StopScope};
 
 use crate::{
     driver::connection::{Connections, Socket},

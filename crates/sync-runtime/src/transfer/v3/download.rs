@@ -183,7 +183,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             })?;
             return Ok(Installation::Deferred);
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let observed = match base {
             InstallBase::Lookup => store::by_id(self.tables, remote.entry_id.to_string())
                 .await
@@ -267,7 +267,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let row = target.row.clone();
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         // Independent installs can share this lookup before issuing a GET.
         // Keep the path lock and the full reservation while peers prepare.
         let owner = self.ownership(remote.entry_id, &[path]).await?;
@@ -299,7 +299,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Install::Installed => return Ok(Installation::Applied),
             Install::Acknowledge => {
                 let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
-                self.acknowledge(journal, row, remote.entry_id, false)
+                self.acknowledge(journal, row, remote.entry_id, Direction::Download)
                     .await?;
                 return Ok(Installation::Applied);
             }
@@ -354,7 +354,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 Next::CheckSource => plan.checked(self.host.fits_verification(path).await?),
                 Next::AlreadyInstalled => {
-                    self.admit(path, false).await?;
+                    self.admit(path, Direction::Download).await?;
                     if self.coordinator.recovery_pending(&row.entry_id) {
                         return Ok(Installation::Deferred);
                     }
@@ -399,7 +399,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .and_then(|_| self.pipeline.as_ref()?.batch_slot());
         let plain = self.grant()?.hold(content.bytes().capacity_bytes())?;
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalidated(TransferChange::Destination));
         }
@@ -422,7 +422,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Some(manifest::Reader::Snapshot { .. }) => {}
             Some(_) => return Ok(true),
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let Some(length) = row.v3.as_ref().and_then(|v| v.length) else {
             return Ok(false);
         };
@@ -457,7 +457,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             let snapshot = self
                 .stage(ResourceStage::ReadAndHash, async {
-                    self.admit(path, false).await?;
+                    self.admit(path, Direction::Download).await?;
                     let limit = prior_length.unwrap_or(content.bytes().len() as u64);
                     let Some(current) = self.host.replacement_source(path, limit).await? else {
                         return Ok(None);
@@ -494,7 +494,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         } else if expected.is_some() {
             return Ok(Installation::Deferred);
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if self.coordinator.recovery_pending(&row.entry_id)
             || (!already_installed && !self.can_install(&row, prior_length))
         {
@@ -517,14 +517,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
             }
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if self.coordinator.recovery_pending(&row.entry_id) {
             return Ok(Installation::Deferred);
         }
         let revision = row.revision;
         self.persist(Some(intent), installed(row)).await?;
         self.host
-            .file_completed(false, path, Operation::Upsert, revision);
+            .file_completed(Direction::Download, path, Operation::Upsert, revision);
         Ok(Installation::Applied)
     }
 
@@ -538,12 +538,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         (content, hold): (sync_content::blob::VerifiedContent<H::Bytes>, Hold),
     ) -> Result<Publication, H::Error> {
         let writer = self.host.writer();
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if !self.can_install(row, prior_length) {
             return Ok(Publication::Deferred);
         }
         sync_vault_io::parents(writer, path).await?;
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if !self.can_install(row, prior_length) {
             return Ok(Publication::Deferred);
         }
@@ -551,7 +551,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if !self.still_owned(intent, &[path]).await? {
                 return Ok(Publication::Deferred);
             }
-            self.check(path, false)?;
+            self.check(path, Direction::Download)?;
             writer
                 .replace_held(
                     path,
@@ -577,7 +577,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     });
                 }
                 // Storage probing can outlive a session or a rule change.
-                self.admit(path, false).await?;
+                self.admit(path, Direction::Download).await?;
                 if !self.can_install(row, prior_length) {
                     return Ok(Publication::Deferred);
                 }

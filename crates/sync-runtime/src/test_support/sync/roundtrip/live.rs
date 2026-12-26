@@ -10,6 +10,7 @@ use crate::driver::{
     self, Clock, Timer,
     errors::{FailureHost, Kind, Stopped},
 };
+use sync_resources::transfer::Direction;
 
 pub(super) const REPLY_LOST: &str = "reply lost";
 const UPLOAD_FAILED: &str = "upload failed";
@@ -413,7 +414,7 @@ impl crate::transfer::v3::Session for Device {
         &self,
         _: Rc<replica::Server>,
         _: session::FileOperation<&Device>,
-        _: bool,
+        _: Direction,
     ) -> Result<(
         sync_content::v3::Id,
         impl crate::transfer::v3::Host<Error = String>,

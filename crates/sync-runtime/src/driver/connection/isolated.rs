@@ -28,7 +28,7 @@ impl<S: Socket> Events<S> {
 /// History requests run on the serial socket queue. Pull-only runs exclusively.
 /// Each group has at most one active socket. None permanently cancels queued
 /// requests in this group, even when a new group starts immediately.
-pub struct IsolatedSessions<S: Socket> {
+pub(crate) struct IsolatedSessions<S: Socket> {
     active: RefCell<Option<Weak<Events<S>>>>,
 }
 
@@ -41,7 +41,7 @@ impl<S: Socket> Default for IsolatedSessions<S> {
 }
 
 impl<S: Socket> IsolatedSessions<S> {
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         if let Some(events) = self.active.take().and_then(|weak| weak.upgrade()) {
             let _ = events.close();
         }
@@ -49,7 +49,7 @@ impl<S: Socket> IsolatedSessions<S> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Isolated {
+pub(crate) trait Isolated {
     type Error: Clone;
     type Socket: Socket<Error = Self::Error>;
     type Token;

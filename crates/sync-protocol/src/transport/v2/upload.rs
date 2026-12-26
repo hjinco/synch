@@ -1,5 +1,11 @@
 //! Response rules for a single v2 blob PUT.
-use super::{Outcome, UploadFailure};
+use sync_resources::transfer::Outcome;
+
+/// Keep the original transport error for diagnostics and retries.
+pub enum UploadFailure<E> {
+    Host(E),
+    Rejected { error: E, status: u16, code: String },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Uploaded {

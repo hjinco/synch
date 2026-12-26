@@ -210,7 +210,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         path: &str,
         decision: Decision<'_>,
     ) -> Result<Outcome, H::Error> {
-        let upload = matches!(decision, Decision::Unsent(_));
+        let direction = if matches!(decision, Decision::Unsent(_)) {
+            Direction::Upload
+        } else {
+            Direction::Download
+        };
         let blocks = &self.blocks;
         let base = &state.base;
         let entry = state.entry_id.parse().map_err(H::invalid)?;
@@ -225,7 +229,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if self.excluded(path).await? {
             return Ok(Outcome::Deferred);
         }
-        blocks.admit(path, upload).await?;
+        blocks.admit(path, direction).await?;
         let size = blocks.host.verification_size(path).await?;
         let Some(cost) = blocks.verification_cost(path, size.unwrap_or(0)) else {
             return Ok(Outcome::Deferred);
@@ -235,14 +239,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 path,
                 cost.bytes,
                 upload_purpose(path),
-                stages::OperationKind::Metadata { upload },
+                stages::OperationKind::Metadata(direction),
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in &paths {
-            attempt.admit(name, upload).await?;
+            attempt.admit(name, direction).await?;
         }
         // Conversion only reads the destination. An independent draft at
         // the old name must wait until the move has been published.
@@ -327,7 +331,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 attempt.host.upload_digest(path, cost.verification_limit),
             )
             .await?;
-        attempt.admit(path, upload).await?;
+        attempt.admit(path, direction).await?;
         if length > sync_content::v3::MAX_FILE
             || blocks.coordinator.recovery_pending(&state.entry_id)
         {
@@ -342,7 +346,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
         };
         attempt
-            .finish_ack(state.clone(), row.clone(), entry, (hash, length), false)
+            .finish_ack(
+                state.clone(),
+                row.clone(),
+                entry,
+                (hash, length),
+                Direction::Download,
+            )
             .await?;
         Ok(Outcome::Accepted)
     }

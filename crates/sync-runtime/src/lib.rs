@@ -44,6 +44,7 @@ pub trait SessionStore: Clone {
     async fn has_write_journals(&self) -> Result<bool, Self::Error>;
     async fn cursor(&self) -> Result<u64, Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+    /// One flag per requested ID, in order, including duplicates and missing IDs.
     async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
 }
 

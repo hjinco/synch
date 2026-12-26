@@ -36,7 +36,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<R, H::Error> {
         let target = self.authenticate(&remote).await?;
         let path = &target.path;
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         // Materialization, host copy and UTF-16 decoding must all fit. A
         // preview is optional and must not force an exclusive overage.
         let peak = target
@@ -56,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             )
             .await?;
         let bytes = Box::pin(attempt.verified_bytes(&remote, &target)).await?;
-        attempt.admit(path, false).await?;
+        attempt.admit(path, Direction::Download).await?;
         consume(target.path, bytes)
     }
 
@@ -68,7 +68,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         target: &Target,
     ) -> Result<Vec<u8>, H::Error> {
         let path = &target.path;
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let length = usize::try_from(target.length()).map_err(|_| H::buffer_unavailable())?;
         let mut bytes = Vec::new();
         bytes
@@ -102,7 +102,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await?;
             }
         }
-        self.check(path, false)?;
+        self.check(path, Direction::Download)?;
         if bytes.len() != length {
             return Err(H::invalid("Incomplete verified content"));
         }

@@ -7,7 +7,7 @@ use crate::{
     execution::listing::{After, Request},
 };
 use futures_util::StreamExt;
-use http::batch::Direction;
+use http::batch::Direction as BatchDirection;
 use serde::Deserialize;
 use std::collections::{HashSet, VecDeque};
 use sync_scheduler::push::Slot;

@@ -32,7 +32,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let lease = Lease::new(
             self,
             path,
-            false,
+            Direction::Download,
             *remote.content_ref.root_id(),
             remote.entry_id,
             remote.revision,
@@ -56,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut row = target.row.clone();
         let resources = target.resources();
         let entry = target.revision.entry_id;
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         let mut intent = install_intent(old.as_ref(), &row.entry_id);
         let local = intent.local.as_ref();
         let (expected, base) = if self.host.writer().exists(path).await? {
@@ -86,7 +86,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             (None, LocalBlocks::None)
         };
-        self.check(path, false)?;
+        self.check(path, Direction::Download)?;
         if !self.can_install(&row, prior_length) {
             return Ok(Installation::Deferred);
         }
@@ -153,7 +153,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         };
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if self.snapshot(entry, path).await? != observed {
             return Err(H::invalid("Changed manifest destination"));
         }
@@ -163,7 +163,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         intent.remote = Some(row.clone());
         if expected.is_none() {
             sync_vault_io::parents(self.host.writer(), path).await?;
-            self.admit(path, false).await?;
+            self.admit(path, Direction::Download).await?;
             if !self.can_install(&row, None) {
                 return Ok(Installation::Deferred);
             }
@@ -173,7 +173,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut published = false;
         if !self
             .stage(ResourceStage::ReadAndHash, async {
-                self.admit(path, false).await?;
+                self.admit(path, Direction::Download).await?;
                 if !self.can_install(&row, prior_length) {
                     return Ok(false);
                 }
@@ -182,12 +182,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         self.persist(observed.clone(), intent.clone().into())
                             .await?;
                         journaled = true;
-                        self.admit(path, false).await?;
+                        self.admit(path, Direction::Download).await?;
                     }
                     if expected.is_some() && !self.still_owned(&intent, &[path]).await? {
                         return Ok(false);
                     }
-                    self.check(path, false)?;
+                    self.check(path, Direction::Download)?;
                     Ok(self.can_install(&row, prior_length))
                 };
                 let applied = match stage {
@@ -225,7 +225,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 },
             );
         }
-        self.admit(path, false).await?;
+        self.admit(path, Direction::Download).await?;
         if self.coordinator.recovery_pending(&row.entry_id) {
             return Ok(Installation::Deferred);
         }
@@ -233,8 +233,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if expected.is_some() {
             self.host.finish_download(operation).await?;
         }
-        self.host
-            .file_completed(false, path, Operation::Upsert, remote.revision);
+        self.host.file_completed(
+            Direction::Download,
+            path,
+            Operation::Upsert,
+            remote.revision,
+        );
         Ok(Installation::Applied)
     }
 }
@@ -380,7 +384,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                 output,
                 async |lane, block, (offset, count), _| {
                     if offset != 0 {
-                        lane.boundary(self.path, false).await?;
+                        lane.boundary(self.path, Direction::Download).await?;
                     }
                     let limit = block.length as usize + OVERHEAD;
                     if sizes.get(&block.id) != Some(&limit) {
@@ -397,13 +401,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                 async |mut output, lane, (verified, count)| {
                     // Each append owns its bytes. Charge copies in the space
                     // vacated by ciphertext, then move the original on the last.
-                    lane.admit(self.path, false).await?;
+                    lane.admit(self.path, Direction::Download).await?;
                     for _ in 1..count {
                         let copy = lane.grant()?.allocate(verified.len() as u64, || {
                             Ok(verified.copy_range(0, verified.len()))
                         })?;
                         output = self.append(lane, output, copy, &mut scratch).await?;
-                        lane.boundary(self.path, false).await?;
+                        lane.boundary(self.path, Direction::Download).await?;
                     }
                     self.append(lane, output, verified, &mut scratch).await
                 },

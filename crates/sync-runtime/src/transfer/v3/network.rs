@@ -5,7 +5,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn send(
         &self,
         path: &str,
-        upload: bool,
+        direction: Direction,
         request: impl std::borrow::Borrow<http::Request>,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
@@ -14,7 +14,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.transport(body.map_or_else(|| request.download_limit().unwrap_or(0), Bytes::len))?;
         self.stage(
             ResourceStage::Http,
-            self.execute(path, upload, request, body),
+            self.execute(path, direction, request, body),
         )
         .await
     }
@@ -22,12 +22,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn execute(
         &self,
         path: &str,
-        upload: bool,
+        direction: Direction,
         request: &http::Request,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
         let hold = self.http_hold(request, body)?;
-        self.dispatch_http(vec![path.to_owned()], upload, request, body, hold)
+        self.dispatch_http(vec![path.to_owned()], direction, request, body, hold)
             .await
     }
 
@@ -66,8 +66,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _demand = self.transport(body.map_or(0, Bytes::len))?;
         self.stage(ResourceStage::Http, async {
             let hold = Hold::group(vec![self.http_hold(&request, body)?, sending]);
-            self.dispatch_http(vec![path.to_owned()], true, &request, body, hold)
-                .await
+            self.dispatch_http(
+                vec![path.to_owned()],
+                Direction::Upload,
+                &request,
+                body,
+                hold,
+            )
+            .await
         })
         .await
     }
@@ -83,7 +89,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn dispatch_http(
         &self,
         paths: Vec<String>,
-        upload: bool,
+        direction: Direction,
         request: &http::Request,
         body: Option<&H::Bytes>,
         hold: Hold,
@@ -105,7 +111,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 let mut session = None;
                 for path in &paths {
-                    let current = host.session(path, upload)?;
+                    let current = host.session(path, direction)?;
                     if session.is_some_and(|first| first != current) {
                         return Err(H::invalid("Changed block session"));
                     }
@@ -115,7 +121,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             })
             .await
             .inspect_err(|error| {
-                if upload {
+                if direction == Direction::Upload {
                     self.observe_upload_error(error);
                 }
             })?;

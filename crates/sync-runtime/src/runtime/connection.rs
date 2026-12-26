@@ -1,5 +1,5 @@
 //! Start, pause and shut down connections. Isolated history keeps its own lifetime.
-use super::SyncRuntime;
+use super::{StopScope, SyncRuntime};
 use crate::{
     SessionStore,
     driver::{
@@ -46,7 +46,11 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     /// A paused read keeps its place and cancellation lifetime even if auto
     /// sync starts before it reaches the front of the socket queue.
-    pub async fn with_history<H: SessionHost<S>, I: Isolated<Socket = S, Error = S::Error>, O>(
+    pub(crate) async fn with_history<
+        H: SessionHost<S>,
+        I: Isolated<Socket = S, Error = S::Error>,
+        O,
+    >(
         &self,
         host: &H,
         open: impl FnOnce(Rc<Lifetime<S, H::Abort>>) -> I,
@@ -113,7 +117,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .await
     }
 
-    pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
+    pub fn stop<H: SessionHost<S>>(&self, host: &H, scope: StopScope) -> Result<(), S::Error> {
         self.cycles.invalidate();
         self.session.scheduler.stop_sync();
         // A replica exclusively owns the transfer stages until its lease
@@ -121,7 +125,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         if !self.session.scheduler.schedule.borrow().read_only() {
             host.invalidate_stages();
         }
-        if all {
+        if scope == StopScope::All {
             host.lifetimes().cancel_history();
         }
         self.links.stop(host)
@@ -131,7 +135,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         if !self.session.scheduler.active() {
             return Ok(false);
         }
-        self.stop(host, true)?;
+        self.stop(host, StopScope::All)?;
         Ok(true)
     }
 
@@ -154,7 +158,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 host.close_stages();
                 let drained = transfers.close();
                 host.lifetimes().cancel_replica();
-                let stopped = runtime.stop(&host, true);
+                let stopped = runtime.stop(&host, StopScope::All);
                 async move {
                     drained.await;
                     stopped

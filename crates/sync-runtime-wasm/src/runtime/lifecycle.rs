@@ -67,12 +67,18 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=disposeSession,unchecked_return_type="Promise<void>")]
     pub fn dispose_session(&self, drain: bool) -> Result<Promise, JsValue> {
-        self.release(Some(drain))
+        self.release(Some(if drain {
+            DrainMode::Flush
+        } else {
+            DrainMode::Skip
+        }))
     }
 }
 
+use sync_runtime::runtime::DrainMode;
+
 impl SyncRuntime {
-    fn release(&self, drain: Option<bool>) -> Result<Promise, JsValue> {
+    fn release(&self, drain: Option<DrainMode>) -> Result<Promise, JsValue> {
         if let Some(promise) = self.disposal.borrow().as_ref() {
             return Ok(promise.clone());
         }

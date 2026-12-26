@@ -1,10 +1,11 @@
 mod driver;
 mod rotation;
 use super::{intent::Publication, *};
-use crate::execution::selection::{PathFilter, PullStore};
+use crate::execution::selection::{PathFilter, PullStore, checked_flags};
 use std::collections::BTreeSet;
 use sync_core::planner::paths::Write;
 use sync_core::scheduler::push::{Claims, Drain, Promotion, Read, run::Run};
+use sync_resources::transfer::Direction;
 use sync_scheduler::push::{self, Admission, Kind};
 
 struct Job {
@@ -215,7 +216,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !metadata
             && self
                 .blocks
-                .preparation_window(Direction::Put)
+                .preparation_window(BatchDirection::Put)
                 .is_none_or(|w| w <= PAGE)
         {
             return Ok(false);
@@ -391,10 +392,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(Some(edits));
         }
         let ids: Vec<_> = edits.iter().map(|p| p.entry_id.clone()).collect();
-        let marked = self.store.marked(&ids).await?;
-        if marked.len() != ids.len() {
-            return Err(H::invalid("Incomplete v3 deferred lookup"));
-        }
+        let marked = checked_flags(&ids, self.store.marked(&ids).await?)
+            .map_err(|_| H::invalid("Incomplete v3 deferred lookup"))?;
         let mut ready = Vec::new();
         for (state, marked) in edits.into_iter().zip(marked) {
             // A pending edit can predate the rule change and have no
@@ -427,7 +426,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     info.length
                         .ok_or_else(|| H::invalid("Missing upload length"))?
                 } else {
-                    self.blocks.admit(path, true).await?;
+                    self.blocks.admit(path, Direction::Upload).await?;
                     match self.blocks.host.verification_size(path).await? {
                         Some(size) => size,
                         // The upgrade lookup can settle a deleted create without

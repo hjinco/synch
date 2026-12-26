@@ -6,7 +6,7 @@ use crate::{
     push::PushHost,
 };
 use js_sys::Error;
-use sync_content::transfer::UploadFailure;
+use sync_protocol::transport::v2::UploadFailure;
 use sync_resources::transfer;
 use wasm_bindgen::prelude::*;
 

@@ -26,7 +26,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .ok_or_else(|| H::invalid("Missing block body"))?
             .len();
         if let Some(lane) = self.lane()
-            && let Some(limits) = self.batch_limits(path, Direction::Put)?
+            && let Some(limits) = self.batch_limits(path, BatchDirection::Put)?
             && let Some(cost) = limits.cost(size)
             // The original ciphertext stays with the retry journal. Keep
             // both the assembled buffer and its host copy alive on cancel.

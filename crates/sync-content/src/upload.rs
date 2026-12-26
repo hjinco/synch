@@ -1,12 +1,12 @@
 //! Prepare a whole-file upload. Reuse still requires verifying the live bytes.
 //! The caller owns the reservation through publication and decides when to send.
 mod source;
-use crate::memory::Reservation;
 use crate::ports::{Hash, Stages};
 use crate::{blob::WholeV2Sizes, crypto::Cipher};
 use source::Snapshot;
 pub use source::{ContentSource, SourceData};
 use sync_platform::Crypto;
+use sync_resources::memory::Reservation;
 
 pub trait Host: Hash + Stages<Self::Error> {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;

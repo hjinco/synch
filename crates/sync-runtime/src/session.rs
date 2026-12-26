@@ -49,7 +49,7 @@ pub struct SessionState {
 
 /// Identifies the store attachment and selection rules that admitted file work.
 #[derive(Clone, Copy)]
-pub struct FileVersion {
+pub(crate) struct FileVersion {
     epoch: u64,
     rules: u32,
 }

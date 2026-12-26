@@ -35,6 +35,7 @@ pub use queue::Page;
 pub use session::Session;
 pub use settings::reapply_settings;
 use sync_protocol::transport::v3::Remote;
+use sync_resources::transfer::Direction;
 
 use crate::{
     SessionStore,
@@ -177,30 +178,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .ok_or_else(|| H::invalid("Missing block reservation"))
     }
 
-    fn check(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+    fn check(&self, path: &str, direction: Direction) -> Result<(), H::Error> {
         if !rules::portable(path) || rules::normalize(path) != path {
             return Err(H::invalid("Invalid block path"));
         }
-        self.check_session(path, upload)
+        self.check_session(path, direction)
     }
 
-    fn check_session(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+    fn check_session(&self, path: &str, direction: Direction) -> Result<(), H::Error> {
         sync_vault_io::writable(self.host.writer(), path)?;
         self.check_generation()?;
-        if self.host.session(path, upload)?.protocol != SyncProtocol::V3 {
+        if self.host.session(path, direction)?.protocol != SyncProtocol::V3 {
             return Err(H::invalid("Expected v3 block session"));
         }
         Ok(())
     }
 
-    async fn admit(&self, path: &str, upload: bool) -> Result<(), H::Error> {
-        self.check(path, upload)?;
+    async fn admit(&self, path: &str, direction: Direction) -> Result<(), H::Error> {
+        self.check(path, direction)?;
         if self.host.exclusion(path).await?.excluded() {
             return Err(H::invalid("Excluded block path"));
         }
         // The borrowed spelling cannot change during the exclusion check.
         // The session, generation and writer permissions can.
-        self.check_session(path, upload)
+        self.check_session(path, direction)
     }
 }
 

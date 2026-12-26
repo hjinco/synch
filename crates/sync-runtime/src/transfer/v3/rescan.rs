@@ -99,7 +99,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // grant. Even a canceled or outgrown read leaves the base editable
             // and forces a fresh hash on the next ordinary scan.
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-            self.admit(path, false).await?;
+            self.admit(path, Direction::Download).await?;
             let owner = self.ownership(entry, &paths).await?;
             if !owner.permits(&[path])
                 || owner.state.as_ref() != Some(&observed)
@@ -148,12 +148,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 path,
                 cost.bytes,
                 upload_purpose(path),
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata(Direction::Download),
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        attempt.admit(path, false).await?;
+        attempt.admit(path, Direction::Download).await?;
         let owner = attempt
             .ownership(entry, &[path, base.as_deref().unwrap_or(path)])
             .await?;
@@ -178,7 +178,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             sha256: crate::execution::mutation::parse_digest(&hash).map_err(H::invalid)?,
         };
         attempt.draft_edit(&mut next, entry, path, file).await?;
-        attempt.admit(path, false).await?;
+        attempt.admit(path, Direction::Download).await?;
         attempt
             .write_block(PushWrite::observed(Some(restored), next, false).queue_block())
             .await?;

@@ -1,8 +1,8 @@
 //! Exercise the v2 classifier through the public driver across the crate boundary.
 use futures_util::{FutureExt, future::LocalBoxFuture};
 use std::{cell::Cell, rc::Rc};
-use sync_content::transfer::{Driver, UploadFailure::*, Uploaded, v2};
-use sync_resources::transfer;
+use sync_protocol::transport::v2::{self, UploadFailure::*, Uploaded};
+use sync_resources::transfer::{self, Driver};
 
 #[derive(Clone, Default)]
 struct Runtime(Rc<Cell<Option<LocalBoxFuture<'static, ()>>>>);

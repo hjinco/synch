@@ -71,7 +71,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 path,
                 cost.bytes,
                 purpose,
-                stages::OperationKind::Metadata { upload: true },
+                stages::OperationKind::Metadata(Direction::Upload),
             )
         };
         let attempt = reserve().await?;
@@ -83,7 +83,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // A file can reappear before dispatch, even if it is too large
         // to scan. Only a separate published move can have this name.
         if deleted && first {
-            blocks.admit(source, true).await?;
+            blocks.admit(source, Direction::Upload).await?;
             if blocks.host.writer().exists(source).await?
                 && !blocks.ownership(entry, &[source]).await?.replaced_by_move()
             {
@@ -92,9 +92,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let verify = async |expected: &StateRow| {
             let changed = || H::invalidated(TransferChange::LocalMetadata);
-            blocks.admit(source, true).await?;
+            blocks.admit(source, Direction::Upload).await?;
             if !deleted {
-                blocks.admit(path, true).await?;
+                blocks.admit(path, Direction::Upload).await?;
             }
             // Check the live files on both sides of the first dispatch.
             // Once dispatched, only the journal can identify the request.
@@ -135,8 +135,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 return Err(changed());
             }
             self.check()?;
-            blocks.check(source, true)?;
-            blocks.check(path, true)?;
+            blocks.check(source, Direction::Upload)?;
+            blocks.check(path, Direction::Upload)?;
             Ok(!blocks.coordinator.recovery_pending(&state.entry_id))
         };
         let mut journal = state.clone();
@@ -201,8 +201,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let blocks = &attempt;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
-        blocks.admit(source, true).await?;
-        blocks.admit(path, true).await?;
+        blocks.admit(source, Direction::Upload).await?;
+        blocks.admit(path, Direction::Upload).await?;
         let owner = blocks.ownership(entry, &[source, path]).await?;
         if owner.state.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
@@ -227,7 +227,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 return Err(H::invalidated(TransferChange::PathOwner));
             }
             let _rescan = (!first).then(|| blocks.rescan_after_dispatch());
-            blocks.acknowledge(journal, row, entry, true).await?;
+            blocks
+                .acknowledge(journal, row, entry, Direction::Upload)
+                .await?;
         }
         Ok(Some(seq))
     }

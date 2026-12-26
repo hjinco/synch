@@ -2,7 +2,7 @@
 //! page of independent, unmarked direct blocks can join a running window.
 //! A dependent page or an error waits for its original place in the listing.
 use super::*;
-use crate::execution::selection::PathFilter;
+use crate::execution::selection::{PathFilter, checked_flags};
 use futures_util::{Stream, stream};
 use std::{cell::RefCell, future::poll_fn, task::Poll};
 
@@ -81,8 +81,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if self.store.deferred() {
             let ids: Vec<_> = entries.iter().map(|e| e.entry_id.to_string()).collect();
-            let marked = self.store.marked(&ids).await?;
-            if marked.len() != ids.len() || marked.contains(&true) {
+            // An incomplete lookup only disables joining. Process the page in order.
+            let marked = checked_flags(&ids, self.store.marked(&ids).await?);
+            if !marked.is_ok_and(|flags| !flags.contains(&true)) {
                 return Ok(false);
             }
         }

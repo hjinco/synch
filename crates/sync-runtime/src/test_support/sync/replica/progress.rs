@@ -238,7 +238,7 @@ fn counts_that_finish_after_shutdown_never_reach_the_application() {
     let mut refresh = Box::pin(engine.refresh_progress(&host));
     assert!(refresh.as_mut().now_or_never().is_none());
     let executor = sync_native::Executor::default();
-    let transfers = sync_content::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
+    let transfers = sync_resources::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
     engine
         .clone()
         .shutdown(device, transfers, async || Ok(()))

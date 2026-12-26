@@ -3,6 +3,7 @@
 use super::{replacement::Replacement, *};
 use crate::execution::selection::{PathFilter, PullStore};
 use manifest::Stage;
+use sync_resources::transfer::Direction;
 use sync_rules::ConfigPath;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -118,7 +119,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if host.config_path(path)? != ConfigPath::Enabled || self.excluded(path).await? {
             return Ok(Installation::Deferred);
         }
-        blocks.admit(path, false).await?;
+        blocks.admit(path, Direction::Download).await?;
         let mut resources = target.resources();
         let Some(owners) = self.config_owners(entry, path).await? else {
             return Ok(Installation::Deferred);
@@ -221,7 +222,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         row.hash = Some(hash.clone());
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
-        blocks.admit(path, false).await?;
+        blocks.admit(path, Direction::Download).await?;
         if self.config_owners(entry, path).await?.as_ref() != Some(&owners) {
             return Ok(Installation::Deferred);
         }
@@ -235,7 +236,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     }
                     let ready = async {
                         self.check()?;
-                        blocks.admit(path, false).await?;
+                        blocks.admit(path, Direction::Download).await?;
                         Ok(
                             self.config_owners(entry, path).await?.as_ref() == Some(&owners)
                                 && blocks.host.config_path(path)? == ConfigPath::Enabled,
@@ -273,7 +274,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(Installation::changed(owners.current));
         }
-        blocks.admit(path, false).await?;
+        blocks.admit(path, Direction::Download).await?;
         if blocked() {
             return Ok(Installation::Deferred);
         }

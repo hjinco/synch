@@ -12,7 +12,7 @@ use crate::{
 impl<S: Socket, T> SyncRuntime<S, T> {
     /// Reserve synchronously so another caller cannot start a session before
     /// the executor polls the first store read. Dropping the future releases the slot.
-    pub fn pull_only<I: Replica<T, Socket = S, Error = S::Error>>(
+    pub(crate) fn pull_only<I: Replica<T, Socket = S, Error = S::Error>>(
         &self,
         io: I,
     ) -> Result<impl Future<Output = Result<(), S::Error>> + use<S, T, I>, S::Error>

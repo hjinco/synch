@@ -2,7 +2,7 @@
 //! only a client can tell that two different entries claim the same name.
 use super::receipt::Receipt;
 use super::*;
-use crate::execution::selection::{Marker, PathFilter};
+use crate::execution::selection::{Marker, PathFilter, checked_markers};
 use sync_core::{
     namespace::claims::{self as decision, Occupant, Plan},
     planner::{Planner, recovery::dispatch::Claim},
@@ -30,15 +30,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(claims);
             }
             for ids in blocked.chunks(PAGE) {
-                let markers = self.store.lookup(ids).await?;
-                if markers.len() != ids.len() {
-                    return Err(H::invalid("Incomplete path claims"));
-                }
-                for (id, marker) in ids.iter().zip(markers) {
-                    let Some(marker) = marker else { continue };
-                    if marker.entry_id != *id {
-                        return Err(H::invalid("Mismatched path claim"));
-                    }
+                let markers =
+                    checked_markers(ids, self.store.lookup(ids).await?).map_err(H::invalid)?;
+                for marker in markers.into_iter().flatten() {
                     claims.pending = true;
                     claims.retry |= self.resolve_claim(&marker).await?;
                 }
@@ -251,7 +245,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        blocks.admit(path, true).await?;
+        blocks.admit(path, Direction::Upload).await?;
         let slot = if let Some(slot) = recovery {
             slot
         } else if let Some(name) = original
@@ -293,7 +287,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         self.verify_draft(state.entry_id.parse().map_err(H::invalid)?, path, pending)
             .await?;
-        blocks.admit(path, true).await?;
+        blocks.admit(path, Direction::Upload).await?;
         if blocks.coordinator.recovery_pending(&state.entry_id) {
             return Ok(false);
         }
@@ -339,7 +333,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if !self.ordinary(&candidate).await? {
                 return Ok(None);
             }
-            blocks.admit(&candidate, true).await?;
+            blocks.admit(&candidate, Direction::Upload).await?;
             let rows = blocks
                 .read_owners(vec![
                     Lookup::LocalPath(candidate.clone()),
@@ -391,8 +385,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .seal_for_commit(revision, &metadata),
             )
             .await?;
-        blocks.admit(old, true).await?;
-        blocks.admit(&name, true).await?;
+        blocks.admit(old, Direction::Upload).await?;
+        blocks.admit(&name, Direction::Upload).await?;
         self.check()?;
         match blocks
             .send_commit(blocks.host.uuid()?, &sealed, V3Proof::MetadataOnly)

@@ -5,6 +5,7 @@ use crate::{
     session::{LocalHost, RulesHost},
 };
 use std::collections::BTreeSet;
+use sync_resources::transfer::Direction;
 use sync_rules::{ConfigPath, PathRules};
 use sync_vault_store::{ScanFields, Tables};
 
@@ -23,7 +24,7 @@ pub async fn reapply_settings<R: Session>(run: &R, socket: &R::Socket) -> Result
         scope.check()?;
         return Ok(0);
     }
-    let (vault, host) = scope.open(false).await?;
+    let (vault, host) = scope.open(Direction::Download).await?;
     let queue = Queue {
         read_only: false,
         schedule: None,

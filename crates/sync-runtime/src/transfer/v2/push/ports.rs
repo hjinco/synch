@@ -52,7 +52,7 @@ impl MetadataContext {
         }
     }
 
-    pub fn for_base(
+    pub(crate) fn for_base(
         entry_id: &str,
         op: Operation,
         blob_id: Option<&str>,

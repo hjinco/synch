@@ -459,7 +459,7 @@ fn host_failures_stop_the_pipeline_and_close_only_admitted_stages() {
 
 #[test]
 fn upload_charges_the_callers_grant_until_explicit_release() {
-    use sync_content::memory::ByteBudget;
+    use sync_resources::memory::ByteBudget;
     use sync_resources::memory::Reservation;
 
     let source = Source::new(b"growing");
