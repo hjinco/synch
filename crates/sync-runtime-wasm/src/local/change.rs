@@ -10,6 +10,9 @@ use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn monotonic_ms() -> f64;
+
     #[wasm_bindgen(method, catch, js_name=openEvent)]
     fn open_event(
         this: &crate::platform::Vault,
@@ -35,6 +38,7 @@ extern "C" {
 
 struct Incoming {
     stages: super::Stages,
+    received_ms: f64,
     event: Event,
     current: Option<Function>,
 }
@@ -43,6 +47,9 @@ impl Source for Incoming {
     type Error = JsValue;
     type File = JsValue;
 
+    fn elapsed_ms(&self) -> f64 {
+        monotonic_ms() - self.received_ms
+    }
     fn kind(&self) -> Result<Kind, JsValue> {
         Ok(match self.event.operation().as_str() {
             "create" => Kind::Create,
@@ -100,9 +107,10 @@ impl EventHost for Run {
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
         let purpose = super::upload_purpose(&path);
-        let file = self
-            .vault
-            .open_event(file.unwrap_or(JsValue::NULL), &path)?;
+        // Deletes and moves out of scope have no content to read.
+        let file = file
+            .map(|file| self.vault.open_event(file, &path))
+            .transpose()?;
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
@@ -111,12 +119,12 @@ impl EventHost for Run {
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
                             run: self.clone(),
+                            initial_size: file.as_ref().map_or(0., EventFile::initial_size),
                             file,
                             purpose,
                         },
                         super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),
                         self.engine.clone(),
-                        super::LocalEdits::new(None),
                     ),
                     source.check_hidden(),
                 ))
@@ -129,6 +137,9 @@ impl EventHost for Run {
     fn notify(&self) -> Result<(), JsValue> {
         self.notify_local()
     }
+    fn notify_note_edit(&self, elapsed_ms: f64) -> Result<(), JsValue> {
+        self.engine.note_edited(self, elapsed_ms)
+    }
 }
 
 impl Run {
@@ -137,6 +148,7 @@ impl Run {
         match submit(
             self,
             Incoming {
+                received_ms: monotonic_ms(),
                 event,
                 current,
                 stages,

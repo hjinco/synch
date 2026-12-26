@@ -10,6 +10,7 @@ Run from the repository root with `pnpm`. Follow [AGENTS.md](../../AGENTS.md) fo
 | How do two sessions and single-file pipelines compete with interactive saves? | `pnpm bench:sync -- --suite pipeline` |
 | How does the HTTP limit affect mobile downloads? | `pnpm bench:sync -- --workload initial-pull --dataset notes-10k --network mobile --sweep concurrency=2,4,8,16` |
 | How do the six main workloads behave at 10k files? | `pnpm bench:sync -- --suite core` |
+| How much does a small edit to a large attachment download? | `pnpm bench:sync -- --backend wasm --workload attachment-pull --dataset blocks-tail --network unstable` |
 | Does the result hold on a real filesystem and API? | `pnpm bench:sync -- --backend wasm --workload single-push --dataset notes-10k` |
 | How much time does a folder import spend handling create events? | `pnpm bench:sync -- --backend wasm --workload watch-create --dataset notes-1k --network satellite --memory-mib 1024` |
 | Do both integration clients still sync? | `pnpm bench:sync` |
@@ -95,6 +96,7 @@ Use `--workload NAME` with optional `--dataset`, `--network`, `--disk` and `--ba
 | `initial-edit` | A second device edits its first installed note while pulling and publishes the change | Both devices have the expected bytes and original IDs. One new revision, no pending edits. |
 | `watch-create` | Queue each new note through a create event, then sync (Wasm only) | All events queued, all files received and verified |
 | `shared-pull` | Pull into two fresh replicas concurrently with one shared resource budget (simulation) | Verify both replicas and report each completion time |
+| `attachment-pull` | Pull a revision that changes the last 4 KiB of a 32 MiB (`blocks`) or 32.25 MiB (`blocks-tail`) attachment on Wasm | Verify the complete file and cursor. Compare downloaded ciphertext bytes. |
 | `attachment-save` | Create one note as the first attachment PUT starts (simulation, `blocks-note`) | Both files arrive, the note is acknowledged and the first PUT was in flight at the trigger |
 | `priority` | Save 20 notes at fixed points during a background push | All 20 saves acknowledged, save p95 |
 | `offline` | Rescan and push after 100 offline edits | 100 completions |
@@ -162,7 +164,7 @@ Simulation applies explicit `--network`, `--disk`, `--memory-mib` and sweep valu
 
 ### Inputs and limits
 
-- **Datasets** `notes-10`, `notes-1k`, `notes-10k`, `notes-50k`, `notes-100k` contain 4 KiB Markdown files. `mixed` contains 240 notes and one 8 MiB attachment. `attachments` contains a single 8 MiB file. `blocks` has one 32 MiB binary with a distinct offset marker every 64 KiB so repeated content cannot collapse the transfer. `blocks-note` adds one 4 KiB note. Single edits, offline batches and moves require notes. Priority, offline, move and resume need more than 10 files.
+- **Datasets** `notes-10`, `notes-1k`, `notes-10k`, `notes-50k`, `notes-100k` contain 4 KiB Markdown files. `mixed` contains 240 notes and one 8 MiB attachment. `attachments` contains a single 8 MiB file. `blocks` has one 32 MiB binary with a distinct offset marker every 64 KiB so repeated content cannot collapse the transfer. `blocks-tail` extends that file by 256 KiB to exercise a short final block. `blocks-note` adds one 4 KiB note to the 32 MiB dataset. Single note edits, offline batches and moves require notes. Priority, offline, move and resume need more than 10 files.
 - **Networks** use MiB/s. `local` adds no latency, with a 1 GiB/s simulated link. `broadband` uses 20 ms RTT and 20 up / 100 down. `satellite` uses 600 ms and 20 up / 100 down. `mobile` uses 120 ms and 2 up / 10 down. `unstable` uses 40 ms and 2 → 0.5 → 4 in each direction at 0, 1 and 2.5 seconds.
 - **Simulated disks** use stat/read/write latency in ms and shared bandwidth in MiB/s. `memory` uses 0/0/0 and 4096, `fast` uses 0.05/0.2/0.5 and 500, `slow` uses 0.5/4/8 and 40.
 - **Simulation policy** accepts `--concurrency` 1–32, `--batch-size` 1–256, `--memory-mib` 32–1024 and `--readers` 1–8 (up to 64 for scan and offline). Defaults are 32, 32, 512 and 8. These are ceilings. The memory limit applies to runtime admission, while fixtures and the remote consume additional process memory. The adaptive scheduler can use less. `--batch-size 1` disables direct-block batching. Use `--batch-size 256` to model the current server advertisement. The client still caps each batch at 100 items and enforces its frame byte limit. Sweep one option with `--sweep readers=1,2,4,8` on `--workload initial-scan`.

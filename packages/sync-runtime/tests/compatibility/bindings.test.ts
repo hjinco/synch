@@ -10,6 +10,17 @@ function trackWasmDecoding() {
   return vi.spyOn(bytes, "fromBase64");
 }
 
+it("displays progress without initializing Wasm", async () => {
+  const decode = trackWasmDecoding();
+  const { getUserVisibleSyncDisplayPercent: display } = await import("@synch/sync-runtime");
+  const counts = { completedEntries: 2, totalEntries: 3 };
+  expect(display("syncing", counts)).toBe(66);
+  expect(display("syncing", { ...counts, direction: "pull", totalKnown: false })).toBe(0);
+  expect(display("up_to_date", { completedEntries: 0, totalEntries: 0 })).toBe(100);
+  expect(display("offline")).toBe(0);
+  expect(decode).not.toHaveBeenCalled();
+});
+
 it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
   const decode = trackWasmDecoding();
   const { isImagePath } = await import("@synch/sync-runtime/rules");

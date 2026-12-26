@@ -4,7 +4,7 @@ import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose
 import { RecoveryPendingDependenciesError } from "../errors";
 import { serverErrorFields } from "../transport/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { rejection, SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../transport/realtime/contracts";
+import { rejection, SyncRealtimeConnectionError, SyncRealtimeError } from "../transport/realtime/contracts";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncRealtimeClient } from "../transport/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
@@ -58,7 +58,6 @@ export function socketIO(
         dependencies: error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
       };
     },
-    storage: (status: SyncStorageStatus | null) => deps.setStorageStatus(status),
     offline: () => isOffline(deps.isOffline),
     timer(repeat: boolean, delay: number, fire: () => void) {
       const clock = hostTimers();

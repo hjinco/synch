@@ -11,7 +11,7 @@ import {
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 import type { VaultEventReadiness } from "./startup-vault-changes";
-import { ObsidianSyncChangeSource } from "./change-source";
+import { SyncVaultEventHandler } from "./vault-event-handler";
 
 export interface ObsidianSyncTransport {
   httpClient: HttpClient;
@@ -84,10 +84,10 @@ export function createObsidianSyncRuntime(
     }),
     getConfigDir: () => plugin.app.vault.configDir,
     createWebSocket: transport.createWebSocket,
-    changeSource: new ObsidianSyncChangeSource({
-      plugin,
-      vaultAdapter,
-      readiness: vaultEvents,
-    }),
+    changeSource: {
+      start(context) {
+        new SyncVaultEventHandler({ ...context, plugin, vaultAdapter, readiness: vaultEvents }).register();
+      },
+    },
   });
 }

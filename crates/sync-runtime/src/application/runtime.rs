@@ -423,12 +423,9 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             Command::Reconnect => self.links.ensure(scheduler, host).await?,
             Command::Poll => {
                 scheduler
-                    .track_session(scheduler.poll_sources(host, async || {
-                        let watch = scheduler.watch_store();
-                        self.scan_files(host, &watch)
-                            .await
-                            .map(|scan| (&scan).into())
-                    }))
+                    .track_session(
+                        scheduler.poll_sources(host, async || self.poll_files(host).await),
+                    )
                     .await
             }
             command => scheduler.respond(host, command).await?,

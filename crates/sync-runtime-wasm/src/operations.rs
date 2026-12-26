@@ -3,7 +3,7 @@ mod scan;
 use crate::rules::path as valid;
 use crate::{connection::Io, local::encode, scheduler::Run};
 use js_sys::{JsString, Promise};
-pub(crate) use scan::Scan;
+pub(crate) use scan::{PollSnapshot, Scan};
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::operations::LocalHost;
 use sync_runtime::{operations, operations::Runtime};

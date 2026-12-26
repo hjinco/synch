@@ -6,13 +6,14 @@ import { wasmBase64 as vault } from "../packages/vault-crypto/src/wasm/vault-bin
 // Review API additions here even if the bundler removes the JS wrapper.
 const production = [
   "availableConflictCopyPath", "blobError", "blobPath", "countEntryProgress",
-  "filterSyncPaths", "findConflictPaths", "formatDiagnosticError", "formatDiagnosticEvent",
+  "filterSyncPaths", "filterVaultConfigFolders", "filterVaultConfigPaths", "findConflictPaths",
+  "formatDiagnosticError", "formatDiagnosticEvent",
   "formatDiagnosticText", "getConflictOriginalPath", "isForbiddenVaultPath", "isImagePath",
   "isManagedSyncHost", "isPortableVaultPath", "isReservedSyncPath", "isServerPause",
   "isSyncableVaultPath", "memoryBudget", "normalizeSyncConflictPolicy",
   "normalizeSyncFileRules", "normalizeVaultConfigSyncRules", "normalizeVaultPath",
   "queryEntries", "runEntryOp", "serverUpgradeDeadline", "shouldSyncPath", "shouldSyncVaultConfigPath",
-  "socketDefaults", "socketUrl", "syncPercent", "vaultPathAliasKey",
+  "socketDefaults", "socketUrl", "vaultPathAliasKey",
   "sharedbudget_dispose", "sharedbudget_resourceLimits", "sharedbudget_new",
   ...[
     "attachVault", "clearPresence", "closeStore", "detachLocalVaultFromServer",
@@ -21,7 +22,7 @@ const production = [
     "previewDeletedEntry", "previewEntryVersionForPath", "purgeDeletedEntries",
     "readLocalVaultId", "reconcileAfterFileRuleChange", "registerVaultEvents",
     "restoreDeletedEntries", "restoreEntryVersionForPath", "resumeScheduledSync",
-    "setPresenceWatch", "setStorageStatusWatching", "startScheduledSync", "stopSession",
+    "setPresenceWatch", "startScheduledSync", "stopSession",
     "syncFiles", "updateDeviceFileRules", "updatePresence",
   ].map(name => "syncruntime_" + name),
 ];

@@ -2,9 +2,12 @@
 //! Reuse authenticated runs within one page, never across leases or parents.
 use super::*;
 use lease::Lease;
+use reuse::LocalBlocks;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use sync_content::v3::PAGE_SIZE;
+
+mod reuse;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(in crate::application::blocks) async fn download_manifest<S: Stage<H>>(
@@ -13,6 +16,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         path: &str,
         file: FileDigest,
         stage: S,
+    ) -> Result<S, H::Error> {
+        self.download_with_base(remote, path, file, stage, LocalBlocks::None)
+            .await
+    }
+
+    async fn download_with_base<S: Stage<H>>(
+        &self,
+        remote: &Remote,
+        path: &str,
+        file: FileDigest,
+        stage: S,
+        base: LocalBlocks<H::Bytes>,
     ) -> Result<S, H::Error> {
         let lease = Lease::new(
             self,
@@ -23,7 +38,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             remote.revision,
         )?;
         let result = lease
-            .download(file, remote.root_cipher_bytes as usize, stage)
+            .download(file, remote.root_cipher_bytes as usize, stage, &base)
             .await;
         lease.finish(result).await
     }
@@ -44,12 +59,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.admit(path, false).await?;
         let mut intent = install_intent(old.as_ref(), &row.entry_id);
         let local = intent.local.as_ref();
-        let expected = if self.host.writer().exists(path).await? {
+        let (expected, base) = if self.host.writer().exists(path).await? {
             if !replay && local.is_none() {
                 return Ok(Installation::Deferred);
             }
-            let hash = self
-                .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
+            let (hash, base) = self
+                .stage(
+                    ResourceStage::ReadAndHash,
+                    self.download_base(target, prior_length),
+                )
                 .await?;
             if !local.is_some_and(|local| {
                 !local.deleted
@@ -61,12 +79,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }) {
                 return Ok(Installation::changed(old));
             }
-            Some(hash)
+            (Some(hash), base)
         } else {
             if local.is_some() {
                 return Ok(Installation::Deferred);
             }
-            None
+            (None, LocalBlocks::None)
         };
         self.check(path, false)?;
         if !self.can_install(&row, prior_length) {
@@ -115,7 +133,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                             .begin_download(self.grant()?, path, file, expected.is_some()),
                     )
                     .await?;
-                Ready::Manifest(self.download_manifest(remote, path, file, stage).await?)
+                Ready::Manifest(
+                    self.download_with_base(remote, path, file, stage, base)
+                        .await?,
+                )
             }
             Payload::Whole(object) => {
                 let (stage, file) = self
@@ -271,6 +292,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         file: FileDigest,
         size: usize,
         stage: S,
+        base: &LocalBlocks<H::Bytes>,
     ) -> Result<S, H::Error> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
@@ -296,7 +318,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                 manifest
                     .check_members(&members.keys().copied().collect::<Vec<_>>())
                     .map_err(H::invalid)?;
-                output = self.records(output, records, &members, None).await?;
+                output = self.records(output, records, &members, None, base).await?;
             }
             Members::Pages(pages) => {
                 let members = self.members(None, "page").await?;
@@ -321,7 +343,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                         .stage(ResourceStage::Disk, output.stage.index(page.records()))
                         .await?;
                     output = self
-                        .records(output, page.records(), &children, Some(d.id))
+                        .records(output, page.records(), &children, Some(d.id), base)
                         .await?;
                 }
             }
@@ -340,27 +362,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         records: &[Block],
         sizes: &BTreeMap<Id, usize>,
         page: Option<Id>,
+        base: &LocalBlocks<H::Bytes>,
     ) -> Result<Assembly<S>, H::Error> {
         // A run can only share a verified block when every field of its
         // authenticated descriptor agrees, and only within this parent.
-        let at_start = output.remaining == output.length;
-        let runs = records
-            .chunk_by(|a, b| a == b)
-            .enumerate()
-            .map(|(i, run)| (run[0], (at_start && i == 0, run.len())));
+        let mut offset = output.length - output.remaining;
+        let runs = records.chunk_by(|a, b| a == b).map(|run| {
+            let start = offset;
+            offset += u64::from(run[0].length) * run.len() as u64;
+            (run[0], (start, run.len()))
+        });
         let mut scratch = [0u8; 16 * 1024];
         self.engine
             .ordered(
                 sync_scheduler::blocks::Window::Download,
                 runs,
                 output,
-                async |lane, block, (first, count), _| {
-                    if !first {
+                async |lane, block, (offset, count), _| {
+                    if offset != 0 {
                         lane.boundary(self.path, false).await?;
                     }
                     let limit = block.length as usize + OVERHEAD;
                     if sizes.get(&block.id) != Some(&limit) {
                         return Err(H::invalid("Incorrect block membership size"));
+                    }
+                    if let Some(verified) = base.read(lane, self.path, offset, block).await? {
+                        return Ok((verified, count));
                     }
                     let bytes = self.object(lane, block.id, page, limit).await?;
                     let cipher = lane.host.cipher().v3(lane.vault, lane.version);

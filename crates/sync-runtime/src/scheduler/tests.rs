@@ -237,12 +237,12 @@ mod driver {
         }
     }
     impl Host {
-        async fn scan(&self) -> Result<Changes> {
-            Ok(Changes {
+        async fn scan(&self) -> Result<Option<Changes>> {
+            Ok(Some(Changes {
                 deferred_reads: false,
                 upserts: 1,
                 deletes: 0,
-            })
+            }))
         }
     }
     impl Control for Host {

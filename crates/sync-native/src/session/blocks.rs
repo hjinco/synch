@@ -3,7 +3,7 @@ use sync_resources::memory::{ContentReservation, Hold};
 mod download;
 use connection::Socket as _;
 use sync_content::{
-    stream::{SequentialSource, read_chunks},
+    stream::{RangeSource, SequentialSource, read_chunks},
     v3::{Id, MAX_BLOCK},
 };
 use sync_runtime::{
@@ -202,6 +202,22 @@ impl blocks::Host for Direct {
     }
     async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
         Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
+    }
+    async fn local_range(&self, path: &str, offset: u64, length: u32) -> Result<Option<Vec<u8>>> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
+            check()?;
+            let mut source = vault.source(&path, None)?;
+            if offset.saturating_add(u64::from(length)) > source.length() {
+                return Ok(None);
+            }
+            let mut bytes = vec![0; length as usize];
+            source.read_range(offset, &mut bytes)?;
+            check()?;
+            Ok(Some(bytes))
+        })
+        .await
     }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();

@@ -34,15 +34,6 @@ function openStorageSettings(storage: ReturnType<SynchSettingsController["getSto
 describe("SynchSettingTab sync status", () => {
   beforeEach(resetObsidianMocks);
 
-  it("does not show a sync progress bar after sign-in", () => {
-    openConnectedSettingsTab({
-      getSyncPercent: () => 0,
-      getSyncProgress: () => ({ completedEntries: 0, totalEntries: 0 }),
-    });
-
-    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([0]);
-  });
-
   it("prompts users to create or connect a remote vault before showing sync progress", () => {
     openSettingsTab({
       hasAuthenticatedSession: () => true,
@@ -53,12 +44,8 @@ describe("SynchSettingTab sync status", () => {
       getStorageStatus: () => ({ storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 }),
     });
 
-    expect(getSettingNames()).toContain(t("sync.label"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("storage.label"));
     expect(getSettingDescriptions()[0]).toBe(t("sync.connectRemoteVault"));
-    expect(buttonTexts()).toContain(t("vault.create"));
-    expect(buttonTexts()).toContain(t("vault.connect"));
     expect(getProgressBarComponents()).toEqual([]);
     expect(getExtraButtonComponents()).toEqual([]);
   });
@@ -80,7 +67,7 @@ describe("SynchSettingTab sync status", () => {
     await findButton(t(label))?.click();
 
     expect(connectVault).toHaveBeenCalledTimes(1);
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(getSettingNames()).toContain(t("vault.remote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
   });
 
@@ -296,20 +283,11 @@ describe("SynchSettingTab sync status", () => {
     vi.unstubAllGlobals();
   });
 
-  it("runs a manual sync from the sync status row", async () => {
+  it.each([0, 180_000])("runs a manual sync with sync interval %i ms", async (interval) => {
     const syncNow = vi.fn(async () => {});
-    openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, syncNow });
-
-    await findButton(t("sync.now"))?.click();
-    expect(syncNow).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps manual sync available while realtime sync is selected", async () => {
-    const syncNow = vi.fn(async () => {});
-    openConnectedSettingsTab({ getSyncIntervalMs: () => 0, syncNow });
+    openConnectedSettingsTab({ getSyncIntervalMs: () => interval, syncNow });
 
     const syncNowButton = findButton(t("sync.now"));
-    expect(syncNowButton).toBeDefined();
     expect(syncNowButton?.disabled).toBe(false);
     await syncNowButton?.click();
     expect(syncNow).toHaveBeenCalledTimes(1);
@@ -406,7 +384,7 @@ describe("SynchSettingTab sync status", () => {
         path: "a:b.md", reason: "incompatible_path",
       },
     ];
-    tab.refreshBlockedFileWarning();
+    tab.handleUiEvent({ type: "blocked-file-changed" });
     await nextTask();
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
@@ -429,7 +407,7 @@ describe("SynchSettingTab sync status", () => {
     expect(getBlockedFileWarningElements()).toHaveLength(1);
 
     blockedFiles = [];
-    tab.refreshBlockedFileWarning();
+    tab.handleUiEvent({ type: "blocked-file-changed" });
     await nextTask();
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);

@@ -14,6 +14,28 @@ fn lock(c: &Coordinator, r: &Resources) -> Guard {
 }
 
 #[test]
+fn polls_observe_overlapping_and_later_writes_including_custom_settings_directories() {
+    let store = Coordinator::default();
+    let a = store.watch_poll("Settings");
+    drop(lock(
+        &store,
+        &keys(&["a"], &["note.md", "SettingsOther/app.json"]),
+    ));
+    assert!(!a.changed());
+    let active = lock(&store, &keys(&["b"], &["Settings/app.json"]));
+    let b = store.watch_poll("Settings");
+    let c = store.watch_poll("Other");
+    drop(active);
+    assert!(a.changed() && b.changed());
+    assert!(!c.changed());
+    drop(lock(
+        &store,
+        &keys(&["c"], &["notes/file.md", "notes/.assets/file.md"]),
+    ));
+    assert!(c.changed());
+}
+
+#[test]
 fn bindings_reserve_in_call_order_without_blocking_files_or_other_stores() {
     let store = Coordinator::default();
     let first = store.binding();

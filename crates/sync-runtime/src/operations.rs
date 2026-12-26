@@ -23,6 +23,7 @@ pub struct Operations {
     pub(crate) selection: Rc<pull::SelectionCache<(u64, u32)>>,
     version: Cell<u32>,
     scanned: Cell<u32>,
+    scan_requests: Cell<u64>,
     candidates: RefCell<Rc<config::Candidates>>,
 }
 
@@ -81,6 +82,10 @@ impl Operations {
     }
     pub(crate) fn scanned(&self) -> bool {
         self.scanned.get() == self.version()
+    }
+
+    pub(crate) fn scan_requests(&self) -> u64 {
+        self.scan_requests.get()
     }
 
     fn finish_scan(&self, version: u32, canceled: Vec<(String, String)>) {

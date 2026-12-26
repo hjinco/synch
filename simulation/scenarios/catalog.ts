@@ -1,7 +1,7 @@
 import catalog from "./catalog.json" with { type: "json" };
 export type Client = "node-wasm" | "rust-native" | "simulation";
 export type Operation = "reconcile" | "pull" | "incremental" | "push";
-type Fixture = `initial-${Extract<Dataset, `notes-${string}`>}` | "mixed" | "attachment" | "blocks" | "blocks-note";
+type Fixture = `initial-${Extract<Dataset, `notes-${string}`>}` | "mixed" | "attachment" | "blocks" | "blocks-tail" | "blocks-note";
 
 if (catalog.version !== 1) throw new Error("Unsupported shared scenario catalog");
 

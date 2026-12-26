@@ -279,10 +279,6 @@ export class SynchPluginController implements SynchSettingsController {
     await this.updateService.ensureCommunityPluginUpdateCheck();
   }
 
-  async retryCommunityPluginUpdateCheck(): Promise<void> {
-    await this.updateService.retryCommunityPluginUpdateCheck();
-  }
-
   getOrganizationRole(): string | null {
     return this.vaultSettingsService.getOrganizationRole();
   }

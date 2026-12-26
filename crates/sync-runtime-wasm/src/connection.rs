@@ -49,8 +49,6 @@ extern "C" {
     fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = errorFacts)]
     fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
 }
 
 pub(crate) use crate::realtime::RealtimeSession as Socket;
@@ -75,7 +73,7 @@ impl connection::ListenerHost for Run {
         drop(Run::request_pull(self));
     }
     fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
-        self.io.storage(&crate::local::encode(status)?)
+        self.app.storage_status(crate::local::encode(status)?)
     }
     fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
         self.app
@@ -109,7 +107,7 @@ impl errors::FailureHost<JsValue> for Run {
         self.engine.stop_if_active(self)
     }
     fn surface(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.app.error(error, "auto_sync")
+        self.app.error(error, "auto_sync").map(drop)
     }
     fn stopped(&self, stop: Stopped<'_, JsValue>) -> Result<(), JsValue> {
         let reason = js_sys::Object::new();
@@ -175,8 +173,8 @@ impl connection::Host for Run {
         )
     }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
-        self.io.storage(
-            &socket
+        self.app.storage_status(
+            socket
                 .map(Socket::status)
                 .transpose()?
                 .unwrap_or(JsValue::NULL),
@@ -217,6 +215,7 @@ pub(crate) fn start(work: impl Future<Output = Result<JsValue, JsValue>> + 'stat
 
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine

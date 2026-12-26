@@ -6,7 +6,6 @@ import type {
   SynchStorageStatus,
   SynchSyncState,
 } from "../contracts";
-import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 
 export function shouldShowSyncSpinner(state: SynchSyncState): boolean {
   return state === "reconciling" || state === "syncing" || state === "reconnecting";
@@ -29,7 +28,7 @@ export function isBillingManagerRole(role: string | null): boolean {
 
 export function formatStorageDescription(
   storageStatus: SynchStorageStatus | null,
-  storageDisplayState: SynchStorageDisplayState = resolveStorageDisplayState(storageStatus),
+  storageDisplayState: SynchStorageDisplayState,
 ): string {
   if (storageDisplayState === "needs_more_storage") {
     if (!storageStatus) {

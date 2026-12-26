@@ -26,6 +26,10 @@ pub trait EventHost: LocalHost {
     ) -> Result<Outcome, Self::Error>;
     fn record(&self, event: &QueuedEvent<'_>) -> Result<(), Self::Error>;
     fn notify(&self) -> Result<(), Self::Error>;
+    /// Count time spent recording a note toward the existing debounce.
+    fn notify_note_edit(&self, _elapsed_ms: f64) -> Result<(), Self::Error> {
+        self.notify()
+    }
 }
 
 impl<T: SessionStore> Attachment<T> {
@@ -100,24 +104,23 @@ pub fn submit_detailed<H: EventHost>(
                     change: &outcome,
                 })?;
                 check()?;
-                host.operations().record_save(&outcome);
-                host.notify()?;
+                notify(host, &outcome, &event)?;
             }
             Ok(Some(outcome))
         },
     ))
 }
 
-impl super::Operations {
-    pub(crate) fn record_save(&self, outcome: &Outcome) {
-        if let Outcome {
-            operation: "create" | "modify",
-            path,
-            ..
-        } = outcome
-            && crate::rules::is_markdown(path)
-        {
-            self.scheduler.schedule.borrow_mut().saved(path);
+fn notify<H: EventHost>(host: &H, change: &Outcome, event: &impl Source) -> Result<(), H::Error> {
+    if matches!(change.operation, "create" | "modify") && crate::rules::is_markdown(&change.path) {
+        host.operations()
+            .scheduler
+            .schedule
+            .borrow_mut()
+            .saved(&change.path);
+        if change.operation == "modify" && change.decision == events::Decision::Queued {
+            return host.notify_note_edit(event.elapsed_ms());
         }
     }
+    host.notify()
 }

@@ -39,7 +39,12 @@ pub(crate) async fn run<S: Scan>(
             let watch = state.watch();
             let io = open().await?;
             check()?;
-            attempt(&io, rules, options, watch, &check, || writing.set(true)).await
+            let result = attempt(&io, rules, options, watch, &check, || writing.set(true)).await?;
+            check()?;
+            if !result.deferred_reads {
+                io.remember_listing();
+            }
+            Ok(result)
         },
         |error| !writing.get() && changed(error),
     )

@@ -32,7 +32,6 @@ export class SyncRuntime {
   readLocalVaultId() { return this.engine.readLocalVaultId(); }
   detachLocalVaultFromServer() { return this.engine.detachLocalVaultFromServer(); }
   registerVaultEvents() { this.engine.registerVaultEvents(); }
-  setStorageStatusWatching(enabled: boolean) { this.engine.setStorageStatusWatching(enabled); }
   listBlockedSyncFiles() { return this.engine.listBlockedSyncFiles(); }
 
   dispose({ drain = false } = {}) { return this.engine.disposeSession(drain); }

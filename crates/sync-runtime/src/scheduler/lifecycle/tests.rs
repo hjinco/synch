@@ -114,15 +114,15 @@ fn polling_excludes_overlap_releases_on_cancel_and_ignores_a_stopped_run() {
     s.borrow_mut().start().unwrap();
     let run = s.borrow().status().generation;
     let mut first = Box::pin(poll(&s, run, async || {
-        pending::<Result<Changes, ()>>().await
+        pending::<Result<Option<Changes>, ()>>().await
     }));
     assert!(first.as_mut().now_or_never().is_none());
     let changed = async || {
-        Ok::<_, ()>(Changes {
+        Ok::<_, ()>(Some(Changes {
             deferred_reads: false,
             upserts: 1,
             deletes: 0,
-        })
+        }))
     };
     assert_eq!(poll(&s, run, changed).now_or_never(), Some(Ok(false)));
     drop(first);

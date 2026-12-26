@@ -1,275 +1,124 @@
-import type { SyncFileRules } from "@synch/sync-runtime/rules";
-import { App, Setting } from "obsidian";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../../i18n";
 import {
+  findButton,
   findLatestButton,
   getButtonComponents,
   getCreatedElementTexts,
   getOpenModals,
   getSettingDescriptions,
   getSettingNames,
+  getSettings,
   getToggleComponents,
   resetObsidianMocks,
 } from "../../../test-stubs/obsidian";
-import type { SynchSettingsController } from "../controller";
+import { nextTask, openConnectedSettingsTab } from "../__tests__/settings-tab-helpers";
 import { FolderSelectionModal } from "../modals";
-import {
-  populateFolderRuleRow,
-  populateFolderRuleSetting,
-  type FolderRuleKind,
-} from "./file-sync";
 
-function createSetting(): Setting {
-  return new Setting({} as HTMLElement);
+function manageButton(index: number) {
+  return getButtonComponents().filter(button => button.text === t("manage"))[index]!;
 }
 
-function createFileRules(overrides: Partial<SyncFileRules> = {}): SyncFileRules {
-  return {
-    includeImages: true,
-    includeAudio: true,
-    includeVideos: true,
-    includePdf: true,
-    includeOtherFiles: false,
-    excludedFolders: [],
-    includedHiddenFolders: [],
-    ...overrides,
-  };
-}
-
-function createController(
-  overrides: Partial<SynchSettingsController> = {},
-): SynchSettingsController {
-  return {
-    listSelectableExcludedFolderPaths: vi.fn(() => []),
-    updateExcludedFolders: vi.fn(async () => {}),
-    listSelectableIncludedHiddenFolderPaths: vi.fn(async () => []),
-    updateIncludedHiddenFolders: vi.fn(async () => {}),
-    ...overrides,
-  } as unknown as SynchSettingsController;
-}
-
-function createDeferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-describe("folder-rule setting builders", () => {
+describe("folder rules in settings", () => {
   beforeEach(resetObsidianMocks);
 
   describe.each([
     {
-      kind: "excluded" as FolderRuleKind,
-      header: () => t("excluded.header"),
-      none: () => t("excluded.none"),
-      count: (count: number) => t("excluded.count", { count }),
-      folderDesc: () => t("excluded.folderDesc"),
-      removeLabel: () => t("excluded.remove"),
-      selectHint: () => t("excluded.selectHint"),
-      availableEmpty: () => t("excluded.availableEmpty"),
-      inherited: (parent: string) => t("excluded.inherited", { parent }),
-      rulesWith: (folders: readonly string[]) =>
-        createFileRules({ excludedFolders: [...folders] }),
-      sampleFolders: ["Archive", "Private"],
-      availableFolders: ["Archive", "Archive/2025", "Notes"],
+      prefix: "excluded",
+      rule: "excludedFolders",
+      update: "updateExcludedFolders",
+      index: 0,
+      available: ["Archive", "Archive/2025", "Notes"],
     },
     {
-      kind: "hidden" as FolderRuleKind,
-      header: () => t("hiddenFolders.header"),
-      none: () => t("hiddenFolders.none"),
-      count: (count: number) => t("hiddenFolders.count", { count }),
-      folderDesc: () => t("hiddenFolders.folderDesc"),
-      removeLabel: () => t("hiddenFolders.remove"),
-      selectHint: () => t("hiddenFolders.selectHint"),
-      availableEmpty: () => t("hiddenFolders.availableEmpty"),
-      inherited: (parent: string) => t("hiddenFolders.inherited", { parent }),
-      rulesWith: (folders: readonly string[]) =>
-        createFileRules({ includedHiddenFolders: [...folders] }),
-      sampleFolders: [".github", ".vscode"],
-      availableFolders: [".github", ".github/workflows", ".vscode"],
+      prefix: "hiddenFolders",
+      rule: "includedHiddenFolders",
+      update: "updateIncludedHiddenFolders",
+      index: 1,
+      available: [".github", ".github/workflows", ".vscode"],
     },
-  ])("$kind folder rules", (spec) => {
-    it("renders empty description when no folders are configured", () => {
-      const setting = createSetting();
-      const controller = createController();
-      const refresh = vi.fn();
+  ] as const)("$rule", ({ prefix, rule, update, index, available }) => {
+    const [parent, child, other] = available;
 
-      populateFolderRuleSetting(
-        setting,
-        new App(),
-        controller,
-        refresh,
-        spec.rulesWith([]),
-        spec.kind,
-      );
+    it("shows an empty row and explains when no folders are available", async () => {
+      openConnectedSettingsTab();
+      const header = t(`${prefix}.header`);
+      expect(getSettings().find(row => row.name === header)?.desc).toBe(t(`${prefix}.none`));
 
-      expect(getSettingNames()).toEqual([spec.header()]);
-      expect(getSettingDescriptions()).toEqual([spec.none()]);
-      expect(getButtonComponents().map((button) => button.text)).toEqual([t("manage")]);
-    });
-
-    it("renders count description when folders are configured", () => {
-      const setting = createSetting();
-      const controller = createController();
-      const refresh = vi.fn();
-
-      populateFolderRuleSetting(
-        setting,
-        new App(),
-        controller,
-        refresh,
-        spec.rulesWith(spec.sampleFolders),
-        spec.kind,
-      );
-
-      expect(getSettingNames()).toEqual([spec.header()]);
-      expect(getSettingDescriptions()).toEqual([spec.count(spec.sampleFolders.length)]);
-    });
-
-    it("renders empty-state modal labels when no selectable folders exist", async () => {
-      const setting = createSetting();
-      const controller = createController();
-      const refresh = vi.fn();
-
-      populateFolderRuleSetting(
-        setting,
-        new App(),
-        controller,
-        refresh,
-        spec.rulesWith([]),
-        spec.kind,
-      );
-
-      await getButtonComponents()[0]?.click();
+      await manageButton(index).click();
 
       expect(getOpenModals()).toHaveLength(1);
       expect(getOpenModals()[0]).toBeInstanceOf(FolderSelectionModal);
-      expect(getCreatedElementTexts()).toContain(spec.selectHint());
-      expect(getCreatedElementTexts()).toContain(spec.availableEmpty());
+      expect(getOpenModals()[0]?.titleEl.text).toBe(header);
+      expect(getCreatedElementTexts()).toContain(t(`${prefix}.selectHint`));
+      expect(getCreatedElementTexts()).toContain(t(`${prefix}.availableEmpty`));
     });
 
-    it("opens FolderSelectionModal with inherited labels and refreshes only after update resolves", async () => {
-      const setting = createSetting();
-      const updateDeferred = createDeferred();
-      const updateExcludedFolders = vi.fn(() => updateDeferred.promise);
-      const updateIncludedHiddenFolders = vi.fn(() => updateDeferred.promise);
-      const controller = createController({
-        listSelectableExcludedFolderPaths: vi.fn(() => [...spec.availableFolders]),
-        listSelectableIncludedHiddenFolderPaths: vi.fn(async () => [...spec.availableFolders]),
-        updateExcludedFolders,
-        updateIncludedHiddenFolders,
+    function openWithFolders(folders: string[]) {
+      const saved = Promise.withResolvers<void>();
+      const save = vi.fn(() => saved.promise);
+      const tab = openConnectedSettingsTab({
+        getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, [rule]: folders }),
+        listSelectableExcludedFolderPaths: () => rule === "excludedFolders" ? [...available] : [],
+        listSelectableIncludedHiddenFolderPaths: async () => rule === "includedHiddenFolders" ? [...available] : [],
+        [update]: save,
       });
-      const refresh = vi.fn();
-      const [parentFolder, childFolder, otherFolder] = spec.availableFolders;
+      return { save, saved, refresh: vi.spyOn(tab, "refresh") };
+    }
 
-      populateFolderRuleSetting(
-        setting,
-        new App(),
-        controller,
-        refresh,
-        spec.rulesWith([parentFolder]),
-        spec.kind,
-      );
-
-      await getButtonComponents()[0]?.click();
+    it("marks inherited folders and refreshes only after saving the selection", async () => {
+      const { save, saved, refresh } = openWithFolders([parent]);
+      const firstToggle = getToggleComponents().length;
+      await manageButton(index).click();
 
       expect(getOpenModals()).toHaveLength(1);
-      expect(getSettingNames()).toContain(parentFolder);
-      expect(getSettingNames()).toContain(childFolder);
-      expect(getSettingDescriptions()).toContain(spec.inherited(parentFolder));
-
-      const toggles = getToggleComponents();
-      expect(toggles[0]?.value).toBe(true);
-      expect(toggles[1]?.value).toBe(true);
+      expect(getSettingNames()).toContain(child);
+      expect(getSettingDescriptions()).toContain(t(`${prefix}.inherited`, { parent }));
+      const toggles = getToggleComponents().slice(firstToggle);
+      expect(toggles.map(toggle => toggle.value)).toEqual([true, true, false]);
       expect(toggles[1]?.disabled).toBe(true);
-      expect(toggles[2]?.value).toBe(false);
 
-      await toggles[2]?.change(true);
-      await findLatestButton(t("done"))?.click();
-
-      const expectedUpdate =
-        spec.kind === "excluded" ? updateExcludedFolders : updateIncludedHiddenFolders;
-      expect(expectedUpdate).toHaveBeenCalledTimes(1);
-      expect(expectedUpdate).toHaveBeenCalledWith(
-        [parentFolder, otherFolder].sort((a, b) => a.localeCompare(b)),
-      );
+      await toggles[2]!.change(true);
+      await findLatestButton(t("done"))!.click();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledWith([parent, other].sort((a, b) => a.localeCompare(b)));
       expect(refresh).not.toHaveBeenCalled();
 
-      updateDeferred.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-
+      saved.resolve();
+      await nextTask();
       expect(refresh).toHaveBeenCalledTimes(1);
     });
 
-    it("removes a folder row and refreshes only after controller update resolves", async () => {
-      const setting = createSetting();
-      const updateDeferred = createDeferred();
-      const updateExcludedFolders = vi.fn(() => updateDeferred.promise);
-      const updateIncludedHiddenFolders = vi.fn(() => updateDeferred.promise);
-      const controller = createController({
-        updateExcludedFolders,
-        updateIncludedHiddenFolders,
-      });
-      const refresh = vi.fn();
-      const [firstFolder, secondFolder] = spec.sampleFolders;
+    it("shows the count and refreshes only after removing a folder", async () => {
+      const { save, saved, refresh } = openWithFolders([parent, other]);
+      const rows = getSettings();
+      expect(rows.find(row => row.name === t(`${prefix}.header`))?.desc).toBe(t(`${prefix}.count`, { count: 2 }));
+      expect(rows.find(row => row.name === parent)?.desc).toBe(t(`${prefix}.folderDesc`));
 
-      populateFolderRuleRow(
-        setting,
-        controller,
-        refresh,
-        spec.rulesWith([firstFolder, secondFolder]),
-        firstFolder,
-        spec.kind,
-      );
-
-      expect(getSettingNames()).toEqual([firstFolder]);
-      expect(getSettingDescriptions()).toEqual([spec.folderDesc()]);
-      expect(getButtonComponents().map((button) => button.text)).toEqual([spec.removeLabel()]);
-
-      const clickPromise = getButtonComponents()[0]!.click();
-      const expectedUpdate =
-        spec.kind === "excluded" ? updateExcludedFolders : updateIncludedHiddenFolders;
-      expect(expectedUpdate).toHaveBeenCalledTimes(1);
-      expect(expectedUpdate).toHaveBeenCalledWith([secondFolder]);
+      const click = findButton(t(`${prefix}.remove`))!.click();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledWith([other]);
       expect(refresh).not.toHaveBeenCalled();
 
-      updateDeferred.resolve();
-      await clickPromise;
-
+      saved.resolve();
+      await click;
       expect(refresh).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("awaits the async hidden folder loader before opening FolderSelectionModal", async () => {
-    const setting = createSetting();
-    const loadDeferred = createDeferred<string[]>();
-    const listSelectableIncludedHiddenFolderPaths = vi.fn(() => loadDeferred.promise);
-    const controller = createController({
-      listSelectableIncludedHiddenFolderPaths,
-    });
-    const refresh = vi.fn();
+  it("waits for the hidden folder loader before opening the selection modal", async () => {
+    const folders = Promise.withResolvers<string[]>();
+    const load = vi.fn(() => folders.promise);
+    openConnectedSettingsTab({ listSelectableIncludedHiddenFolderPaths: load });
 
-    populateFolderRuleSetting(
-      setting,
-      new App(),
-      controller,
-      refresh,
-      createFileRules({ includedHiddenFolders: [] }),
-      "hidden",
-    );
-
-    const clickPromise = getButtonComponents()[0]!.click();
-    expect(listSelectableIncludedHiddenFolderPaths).toHaveBeenCalledTimes(1);
+    const click = manageButton(1).click();
+    expect(load).toHaveBeenCalledTimes(1);
     expect(getOpenModals()).toHaveLength(0);
 
-    loadDeferred.resolve([".github"]);
-    await clickPromise;
-
+    folders.resolve([".github"]);
+    await click;
     expect(getOpenModals()).toHaveLength(1);
     expect(getOpenModals()[0]).toBeInstanceOf(FolderSelectionModal);
     expect(getSettingNames()).toContain(".github");

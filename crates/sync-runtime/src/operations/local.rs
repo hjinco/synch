@@ -127,6 +127,8 @@ pub(super) fn queue_scan_with<H: LocalHost>(
     scan: impl AsyncFnOnce(&H, Option<&Attachment<H::FileStore>>) -> Result<Summary, H::Error>,
 ) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
     host.operations().check_open().map_err(H::invalid)?;
+    let requests = &host.operations().scan_requests;
+    requests.set(requests.get().wrapping_add(1));
     // A scanning callback can submit another edit or start shutdown.
     let work = host
         .clone()
@@ -178,6 +180,11 @@ type ListingResult<Open, E> = Result<(reconcile::Options, Open), E>;
 #[allow(async_fn_in_trait)]
 pub trait ScanHost: LocalHost<FileStore: SessionStore<Error = Self::Error>> {
     type Listing: reconcile::Scan<Error = Self::Error>;
+    /// Only the background poll can skip reconciliation. A missing baseline
+    /// or uncertain observation must fall through to the regular scan.
+    async fn poll_unchanged(&self) -> bool {
+        false
+    }
     fn prepare_listing(
         &self,
         store: Self::FileStore,

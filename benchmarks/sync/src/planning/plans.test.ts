@@ -18,6 +18,17 @@ describe("workload selection", () => {
     expect(() => options(["--backend", "wasm", "--workload", "shared-pull"])).toThrow();
   });
 
+  it("restricts an attachment update to a single multi-block file on Wasm", () => {
+    const args = ["--workload", "attachment-pull", "--dataset"];
+    for (const dataset of ["blocks", "blocks-tail"]) {
+      const [{ scenario }] = options(["--backend", "wasm", ...args, dataset]).groups;
+      expect(scenario.operation).toBe("incremental");
+      expect(scenarioRecipes(scenario)).toMatchObject([{ path: "blocks.bin", changed: true }]);
+    }
+    expect(() => options(["--backend", "wasm", ...args, "notes-10"])).toThrow();
+    expect(() => options([...args, "blocks"])).toThrow();
+  });
+
   it("routes watched creates through the Wasm event handler for every note", () => {
     const args = ["--workload", "watch-create", "--network", "satellite", "--dataset", "notes-1k"];
     const [{ client, scenario }] = options(["--backend", "wasm", ...args]).groups;

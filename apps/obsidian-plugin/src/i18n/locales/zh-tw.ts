@@ -42,7 +42,6 @@ export const zhTw = {
     "sharing.approve": "核准",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `已核准 ${member} 存取「${vault}」。`,
     "sharing.setPassword": "設定我的 Vault 密碼",
-    "sharing.save": "儲存",
     "sharing.accountChanged": "帳號或伺服器已變更。請重新開啟此視窗。",
 
     "sync.downloading": "正在下載",
@@ -304,7 +303,6 @@ export const zhTw = {
     "vault.passwordRepeated": "密碼不能是同一個字元重複。",
     "vault.passwordSequence": "密碼不能是簡單的連續序列。",
     "vault.passwordPlaceholder": "輸入 vault 密碼",
-    "vault.setting": "Vault",
     "vault.showPassword": "顯示密碼",
     "vault.viewDeletedFiles": "查看已刪除檔案",
     "vault.deletedFilesDesc": "查看從此 vault 刪除的已同步檔案。",

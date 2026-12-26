@@ -2,8 +2,7 @@ import { setIcon, type Plugin } from "obsidian";
 
 import { t } from "../../i18n";
 import {
-  getStatusBarStateClass,
-  STATUS_BAR_STATE_CLASSES,
+  setSyncStateClass,
   updateStatusAttributes,
   type SynchStatusBarController,
 } from "./status-bar";
@@ -72,12 +71,7 @@ export class SynchMobileStatusIndicator {
     const isIdleState = state === "up_to_date" || state === "not_ready";
     const shouldHide = !hasStorageWarning && !hasConflicts && isIdleState;
     this.indicator.toggleClass("synch-mobile-status-indicator-hidden", shouldHide);
-    for (const className of STATUS_BAR_STATE_CLASSES) {
-      this.indicator.removeClass(className);
-    }
-    if (!hasStorageWarning) {
-      this.indicator.addClass(getStatusBarStateClass(state));
-    }
+    setSyncStateClass(this.indicator, hasStorageWarning ? null : state);
     const conflictsOnly = !hasStorageWarning && isIdleState && hasConflicts;
     if (this.icon) {
       setIcon(this.icon, conflictsOnly ? "git-merge" : icon);

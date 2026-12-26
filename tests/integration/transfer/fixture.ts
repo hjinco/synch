@@ -10,6 +10,6 @@ export function transferFixture() {
   return async () => {
     const { baseUrl, cookie, bearer } = account();
     const remote = await createVault(baseUrl, cookie);
-    return { baseUrl, bearer, remote };
+    return { baseUrl, bearer, cookie, remote };
   };
 }

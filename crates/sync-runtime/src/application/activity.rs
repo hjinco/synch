@@ -6,10 +6,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use sync_vault_store as store;
 
-pub fn percent(completed: f64, total: f64, known: bool) -> Option<f64> {
-    (known && total > 0.0).then(|| (completed / total * 100.0).floor())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

@@ -18,6 +18,7 @@ pub enum Workload {
     SinglePull,
     Priority,
     AttachmentSave,
+    AttachmentPull,
     Offline,
     Move,
     Resume,
@@ -277,7 +278,7 @@ mod tests {
 
     #[test]
     fn shared_catalog_defines_explicit_clients_actions_devices_and_oracles() {
-        assert_eq!(CATALOG.workloads.len(), 14);
+        assert_eq!(CATALOG.workloads.len(), 15);
         for (work, recipe) in &CATALOG.workloads {
             assert!(recipe.devices.contains(&Role::Client));
             assert!(!recipe.measure.is_empty() && !recipe.clients.is_empty());

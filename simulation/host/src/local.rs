@@ -281,7 +281,12 @@ impl Device {
         } else if !rules.included(path) {
             return Ok(Decision::Excluded);
         }
-        let event = WatchEvent { path, change };
+        let event = WatchEvent {
+            path,
+            change,
+            #[cfg(feature = "correctness")]
+            received: (&self.clock, self.clock.now()),
+        };
         Ok(operations::events::submit_detailed(self.clone(), event)?
             .await?
             .map_or(Decision::NotApplicable, |outcome| outcome.decision))
@@ -354,6 +359,8 @@ impl operations::ScanHost for Device {
 }
 
 struct WatchEvent<'a> {
+    #[cfg(feature = "correctness")]
+    received: (&'a crate::clock::Clock, f64),
     path: &'a str,
     change: Change,
 }
@@ -361,6 +368,11 @@ struct WatchEvent<'a> {
 impl Source for WatchEvent<'_> {
     type File = ();
     type Error = Error;
+    #[cfg(feature = "correctness")]
+    fn elapsed_ms(&self) -> f64 {
+        let (clock, at) = self.received;
+        clock.now() - at
+    }
     fn current(&self) -> Result<bool> {
         Ok(true)
     }
@@ -433,6 +445,13 @@ impl EventHost for Device {
     fn notify(&self) -> Result<()> {
         if self.session.watching.get() {
             self.session.engine.local_changed(self)?;
+        }
+        Ok(())
+    }
+    #[cfg(feature = "correctness")]
+    fn notify_note_edit(&self, elapsed_ms: f64) -> Result<()> {
+        if self.session.watching.get() {
+            self.session.engine.note_edited(self, elapsed_ms)?;
         }
         Ok(())
     }

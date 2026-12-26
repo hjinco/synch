@@ -187,7 +187,10 @@ impl ScanCache {
 }
 
 #[derive(Default)]
-pub(crate) struct IndexCache(Cell<Option<(Entries, Vec<Page>)>>);
+pub(crate) struct IndexCache {
+    pages: Cell<Option<(Entries, Vec<Page>)>>,
+    pub(crate) poll: RefCell<Option<crate::operations::PollSnapshot>>,
+}
 
 struct Page {
     key: JsString,
@@ -270,7 +273,7 @@ impl IndexCache {
         budget: &crate::memory::ByteBudget,
     ) -> Result<Entries, JsValue> {
         let (rows, pages) = self
-            .0
+            .pages
             .take()
             .and_then(|(rows, pages)| Rc::try_unwrap(rows).ok().map(|rows| (rows, pages)))
             .unwrap_or_default();
@@ -286,7 +289,7 @@ impl IndexCache {
             .await?;
         let rows = Rc::new(index.rows);
         if index.remaining > 0 && !rows.is_empty() && index.next == index.pages.len() {
-            self.0.set(Some((rows.clone(), index.pages)));
+            self.pages.set(Some((rows.clone(), index.pages)));
         }
         Ok(rows)
     }

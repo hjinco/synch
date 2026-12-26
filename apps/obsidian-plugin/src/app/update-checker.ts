@@ -7,12 +7,12 @@ export const SYNCH_PLUGIN_COMMUNITY_RELEASE_FEED_URL =
 const COMMUNITY_RELEASE_GUID_PATTERN =
   /release:plugin:synch:(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/;
 
-export type PluginUpdateCheckErrorCode =
+type PluginUpdateCheckErrorCode =
   | "invalid_current_version"
   | "feed_request_failed"
   | "feed_missing_version";
 
-export class PluginUpdateCheckError extends Error {
+class PluginUpdateCheckError extends Error {
   constructor(
     readonly code: PluginUpdateCheckErrorCode,
     message: string,
@@ -53,17 +53,11 @@ export class SynchPluginUpdateChecker {
       );
     }
 
-    return compareSemver(latestRelease.parts, current) > 0
-      ? {
-          state: "update_available",
-          currentVersion,
-          latestVersion: latestRelease.version,
-        }
-      : {
-          state: "up_to_date",
-          currentVersion,
-          latestVersion: latestRelease.version,
-        };
+    return {
+      state: compareSemver(latestRelease.parts, current) > 0 ? "update_available" : "up_to_date",
+      currentVersion,
+      latestVersion: latestRelease.version,
+    };
   }
 }
 

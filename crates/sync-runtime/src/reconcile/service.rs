@@ -90,6 +90,9 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// The complete listing committed successfully. A host can now use its
+    /// metadata to detect changes between full scans.
+    fn remember_listing(&self) {}
     /// Current bound on outstanding hash futures, including pending reads.
     fn hash_concurrency(&self, requested: usize) -> usize {
         requested

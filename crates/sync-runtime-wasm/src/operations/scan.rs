@@ -1,5 +1,18 @@
 use crate::scheduler::Run;
+use std::rc::Rc;
+use sync_runtime::operations::{FileSelection, Runtime};
 use wasm_bindgen::prelude::*;
+
+// Keep a full pass as a backstop for missed ordinary vault events.
+const FULL_SCAN_MS: f64 = 15. * 60_000.;
+
+#[derive(Clone)]
+pub(crate) struct PollSnapshot {
+    rules: Rc<FileSelection>,
+    pub(crate) watch: Rc<sync_runtime::coordinator::PollWatch>,
+    started: f64,
+    files: JsValue,
+}
 
 #[wasm_bindgen]
 extern "C" {
@@ -15,7 +28,11 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=hashConcurrency)]
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    fn list(this: &Scan) -> Result<js_sys::Promise, JsValue>;
+    fn list(this: &Scan, polling: bool) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, getter, js_name=pollSnapshot)]
+    fn poll_snapshot(this: &crate::local::Listing) -> JsValue;
+    #[wasm_bindgen(method, catch, js_name=pollUnchanged)]
+    fn poll(this: &Scan, files: &JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method, getter, js_name = scanEvents)]
     fn scan_events(this: &Scan) -> Option<crate::diagnostics::Sink>;
 }
@@ -35,6 +52,30 @@ impl Scan {
 
 impl sync_runtime::operations::ScanHost for Run {
     type Listing = crate::local::Io<crate::local::ScanSource>;
+    async fn poll_unchanged(&self) -> bool {
+        let cache = self.scans.current();
+        let Some(snapshot) = cache.poll.borrow().clone() else {
+            return false;
+        };
+        if snapshot.watch.changed()
+            || !(0.0..FULL_SCAN_MS).contains(&(js_sys::Date::now() - snapshot.started))
+            || !self
+                .current_rules()
+                .is_ok_and(|r| Rc::ptr_eq(&r, &snapshot.rules))
+        {
+            return false;
+        }
+        let scan = Scan::from(self.vault.clone());
+        let stages =
+            sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        // Errors (including a rename during enumeration) get the normal
+        // listing retry and error reporting path.
+        stages
+            .disk(async |hold| crate::platform::wait_held(scan.poll(&snapshot.files), hold).await)
+            .await
+            .is_ok_and(|same| same.as_bool() == Some(true))
+            && !snapshot.watch.changed()
+    }
     fn prepare_listing(
         &self,
         store: super::Store,
@@ -45,6 +86,9 @@ impl sync_runtime::operations::ScanHost for Run {
         ),
         JsValue,
     > {
+        let index = self.scans.current();
+        index.poll.take();
+        let rules = self.current_rules()?;
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
         let width = scan
@@ -60,19 +104,34 @@ impl sync_runtime::operations::ScanHost for Run {
         );
         let stages =
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
-        let index = self.scans.current();
         // A transient edit gets a fresh listing before we defer individual reads.
         let listed = std::cell::Cell::new(false);
         Ok((options, async move || {
             let protocol = self.edit_protocol().await?;
+            let started = js_sys::Date::now();
+            let watch = rules
+                .rules
+                .needs_polling()
+                .then(|| crate::coordinator::for_store(&store).watch_poll(&rules.rules.config_dir));
             let listing = stages
                 .disk(async |hold| {
-                    Ok(crate::platform::wait_held(scan.list(), hold)
-                        .await?
-                        .unchecked_into::<crate::local::Listing>())
+                    Ok(
+                        crate::platform::wait_held(scan.list(rules.rules.needs_polling()), hold)
+                            .await?
+                            .unchecked_into::<crate::local::Listing>(),
+                    )
                 })
                 .await?;
-            Ok(crate::local::Io::with_cipher(
+            let files = listing.poll_snapshot();
+            let poll = watch
+                .filter(|_| !files.is_null_or_undefined())
+                .map(|watch| PollSnapshot {
+                    rules: rules.clone(),
+                    watch,
+                    started,
+                    files,
+                });
+            let mut io = crate::local::Io::with_cipher(
                 scan.clone().into(),
                 store.clone(),
                 cipher.clone(),
@@ -80,15 +139,18 @@ impl sync_runtime::operations::ScanHost for Run {
             )
             .with_source(
                 crate::local::ScanSource {
+                    can_snapshot: listing.can_snapshot(),
                     listing,
                     run: self.clone(),
                     retrying: listed.replace(true),
                     index: index.clone(),
+                    poll: poll.into(),
                 },
                 stages.clone(),
                 self.engine.clone(),
-                protocol,
-            ))
+            );
+            io.set_protocol(protocol);
+            Ok(io)
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

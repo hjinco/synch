@@ -1,5 +1,4 @@
 import type { SyncProgressCounts } from "../store/records";
-import { syncPercent } from "../wasm/bindings.js";
 import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
   | "not_ready"
@@ -25,8 +24,8 @@ export type UserVisibleSyncProgress = VaultSyncProgress | SyncOperationProgress;
 export function getUserVisibleSyncPercent(
   progress: UserVisibleSyncProgress | null,
 ): number | null {
-  if (!progress) return null;
-  return syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
+  if (!progress || progress.totalKnown === false || !(progress.totalEntries > 0)) return null;
+  return Math.floor(progress.completedEntries / progress.totalEntries * 100);
 }
 
 export function getUserVisibleSyncDisplayPercent(

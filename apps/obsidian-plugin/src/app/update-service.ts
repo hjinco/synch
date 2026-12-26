@@ -10,7 +10,7 @@ import { SynchPluginUpdateChecker } from "./update-checker";
 
 const PLUGIN_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
-export interface SynchPluginUpdateServiceDeps {
+interface SynchPluginUpdateServiceDeps {
   getApiBaseUrl: () => string;
   getPluginVersion: () => string;
   refreshUi: () => void;
@@ -69,16 +69,29 @@ export class SynchPluginUpdateService {
       return;
     }
 
-    await this.checkCommunityPluginUpdate();
-  }
+    this.communityPluginUpdateStatus = {
+      state: "checking",
+      currentVersion: this.deps.getPluginVersion(),
+    };
+    this.communityPluginUpdateCheckPromise = this.pluginUpdateChecker
+      .check(this.deps.getPluginVersion())
+      .then((status) => {
+        this.communityPluginUpdateStatus = status;
+      })
+      .catch((error) => {
+        this.communityPluginUpdateStatus = {
+          state: "failed",
+          currentVersion: this.deps.getPluginVersion(),
+          error: error instanceof Error ? error.message : String(error),
+        };
+      })
+      .finally(() => {
+        this.communityPluginUpdateCheckedAt = Date.now();
+        this.communityPluginUpdateCheckPromise = null;
+        this.deps.refreshUi();
+      });
 
-  async retryCommunityPluginUpdateCheck(): Promise<void> {
-    if (getServerDeployment(this.deps.getApiBaseUrl()) !== "official_cloud") {
-      this.clearCommunityPluginUpdateStatus();
-      return;
-    }
-
-    await this.checkCommunityPluginUpdate();
+    await this.communityPluginUpdateCheckPromise;
   }
 
   clearCommunityPluginUpdateStatus(): void {
@@ -148,41 +161,5 @@ export class SynchPluginUpdateService {
     this.updateNotice = this.deps.notify(this.serverCompatibilityStatus.message, 0);
     this.deps.refreshUi();
     return true;
-  }
-
-  private async checkCommunityPluginUpdate(): Promise<void> {
-    if (getServerDeployment(this.deps.getApiBaseUrl()) !== "official_cloud") {
-      this.clearCommunityPluginUpdateStatus();
-      return;
-    }
-
-    if (this.communityPluginUpdateCheckPromise) {
-      await this.communityPluginUpdateCheckPromise;
-      return;
-    }
-
-    this.communityPluginUpdateStatus = {
-      state: "checking",
-      currentVersion: this.deps.getPluginVersion(),
-    };
-    this.communityPluginUpdateCheckPromise = this.pluginUpdateChecker
-      .check(this.deps.getPluginVersion())
-      .then((status) => {
-        this.communityPluginUpdateStatus = status;
-      })
-      .catch((error) => {
-        this.communityPluginUpdateStatus = {
-          state: "failed",
-          currentVersion: this.deps.getPluginVersion(),
-          error: error instanceof Error ? error.message : String(error),
-        };
-      })
-      .finally(() => {
-        this.communityPluginUpdateCheckedAt = Date.now();
-        this.communityPluginUpdateCheckPromise = null;
-        this.deps.refreshUi();
-      });
-
-    await this.communityPluginUpdateCheckPromise;
   }
 }

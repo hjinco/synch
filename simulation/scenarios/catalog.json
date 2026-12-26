@@ -10,6 +10,7 @@
     "notes-100k": { "fixture": "initial-notes-100k", "notes": 100000, "attachments": 0 },
     "mixed": { "fixture": "mixed", "notes": 240, "attachments": 1 },
     "blocks": { "fixture": "blocks", "notes": 0, "attachments": 1, "attachmentBytes": 33554432 },
+    "blocks-tail": { "fixture": "blocks-tail", "notes": 0, "attachments": 1, "attachmentBytes": 33816576 },
     "blocks-note": { "fixture": "blocks-note", "notes": 1, "attachments": 1, "attachmentBytes": 33554432 },
     "attachments": { "fixture": "attachment", "notes": 0, "attachments": 1 }
   },
@@ -44,6 +45,10 @@
     },
     "single-pull": {
       "operation": "incremental", "clients": ["simulation", "node-wasm"], "devices": ["source", "client"],
+      "setup": "remote-edit", "measure": ["pull"], "expect": "modified", "changed": 1
+    },
+    "attachment-pull": {
+      "operation": "incremental", "clients": ["node-wasm"], "devices": ["source", "client"],
       "setup": "remote-edit", "measure": ["pull"], "expect": "modified", "changed": 1
     },
     "attachment-save": {

@@ -87,6 +87,10 @@ impl SerialQueue {
         .await
     }
 
+    pub(super) fn has_followers(&self) -> bool {
+        self.0.borrow().len() > 1
+    }
+
     pub fn busy(&self) -> bool {
         !self.0.borrow().is_empty()
     }

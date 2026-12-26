@@ -1,6 +1,6 @@
 #[cfg(feature = "test-support")]
 use crate::local::encode;
-use crate::{app::App, connection::Socket, operations::SyncRuntime, scheduler::Run};
+use crate::{connection::Socket, operations::SyncRuntime, scheduler::Run};
 use js_sys::{Function, Promise};
 use sync_runtime::application::{ApplicationHost, Event};
 use wasm_bindgen::prelude::*;
@@ -9,21 +9,20 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(method,js_name=canSync)]
     fn can_sync(this: &crate::connection::Io) -> bool;
-    #[wasm_bindgen(method,catch,js_name=onSyncError)]
-    fn report_failure(this: &App, error: JsValue, phase: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=setStorageStatus)]
-    fn storage_status(this: &App, value: JsValue) -> Result<(), JsValue>;
 }
 
 impl ApplicationHost<Socket> for Run {
     fn register_events(&self) -> Result<(), JsValue> {
         self.register_vault_events()
     }
+    fn timer_now_ms(&self) -> Option<f64> {
+        Some(js_sys::Date::now())
+    }
     async fn yield_turn(&self) {
         let _ = wasm_bindgen_futures::JsFuture::from(Promise::resolve(&JsValue::UNDEFINED)).await;
     }
     async fn failure(&self, error: JsValue, phase: &'static str) -> Result<(), JsValue> {
-        let value = self.app.report_failure(error, phase)?;
+        let value = self.app.error(&error, phase)?;
         wasm_bindgen_futures::JsFuture::from(Promise::resolve(&value))
             .await
             .map(drop)

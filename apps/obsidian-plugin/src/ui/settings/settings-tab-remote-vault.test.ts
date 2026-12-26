@@ -59,7 +59,9 @@ describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
   it("shows only sync, subscription, authentication, and diagnostics after sign-in before connecting a vault", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
+    const ensureVaultSettings = vi.fn(async () => {});
+    openSettingsTab({ hasAuthenticatedSession: () => true, ensureVaultSettings });
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
     expect(getSettingNames()).toEqual([
       t("sync.label"),
       t("subscription.label"),
@@ -141,6 +143,8 @@ describe("SynchSettingTab remote vault settings", () => {
     const disconnectButton = findButton(t("sync.disconnect"));
     expect(signOutButton?.destructive).toBe(true);
     expect(disconnectButton?.destructive).toBe(true);
+    expect(buttonTexts()).toContain(t("vault.manageRemote"));
+    expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
 
     const accountGroup = tab
       .getSettingDefinitions()
@@ -203,21 +207,6 @@ describe("SynchSettingTab remote vault settings", () => {
     await findLatestButton(t("vault.disconnect"))?.click();
     await confirmPromise;
     expect(disconnectRemoteVault).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows management, disconnect and deleted file controls after connection", () => {
-    openConnectedSettingsTab();
-
-    expect(getSettingNames()).toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(buttonTexts()).toContain(t("vault.manageRemote"));
-    expect(buttonTexts()).toContain(t("sync.disconnect"));
-    expect(getSettingNames()).toContain(t("conflict.header"));
-    expect(getSettingNames()).toContain(t("version.header"));
-    expect(getSettingNames()).toContain(t("deleted.header"));
-    expect(buttonTexts()).toContain(t("conflict.openPane"));
-    expect(buttonTexts()).toContain(t("vault.openVersionHistory"));
-    expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
   });
 
   it("opens conflict and version history panes from settings and updates conflict count live", async () => {

@@ -36,7 +36,6 @@ export const ko = {
     "sharing.approve": "승인",
     "sharing.approved": ({ member, vault }: { member: string; vault: string }) => `${member} 님의 "${vault}" 접근을 승인했습니다.`,
     "sharing.setPassword": "내 vault 비밀번호 설정",
-    "sharing.save": "저장",
     "sharing.accountChanged": "계정 또는 서버가 변경되었습니다. 이 창을 다시 열어주세요.",
 
     "sync.downloading": "다운로드 중",
@@ -298,7 +297,6 @@ export const ko = {
     "vault.passwordRepeated": "비밀번호는 같은 문자 하나만 반복할 수 없습니다.",
     "vault.passwordSequence": "비밀번호는 단순한 연속 문자열일 수 없습니다.",
     "vault.passwordPlaceholder": "Vault 비밀번호 입력",
-    "vault.setting": "Vault",
     "vault.showPassword": "비밀번호 표시",
     "vault.viewDeletedFiles": "삭제된 파일 보기",
     "vault.deletedFilesDesc": "이 vault에서 삭제된 동기화 파일을 검토합니다.",

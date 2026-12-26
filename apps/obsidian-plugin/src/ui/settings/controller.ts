@@ -21,7 +21,6 @@ import type {
 export interface SynchSettingsController {
   getCommunityPluginUpdateStatus(): SynchCommunityPluginUpdateStatus;
   ensureCommunityPluginUpdateCheck(): Promise<void>;
-  retryCommunityPluginUpdateCheck(): Promise<void>;
   getServerCompatibilityStatus(): SynchServerCompatibilityStatus;
   getOrganizationRole(): string | null;
   isOrganizationRoleApiUnavailable(): boolean;
