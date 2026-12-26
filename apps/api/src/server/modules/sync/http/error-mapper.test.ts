@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { SyncCoordinatorApplicationError } from "../../../engine";
-import { sharingDenial } from "../../../engine/domain/access/decisions";
+import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../engine";
 import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 describe("mapSyncCoordinatorApplicationError", () => {
@@ -29,29 +28,12 @@ describe("mapSyncCoordinatorApplicationError", () => {
 		});
 	});
 
-	it("returns code, error, and message from sharingDenial", () => {
-		const suspended = sharingDenial(
-			new Map([["vault", { key: "vault", minimumVersion: null, expiresAt: 1000 }]]),
-			"user-1",
-			1,
-			500,
-		);
-		expect(suspended).toEqual({
-			code: "sharing_suspended",
-			error: "sharing_suspended",
-			message: "Shared vault sync is paused until the organization renews Sync Plus",
-		});
-
-		const revoked = sharingDenial(
-			new Map([["user:user-1", { key: "user:user-1", minimumVersion: 2, expiresAt: 1000 }]]),
-			"user-1",
-			1,
-			500,
-		);
-		expect(revoked).toEqual({
-			code: "vault_access_denied",
-			error: "vault_access_denied",
-			message: "This sync session is no longer authorized",
-		});
-	});
+	it.each(["sharing_suspended", "vault_access_denied"] as const)(
+		"returns %s alongside the legacy forbidden error",
+		async (code) => {
+			const res = mapSyncCoordinatorApplicationError(new VaultAccessError(403, code, "internal detail"));
+			expect(res?.status).toBe(403);
+			expect(await res?.json()).toEqual({ code, error: "forbidden", message: "vault access denied" });
+		},
+	);
 });

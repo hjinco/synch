@@ -5,6 +5,7 @@ import {
   findLatestButton,
   getCreatedElementTexts,
   getOpenModals,
+  getDropdownComponents,
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
@@ -19,34 +20,18 @@ import {
   type SynchRemoteVaultControllerDeps,
 } from "./remote-vault-controller";
 
+beforeEach(resetObsidianMocks);
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe("SynchRemoteVaultController", () => {
-  beforeEach(() => {
-    resetObsidianMocks();
-    vi.restoreAllMocks();
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it("opens remote vault management in the current Synch web locale", () => {
     setLanguage("ko");
     const open = vi.fn();
     vi.stubGlobal("window", { open });
-    const controller = new SynchRemoteVaultController({
-      plugin: createMockPlugin(),
-      remoteVaultManager: {} as RemoteVaultPort,
-      syncController: {} as RemoteVaultSyncPort,
-      clearSyncTokenState: vi.fn(),
-      getApiBaseUrl: () => "https://api.synch.run",
-      getStoredRemoteVaultId: () => null,
-      createVaultAccessContext: vi.fn(),
-      hasConnectedRemoteVault: () => false,
-      initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-      ensureAutoSyncState: vi.fn(async () => {}),
-      resetSyncConnection: vi.fn(async () => {}),
-      notifyError: vi.fn(),
-    });
+    const { controller } = connectionFixture("owner", []);
 
     controller.openRemoteVaultManagementPage();
 
@@ -100,8 +85,6 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
 }
 
 describe("connection flow wiring", () => {
-  beforeEach(resetObsidianMocks);
-
   it("warns before connecting a non-empty personal vault and starting sync", async () => {
     const { controller, deps, bootstrap } = connectionFixture("owner", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
@@ -192,70 +175,48 @@ describe("connection flow wiring", () => {
 });
 
 describe("pre-flight vault limit checks", () => {
-  beforeEach(() => {
-    resetObsidianMocks();
-    vi.restoreAllMocks();
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  function creationFixture(
-    organizations: Awaited<ReturnType<RemoteVaultPort["listCreatableOrganizations"]>>,
-    vaults: { id: string; organizationId: string; name: string; activeKeyVersion: number; createdAt: string }[],
-  ) {
-    const createRemoteVault = vi.fn();
-    const deps: SynchRemoteVaultControllerDeps = {
-      plugin: createMockPlugin(),
-      remoteVaultManager: {
-        listCreatableOrganizations: vi.fn(async () => organizations),
-        listRemoteVaults: vi.fn(async () => vaults),
-        createRemoteVault,
-      } as unknown as RemoteVaultPort,
-      syncController: {} as RemoteVaultSyncPort,
-      clearSyncTokenState: vi.fn(),
-      getApiBaseUrl: () => "https://api.synch.run",
-      getStoredRemoteVaultId: () => null,
-      createVaultAccessContext: vi.fn(),
-      hasConnectedRemoteVault: () => false,
-      initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-      ensureAutoSyncState: vi.fn(async () => {}),
-      resetSyncConnection: vi.fn(async () => {}),
-      notifyError: vi.fn(),
-    };
-    return { controller: new SynchRemoteVaultController(deps), deps, createRemoteVault };
+  function fullOrganizationFixture() {
+    const fixture = connectionFixture("owner", []);
+    const { remoteVaultManager } = fixture.deps;
+    remoteVaultManager.listCreatableOrganizations = async () => [{
+      id: "org-1",
+      name: "Personal",
+      role: "owner",
+      billingUrl: "https://other.example/billing",
+      plan: {
+        id: "free",
+        name: "Sync Free",
+        limits: { syncedVaults: 1, storageLimitBytes: 30_000_000 },
+      },
+    }];
+    remoteVaultManager.listRemoteVaults = async () => [{
+      id: "v-1",
+      organizationId: "org-1",
+      name: "Existing",
+      activeKeyVersion: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }];
+    return fixture;
   }
+
+  it("offers only organizations that still have room for a vault", async () => {
+    const { controller, deps } = fullOrganizationFixture();
+    const manager = deps.remoteVaultManager;
+    const [full] = await manager.listCreatableOrganizations();
+    manager.listCreatableOrganizations = async () => [full, { ...full, id: "org-2", name: "Team" }];
+
+    const flow = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+    expect(getDropdownComponents()[0]?.options).toEqual(new Map([["org-2", "Team"]]));
+    getOpenModals().at(-1)?.close();
+    await flow;
+  });
 
   it("shows a limit modal with a localized Upgrade button before opening the create-vault password form", async () => {
     setLanguage("ko");
     const open = vi.fn();
     vi.stubGlobal("window", { open });
-    const { controller, deps, createRemoteVault } = creationFixture(
-      [
-        {
-          id: "org-1",
-          name: "Personal",
-          role: "owner",
-          billingUrl: "https://synch.run/billing?organizationId=org-1",
-          plan: {
-            id: "free",
-            name: "Sync Free",
-            limits: { syncedVaults: 1, storageLimitBytes: 30_000_000 },
-          },
-        },
-      ],
-      [
-        {
-          id: "v-1",
-          organizationId: "org-1",
-          name: "Existing",
-          activeKeyVersion: 1,
-          createdAt: "2026-01-01T00:00:00.000Z",
-        },
-      ],
-    );
-
+    const { controller, deps, createRemoteVault } = fullOrganizationFixture();
     const flow = controller.createRemoteVaultFromPrompt();
     await nextTask();
 
@@ -275,32 +236,8 @@ describe("pre-flight vault limit checks", () => {
     expect(deps.notifyError).not.toHaveBeenCalled();
   });
 
-  it.each([null, "https://other.example/billing", "invalid"])("hides self-hosted billing links (%s)", async (billingUrl) => {
-    const { controller, deps, createRemoteVault } = creationFixture(
-      [
-        {
-          id: "org-1",
-          name: "Self Hosted",
-          role: "owner",
-          billingUrl,
-          plan: {
-            id: "free",
-            name: "Sync Free",
-            limits: { syncedVaults: 1, storageLimitBytes: 30_000_000 },
-          },
-        },
-      ],
-      [
-        {
-          id: "v-1",
-          organizationId: "org-1",
-          name: "Existing",
-          activeKeyVersion: 1,
-          createdAt: "2026-01-01T00:00:00.000Z",
-        },
-      ],
-    );
-
+  it("hides billing on self-hosted servers even when they supply a billing link", async () => {
+    const { controller, deps, createRemoteVault } = fullOrganizationFixture();
     deps.getApiBaseUrl = () => "https://sync.example.com";
     const flow = controller.createRemoteVaultFromPrompt();
     await nextTask();

@@ -780,37 +780,6 @@ describe("SynchSettingTab", () => {
     expect(labels).toContain(t("auth.signOut"));
   });
 
-  it("does not own remote storage usage watching while visible", () => {
-    const watchStorageStatus = vi.fn();
-    const unwatchStorageStatus = vi.fn();
-    const tab = openConnectedSettingsTab({ watchStorageStatus, unwatchStorageStatus });
-    tab.open();
-    tab.hide();
-
-    expect(watchStorageStatus).not.toHaveBeenCalled();
-    expect(unwatchStorageStatus).not.toHaveBeenCalled();
-  });
-
-  it("does not watch remote storage usage when a hidden settings tab refreshes", () => {
-    const watchStorageStatus = vi.fn();
-    const tab = createConnectedSettingsTab({ watchStorageStatus });
-
-    tab.refresh();
-
-    expect(watchStorageStatus).toHaveBeenCalledTimes(0);
-  });
-
-  it("does not watch remote storage usage without a connected vault", () => {
-    const watchStorageStatus = vi.fn();
-    openSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => false,
-      watchStorageStatus,
-    });
-
-    expect(watchStorageStatus).toHaveBeenCalledTimes(0);
-  });
-
   // Obsidian's declarative settings renderer only keeps the DOM nodes it
   // tracks: after each render pass the group's children are reset to the
   // definitions' settingEls, so content rendered outside the provided row

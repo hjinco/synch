@@ -13,35 +13,15 @@ export interface AppWithSettings {
   setting?: ObsidianSettingsApi;
 }
 
-export type SynchSyncState =
-  | "not_ready"
-  | "paused"
-  | "server_paused"
-  | "pending"
-  | "reconciling"
-  | "syncing"
-  | "offline"
-  | "reconnecting"
-  | "up_to_date"
-  | "attention_needed"
-  | "update_required";
+export type { SynchDisplaySyncState as SynchSyncState } from "../i18n/sync-status";
+export type { StorageDisplayState as SynchStorageDisplayState } from "../adapters/storage-warning";
+export type { SyncStorageStatus as SynchStorageStatus } from "@synch/sync-runtime";
 
 export interface SynchSyncLogs {
   count: number;
   text: string;
   records: readonly SyncDiagnosticRecord[];
 }
-
-export interface SynchStorageStatus {
-  storageUsedBytes: number;
-  storageLimitBytes: number;
-}
-
-export type SynchStorageDisplayState =
-  | "normal"
-  | "approaching_limit"
-  | "near_limit"
-  | "needs_more_storage";
 
 export interface SynchBlockedSyncFile {
   path: string;

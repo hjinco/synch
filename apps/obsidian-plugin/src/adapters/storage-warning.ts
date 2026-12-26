@@ -1,60 +1,16 @@
-export interface StorageWarningStatus {
-  storageUsedBytes: number;
-  storageLimitBytes: number;
-}
+import type { SyncStorageStatus } from "@synch/sync-runtime";
 
-export const STORAGE_APPROACHING_RATIO = 0.8;
-export const STORAGE_WARNING_RATIO = 0.95;
+export type StorageDisplayState = "normal" | "approaching_limit" | "near_limit" | "needs_more_storage";
 
 export function getStorageDisplayState(
-  status: StorageWarningStatus | null,
+  status: SyncStorageStatus | null,
   needsMoreStorage = false,
-): "normal" | "approaching_limit" | "near_limit" | "needs_more_storage" {
-  if (
-    needsMoreStorage ||
-    (status !== null && isStorageFullStatus(status))
-  ) {
-    return "needs_more_storage";
-  }
+): StorageDisplayState {
+  if (needsMoreStorage) return "needs_more_storage";
+  if (!status || status.storageLimitBytes <= 0) return "normal";
 
-  if (isStorageWarningStatus(status)) {
-    return "near_limit";
-  }
-
-  return isStorageApproachingStatus(status) ? "approaching_limit" : "normal";
-}
-
-export function getStorageUsageRatio(status: StorageWarningStatus): number | null {
-  if (status.storageLimitBytes <= 0) {
-    return null;
-  }
-
-  return status.storageUsedBytes / status.storageLimitBytes;
-}
-
-export function isStorageApproachingStatus(
-  status: StorageWarningStatus | null,
-): boolean {
-  if (!status) {
-    return false;
-  }
-
-  const ratio = getStorageUsageRatio(status);
-  return ratio !== null && ratio >= STORAGE_APPROACHING_RATIO;
-}
-
-export function isStorageWarningStatus(
-  status: StorageWarningStatus | null,
-): boolean {
-  if (!status) {
-    return false;
-  }
-
-  const ratio = getStorageUsageRatio(status);
-  return ratio !== null && ratio >= STORAGE_WARNING_RATIO;
-}
-
-export function isStorageFullStatus(status: StorageWarningStatus): boolean {
-  const ratio = getStorageUsageRatio(status);
-  return ratio !== null && ratio >= 1;
+  const ratio = status.storageUsedBytes / status.storageLimitBytes;
+  if (ratio >= 1) return "needs_more_storage";
+  if (ratio >= 0.95) return "near_limit";
+  return ratio >= 0.8 ? "approaching_limit" : "normal";
 }

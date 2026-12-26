@@ -4,7 +4,8 @@ import { useState } from "react";
 import type { Translator } from "../lib/i18n";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
-import { VaultsPage } from "./vaults";
+import { VaultsPage, type Vault } from "./vaults";
+import type { OrganizationSummary } from "../lib/organizations";
 import { CreateVaultDialog, DeleteVaultDialog } from "../components/vault-dialogs";
 import { translator } from "../lib/i18n";
 import { session, organization, selfHostedOrganization, json, useFlowFetch } from "./flow-fixtures";
@@ -448,20 +449,33 @@ describe("vault safety", () => {
     expect(screen.getByText(/select “First vault”/)).toBeTruthy();
     await screen.findByText("First vault");
   });
+});
 
-  it("keeps the storage cap per vault when a Plus organization has two vaults", async () => {
-    const plan = { id: "plus", name: "Plus", limits: { syncedVaults: 3, storageLimitBytes: 5_000_000_000 } };
+describe("vault quota", () => {
+  async function renderQuotaPage(org: OrganizationSummary, vaults: Vault[]) {
     fetchMock.mockImplementation(async (input) => {
       const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations") return json({ organizations: [{ ...organization, plan }] });
-      return json({ vaults: ["A", "B"].map(name => ({
-        id: name, name, organizationId: organization.id, createdAt: "2026-01-01",
-        storageUsedBytes: 3_000_000_000,
-      })) });
+      if (url === "/v1/organizations") return json({ organizations: [org] });
+      return json({ vaults });
     });
-    render(<VaultsPage organizationId={organization.id} openOrganization={vi.fn()}
-      t={await translator("vaults", "en")} locale="en" />);
+    render(
+      <VaultsPage
+        organizationId={org.id}
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+  }
+
+  function vault(name: string, storageUsedBytes: number): Vault {
+    return { id: name, name, organizationId: organization.id, createdAt: "2026-01-01", storageUsedBytes };
+  }
+
+  it("keeps the storage cap per vault when a Plus organization has two vaults", async () => {
+    const plan = { id: "plus", name: "Plus", limits: { syncedVaults: 3, storageLimitBytes: 5_000_000_000 } };
+    await renderQuotaPage({ ...organization, plan }, [vault("A", 3_000_000_000), vault("B", 3_000_000_000)]);
     const quota = await screen.findByRole("region", { name: "Plan quota summary" });
     expect(within(quota).getByText("6 GB used")).toBeTruthy();
     expect(within(quota).queryByRole("progressbar")).toBeNull();
@@ -478,33 +492,7 @@ describe("vault safety", () => {
         limits: { syncedVaults: 1, storageLimitBytes: 1_000_000_000 },
       },
     };
-    fetchMock.mockImplementation(async (input) => {
-      const url = requestUrl(input);
-      if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations") return json({ organizations: [freeOrg] });
-      return json({
-        vaults: [
-          {
-            id: "v1",
-            name: "Personal Notes",
-            organizationId: "org-1",
-            createdAt: "2026-12-12T00:00:00.000Z",
-            storageUsedBytes: 142_000_000,
-            storageLimitBytes: 1_000_000_000,
-          },
-        ],
-      });
-    });
-
-    render(
-      <VaultsPage
-        organizationId="org-1"
-        openOrganization={vi.fn()}
-        t={await translator("vaults", "en")}
-        locale="en"
-      />,
-    );
-
+    await renderQuotaPage(freeOrg, [vault("Personal Notes", 142_000_000)]);
     await screen.findByText("Personal Notes");
     const quota = screen.getByRole("region", { name: "Plan quota summary" });
     expect(within(quota).getByText("Free")).toBeTruthy();
@@ -530,17 +518,10 @@ describe("vault safety", () => {
 
   it.each([null, selfHostedOrganization.billingUrl])("only shows actual storage on community servers (billing URL %s)", async billingUrl => {
     const org = { ...selfHostedOrganization, billingUrl };
-    fetchMock.mockImplementation(async input => {
-      const url = requestUrl(input);
-      if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations") return json({ organizations: [org] });
-      return json({ vaults: [20, 30].map(size => ({
-        id: String(size), name: `Notes ${size}`, organizationId: org.id, createdAt: "2026-01-01",
-        storageUsedBytes: size * 1_000_000, storageLimitBytes: 1_000_000_000,
-      })) });
-    });
-    render(<VaultsPage organizationId={org.id} openOrganization={vi.fn()}
-      t={await translator("vaults", "en")} locale="en" />);
+    await renderQuotaPage(org, [20, 30].map((size) => ({
+      ...vault(`Notes ${size}`, size * 1_000_000),
+      storageLimitBytes: 1_000_000_000,
+    })));
     await screen.findByText("50 MB used");
     expect(screen.getByText(/· 20 MB$/)).toBeTruthy();
     expect(screen.getByText(/· 30 MB$/)).toBeTruthy();
@@ -563,34 +544,7 @@ describe("vault safety", () => {
         limits: { syncedVaults: 1, storageLimitBytes: 1_000_000_000 },
       },
     };
-    fetchMock.mockImplementation(async (input) => {
-      const url = requestUrl(input);
-      if (url.includes("get-session")) return json(session);
-      if (url === "/v1/organizations") return json({ organizations: [starterOrg] });
-      return json({
-        vaults: [
-          {
-            id: "v-deleting",
-            name: "Deleting Notes",
-            organizationId: "org-1",
-            createdAt: "2026-12-12T00:00:00.000Z",
-            deletionStatus: "running",
-            storageUsedBytes: 50_000_000,
-            storageLimitBytes: 1_000_000_000,
-          },
-        ],
-      });
-    });
-
-    render(
-      <VaultsPage
-        organizationId="org-1"
-        openOrganization={vi.fn()}
-        t={await translator("vaults", "en")}
-        locale="en"
-      />,
-    );
-
+    await renderQuotaPage(starterOrg, [{ ...vault("Deleting Notes", 50_000_000), deletionStatus: "running" }]);
     await screen.findByText("Deleting Notes");
     const quota = screen.getByRole("region", { name: "Plan quota summary" });
     expect(within(quota).getByText("0 of 1 vault used")).toBeTruthy();

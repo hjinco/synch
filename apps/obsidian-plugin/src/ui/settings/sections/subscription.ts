@@ -28,42 +28,24 @@ export function populateSubscriptionSetting(
     return;
   }
 
-  if (status.active) {
-    if (status.planId === "starter") {
-      setting.addButton((button) =>
-        button
-          .setButtonText(t("subscription.upgradeToPlus"))
-          .setCta()
-          .onClick(() => {
-            controller.openUpgradePage();
-          }),
-      );
-    }
+  if (!status.active || status.planId === "starter") {
     setting.addButton((button) =>
-      button.setButtonText(t("subscription.manage")).onClick(() => {
-        controller.openBillingManagementPage();
-      }),
+      button
+        .setButtonText(t(status.active ? "subscription.upgradeToPlus" : "subscription.upgrade"))
+        .setCta()
+        .onClick(() => controller.openUpgradePage()),
     );
-    return;
   }
-
-  setting.addButton((button) =>
-    button
-      .setButtonText(t("subscription.upgrade"))
-      .setCta()
-      .onClick(() => {
-        controller.openUpgradePage();
-      }),
-  );
+  if (status.active) {
+    setting.addButton((button) =>
+      button.setButtonText(t("subscription.manage")).onClick(() => controller.openBillingManagementPage()),
+    );
+  }
 }
 
 function formatSubscriptionDescription(
   status: SynchSubscriptionStatus,
 ): string {
-  if (status.state === "idle" || status.state === "checking") {
-    return t("subscription.checking");
-  }
-
   if (status.state === "failed") {
     return t("subscription.failed");
   }

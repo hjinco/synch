@@ -112,17 +112,16 @@ describe("Synch i18n", () => {
     }
   });
 
-  it("falls back to a localized generic message with the error code for unknown error codes", () => {
+  it.each(["unknown_future_code", "constructor"])("localizes unknown error code %s", (code) => {
     setLanguage("ko-KR");
 
     const result = formatErrorNotice(
-      Object.assign(new Error("raw english server message"), { code: "unknown_future_code" }),
+      Object.assign(new Error("raw english server message"), { code }),
       "error.autoSync",
     );
     expect(result).toBe(
-      t("error.unknownCode", { context: t("error.autoSync"), code: "unknown_future_code" }),
+      t("error.unknownCode", { context: t("error.autoSync"), code }),
     );
-    expect(result).toContain("unknown_future_code");
     expect(result).not.toContain("raw english server message");
   });
 });

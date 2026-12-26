@@ -43,8 +43,7 @@ function extractErrorCode(error: unknown): string | null {
   if (!error || typeof error !== "object" || !("code" in error)) {
     return null;
   }
-  const { code } = error as { code?: unknown };
-  return typeof code === "string" && code.trim() ? code.trim() : null;
+  return typeof error.code === "string" ? error.code.trim() || null : null;
 }
 
 export function formatErrorNotice(
@@ -54,7 +53,7 @@ export function formatErrorNotice(
   const code = extractErrorCode(error);
   if (code) {
     const key = ERROR_CODE_KEYS[code];
-    if (key) {
+    if (typeof key === "string") {
       return t(key);
     }
     return t("error.unknownCode", { context: t(contextKey), code });

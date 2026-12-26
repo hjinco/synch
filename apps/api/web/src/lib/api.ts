@@ -29,13 +29,9 @@ async function readJson(response: Response): Promise<unknown> {
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
-function extractResponseErrorCode(value: Record<string, unknown>): string | undefined {
-  const candidates = [
-    value.code,
-    record(value.error) ? value.error.code : value.error,
-  ];
-  const match = candidates.find((item) => typeof item === "string" && item.trim());
-  return typeof match === "string" ? match.trim() : undefined;
+
+function errorCode(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
 export function responseError(
@@ -44,25 +40,11 @@ export function responseError(
   status: number,
 ): ApiError {
   if (!record(value)) return new ApiError(fallback, status);
-  const candidates = [
-    value.message,
-    value.error_description,
-    record(value.error) ? value.error.message : value.error,
-  ];
-  const message = candidates.find((item) => typeof item === "string" && item);
-  return new ApiError(
-    typeof message === "string" ? message : fallback,
-    status,
-    extractResponseErrorCode(value),
-  );
-}
-
-function readErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) {
-    return undefined;
-  }
-  const { code } = error as { code?: unknown };
-  return typeof code === "string" && code.trim() ? code.trim() : undefined;
+  const nested = record(value.error) ? value.error : undefined;
+  const message = [value.message, value.error_description, nested?.message ?? value.error]
+    .find((item): item is string => typeof item === "string" && item.length > 0);
+  const code = errorCode(value.code) ?? errorCode(nested?.code ?? value.error);
+  return new ApiError(message ?? fallback, status, code);
 }
 
 function currentLocale(locale?: string): string {
@@ -79,7 +61,7 @@ export function errorMessage(
   fallback: string,
   locale?: string,
 ): string {
-  const code = readErrorCode(error);
+  const code = record(error) ? errorCode(error.code) : undefined;
   if (code) {
     return localizeBackendErrorCode(code, currentLocale(locale));
   }

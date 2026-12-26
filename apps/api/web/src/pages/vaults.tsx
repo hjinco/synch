@@ -91,7 +91,7 @@ function QuotaSummaryBar({
   billingUrl,
   t,
 }: {
-  plan: OrganizationPlan;
+  plan?: OrganizationPlan;
   activeVaults: Vault[];
   billingUrl: string | null;
   t: PageProps<"vaults">["t"];
@@ -100,13 +100,11 @@ function QuotaSummaryBar({
     (sum, vault) => sum + (vault.storageUsedBytes ?? 0),
     0,
   );
-  if (plan.id === "self_hosted") {
+  const usageClass = cn(typeClass("caption", "compact"), "text-muted-foreground tabular-nums");
+  const used = formatBytes(totalStorageUsedBytes);
+  if (!plan) {
     if (!activeVaults.length || activeVaults.some(vault => vault.storageUsedBytes === undefined)) return null;
-    return (
-      <p className={cn(typeClass("caption", "compact"), "mb-4 text-muted-foreground tabular-nums")}>
-        {t("storageUsed", { used: formatBytes(totalStorageUsedBytes) })}
-      </p>
-    );
+    return <p className={cn(usageClass, "mb-4")}>{t("storageUsed", { used })}</p>;
   }
 
   const label = planLabel(plan, t);
@@ -128,11 +126,8 @@ function QuotaSummaryBar({
     ? Math.min(100, Math.max(0, Math.round((totalStorageUsedBytes / storageLimitBytes) * 100)))
     : 0;
   const storageSummary = storageLimitBytes > 0
-    ? t("storageOf", {
-        used: formatBytes(totalStorageUsedBytes),
-        limit: formatBytes(storageLimitBytes),
-      })
-    : t("storageUsed", { used: formatBytes(totalStorageUsedBytes) });
+    ? t("storageOf", { used, limit: formatBytes(storageLimitBytes) })
+    : t("storageUsed", { used });
   const upgradeable = isUpgradeablePlan(plan);
 
   return (
@@ -150,14 +145,7 @@ function QuotaSummaryBar({
         >
           {label}
         </span>
-        <span
-          className={cn(
-            typeClass("caption", "compact"),
-            "text-muted-foreground tabular-nums",
-          )}
-        >
-          {vaultSummary}
-        </span>
+        <span className={usageClass}>{vaultSummary}</span>
         <span className="hidden select-none text-border sm:inline" aria-hidden="true">
           ·
         </span>
@@ -177,14 +165,7 @@ function QuotaSummaryBar({
               />
             </div>
           )}
-          <span
-            className={cn(
-              typeClass("caption", "compact"),
-              "text-muted-foreground tabular-nums",
-            )}
-          >
-            {storageSummary}
-          </span>
+          <span className={usageClass}>{storageSummary}</span>
         </div>
       </div>
       {billingUrl && (
@@ -492,10 +473,10 @@ export function VaultsPage({
     loaded && organization && organizations.length === 1 && vaults.length === 0;
   const showSkeleton = loading && !loaded;
   const activeVaults = vaults.filter((vault) => !isDeleting(vault));
-  const activeVaultCount = activeVaults.length;
   const selfHosted = isSelfHosted(organization);
-  const vaultLimit = selfHosted ? 0 : (organization?.plan?.limits.syncedVaults ?? 0);
-  const atVaultLimit = Boolean(vaultLimit > 0 && activeVaultCount >= vaultLimit);
+  const plan = selfHosted ? undefined : organization?.plan;
+  const vaultLimit = plan?.limits.syncedVaults ?? 0;
+  const atVaultLimit = vaultLimit > 0 && activeVaults.length >= vaultLimit;
   const billingUrl = organizationBillingUrl(organization, locale);
 
   function createdDate(vault: Vault) {
@@ -511,11 +492,10 @@ export function VaultsPage({
   }
 
   function vaultStorageLabel(vault: Vault): string | null {
-    if (selfHosted) return vault.storageUsedBytes === undefined ? null : formatBytes(vault.storageUsedBytes);
-    if (vault.storageUsedBytes === undefined && !organization?.plan) return null;
-    const used = vault.storageUsedBytes ?? 0;
-    const limit = vaultStorageLimit(vault, organization?.plan);
-    return limit > 0 ? `${formatBytes(used)} / ${formatBytes(limit)}` : formatBytes(used);
+    if (vault.storageUsedBytes === undefined && !plan) return null;
+    const used = formatBytes(vault.storageUsedBytes ?? 0);
+    const limit = selfHosted ? 0 : vaultStorageLimit(vault, plan);
+    return limit > 0 ? `${used} / ${formatBytes(limit)}` : used;
   }
 
   return (
@@ -603,7 +583,7 @@ export function VaultsPage({
 
         {!firstVault && organization && loaded && organization.plan && (
           <QuotaSummaryBar
-            plan={organization.plan}
+            plan={plan}
             activeVaults={activeVaults}
             billingUrl={billingUrl}
             t={t}

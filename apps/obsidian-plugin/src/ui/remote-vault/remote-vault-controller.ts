@@ -1,3 +1,4 @@
+import type { SharingOrganizationSummary } from "@synch/sync-client/remote";
 import { buildBillingWebPageUrl } from "../../app/billing-web-url";
 import { getServerDeployment } from "../../config";
 import type { Plugin } from "obsidian";
@@ -48,47 +49,13 @@ export class SynchRemoteVaultController {
         throw new Error("Disconnect the current vault before creating another one.");
       }
 
-      const organizations = await this.deps.remoteVaultManager.listCreatableOrganizations();
-      let creatableOrganizations = organizations;
-      if (organizations.some((org) => (org.plan?.limits.syncedVaults ?? 0) > 0)) {
-        const remoteVaults = await this.deps.remoteVaultManager.listRemoteVaults();
-        const vaultCountByOrganization = new Map<string, number>();
-        for (const vault of remoteVaults) {
-          vaultCountByOrganization.set(
-            vault.organizationId,
-            (vaultCountByOrganization.get(vault.organizationId) ?? 0) + 1,
-          );
-        }
-        creatableOrganizations = organizations.filter((org) => {
-          const limit = org.plan?.limits.syncedVaults ?? 0;
-          return limit <= 0 || (vaultCountByOrganization.get(org.id) ?? 0) < limit;
-        });
-
-        if (creatableOrganizations.length === 0) {
-          const primaryOrg = organizations.find((org) => Boolean(org.billingUrl)) ?? organizations[0];
-          const apiBaseUrl = this.deps.getApiBaseUrl();
-          let billingUrl: string | null = null;
-          if (primaryOrg?.billingUrl && getServerDeployment(apiBaseUrl) === "official_cloud") {
-            const target = new URL(buildBillingWebPageUrl(apiBaseUrl, "billing", getSynchLocale()));
-            target.searchParams.set("organizationId", primaryOrg.id);
-            billingUrl = target.toString();
-          }
-          const message =
-            organizations.length === 1 && primaryOrg?.plan
-              ? t("vault.limitReachedDesc", {
-                  plan: primaryOrg.plan.name,
-                  limit: primaryOrg.plan.limits.syncedVaults,
-                })
-              : t("vault.limitReachedMultiOrgDesc");
-          await openVaultLimitModal(this.deps.plugin.app, { message, billingUrl });
-          return;
-        }
-      }
+      const organizations = await this.availableOrganizations();
+      if (!organizations) return;
 
       const input = await openCreateRemoteVaultModal(
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
-        creatableOrganizations,
+        organizations,
       );
       if (!input) {
         return;
@@ -102,6 +69,38 @@ export class SynchRemoteVaultController {
     } finally {
       this.vaultSetupInProgress = false;
     }
+  }
+
+  private async availableOrganizations(): Promise<SharingOrganizationSummary[] | null> {
+    const { remoteVaultManager, plugin } = this.deps;
+    const organizations = await remoteVaultManager.listCreatableOrganizations();
+    // Older servers can create vaults without organization or plan metadata.
+    if (!organizations.some((org) => (org.plan?.limits.syncedVaults ?? 0) > 0)) {
+      return organizations;
+    }
+
+    const counts = new Map<string, number>();
+    for (const { organizationId } of await remoteVaultManager.listRemoteVaults()) {
+      counts.set(organizationId, (counts.get(organizationId) ?? 0) + 1);
+    }
+    const available = organizations.filter((org) => {
+      const limit = org.plan?.limits.syncedVaults ?? 0;
+      return limit <= 0 || (counts.get(org.id) ?? 0) < limit;
+    });
+    if (available.length) return available;
+
+    const plan = organizations.length === 1 ? organizations[0]?.plan : undefined;
+    const billingOrg = organizations.find((org) => org.billingUrl);
+    const apiBaseUrl = this.deps.getApiBaseUrl();
+    await openVaultLimitModal(plugin.app, {
+      message: plan
+        ? t("vault.limitReachedDesc", { plan: plan.name, limit: plan.limits.syncedVaults })
+        : t("vault.limitReachedMultiOrgDesc"),
+      billingUrl: billingOrg && getServerDeployment(apiBaseUrl) === "official_cloud"
+        ? buildBillingWebPageUrl(apiBaseUrl, "billing", getSynchLocale(), billingOrg.id)
+        : null,
+    });
+    return null;
   }
 
   async connectRemoteVaultFromPrompt(): Promise<void> {

@@ -159,27 +159,29 @@ describe("SynchSettingTab sync status", () => {
     expect(getSyncSpinnerElements()).toHaveLength(0);
   });
 
-  it("refreshes storage status without rerendering the settings tab", () => {
-    let storageStatus: ReturnType<SynchSettingsController["getStorageStatus"]> = {
-      storageUsedBytes: 10,
-      storageLimitBytes: 100,
-    };
-    const tab = openConnectedSettingsTab({ getStorageStatus: () => storageStatus });
+  it("updates and clears storage warnings in place as usage changes", () => {
+    let used = 10;
+    const tab = openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: used, storageLimitBytes: 100 }),
+    });
+    const names = getSettingNames();
+    const [bar] = getProgressBarComponents();
+    expect(bar.value).toBe(10);
 
-    const settingNamesAfterDisplay = getSettingNames();
+    const cases: [number, string, string[]][] = [
+      [80, t("storage.approaching", { usage: "80 B / 100 B (80%)" }), ["synch-storage-approaching"]],
+      [95, t("storage.warning", { usage: "95 B / 100 B (95%)" }), ["synch-storage-warning"]],
+      [79, "79 B / 100 B (79%)", []],
+    ];
+    for (const [percent, description, classes] of cases) {
+      used = percent;
+      tab.handleUiEvent({ type: "storage-status-changed" });
+      expect(bar.value).toBe(percent);
+      expect(getSettingDescriptions()[1]).toBe(description);
+      expect(getSettingClasses()[1].filter((cls) => cls.startsWith("synch-storage-"))).toEqual(classes);
+    }
+    expect(getSettingNames()).toEqual(names);
     expect(getProgressBarComponents()).toHaveLength(1);
-    expect(getProgressBarComponents()[0]?.value).toBe(10);
-
-    storageStatus = {
-      storageUsedBytes: 95,
-      storageLimitBytes: 100,
-    };
-    tab.handleUiEvent({ type: "storage-status-changed" });
-
-    expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
-    expect(getProgressBarComponents()).toHaveLength(1);
-    expect(getProgressBarComponents()[0]?.value).toBe(95);
-    expect(getSettingClasses()[1]).toContain("synch-storage-warning");
   });
 
   it("shows a stop button while sync is enabled", async () => {
@@ -497,43 +499,8 @@ describe("SynchSettingTab sync status", () => {
       `${t("sync.state.up_to_date")} 100% - 12 / 12`,
     );
     expect(getSettingDescriptions()[1]).toBe("24.3 MB / 50 MB (49%)");
-    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([
-      49,
-    ]);
-    expect(getSettingClasses()[2]).not.toContain("synch-storage-warning");
-  });
-
-  it("does not warn below the 80 percent approaching threshold", () => {
-    openStorageSettings({ storageUsedBytes: 79, storageLimitBytes: 100 });
-
-    expect(getSettingDescriptions()[1]).toBe("79 B / 100 B (79%)");
-    expect(getProgressBarComponents()[0]?.value).toBe(79);
-    expect(getSettingClasses()[1]).not.toContain("synch-storage-approaching");
+    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([49]);
     expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-  });
-
-  it("shows an approaching warning at 80 percent", () => {
-    openStorageSettings({ storageUsedBytes: 24_000_000, storageLimitBytes: 30_000_000 });
-
-    expect(getSettingDescriptions()[1]).toBe(
-      t("storage.approaching", { usage: "24 MB / 30 MB (80%)" }),
-    );
-    expect(getProgressBarComponents()[0]?.value).toBe(80);
-    expect(getSettingClasses()[1]).toContain("synch-storage-approaching");
-    expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
-  });
-
-  it("warns when remote storage is at least 95 percent full", () => {
-    openStorageSettings({ storageUsedBytes: 95, storageLimitBytes: 100 });
-
-    const warningDescription = getSettingDescriptions()[1];
-    expect(warningDescription).toBe(
-      t("storage.warning", { usage: "95 B / 100 B (95%)" }),
-    );
-    expect(warningDescription).toContain("95 B / 100 B (95%)");
-    expect(getProgressBarComponents()[0]?.value).toBe(95);
-    expect(getSettingClasses()[1]).toContain("synch-storage-warning");
-    expect(getSettingClasses()[1]).not.toContain("synch-storage-approaching");
   });
 
   it("keeps exact usage and the original sync start button when over quota", () => {
@@ -576,22 +543,29 @@ describe("SynchSettingTab sync status", () => {
     expect(findButton(t("subscription.upgrade"))).toBeUndefined();
   });
 
-  it("shows server_paused sync state with a Retry connection button", async () => {
+  it("replaces sync controls with Retry connection during a server pause", async () => {
+    let state: SynchSyncState = "server_paused";
     const setSyncEnabled = vi.fn(async () => {});
-    openConnectedSettingsTab({
-      getSyncState: () => "server_paused",
-      getSyncProgress: () => ({ completedEntries: 12, totalEntries: 12 }),
-      isSyncEnabled: () => false,
+    const tab = openConnectedSettingsTab({
+      getSyncState: () => state,
+      isSyncEnabled: () => state !== "server_paused",
       setSyncEnabled,
     });
 
     expect(getSettingDescriptions()[0]).toBe(t("sync.state.server_paused"));
     expect(getSettingClasses()[0]).toContain("synch-sync-server-paused");
-    const retryButton = findButton(t("plugin.retryServer"));
-    expect(retryButton).toBeDefined();
-
-    await retryButton?.click();
+    expect(findButton(t("sync.start"))).toBeUndefined();
+    expect(findButton(t("sync.now"))?.buttonEl.hidden).toBe(true);
+    await findButton(t("plugin.retryServer"))?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
+
+    state = "up_to_date";
+    tab.handleUiEvent({ type: "sync-status-changed" });
+    expect(getSettingClasses()[0]).not.toContain("synch-sync-server-paused");
+    expect(findButton(t("plugin.retryServer"))).toBeUndefined();
+    expect(findButton(t("sync.stop"))).toBeDefined();
+    expect(findButton(t("sync.now"))?.buttonEl.hidden).toBe(false);
+    expect(findButton(t("sync.now"))?.disabled).toBe(false);
   });
 
   it("shows the quota warning without a usage snapshot", () => {
@@ -616,7 +590,7 @@ describe("SynchSettingTab sync status", () => {
     );
     expect(getSettingDescriptions()[1]).toBe("24.3 MB");
     expect(getProgressBarComponents()[0]?.value).toBe(0);
-    expect(getSettingClasses()[2]).not.toContain("synch-storage-warning");
+    expect(getSettingClasses()[1]).not.toContain("synch-storage-warning");
   });
 
   it("reserves the storage row before the websocket reports usage", () => {

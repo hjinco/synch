@@ -224,67 +224,30 @@ export function buildSynchSettingDefinitions(
 
   const organizationRole = controller.getOrganizationRole();
   const isBillingManager = isBillingManagerRole(organizationRole);
-  const showSubscription =
-    isOfficialCloud &&
-    (hasConnectedRemoteVault
-      ? isBillingManager
-      : organizationRole === null || isBillingManager);
+  const showSubscription = isOfficialCloud &&
+    (isBillingManager || (!hasConnectedRemoteVault && organizationRole === null));
+  const authentication: SettingDefinition<SynchSettingControlKey> = {
+    name: t("authentication"),
+    aliases: [t("auth.signOut")],
+    render: (setting) => {
+      populateAuthenticationSetting(setting, host.app, controller, isDeviceLoginInProgress, requestRefresh);
+    },
+  };
 
-  // Onboarding follows the current connection state, including after disconnect.
-  if (!hasConnectedRemoteVault) {
-    if (showSubscription) {
-      definitions.push({
-        name: t("subscription.label"),
-        render: (setting) => {
-          void controller.ensureSubscriptionStatusCheck();
-          populateSubscriptionSetting(setting, controller, requestRefresh);
-        },
-      });
-    }
+  if (hasConnectedRemoteVault) {
     definitions.push({
-      name: t("authentication"),
-      aliases: [t("auth.signOut")],
-      render: (setting) => {
-        populateAuthenticationSetting(
-          setting,
-          host.app,
-          controller,
-          isDeviceLoginInProgress,
-          requestRefresh,
-        );
-      },
+      type: "group",
+      heading: t("account"),
+      items: [
+        authentication,
+        {
+          name: t("vault.remote"),
+          aliases: [t("sync.disconnect"), t("vault.disconnect")],
+          render: (setting) => populateRemoteVaultSetting(setting, host.app, controller, requestRefresh),
+        },
+      ],
     });
-    definitions.push(...diagnosticsDefinitions(host));
-    return definitions;
   }
-
-  definitions.push({
-    type: "group",
-    heading: t("account"),
-    items: [
-      {
-        name: t("authentication"),
-        aliases: [t("auth.signOut")],
-        render: (setting) => {
-          populateAuthenticationSetting(
-            setting,
-            host.app,
-            controller,
-            isDeviceLoginInProgress,
-            requestRefresh,
-          );
-        },
-      },
-      {
-        name: t("vault.remote"),
-        aliases: [t("sync.disconnect"), t("vault.disconnect")],
-        render: (setting) => {
-          populateRemoteVaultSetting(setting, host.app, controller, requestRefresh);
-        },
-      },
-    ],
-  });
-
   if (showSubscription) {
     definitions.push({
       name: t("subscription.label"),
@@ -293,6 +256,10 @@ export function buildSynchSettingDefinitions(
         populateSubscriptionSetting(setting, controller, requestRefresh);
       },
     });
+  }
+  if (!hasConnectedRemoteVault) {
+    definitions.push(authentication, ...diagnosticsDefinitions(host));
+    return definitions;
   }
 
   // Older self-hosted servers lack organization discovery but still support

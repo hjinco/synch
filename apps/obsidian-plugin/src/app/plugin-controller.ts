@@ -72,7 +72,7 @@ import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
 
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
-import { getStorageDisplayState as resolveStorageDisplayState, isStorageFullStatus } from "../adapters/storage-warning";
+import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
 
 // Server blob cleanup normally starts after 30 seconds of inactivity.
 const STORAGE_RECHECK_DELAY_MS = 35_000;
@@ -575,14 +575,6 @@ export class SynchPluginController implements SynchSettingsController {
     return this.settingsStore.getSnapshot().apiBaseUrl;
   }
 
-  watchStorageStatus(): void {
-    this.syncController.watchStorageStatus();
-  }
-
-  unwatchStorageStatus(): void {
-    this.syncController.unwatchStorageStatus();
-  }
-
   async getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>> {
     try {
       return await this.syncController.getPresenceEntryIds(paths);
@@ -936,6 +928,7 @@ export class SynchPluginController implements SynchSettingsController {
     const token = this.authManager.getAuthSessionToken();
     const apiBaseUrl = this.getApiBaseUrl();
     // A purge, retry, or vault switch supersedes any earlier snapshot request.
+    this.cancelStorageRecheck();
     const issue = { status: this.storageIssue.status };
     this.storageIssue = issue;
     const client = new RemoteVaultClient(defaultHttpClient);
@@ -944,9 +937,7 @@ export class SynchPluginController implements SynchSettingsController {
         vaultId !== this.connectedVaultId() || token !== this.authManager.getAuthSessionToken() ||
         apiBaseUrl !== this.getApiBaseUrl()) return;
     issue.status = status;
-    const hasSpace = status && !isStorageFullStatus(status);
-    if (afterPurge || hasSpace) this.cancelStorageRecheck();
-    if (afterPurge && !hasSpace) {
+    if (afterPurge && (!status || resolveStorageDisplayState(status) === "needs_more_storage")) {
       this.storageRecheck = window.setTimeout(() => {
         this.storageRecheck = undefined;
         if (!signal.aborted && vaultId === this.connectedVaultId()) void this.refreshPausedStorage();

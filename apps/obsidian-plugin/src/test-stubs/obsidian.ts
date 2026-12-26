@@ -41,6 +41,7 @@ interface MarkdownRenderCall {
 }
 
 export class MockElement {
+  hidden = false;
   text = "";
   disabled = false;
   readonly attributes: Record<string, string>;
@@ -938,7 +939,7 @@ export function getCreatedElementTexts(): string[] {
   return [...createdElementTexts];
 }
 
-export function getCreatedElements(): Array<CreatedElementRecord & { click: () => void }> {
+export function getCreatedElements(): CreatedElementRecord[] {
   return createdElements
     .filter((element) => !element.removed)
     .map((element) => ({
@@ -946,7 +947,6 @@ export function getCreatedElements(): Array<CreatedElementRecord & { click: () =
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
-      click: () => element.element.click(),
     }));
 }
 

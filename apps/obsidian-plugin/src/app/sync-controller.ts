@@ -258,14 +258,6 @@ export class SyncController {
     return this.syncRuntime.hasStore();
   }
 
-  watchStorageStatus(): void {
-    this.syncRuntime.setStorageStatusWatching(true);
-  }
-
-  unwatchStorageStatus(): void {
-    this.syncRuntime.setStorageStatusWatching(false);
-  }
-
   setPresenceRelay(relay: PresenceRelay | null): void {
     this.presenceRelay = relay;
   }

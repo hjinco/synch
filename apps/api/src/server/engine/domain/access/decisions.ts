@@ -33,15 +33,15 @@ export function sharingDenial(
 ) {
 	const deletion = records.get(deletionKey);
 	if (deletion && deletion.expiresAt > now) {
-		return { code: "vault_access_denied", error: "vault_access_denied", message: "This vault has been deleted" } as const;
+		return { code: "vault_access_denied", message: "This vault has been deleted" } as const;
 	}
 	const suspension = records.get(suspensionKey);
 	if (suspension && suspension.expiresAt > now) {
-		return { code: "sharing_suspended", error: "sharing_suspended", message: "Shared vault sync is paused until the organization renews Sync Plus" } as const;
+		return { code: "sharing_suspended", message: "Shared vault sync is paused until the organization renews Sync Plus" } as const;
 	}
 	const user = records.get(userKey(userId));
 	if (user && user.expiresAt > now && user.minimumVersion !== null && version < user.minimumVersion) {
-		return { code: "vault_access_denied", error: "vault_access_denied", message: "This sync session is no longer authorized" } as const;
+		return { code: "vault_access_denied", message: "This sync session is no longer authorized" } as const;
 	}
 	return null;
 }

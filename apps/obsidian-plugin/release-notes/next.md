@@ -3,7 +3,7 @@
 ## Added
 - Add an early 80% storage warning tier before the 95% near-limit warning and over-quota pause.
 - Add an `Upgrade to Plus` button in the Subscription settings row.
-- Add a distinct server-repair pause status with a `Retry connection` action and localized notice when the server pauses vault sync.
+- Show a localized notice when the server pauses sync for repairs and replace the usual sync controls with `Retry connection`.
 
 ## Changed
 - Improve the UI for creating and connecting vaults.
