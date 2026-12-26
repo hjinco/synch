@@ -362,13 +362,22 @@ describe("SyncController", () => {
     expect(controller.getSyncPercent()).toBe(0);
   });
 
-  it("watches storage status while auto sync starts for a connected vault", async () => {
+  it("watches storage on startup and clears the reported usage on reset", async () => {
     const { watch } = mockPeer();
+    const stop = vi.spyOn(engine, "stopSession");
     const controller = createController();
-    await controller.initializeStore("vault-1", new AbortController().signal);
-    await controller.ensureAutoSyncState();
-    expect(watch).toHaveBeenCalled();
-    await controller.stop();
+    try {
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      await controller.ensureAutoSyncState();
+      expect(watch).toHaveBeenCalledOnce();
+      expect(controller.getStorageStatus()).toEqual({ storageUsedBytes: 0, storageLimitBytes: 100_000_000 });
+
+      await controller.resetLocalSyncState();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(controller.getStorageStatus()).toBeNull();
+    } finally {
+      await controller.stop();
+    }
   });
 
   it("does not watch storage status without an active authenticated vault", async () => {
@@ -379,16 +388,6 @@ describe("SyncController", () => {
     });
 
     await controller.ensureAutoSyncState();
-
-    expect(stopAutoSync).toHaveBeenCalledTimes(1);
-    expect(controller.getStorageStatus()).toBeNull();
-  });
-
-  it("clears storage watching when local sync state is reset", async () => {
-    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
-    const controller = createController();
-
-    await controller.resetLocalSyncState();
 
     expect(stopAutoSync).toHaveBeenCalledTimes(1);
     expect(controller.getStorageStatus()).toBeNull();

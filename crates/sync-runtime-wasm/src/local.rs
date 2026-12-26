@@ -59,7 +59,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = fileCount)]
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
-    fn can_snapshot(this: &Listing) -> bool;
+    pub(crate) fn can_snapshot(this: &Listing) -> bool;
     #[wasm_bindgen(method, js_name=deferHash)]
     fn defer_hash(this: &Listing, error: &JsValue, retrying: bool) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
@@ -133,11 +133,10 @@ impl Io {
         source: T,
         stages: Stages,
         engine: std::rc::Rc<crate::operations::Engine>,
-        protocol: LocalEdits,
     ) -> Io<T> {
-        let mut io = Io {
+        Io {
             snapshot: None,
-            edits: protocol,
+            edits: LocalEdits::new(None),
             engine: Some(engine),
             stages,
             budget: self.budget,
@@ -146,13 +145,11 @@ impl Io {
             cipher: self.cipher,
             draft_vault: self.draft_vault,
             source,
-        };
-        io.set_protocol(protocol);
-        io
+        }
     }
 }
 impl<P> Io<P> {
-    fn set_protocol(&mut self, edits: LocalEdits) {
+    pub(crate) fn set_protocol(&mut self, edits: LocalEdits) {
         self.edits = edits;
         let protocol = edits.protocol;
         // Before first contact, the host must still account for both copies
@@ -328,6 +325,7 @@ impl<P> Events for Io<P> {
 pub(crate) struct ScanSource {
     pub(crate) run: crate::scheduler::Run,
     pub(crate) listing: Listing,
+    pub(crate) can_snapshot: bool,
     pub(crate) retrying: bool,
     pub(crate) index: std::rc::Rc<crate::store::IndexCache>,
 }
@@ -408,7 +406,7 @@ impl Scan for Scanner {
         self.source.run.engine.recheck_snapshot(path)
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (self.snapshot.is_none() || self.source.listing.can_snapshot())
+        (self.snapshot.is_none() || self.source.can_snapshot)
             && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
@@ -517,7 +515,8 @@ pub async fn hash_local_file(
 
 pub(super) struct EventSource {
     run: crate::scheduler::Run,
-    file: EventFile,
+    file: Option<EventFile>,
+    initial_size: f64,
     purpose: Purpose,
 }
 
@@ -531,14 +530,14 @@ impl Observer for Io<EventSource> {
         Ok(())
     }
     fn can_read(&self, minimum: f64) -> bool {
-        self.can_snapshot(self.source.purpose, self.source.file.initial_size())
+        self.can_snapshot(self.source.purpose, self.source.initial_size)
             && self.can_snapshot(self.source.purpose, minimum)
     }
     async fn reserve_delete(&self) -> Result<Option<Self::Reservation>, JsValue> {
         Ok(self.stages.reserve_delete().await?.map(|grant| (0., grant)))
     }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
-        let size = self.source.file.initial_size().max(minimum);
+        let size = self.source.initial_size.max(minimum);
         let grant = self
             .stages
             .guard(self.reserve_hash(&self.budget, self.source.purpose, size))
@@ -558,7 +557,11 @@ impl Observer for Io<EventSource> {
         })?;
         self.stages
             .event(self.source.purpose, async {
-                let file = &self.source.file;
+                let file = self
+                    .source
+                    .file
+                    .as_ref()
+                    .ok_or_else(|| Self::invalid("Missing local file reader."))?;
                 let value = wait_held(
                     file.hash_current(reservation.0, self.snapshot.is_some()),
                     hold,

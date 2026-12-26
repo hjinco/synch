@@ -41,7 +41,7 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     ...vaultFiles(vault),
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null, path: string) =>
+    openEvent: (file: ChangedFile, path: string) =>
       openEvent({ contentRuntime, vaultAdapter: vault, diagnostics: deps.diagnostics }, file, path),
     uploadEvents: events,
     downloadEvents: events,

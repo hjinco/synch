@@ -3,6 +3,7 @@ import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   filterSyncPaths,
+  filterVaultConfigPaths,
   findConflictPaths,
   getConflictOriginalPath,
   isReservedSyncPath,
@@ -77,13 +78,19 @@ it("sorts normalized folders in the host locale before Rust prunes descendants",
   expect(files.includedHiddenFolders).toEqual([".assets"]);
 });
 
-it("passes current file and configuration settings to Wasm", () => {
+it("applies current config rules to individual writes and ordered listing batches", () => {
   const config = { ...rules.vaultConfigRules };
-  const path = ".obsidian/app.json";
-  expect(shouldSyncPath("Notes/daily.md", rules.fileRules)).toBe(true);
-  expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(false);
-  config.enabled = true;
-  expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
+  const dir = ".settings";
+  const paths = ["app.json", "workspace.json", "plugins/synch/data.json", "snippets/🌱.css", "app.json"]
+    .map(name => `${dir}/${name}`);
+  for (const enabled of [false, true]) {
+    config.enabled = enabled;
+    const expected = enabled ? [1, 0, 0, 1, 1] : [0, 0, 0, 0, 0];
+    expect(paths.map(path => Number(shouldSyncVaultConfigPath(path, config, dir)))).toEqual(expected);
+    expect([...filterVaultConfigPaths(paths, config, dir)]).toEqual(expected);
+  }
+  expect(() => filterVaultConfigPaths([...paths, "\uD800"], config, dir)).toThrow("Invalid Unicode");
+  expect(() => filterVaultConfigPaths(paths, config, "\uDFFF")).toThrow("Invalid Unicode");
 });
 
 it("reads updated device rules from the host on the same runtime", async () => {

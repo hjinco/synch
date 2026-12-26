@@ -72,7 +72,7 @@ impl sync_runtime::operations::ScanHost for Run {
                         .unchecked_into::<crate::local::Listing>())
                 })
                 .await?;
-            Ok(crate::local::Io::with_cipher(
+            let mut io = crate::local::Io::with_cipher(
                 scan.clone().into(),
                 store.clone(),
                 cipher.clone(),
@@ -80,6 +80,7 @@ impl sync_runtime::operations::ScanHost for Run {
             )
             .with_source(
                 crate::local::ScanSource {
+                    can_snapshot: listing.can_snapshot(),
                     listing,
                     run: self.clone(),
                     retrying: listed.replace(true),
@@ -87,8 +88,9 @@ impl sync_runtime::operations::ScanHost for Run {
                 },
                 stages.clone(),
                 self.engine.clone(),
-                protocol,
-            ))
+            );
+            io.set_protocol(protocol);
+            Ok(io)
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

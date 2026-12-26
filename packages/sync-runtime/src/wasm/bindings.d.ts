@@ -41,7 +41,6 @@ export class SyncRuntime {
      * Pass an empty list to watch availability only, or null to unsubscribe.
      */
     setPresenceWatch(ids?: string[] | null): void;
-    setStorageStatusWatching(enabled: boolean): void;
     startScheduledSync(): Promise<void>;
     stopSession(scope?: import('../types').SyncStopScope | null): void;
     syncFiles(): Promise<void>;
@@ -62,9 +61,11 @@ export function blobPath(vault: string, blob: string): string;
 export function countEntryProgress(rows: import('../store/entry-record').EntryRecord[]): import('../store/records').SyncProgressCounts;
 
 /**
- * One byte per indexed vault path, in listing order.
+ * One byte per vault path, in listing order.
  */
 export function filterSyncPaths(paths: readonly string[], rules: import('../rules/types').SyncFileRules, dir: string): Uint8Array;
+
+export function filterVaultConfigPaths(paths: readonly string[], rules: import('../rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
 
 /**
  * Return only conflict copies, keeping their position in the input batch.
@@ -117,8 +118,6 @@ export function socketDefaults(): import('../transport/realtime/protocol').SyncR
 
 export function socketUrl(base: string, vault: string): string;
 
-export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
-
 export function vaultPathAliasKey(path: string): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -132,6 +131,7 @@ export interface InitOutput {
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
+    readonly filterVaultConfigPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
@@ -159,7 +159,6 @@ export interface InitOutput {
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
-    readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_attachVault: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
@@ -184,7 +183,6 @@ export interface InitOutput {
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
-    readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
     readonly syncruntime_startScheduledSync: (a: number) => unknown;
     readonly syncruntime_stopSession: (a: number, b: number) => [number, number];
     readonly syncruntime_syncFiles: (a: number) => unknown;

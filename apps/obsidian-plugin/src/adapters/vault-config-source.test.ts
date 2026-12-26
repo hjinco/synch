@@ -23,6 +23,27 @@ describe("ObsidianVaultConfigSource", () => {
     await expect(source.listFiles()).resolves.toHaveLength(1);
   });
 
+  it("checks the latest rules once per batch before requesting file stats", async () => {
+    const plugin = createTestPlugin();
+    const { adapter, configDir } = plugin.app.vault;
+    await adapter.mkdir(configDir);
+    const app = `${configDir}/app.json`;
+    await adapter.write(app, "{}");
+    const ignored = Array.from({ length: 499 }, (_, i) => `${configDir}/${i}.tmp`);
+    vi.spyOn(adapter, "list").mockResolvedValue({
+      folders: [], files: [...ignored, app, `${configDir}/hotkeys.json`],
+    });
+    const stat = vi.spyOn(adapter, "stat");
+    const enabled = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
+    const rules = vi.fn(() => DEFAULT_VAULT_CONFIG_SYNC_RULES)
+      .mockReturnValueOnce(enabled) // Start the scan.
+      .mockReturnValueOnce(enabled); // Disable config sync after the first batch.
+    const files = await new ObsidianVaultConfigSource(plugin, rules).listFiles();
+    expect(files.map(file => file.path)).toEqual([app]);
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([configDir, app]);
+    expect(rules).toHaveBeenCalledTimes(3);
+  });
+
   it("lists allowlisted config files through the adapter", async () => {
     const plugin = createTestPlugin();
     const configDir = plugin.app.vault.configDir;

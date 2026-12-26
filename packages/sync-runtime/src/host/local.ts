@@ -126,16 +126,15 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
 
 export function openEvent(
   { contentRuntime, vaultAdapter, diagnostics }: SyncContentRuntimeDeps & { vaultAdapter?: ReadPort; diagnostics?: SnapshotLog },
-  file: ChangedFile | null, path = "",
+  file: ChangedFile, path = "",
 ) {
   const read: SnapshotRead = { stage: "event", path, diagnostics };
   let retrying = false;
   let deferred: SnapshotMismatch | undefined;
   return {
     get deferred() { return deferred; },
-    initialSize: file?.stat?.size ?? 0,
+    initialSize: file.stat?.size ?? 0,
     async hashCurrent(reserved: number, snapshot = false) {
-      if (!file) throw new Error("Missing local file reader.");
       // An event supplies a whole-file callback, never a bounded reader.
       if (snapshot && (!vaultAdapter || blockReader(vaultAdapter) !== "snapshot")) return null;
       const refresh = file.currentStat?.bind(file);

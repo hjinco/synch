@@ -1,6 +1,6 @@
 import { SyncContentRuntime, createAdaptiveBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
-import { testPlatform } from "../support/platform";
+import { testEventRuntime, testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { testSession } from "../support/remote/realtime-session";
@@ -551,13 +551,14 @@ describe("SyncRuntime", () => {
     await store.upsertEntry(syncedEntry({ entryId: "note", path, revision: 2, blobId: "base", hash: "base" }));
     const key = vi.fn(() => TEST_VAULT_KEY);
     const notify = vi.fn();
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), {
-      getRemoteVaultKey: key, onLocalChangeQueued: notify,
+    const openEvent = vi.fn(() => { throw new Error("Unexpected file reader for a delete"); });
+    const { ops: syncRuntime, handleLocalChange } = testEventRuntime({
+      app: testPlatform({ onLocalChangeQueued: notify }),
+      vault: { getRemoteVaultKey: key, openEvent },
     });
     await syncRuntime.attachVault(store, "vault-1");
-    syncRuntime.registerVaultEvents();
     // Arm the key callback after journal recovery, when the watcher sees the deletion.
-    const remove = (readKey: () => typeof TEST_VAULT_KEY) => changeSource.requireContext().handleLocalChange({
+    const remove = (readKey: () => typeof TEST_VAULT_KEY) => handleLocalChange({
       operation: "watch", path,
       inspect: async () => {
         key.mockImplementationOnce(readKey);
@@ -575,6 +576,7 @@ describe("SyncRuntime", () => {
       expect(notify).not.toHaveBeenCalled();
       await syncRuntime.attachVault(store, "vault-1");
       await expect(remove(() => TEST_VAULT_KEY)).resolves.toBe("queued");
+      expect(openEvent).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledOnce();
     } finally {
       await syncRuntime.dispose();
@@ -616,29 +618,19 @@ describe("SyncRuntime", () => {
     await closing;
   });
 
-  it("releases owned content even when a shutdown callback fails", async () => {
+  it.for([false, true])("releases owned content once across repeated shutdowns (reset fails: %s)", async fail => {
     const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
     const failure = new Error("reset failed");
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
-      onPresenceSessionReset: () => { throw failure; },
+      onPresenceSessionReset: () => { if (fail) throw failure; },
     });
     try {
-      await expect(syncRuntime.dispose()).rejects.toBe(failure);
+      const closing = syncRuntime.dispose();
+      if (fail) await expect(closing).rejects.toBe(failure);
+      else await closing;
+      expect(syncRuntime.dispose()).toBe(closing);
       expect(dispose).toHaveBeenCalledOnce();
     } finally {
-      dispose.mockRestore();
-    }
-  });
-
-  it("disposes its owned content runtime once", async () => {
-    const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
-    try {
-      await syncRuntime.dispose();
-      await syncRuntime.dispose();
-      expect(dispose).toHaveBeenCalledTimes(1);
-    } finally {
-      await syncRuntime.dispose();
       dispose.mockRestore();
     }
   });

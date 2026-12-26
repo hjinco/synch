@@ -100,9 +100,10 @@ impl EventHost for Run {
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
         let purpose = super::upload_purpose(&path);
-        let file = self
-            .vault
-            .open_event(file.unwrap_or(JsValue::NULL), &path)?;
+        // Deletes and moves out of scope have no content to read.
+        let file = file
+            .map(|file| self.vault.open_event(file, &path))
+            .transpose()?;
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
@@ -111,12 +112,12 @@ impl EventHost for Run {
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
                             run: self.clone(),
+                            initial_size: file.as_ref().map_or(0., EventFile::initial_size),
                             file,
                             purpose,
                         },
                         super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),
                         self.engine.clone(),
-                        super::LocalEdits::new(None),
                     ),
                     source.check_hidden(),
                 ))

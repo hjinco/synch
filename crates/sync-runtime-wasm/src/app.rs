@@ -17,7 +17,9 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name=setSyncStatus)]
     pub(crate) fn status(this: &App, value: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=onSyncError)]
-    pub(crate) fn error(this: &App, error: &JsValue, phase: &str) -> Result<(), JsValue>;
+    pub(crate) fn error(this: &App, error: &JsValue, phase: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=setStorageStatus)]
+    pub(crate) fn storage_status(this: &App, value: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter)]
     fn diagnostics(this: &App) -> Sink;
     #[wasm_bindgen(method)]

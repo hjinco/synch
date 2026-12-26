@@ -12,7 +12,7 @@ import {
   type SyncVaultAdapter,
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
-import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
+import { adapterFile, PATH_BATCH_SIZE, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { createDirect, finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { hasMoveCapture, moveVerified } from "./verified-move";
 import { writeMode } from "./replacements/host-files";
@@ -84,10 +84,9 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       };
     });
     const yieldIfNeeded = createScanYield();
-    const batchSize = 500;
-    for (let offset = 0; offset < files.length; offset += batchSize) {
+    for (let offset = 0; offset < files.length; offset += PATH_BATCH_SIZE) {
       if (offset > 0) await yieldIfNeeded();
-      const paths = files.slice(offset, offset + batchSize).map(file => file.path);
+      const paths = files.slice(offset, offset + PATH_BATCH_SIZE).map(file => file.path);
       const included = this.filterSyncPaths(paths);
       for (let i = 0; i < paths.length; i++) {
         if (included[i]) byPath.set(paths[i], files[offset + i]);
@@ -97,7 +96,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {
       await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
         includeFolder: path => this.isScannableFolder(path),
-        includeFile: path => this.isSyncablePath(path),
+        filterFiles: paths => this.filterSyncPaths(paths),
         onFile: file => {
           if (!byPath.has(file.path)) byPath.set(file.path, file);
         },
@@ -266,7 +265,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const signal = this.connection?.() ?? undefined;
     const config = path.startsWith(this.configDir() + "/");
     const allowed = config
-      ? () => this.syncConfig?.(path) === true && this.allowed(path)
+      ? () => this.allowed(path)
       : () => this.isSyncablePath(path);
     if (signal?.aborted || !allowed()) return false;
     const installed = await replaceAttachment(

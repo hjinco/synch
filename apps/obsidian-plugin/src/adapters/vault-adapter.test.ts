@@ -256,6 +256,7 @@ describe("ObsidianSyncVaultAdapter", () => {
       ".assets/nested/file.md",
       new TextEncoder().encode("hidden").buffer,
     );
+    await plugin.app.vault.adapter.write(".assets/nested/ignored.tmp", "ignored");
     await plugin.app.vault.adapter.mkdir(".git");
     await plugin.app.vault.adapter.writeBinary(
       ".git/config",
@@ -266,8 +267,10 @@ describe("ObsidianSyncVaultAdapter", () => {
       includedHiddenFolders: [".assets", ".git"],
     }));
 
+    const filter = vi.spyOn(adapter, "filterSyncPaths");
     const files = await adapter.listFiles();
 
+    expect(filter).toHaveBeenCalledWith([".assets/nested/file.md", ".assets/nested/ignored.tmp"]);
     expect(files.map((file) => file.path)).toEqual([".assets/nested/file.md"]);
     await expect(files[0]?.readBytes()).resolves.toEqual(
       new TextEncoder().encode("hidden"),

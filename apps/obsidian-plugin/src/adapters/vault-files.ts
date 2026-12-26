@@ -11,12 +11,15 @@ export function adapterFile(adapter: DataAdapter, path: string, stat: Stat): Syn
   return { path, mtime: stat.mtime, size: stat.size, readBytes: () => readAdapterBytes(adapter, path) };
 }
 
+// Bound the number of paths serialized into Wasm per rule check.
+export const PATH_BATCH_SIZE = 500;
+
 export async function scanAdapterFolder(
   adapter: DataAdapter,
   root: string,
   options: {
     includeFolder?(path: string): boolean;
-    includeFile(path: string): boolean;
+    filterFiles(paths: readonly string[]): Uint8Array;
     onFile(file: SyncVaultFile): void;
   },
 ): Promise<void> {
@@ -29,12 +32,16 @@ export async function scanAdapterFolder(
     for (const child of listed.folders) {
       if (!options.includeFolder || options.includeFolder(child)) await visit(child);
     }
-    for (const path of listed.files) {
-      if (!options.includeFile(path)) continue;
-      const stat = await adapter.stat(path);
-      // A missing entry may be the destination of a rename. Retry the whole listing.
-      if (stat?.type !== "file") throw new SyncStateChangedError();
-      options.onFile(adapterFile(adapter, path, stat));
+    for (let offset = 0; offset < listed.files.length; offset += PATH_BATCH_SIZE) {
+      const paths = listed.files.slice(offset, offset + PATH_BATCH_SIZE);
+      const included = options.filterFiles(paths);
+      for (const [index, path] of paths.entries()) {
+        if (!included[index]) continue;
+        const stat = await adapter.stat(path);
+        // A missing entry may be the destination of a rename. Retry the whole listing.
+        if (stat?.type !== "file") throw new SyncStateChangedError();
+        options.onFile(adapterFile(adapter, path, stat));
+      }
     }
   }
 

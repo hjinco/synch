@@ -108,20 +108,35 @@ fn vault_paths(paths: JsValue) -> Result<Vec<String>, JsValue> {
     decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path").into())
 }
 
-/// One byte per indexed vault path, in listing order.
+fn filter_paths(paths: JsValue, include: impl Fn(&str) -> bool) -> Result<Vec<u8>, JsValue> {
+    Ok(vault_paths(paths)?
+        .iter()
+        .map(|name| u8::from(include(name)))
+        .collect())
+}
+
+/// One byte per vault path, in listing order.
 #[wasm_bindgen(js_name = filterSyncPaths)]
 pub fn filter_sync_paths(
     #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
     #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
     dir: &JsString,
 ) -> Result<Vec<u8>, JsValue> {
-    let paths = vault_paths(paths)?;
     let rules: core::FileRules = decode(rules)?;
     let dir = path(dir)?;
-    Ok(paths
-        .iter()
-        .map(|name| u8::from(syncable_vault_path(name, &rules, &dir)))
-        .collect())
+    filter_paths(paths, |name| syncable_vault_path(name, &rules, &dir))
+}
+
+#[wasm_bindgen(js_name = filterVaultConfigPaths)]
+pub fn filter_vault_config_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let rules: core::ConfigRules = decode(rules)?;
+    let dir = path(dir)?;
+    filter_paths(paths, |name| rules.includes(name, &dir))
 }
 
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]

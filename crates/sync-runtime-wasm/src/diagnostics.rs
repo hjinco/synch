@@ -144,11 +144,6 @@ pub fn format_text(
     Ok(diagnostics::text(version, &records))
 }
 
-#[wasm_bindgen(js_name = syncPercent)]
-pub fn sync_percent(completed: f64, total: f64, known: bool) -> Option<f64> {
-    activity::percent(completed, total, known)
-}
-
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch, js_name=countSyncProgress)]

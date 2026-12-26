@@ -104,9 +104,11 @@ export function createAdaptiveBudget(mobile: boolean, total: number | null | und
 export function createEmptyEntryRecord(entry_id: string): import('../../src/store/entry-record').EntryRecord;
 
 /**
- * One byte per indexed vault path, in listing order.
+ * One byte per vault path, in listing order.
  */
 export function filterSyncPaths(paths: readonly string[], rules: import('../../src/rules/types').SyncFileRules, dir: string): Uint8Array;
+
+export function filterVaultConfigPaths(paths: readonly string[], rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): Uint8Array;
 
 /**
  * Return only conflict copies, keeping their position in the input batch.
@@ -163,8 +165,6 @@ export function socketDefaults(): import('../../src/transport/realtime/protocol'
 
 export function socketUrl(base: string, vault: string): string;
 
-export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
-
 export function vaultPathAliasKey(path: string): string;
 
 export function writeVaultBytes(writer: Pick<import('../../src/host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeText' | 'writeBinary'>, name: string, data: Uint8Array): Promise<void>;
@@ -186,6 +186,7 @@ export interface InitOutput {
     readonly createAdaptiveBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
+    readonly filterVaultConfigPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
@@ -217,7 +218,6 @@ export interface InitOutput {
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
-    readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
     readonly synccipher_encryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
