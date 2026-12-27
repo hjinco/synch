@@ -2,19 +2,19 @@ import { encodeId } from "../../../db/do/uuid";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { createBlobDeletion } from "../gc/deletion";
 import { BlobOperationLocks } from "../blobs/operation-locks";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { MAX_REPAIRABLE_STALE_STAGED_BLOBS } from "../../domain/vault-health/repair-policy";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { repairSyncState } from "./repair";
 import { createPauseControls } from "./pause";
-import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
+import { stageBlobForTest } from "../../../../../test/helpers/coordinator/fixtures";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import type { BlobObjectRepository } from "../ports/blob-objects";
 

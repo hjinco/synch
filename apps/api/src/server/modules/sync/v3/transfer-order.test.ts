@@ -1,11 +1,11 @@
-import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3-route";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3/route";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author } from "../../../../../test/helpers/vault-engine";
-import { uploadPlan } from "../../../../../test/helpers/upload-sessions";
-import { sealUpload } from "../../../../../test/helpers/v3-commit";
-import { beginHeaders, child, id, json, object, plan } from "../../../../../test/helpers/v3-client";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author } from "../../../../../test/helpers/coordinator/vault-engine";
+import { uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
+import { sealUpload } from "../../../../../test/helpers/v3/commit";
+import { beginHeaders, child, id, json, object, plan } from "../../../../../test/helpers/v3/client";
 
 afterEach(closeAllTestSqliteCoordinators);
 

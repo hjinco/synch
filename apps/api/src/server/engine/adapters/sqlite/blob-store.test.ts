@@ -9,12 +9,12 @@ import { GC_BATCH_SIZE } from "../../domain/gc/policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/gc/accounting";
 import { canReadBlob } from "../../application/blobs/references";
 import { enqueueBlobDeletion } from "../../application/blobs/lifecycle";
-import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
+import { stageBlobForTest } from "../../../../../test/helpers/coordinator/fixtures";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

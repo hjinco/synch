@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 import {
 	CoordinatorMaintenanceScheduler,

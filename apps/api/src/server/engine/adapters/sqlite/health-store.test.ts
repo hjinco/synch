@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as doSchema from "../../../db/do";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
-import { objectFixture } from "../../../../../test/helpers/v3-objects";
+import { objectFixture } from "../../../../../test/helpers/v3/objects";
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
@@ -14,7 +14,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

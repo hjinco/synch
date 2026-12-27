@@ -4,7 +4,7 @@ import { createLimitControls } from "./limits";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import type { VaultStateLimits } from "../../domain/vault-health/state";
 
 afterEach(() => {

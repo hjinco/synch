@@ -4,9 +4,9 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { expect, it } from "bun:test";
 import { S3BlobObjectStorage } from "../../src/deploy/runtimes/bun/s3-object-storage";
-import { expectCiphertext, json, mutation, object, plan } from "../helpers/v3-client";
-import { verifyStorageRecovery } from "../helpers/v3-recovery";
-import { commit, hello, states } from "../helpers/v3-socket";
+import { expectCiphertext, json, mutation, object, plan } from "../helpers/v3/client";
+import { verifyStorageRecovery } from "../helpers/v3/checks/recovery";
+import { commit, hello, states } from "../helpers/v3/socket";
 import { setupWithMaintenance } from "./v3-fixture";
 
 // Exercise signed requests and real stream termination over loopback.

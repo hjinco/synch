@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 
 afterEach(closeAllTestSqliteCoordinators);
 

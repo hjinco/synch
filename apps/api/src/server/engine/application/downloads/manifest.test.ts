@@ -1,10 +1,10 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
-import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
-import { commitMutation, sealUpload } from "../../../../../test/helpers/v3-commit";
-import { block, page } from "../../../../../test/helpers/v3-objects";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture } from "../../../../../test/helpers/coordinator/vault-engine";
+import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
+import { commitMutation, sealUpload } from "../../../../../test/helpers/v3/commit";
+import { block, page } from "../../../../../test/helpers/v3/objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { blobObjectKey } from "../../../platform/blob/object-key";
 import { READ_LEASE_MS } from "../../domain/transfers/download";

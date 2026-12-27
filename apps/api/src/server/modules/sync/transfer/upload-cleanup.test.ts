@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "bun:test";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/bun/local-disk-object-storage";
 import { BlobTransferService } from "./service";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { VaultActivity } from "../../../engine/application/vault/activity";
 import { BlobOperationLocks } from "../../../engine/application/blobs/operation-locks";
 import { createBlobOperations } from "../../../engine/application/blobs/uploads";
@@ -14,7 +14,7 @@ import { createBlobGc } from "../../../engine/application/gc/collector";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 
 let directory: string | undefined;
 afterEach(() => {

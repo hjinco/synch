@@ -13,60 +13,33 @@ import type {
 } from "../../../src/server/modules/sync/websocket/requests";
 import type { SocketSession } from "../../../src/server/engine";
 import {
-	apiRequest,
+	blobApi,
+	expectStatus,
 	initializeCoordinatorState,
 	issueSyncToken,
 	signUpAndCreateVault,
-} from "../../helpers/api";
+} from "../../helpers/cloudflare/api";
+import { testSession } from "../../helpers/coordinator/socket-session";
 
 export async function createSyncSession(localVaultId: string) {
 	const primary = await signUpAndCreateVault();
 	const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-	const session: SocketSession = {
-		userId: primary.userId,
-		localVaultId,
-		vaultId: primary.vaultId,
-		displayName: "Test user",
-		sid: "sid-1",
-		authExpiresAt: Number.MAX_SAFE_INTEGER,
-		wantsStorageStatus: false,
-		wantsPresence: false,
-		presenceEntryId: null,
-		presenceWatchEntryIds: [],
-	};
+	const session = testSession({ userId: primary.userId, vaultId: primary.vaultId, localVaultId, displayName: "Test user" });
 	return { primary, stub, session };
 }
 
 export async function createAuthorizedSyncSession(localVaultId: string) {
 	const fixture = await createSyncSession(localVaultId);
-	const { primary, session } = fixture;
-	const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, localVaultId);
-	return { ...fixture, session: { ...session, localVaultId: token.localVaultId }, token };
+	const { sessionCookie, vaultId } = fixture.primary;
+	const { token } = await issueSyncToken(sessionCookie, vaultId, localVaultId);
+	return { ...fixture, token, blobs: blobApi(vaultId, token) };
 }
 
-export async function uploadBlob(
-	vaultId: string,
-	syncToken: string,
-	blobId: string,
-	body: string,
-): Promise<void> {
-	await initializeCoordinatorState(vaultId);
-	const payload = new TextEncoder().encode(body);
-	const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${blobId}`, {
-		method: "PUT",
-		headers: {
-			authorization: `Bearer ${syncToken}`,
-			"x-blob-size": String(payload.byteLength),
-		},
-		body: payload,
-	});
-	expect(uploaded.status).toBe(201);
-}
-
-export async function createStagedSyncSession(localVaultId: string) {
+export async function createStagedSyncSession(localVaultId: string, body = "ciphertext") {
 	const fixture = await createAuthorizedSyncSession(localVaultId);
 	const blobId = crypto.randomUUID();
-	await uploadBlob(fixture.primary.vaultId, fixture.token.token, blobId, "ciphertext");
+	await initializeCoordinatorState(fixture.primary.vaultId);
+	await expectStatus(fixture.blobs.put(blobId, body), 201);
 	return { ...fixture, blobId };
 }
 
@@ -75,7 +48,6 @@ export async function commitMutation(
 	session: SocketSession,
 	mutation: CommitMutationPayload,
 ) {
-	await initializeCoordinatorState(session.vaultId);
 	const result = await runInDurableObject(stub, (coordinator) =>
 		coordinator.commitMutations(session, {
 			type: "commit_mutations",

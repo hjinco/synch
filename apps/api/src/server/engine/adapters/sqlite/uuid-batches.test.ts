@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "bun:test";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import { claimForDeletion, settleDeletion } from "../../application/gc/accounting";
 
 afterEach(closeAllTestSqliteCoordinators);

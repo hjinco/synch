@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "bun:test";
-import { testSocketSession } from "../../../../test/helpers/coordinator";
+import { testSocketSession } from "../../../../test/helpers/coordinator/fixtures";
 import { BunSocketGateway } from "./socket-gateway";
 
 function mockSocket(sent: number, session = testSocketSession()) {

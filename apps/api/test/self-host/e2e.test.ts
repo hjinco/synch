@@ -59,6 +59,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
       expect(storage.response.headers.get("cache-control")).toBe("no-store");
       expect(storage.json).toMatchObject({ storageUsedBytes: 0 });
       const ownerIdentity = await request(owner.sessionCookie, "/v1/auth/get-session");
+      expect(ownerIdentity.response.status).toBe(200);
+      expect(ownerIdentity.json.user.id).toBe(owner.userId);
       const organizationId = (await request(owner.sessionCookie, "/v1/organizations")).json.organizations[0].id as string;
       const wrapped = await createPasswordWrappedRemoteVaultKey("owner keeps a private passphrase");
       const created = await request(owner.sessionCookie, "/v1/vaults", "POST", { name: "Shared history", organizationId, initialWrapper: { kind: "password", envelope: wrapped.envelope } });

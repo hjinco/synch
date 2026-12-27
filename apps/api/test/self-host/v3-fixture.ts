@@ -3,9 +3,9 @@ import * as coordinator from "../../src/server/composition/coordinator";
 import { CoordinatorClient, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest } from "../helpers/api-client";
 import { runVaultClient } from "../helpers/vault-client.mjs";
-import { decodeDownload } from "../helpers/v3-binary";
-import { shareVault } from "../helpers/v3-sharing";
-import { syncDevice, testSocket, type Maintenance } from "../helpers/v3-socket";
+import { decodeDownload } from "../helpers/v3/binary";
+import { createSharingClient } from "../helpers/sharing";
+import { syncDevice, testSocket, type Maintenance } from "../helpers/v3/socket";
 import { deferServerCleanup, testCleanup, bootServer, connectSocket, decodeMessage, signUpAndCreateVault } from "./harness";
 
 export async function setup(storage?: BlobObjectStorage, cleanup = testCleanup()) {
@@ -28,7 +28,8 @@ export async function setup(storage?: BlobObjectStorage, cleanup = testCleanup()
 		const account = await api.signUpAccount({
 			email: "member@test.invalid", password: "another correct horse battery", name: "Member",
 		});
-		const revoke = await shareVault(createApiRequest(baseUrl, req => fetch(req)), vault, account, runVaultClient);
+		const { shareVault } = createSharingClient(api.asUser, runVaultClient);
+		const revoke = await shareVault(vault, account);
 		return { member: await bunDevice({ api, baseUrl }, account.sessionCookie, vault.vaultId), revoke };
 	}
 	return { owner: await client(), peer: await client(), otherVault, setQuota, invite };

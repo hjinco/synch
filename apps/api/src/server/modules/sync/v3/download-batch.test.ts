@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author } from "../../../../../test/helpers/vault-engine";
-import { decodeBatch, ref } from "../../../../../test/helpers/v3-batch-checks";
-import { id, json, plan } from "../../../../../test/helpers/v3-client";
-import { barrier, routeFixture } from "../../../../../test/helpers/v3-route";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author } from "../../../../../test/helpers/coordinator/vault-engine";
+import { decodeBatch, ref } from "../../../../../test/helpers/v3/checks/batch";
+import { id, json, plan } from "../../../../../test/helpers/v3/client";
+import { barrier, routeFixture } from "../../../../../test/helpers/v3/route";
 import { transfers } from "../../../db/do";
 
 afterEach(closeAllTestSqliteCoordinators);

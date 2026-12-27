@@ -5,9 +5,9 @@ import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runti
 import type { V3Mutation } from "../../../src/server/engine";
 import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";
 import { envelope } from "../../helpers/metadata-envelope";
-import { restoredSessions, uploadPlan } from "../../helpers/upload-sessions";
+import { restoredSessions, uploadPlan } from "../../helpers/coordinator/upload-sessions";
 import { testId } from "../../helpers/uuid";
-import { sealUpload } from "../../helpers/v3-commit";
+import { sealUpload } from "../../helpers/v3/commit";
 
 it.each(["before", "after"])("bounds Durable SQLite rows for 100 uploads %s the first health snapshot, edits and retries", async when => {
 	const vaultId = crypto.randomUUID();

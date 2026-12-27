@@ -3,15 +3,15 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { CoordinatorHealthStore } from "../../../server/engine/adapters/sqlite/health-store";
-import { restoredSessions, uploadPlan } from "../../../../test/helpers/upload-sessions";
-import { sealUpload } from "../../../../test/helpers/v3-commit";
+import { restoredSessions, uploadPlan } from "../../../../test/helpers/coordinator/upload-sessions";
+import { sealUpload } from "../../../../test/helpers/v3/commit";
 import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../test/helpers/sqlite-coordinator";
+} from "../../../../test/helpers/coordinator/sqlite";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

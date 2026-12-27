@@ -1,9 +1,9 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator";
-import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator/fixtures";
+import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 
 afterEach(() => {

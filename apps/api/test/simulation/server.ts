@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline";
 import { createTransferRoutes } from "../../src/server/modules/sync/v3/routes";
 import { mapSyncCoordinatorApplicationError } from "../../src/server/modules/sync/http/error-mapper";
-import { closeAllTestSqliteCoordinators } from "../helpers/sqlite-coordinator";
+import { closeAllTestSqliteCoordinators } from "../helpers/coordinator/sqlite";
 import { createVault, type LegacySnapshot } from "./vault";
 
 async function connect(snapshot?: LegacySnapshot) {

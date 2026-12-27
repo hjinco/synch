@@ -1,11 +1,11 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
-import { confirmUpload, uploadPlan } from "../../../../../test/helpers/upload-sessions";
-import { sealUpload } from "../../../../../test/helpers/v3-commit";
-import { block, page } from "../../../../../test/helpers/v3-objects";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
+import { confirmUpload, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
+import { sealUpload } from "../../../../../test/helpers/v3/commit";
+import { block, page } from "../../../../../test/helpers/v3/objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { createMetadataBudget } from "./metadata-budget";
 

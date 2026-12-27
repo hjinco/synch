@@ -1,10 +1,10 @@
 import { Buffer } from "node:buffer";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
-import { block, page } from "../../../../../test/helpers/v3-objects";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture } from "../../../../../test/helpers/coordinator/vault-engine";
+import { block, page } from "../../../../../test/helpers/v3/objects";
 import { testId } from "../../../../../test/helpers/uuid";
-import { confirmUpload, objectRequest, uploadPlan } from "../../../../../test/helpers/upload-sessions";
+import { confirmUpload, objectRequest, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
 import { SqliteUploadStore } from "../../adapters/sqlite/upload-store";
 import { SqliteV3ObjectStore } from "../../adapters/sqlite/v3-object-store";
 import { blobs, coordinatorState, mutationReceipts, objectMembers, transfers } from "../../../db/do";

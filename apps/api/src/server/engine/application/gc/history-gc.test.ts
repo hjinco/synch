@@ -1,8 +1,8 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import { GC_BATCH_SIZE } from "../../domain/gc/policy";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { CoordinatorMaintenanceScheduler } from "./maintenance-scheduler";
-import { createTestDurableObjectState, type TestJob } from "../../../../test/helpers/maintenance-state";
+import { createTestDurableObjectState, type TestJob } from "../../../../test/helpers/coordinator/maintenance-state";
 
 describe("CoordinatorMaintenanceScheduler", () => {
 	afterEach(() => {

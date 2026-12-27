@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { createStorageStatusBroadcast } from "./storage-status-broadcast";
 
 it("sends the latest usage once and cancels outstanding notifications on dispose", () => {

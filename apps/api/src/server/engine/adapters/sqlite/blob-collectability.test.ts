@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import { decideBlobCollection } from "../../domain/gc/policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/gc/accounting";
 import { canReadBlob } from "../../application/blobs/references";

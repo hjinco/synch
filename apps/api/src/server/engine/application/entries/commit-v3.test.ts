@@ -1,10 +1,10 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
-import { commitMutation, sealUpload } from "../../../../../test/helpers/v3-commit";
-import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
+import { commitMutation, sealUpload } from "../../../../../test/helpers/v3/commit";
+import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
 import { testId } from "../../../../../test/helpers/uuid";
 import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
 import { blobs, coordinatorState, entries, entryVersions, maintenanceJobs, mutationReceipts, transfers } from "../../../db/do";

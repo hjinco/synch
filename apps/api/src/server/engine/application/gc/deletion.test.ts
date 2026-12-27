@@ -1,7 +1,7 @@
 import { gcWindow } from "../../domain/gc/planner";
 import { afterEach, expect, it, vi } from "bun:test";
-import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
-import { createSqliteCoordinator, closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
+import { stageBlobForTest } from "../../../../../test/helpers/coordinator/fixtures";
+import { createSqliteCoordinator, closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";

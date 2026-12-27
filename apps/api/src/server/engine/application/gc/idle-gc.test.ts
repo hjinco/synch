@@ -1,7 +1,7 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture } from "../../../../../test/helpers/coordinator/vault-engine";
 import { GC_BATCH_SIZE, GC_QUIET_MS } from "../../domain/gc/policy";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 import { CoordinatorBlobGcQueries } from "../../adapters/sqlite/blob-gc-queries";

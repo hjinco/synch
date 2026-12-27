@@ -374,7 +374,8 @@
       "dependsOn": ["//#archive:simulation"],
       "inputs": [
         ".github/scripts/*sync-simulation.sh", "scripts/ci-sync-coverage.mjs", "tests/contracts/typescript/catalog.ts",
-        "apps/api/package.json", "apps/api/test/simulation/**", "apps/api/test/helpers/{engine-runtime,sqlite-coordinator,uuid}.ts",
+        "apps/api/package.json", "apps/api/test/simulation/**", "apps/api/test/helpers/uuid.ts",
+        "apps/api/test/helpers/coordinator/{engine-runtime,socket-session,sqlite}.ts",
         "apps/api/src/server/{engine,db,platform,modules/sync}/**", "apps/api/src/deploy/runtimes/bun/{storage-*,assets}.ts",
         "apps/api/drizzle-do/**", "!**/*.test.*"
       ]

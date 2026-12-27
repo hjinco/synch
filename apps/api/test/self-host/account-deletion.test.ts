@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { cookieHeader } from "../helpers/api-client";
 import { deferServerCleanup, testCleanup, bootServer, signUpAndCreateVault } from "./harness";
 
 it("requires vault removal, clears all sessions and lets the same email start over", async () => {
@@ -12,7 +13,7 @@ it("requires vault removal, clears all sessions and lets the same email start ov
 		method: "POST", headers, body: JSON.stringify({ email, password }),
 	});
 	expect(second.status).toBe(200);
-	const otherCookie = second.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+	const otherCookie = cookieHeader(second);
 	const status = () => fetch(baseUrl + "/v1/account/deletion", { headers });
 	const remove = (sessionCookie = cookie) => fetch(baseUrl + "/v1/account", {
 		method: "DELETE",

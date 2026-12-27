@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { expect, it } from "bun:test";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { BunSocketGateway } from "../../src/deploy/runtimes/bun/socket-gateway";
-import { integrationChecks } from "../helpers/v3-integration-checks";
-import { verifyRestart } from "../helpers/v3-recovery";
-import { hello } from "../helpers/v3-socket";
+import { integrationChecks } from "../helpers/v3/checks/integration";
+import { verifyRestart } from "../helpers/v3/checks/recovery";
+import { hello } from "../helpers/v3/socket";
 import { testCleanup, bootSubprocessServer, killAndWaitForExit, signUpAndCreateVault } from "./harness";
 import { bunDevice, setup, setupWithMaintenance } from "./v3-fixture";
 

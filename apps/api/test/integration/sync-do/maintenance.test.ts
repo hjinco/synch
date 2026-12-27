@@ -1,59 +1,24 @@
-import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "@synch/cloudflare-test/worker";
-import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "bun:test";
-
-import {
-	apiRequest,
-	initializeCoordinatorState,
-	issueSyncToken,
-	jsonRequest,
-	signUpAndCreateVault,
-} from "../../helpers/api";
-import { uploadBlob } from "./helpers";
+import { env } from "cloudflare:workers";
+import { expectStatus } from "../../helpers/cloudflare/api";
+import { testId } from "../../helpers/uuid";
+import { createStagedSyncSession } from "./helpers";
 
 describe("sync durable object maintenance integration", () => {
 	it("drains due maintenance jobs from the durable object alarm", async () => {
-		const primary = await signUpAndCreateVault();
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			testId("local-vault-alarm"),
-		);
-		const blobId = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobId, "alarm-body");
-
-		const scheduled = await runInDurableObject(stub, async (_instance, state) => {
-			const rows = state.storage.sql
-				.exec<{ key: string }>(
-					"SELECT key FROM maintenance_jobs ORDER BY key ASC",
-				)
-				.toArray();
-			return {
-				keys: rows.map((row) => row.key),
-				alarm: await state.storage.getAlarm(),
-			};
-		});
-
-		expect(scheduled.keys).toEqual(["blob_gc"]);
-		expect(scheduled.alarm).toEqual(expect.any(Number));
-
+		const { primary, stub, blobId } = await createStagedSyncSession(testId("alarm"), "alarm-body");
 		await runInDurableObject(stub, async (instance, state) => {
-			const expiredAt = Date.now() - 1;
-			state.storage.sql.exec(
-				"UPDATE blobs SET delete_after = ? WHERE blob_id = unhex(?, '-')",
-				expiredAt,
-				blobId,
-			);
-			state.storage.sql.exec(
-				"UPDATE maintenance_jobs SET due_at = ? WHERE key = 'blob_gc'",
-				expiredAt,
-			);
+			const { sql } = state.storage;
+			const jobs = () => sql.exec("SELECT key FROM maintenance_jobs ORDER BY key").toArray();
+			expect(jobs()).toEqual([{ key: "blob_gc" }]);
+			expect(await state.storage.getAlarm()).toEqual(expect.any(Number));
 
+			const expiredAt = Date.now() - 1;
+			sql.exec("UPDATE blobs SET delete_after = ? WHERE blob_id = unhex(?, '-')", expiredAt, blobId);
+			sql.exec("UPDATE maintenance_jobs SET due_at = ? WHERE key = 'blob_gc'", expiredAt);
 			await instance.alarm();
-			const deferred = state.storage.sql.exec<{ due_at: number }>(
+			const deferred = sql.exec<{ due_at: number }>(
 				"SELECT due_at FROM maintenance_jobs WHERE key = 'blob_gc'",
 			).one().due_at;
 			expect(deferred).toBeGreaterThan(Date.now());
@@ -63,46 +28,27 @@ describe("sync durable object maintenance integration", () => {
 			} finally {
 				clock.mockRestore();
 			}
-
-			const blob = state.storage.sql
-				.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId)
-				.toArray()[0];
-			const remainingJobs = state.storage.sql
-				.exec<{ key: string }>("SELECT key FROM maintenance_jobs ORDER BY key ASC")
-				.toArray();
-			expect(blob).toBeUndefined();
-			expect(remainingJobs).toEqual([]);
+			expect(sql.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId).toArray()).toEqual([]);
+			expect(jobs()).toEqual([]);
 		});
 
-		const row = await env.DB.prepare(
-			"SELECT vault_id, staged_blob_count FROM vault_sync_status WHERE vault_id = ?",
-		)
-			.bind(primary.vaultId)
-			.first<{ vault_id: string; staged_blob_count: number }>();
-		expect(row).toEqual({
-			vault_id: primary.vaultId,
-			staged_blob_count: 0,
-		});
+		const row = await env.DB.prepare("SELECT vault_id, staged_blob_count FROM vault_sync_status WHERE vault_id = ?")
+			.bind(primary.vaultId).first();
+		expect(row).toEqual({ vault_id: primary.vaultId, staged_blob_count: 0 });
 	});
 
-	it("retries a quota-limited PUT after reclaiming eligible bytes without changing the HTTP contract", async () => {
-		const primary = await signUpAndCreateVault();
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pressure"));
-		await uploadBlob(primary.vaultId, token.token, testId("abandoned"), "old");
+	it("retries a quota-limited PUT after reclaiming eligible bytes", async () => {
+		const { primary, stub, blobs, blobId } = await createStagedSyncSession(testId("pressure"), "old");
 		await runInDurableObject(stub, async (_instance, state) => {
 			state.storage.sql.exec("UPDATE coordinator_state SET storage_limit_bytes = 3 WHERE id = 1");
-			state.storage.sql.exec("UPDATE blobs SET delete_after = 1 WHERE blob_id = unhex(?, '-')", testId("abandoned"));
+			state.storage.sql.exec("UPDATE blobs SET delete_after = 1 WHERE blob_id = unhex(?, '-')", blobId);
 		});
 
-		const response = await apiRequest("/v1/vaults/" + primary.vaultId + "/blobs/" + testId("replacement"), {
-			method: "PUT",
-			headers: { authorization: "Bearer " + token.token, "x-blob-size": "3" },
-			body: "new",
-		});
-		expect(response.status).toBe(201);
-		expect(await env.SYNC_BLOBS.head(primary.vaultId + "/" + testId("abandoned"))).toBeNull();
-		expect(await (await env.SYNC_BLOBS.get(primary.vaultId + "/" + testId("replacement")))?.text()).toBe("new");
+		const replacement = testId("replacement");
+		await expectStatus(blobs.put(replacement, "new"), 201);
+		expect(await env.SYNC_BLOBS.head(`${primary.vaultId}/${blobId}`)).toBeNull();
+		const stored = await env.SYNC_BLOBS.get(`${primary.vaultId}/${replacement}`);
+		expect(await stored?.text()).toBe("new");
 		await runInDurableObject(stub, async (_instance, state) => {
 			expect(state.storage.sql.exec("SELECT storage_used_bytes FROM coordinator_state WHERE id = 1").one())
 				.toEqual({ storage_used_bytes: 3 });
@@ -110,52 +56,13 @@ describe("sync durable object maintenance integration", () => {
 	});
 
 	it("garbage-collects an uncommitted staged blob", async () => {
-		const primary = await signUpAndCreateVault();
-		await initializeCoordinatorState(primary.vaultId);
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("local-vault-blob"));
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const blobId = testId("blob-staged-gc");
-		const payload = new TextEncoder().encode("staged blob");
-
-		const uploaded = await jsonRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				method: "PUT",
-				headers: {
-					authorization: `Bearer ${token.token}`,
-					"x-blob-size": String(payload.byteLength),
-				},
-				body: payload,
-			},
-		);
-		expect(uploaded.response.status).toBe(201);
-
+		const { stub, blobId, blobs } = await createStagedSyncSession(testId("staged-gc"));
 		await runInDurableObject(stub, async (instance, state) => {
-			const expiredAt = Date.now() - 1;
-			state.storage.sql.exec(
-				"UPDATE blobs SET delete_after = ? WHERE blob_id = unhex(?, '-')",
-				expiredAt,
-				blobId,
-			);
-
+			const { sql } = state.storage;
+			sql.exec("UPDATE blobs SET delete_after = ? WHERE blob_id = unhex(?, '-')", Date.now() - 1, blobId);
 			await instance.runGc();
+			expect(sql.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId).toArray()).toEqual([]);
 		});
-
-		const missing = await jsonRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(missing.response.status).toBe(404);
-
-		const blobRow = await runInDurableObject(stub, async (_instance, state) => {
-			return state.storage.sql
-				.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId)
-				.toArray()[0];
-		});
-		expect(blobRow).toBeUndefined();
+		await expectStatus(blobs.get(blobId), 404);
 	});
 });

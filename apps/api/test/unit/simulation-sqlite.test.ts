@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
-import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../helpers/sqlite-coordinator";
+import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../helpers/coordinator/sqlite";
 
 afterEach(closeAllTestSqliteCoordinators);
 

@@ -1,136 +1,60 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
+import { apiRequestFor, cookieHeader, postJson } from "../../helpers/cloudflare/api";
+import { failDiscovery } from "./fake-idp-fetch";
+import { captureOidcDiagnostics } from "./oidc-helpers";
 
-import { installFailingFetch } from "./fake-idp-fetch";
-import { captureOidcDiagnostics, requestWithEnv, type RuntimeTestEnv } from "./helpers";
+const requestCount = 25;
 
-const FAKE_IDP_ISSUER = "https://fake-idp.test";
-const DISCOVERY_URL = `${FAKE_IDP_ISSUER}/.well-known/openid-configuration`;
-const OIDC_CLIENT_ID = "synch-test-client";
-const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
-const REQUEST_COUNT = 25;
-// Generous upper bound on emissions: proves boundedness (does not scale with
-// request count) without pinning to the exact constant the GREEN
-// implementation picks.
-const MAX_EXPECTED_DIAGNOSTIC_EMISSIONS = 3;
-
-function outageTestEnv(overrides: Partial<RuntimeTestEnv> = {}): RuntimeTestEnv {
-	return {
-		...env,
-		target: "managed",
-		// Bypasses the managed-edition email-verification requirement so these
-		// requests don't also need an EMAIL binding to construct Better Auth.
-		DEV_MODE: true,
-		OIDC_DISCOVERY_URL: DISCOVERY_URL,
-		OIDC_CLIENT_ID,
-		OIDC_CLIENT_SECRET,
-		...overrides,
-	};
-}
-
-async function issueBlobRequests(testEnv: RuntimeTestEnv, count: number): Promise<Response[]> {
-	// Blob transfers authenticate with sync tokens and must not perform
-	// unrelated identity-provider discovery.
-	const responses: Response[] = [];
-	for (let i = 0; i < count; i++) {
-		responses.push(
-			await requestWithEnv(`/v1/vaults/outage-vault/blobs/outage-blob-${i}`, testEnv, {
-				method: "GET",
-			}),
-		);
-	}
-	return responses;
-}
-
-async function flushMicrotasksAndTimers(): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, 50));
+function outage(mode: "reject" | "hang" = "reject") {
+	const discoveryUrl = "https://fake-idp.test/.well-known/openid-configuration";
+	const calls = failDiscovery(discoveryUrl, mode);
+	const request = apiRequestFor({
+		...env, DEV_MODE: true,
+		OIDC_DISCOVERY_URL: discoveryUrl,
+		OIDC_CLIENT_ID: "synch-test-client",
+		OIDC_CLIENT_SECRET: "test-oidc-client-secret",
+	});
+	const signIn = () => request("/v1/auth/sign-in/social", postJson({ provider: "oidc" }));
+	return { calls, request, signIn };
 }
 
 describe("OIDC init diagnostics during an IdP outage", () => {
-	let diagnostics: ReturnType<typeof captureOidcDiagnostics>;
-	let rejections: PromiseRejectionEvent[];
-	let onUnhandledRejection: (event: PromiseRejectionEvent) => void;
-
-	beforeEach(() => {
-		diagnostics = captureOidcDiagnostics();
-
-		rejections = [];
-		onUnhandledRejection = (event) => {
-			rejections.push(event);
-		};
-		addEventListener("unhandledrejection", onUnhandledRejection);
-	});
-
-	afterEach(() => {
-		removeEventListener("unhandledrejection", onUnhandledRejection);
-		diagnostics.restore();
-	});
-
-	it("does not start discovery for blob transfers or health checks", async () => {
-		installFailingFetch({ discoveryUrl: DISCOVERY_URL });
-		const testEnv = outageTestEnv();
-
-		await issueBlobRequests(testEnv, REQUEST_COUNT);
-		await requestWithEnv("/health", testEnv);
-		await flushMicrotasksAndTimers();
-
-		expect(diagnostics.entries()).toHaveLength(0);
+	it("serves health checks and skips discovery for blob transfers", async () => {
+		const diagnostics = captureOidcDiagnostics();
+		const { request, calls } = outage();
+		for (let i = 0; i < requestCount; i++) {
+			await request(`/v1/vaults/outage-vault/blobs/outage-blob-${i}`);
+		}
+		const health = await request("/health");
+		expect(health.status).toBe(200);
+		expect(await health.json()).toMatchObject({ ok: true, service: "synch-api", version: expect.any(String) });
+		// Allow deferred discovery attempts and rejections to reach the runner.
+		await new Promise(resolve => setTimeout(resolve, 50));
+		expect(calls()).toBe(0);
+		expect(diagnostics()).toHaveLength(0);
 	});
 
 	it("bounds diagnostics across explicit OIDC requests during an outage", async () => {
-		installFailingFetch({ discoveryUrl: DISCOVERY_URL });
-		for (let i = 0; i < REQUEST_COUNT; i++) {
-			const response = await requestWithEnv("/v1/auth/sign-in/social", outageTestEnv(), {
-				method: "POST", headers: { "content-type": "application/json" },
-				body: JSON.stringify({ provider: "oidc" }),
-			});
-			expect(response.status).toBe(503);
+		const diagnostics = captureOidcDiagnostics();
+		const { signIn } = outage();
+		for (let i = 0; i < requestCount; i++) {
+			expect((await signIn()).status).toBe(503);
 		}
-		expect(diagnostics.entries().length).toBeGreaterThanOrEqual(1);
-		expect(diagnostics.entries().length).toBeLessThanOrEqual(MAX_EXPECTED_DIAGNOSTIC_EMISSIONS);
-		expect(rejections).toHaveLength(0);
+		expect(diagnostics().length).toBeGreaterThanOrEqual(1);
+		expect(diagnostics().length).toBeLessThanOrEqual(3);
 	});
 
 	it("keeps password sessions working when discovery hangs, and bounds the OIDC response", async () => {
-		installFailingFetch({ discoveryUrl: DISCOVERY_URL }, "hang");
-		const testEnv = outageTestEnv();
-		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
-			method: "POST", headers: { "content-type": "application/json" },
-			body: JSON.stringify({ email: `${crypto.randomUUID()}@example.com`, name: "Owner", password: "existing-password-123" }),
-		});
+		const { request, signIn } = outage("hang");
+		const response = await request("/v1/auth/sign-up/email", postJson({
+			email: `${crypto.randomUUID()}@example.com`, name: "Owner", password: "existing-password-123",
+		}));
 		expect(response.status).toBe(200);
-		const cookie = response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
-		const session = await requestWithEnv("/v1/auth/get-session", testEnv, { headers: { cookie } });
+		const session = await request("/v1/auth/get-session", { headers: { cookie: cookieHeader(response) } });
 		expect(await session.json()).toMatchObject({ user: { name: "Owner" } });
-		const oidc = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
-			method: "POST", headers: { "content-type": "application/json" },
-			body: JSON.stringify({ provider: "oidc" }),
-		});
+		const oidc = await signIn();
 		expect(oidc.status).toBe(503);
 		expect(await oidc.json()).toMatchObject({ code: "OIDC_UNAVAILABLE" });
-		expect(rejections).toHaveLength(0);
 	}, 10_000);
-
-	it("does not turn a discovery failure into an unhandled rejection", async () => {
-		installFailingFetch({ discoveryUrl: DISCOVERY_URL });
-		const testEnv = outageTestEnv();
-
-		await issueBlobRequests(testEnv, REQUEST_COUNT);
-		await flushMicrotasksAndTimers();
-
-		expect(rejections).toHaveLength(0);
-	});
-
-	it("/health and static assets still respond while discovery is failing", async () => {
-		installFailingFetch({ discoveryUrl: DISCOVERY_URL });
-		const testEnv = outageTestEnv();
-
-		const response = await requestWithEnv("/health", testEnv);
-
-		// The throw happens inside plugin init, which only session-context
-		// consumers await. A partial-config throw is different: it happens
-		// before /health is even registered, and so takes /health down too.
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ ok: true, service: "synch-api", version: expect.any(String) });
-	});
 });

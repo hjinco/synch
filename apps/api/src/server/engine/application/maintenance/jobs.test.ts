@@ -5,7 +5,7 @@ import { CoordinatorMaintenanceScheduler } from "../../../../deploy/runtimes/clo
 import { runMaintenance } from "./jobs";
 import { ACTIVE_WITHOUT_RECENT_COMMIT_MS } from "../../domain/vault-health/health-policy";
 import type { HealthStateStore, VaultHealthSnapshot } from "../ports/health-store";
-import { createTestDurableObjectState, type TestJob } from "../../../../../test/helpers/maintenance-state";
+import { createTestDurableObjectState, type TestJob } from "../../../../../test/helpers/coordinator/maintenance-state";
 
 const noSockets = { listSocketSessions: () => [] };
 

@@ -1,8 +1,8 @@
 import { createVaultEngine, PersistentMaintenanceScheduler, type BlobObjectRepository } from "../../src/server/engine";
 import { blobObjectKey, blobObjectKeyPrefix } from "../../src/server/platform/blob/object-key";
 import { blobs, coordinatorState } from "../../src/server/db/do";
-import { createTestRuntime } from "../helpers/engine-runtime";
-import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "../helpers/sqlite-coordinator";
+import { createTestRuntime } from "../helpers/coordinator/engine-runtime";
+import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "../helpers/coordinator/sqlite";
 import { testId } from "../helpers/uuid";
 
 // The engine owns all revisions, transfers, access checks and receipts. Only

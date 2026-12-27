@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { confirmUpload, objectRequest, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { confirmUpload, objectRequest, restoredSessions, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
 import { testId } from "../../../../../test/helpers/uuid";
-import { block } from "../../../../../test/helpers/v3-objects";
-import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { block } from "../../../../../test/helpers/v3/objects";
+import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import {
 	openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle,
 } from "../../../../deploy/runtimes/bun/storage-handle";

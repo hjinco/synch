@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import { VerifiedBlock } from "../../../engine";
-import { testSocketSession } from "../../../../../test/helpers/coordinator";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author } from "../../../../../test/helpers/vault-engine";
-import { binaryFrame, uploadFrame } from "../../../../../test/helpers/v3-binary";
-import { digest, id, json, mutation, object, plan, type Plan } from "../../../../../test/helpers/v3-client";
+import { testSocketSession } from "../../../../../test/helpers/coordinator/fixtures";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author } from "../../../../../test/helpers/coordinator/vault-engine";
+import { binaryFrame, uploadFrame } from "../../../../../test/helpers/v3/binary";
+import { digest, id, json, mutation, object, plan, type Plan } from "../../../../../test/helpers/v3/client";
 import { hashRequest } from "../../../engine/application/digest";
 import { canonicalMutation } from "../../../engine/domain/replication/v3-mutation";
-import { barrier, blockMutation, routeFixture } from "../../../../../test/helpers/v3-route";
+import { barrier, blockMutation, routeFixture } from "../../../../../test/helpers/v3/route";
 import { decodeSocketMessage } from "../websocket/protocol";
 import { decodeBlockCommit } from "./socket-files";
 

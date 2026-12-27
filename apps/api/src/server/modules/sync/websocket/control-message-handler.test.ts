@@ -3,9 +3,9 @@ import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import {
 	createMockCoordinatorSocketService, socketServiceMock, testSocketSession,
-} from "../../../../../test/helpers/coordinator";
-import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
+} from "../../../../../test/helpers/coordinator/fixtures";
+import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import { createCoordinatorApi } from "../coordinator-api";
 import { CoordinatorControlMessageHandler } from "./control-message-handler";
 import { parseClientControlMessage } from "./protocol";

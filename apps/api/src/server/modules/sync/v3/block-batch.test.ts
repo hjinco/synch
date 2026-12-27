@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
-import { batchBody, batchHeaders, id, json, object, plan, transferClient } from "../../../../../test/helpers/v3-client";
-import { barrier, blockMutation, routeFixture as fixture } from "../../../../../test/helpers/v3-route";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/coordinator/sqlite";
+import { batchBody, batchHeaders, id, json, object, plan, transferClient } from "../../../../../test/helpers/v3/client";
+import { barrier, blockMutation, routeFixture as fixture } from "../../../../../test/helpers/v3/route";
 import { SqliteUploadStore } from "../../../engine/adapters/sqlite/upload-store";
 import { readBlockBatch } from "./block-batch";
 import { bounded } from "./request";
 import { SyncCoordinatorApplicationError, VerifiedBlock } from "../../../engine";
-import { author } from "../../../../../test/helpers/vault-engine";
+import { author } from "../../../../../test/helpers/coordinator/vault-engine";
 
 afterEach(closeAllTestSqliteCoordinators);
 

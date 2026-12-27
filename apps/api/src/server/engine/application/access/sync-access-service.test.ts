@@ -1,5 +1,5 @@
 import { testId } from "../../../../../test/helpers/uuid";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { SyncAccessSnapshot } from "../../domain/access/decisions";
 import { CoordinatorSyncAccessService } from "./sync-access-service";
@@ -9,8 +9,8 @@ import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
-import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
+import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator/fixtures";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

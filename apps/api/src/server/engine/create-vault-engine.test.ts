@@ -1,9 +1,9 @@
 import { testId } from "../../../test/helpers/uuid";
-import { createTestRuntime } from "../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../test/helpers/coordinator/engine-runtime";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createMockCoordinatorSocketService, socketServiceMock, testSocketSession } from "../../../test/helpers/coordinator";
-import { closeAllTestSqliteCoordinators } from "../../../test/helpers/sqlite-coordinator";
-import { author, createTestEngine } from "../../../test/helpers/vault-engine";
+import { createMockCoordinatorSocketService, socketServiceMock, testSocketSession } from "../../../test/helpers/coordinator/fixtures";
+import { closeAllTestSqliteCoordinators } from "../../../test/helpers/coordinator/sqlite";
+import { author, createTestEngine } from "../../../test/helpers/coordinator/vault-engine";
 import { CoordinatorControlMessageHandler, createCoordinatorApi } from "../modules/sync";
 import { PersistentMaintenanceScheduler } from "./adapters/sqlite/persistent-maintenance-scheduler";
 

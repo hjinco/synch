@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 
 import * as schema from "../../../src/server/db/do";
 import { CoordinatorEntryStore } from "../../../src/server/engine/adapters/sqlite/entry-store";
-import { createAuthorizedSyncSession, createStagedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
+import { commitMutation, createStagedSyncSession, createSyncSession, listEntryStates } from "./helpers";
 
 describe("sync durable object entry-state integration", () => {
 	it("seeks first and late pages with bounded reads even when many entries share a sequence", async () => {
@@ -52,20 +52,22 @@ describe("sync durable object entry-state integration", () => {
 
 	it("stores UUIDs as 16 bytes and resolves a full filter page using the original wire IDs", async () => {
 		const local = crypto.randomUUID();
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(local);
-		const blobId = crypto.randomUUID();
+		const body = "encrypted-body";
+		const { primary, stub, session, blobId } = await createStagedSyncSession(local, body);
 		const entryId = crypto.randomUUID();
 		const mutationId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, token.token, blobId, "encrypted-body");
 		await commitMutation(stub, session, {
 			mutationId, entryId, op: "upsert", baseRevision: 0, blobId, encryptedMetadata: "encrypted",
 		});
+		const query = { sinceCursor: 0, targetCursor: null, after: null, limit: 10 };
+		const expected = { entryId, blobId, blobSize: new TextEncoder().encode(body).byteLength };
 		const page = await listEntryStates(stub, session, {
-			sinceCursor: 0, targetCursor: null, after: null, limit: 10,
+			...query,
 			entryIds: [...Array.from({ length: 99 }, () => crypto.randomUUID()), entryId],
 		});
 		expect(page).not.toHaveProperty("totalEntries");
-		expect(page.entries).toMatchObject([{ entryId, blobId, blobSize: 14 }]);
+		expect(page.entries).toMatchObject([expected]);
+		expect((await listEntryStates(stub, session, query)).entries).toMatchObject([expected]);
 		await runInDurableObject(stub, (_instance, state) => {
 			const row = state.storage.sql.exec(`
 				SELECT typeof(entry_id) AS kind, length(entry_id) AS bytes,
@@ -80,57 +82,22 @@ describe("sync durable object entry-state integration", () => {
 		});
 	});
 
-	it("reports the uploaded encrypted body size in entry-state responses", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("size-device"));
-		const body = "encrypted-body";
-		await uploadBlob(primary.vaultId, token.token, testId("sized-blob"), body);
-		await commitMutation(stub, session, {
-			mutationId: testId("sized-mutation"), entryId: testId("sized-entry"), op: "upsert", baseRevision: 0,
-			blobId: testId("sized-blob"), encryptedMetadata: "encrypted-metadata",
-		});
-		const page = await listEntryStates(stub, session, {
-			sinceCursor: 0, targetCursor: null, after: null, limit: 10,
-		});
-		expect(page.entries).toEqual([expect.objectContaining({
-			blobId: testId("sized-blob"), blobSize: new TextEncoder().encode(body).byteLength,
-		})]);
-	});
-
 	it("returns latest entry-state deltas with retained delete tombstones", async () => {
 		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-entry-states"));
 
-		await commitMutation(stub, session, {
-			mutationId: testId("entry-state-a-1"),
-			entryId: testId("entry-a"),
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-a-1",
-		});
-		await commitMutation(stub, session, {
-			mutationId: testId("entry-state-a-2"),
-			entryId: testId("entry-a"),
-			op: "upsert",
-			baseRevision: 1,
-			blobId,
-			encryptedMetadata: "meta-a-2",
-		});
-		await commitMutation(stub, session, {
-			mutationId: testId("entry-state-b-1"),
-			entryId: testId("entry-b"),
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-b-1",
-		});
-		await commitMutation(stub, session, {
-			mutationId: testId("entry-state-b-2"),
-			entryId: testId("entry-b"),
-			op: "delete",
-			baseRevision: 1,
-			blobId: null,
-			encryptedMetadata: "meta-b-delete",
-		});
+		const first = testId("entry-a");
+		const second = testId("entry-b");
+		for (const [label, entryId, baseRevision, op] of [
+			["a-1", first, 0, "upsert"],
+			["a-2", first, 1, "upsert"],
+			["b-1", second, 0, "upsert"],
+			["b-delete", second, 1, "delete"],
+		] as const) {
+			await commitMutation(stub, session, {
+				mutationId: testId(`entry-state-${label}`), entryId, op, baseRevision,
+				blobId: op === "delete" ? null : blobId, encryptedMetadata: `meta-${label}`,
+			});
+		}
 
 		const page = await listEntryStates(stub, session, {
 			sinceCursor: 0,
@@ -142,39 +109,26 @@ describe("sync durable object entry-state integration", () => {
 		expect(page).not.toHaveProperty("totalEntries");
 		expect(page).toMatchObject({
 			targetCursor: 4, hasMore: true,
-			nextAfter: { updatedSeq: 2, entryId: testId("entry-a") },
+			nextAfter: { updatedSeq: 2, entryId: first },
 		});
 		const last = await listEntryStates(stub, session, {
 			sinceCursor: 0, targetCursor: page.targetCursor, after: page.nextAfter, limit: 1,
 		});
 		expect(last).not.toHaveProperty("totalEntries");
 		expect(last).toMatchObject({ targetCursor: 4, hasMore: false, nextAfter: null });
-		expect(page.entries).toHaveLength(1);
-		expect([...page.entries, ...last.entries]).toEqual([
-			expect.objectContaining({
-				entryId: testId("entry-a"),
-				revision: 2,
-				encryptedMetadata: "meta-a-2",
-				deleted: false,
-				updatedSeq: 2,
-			}),
-			expect.objectContaining({
-				entryId: testId("entry-b"),
-				revision: 2,
-				encryptedMetadata: "meta-b-delete",
-				blobSize: null,
-				deleted: true,
-				updatedSeq: 4,
-			}),
-		]);
+		expect(page.entries).toMatchObject([{
+			entryId: first, revision: 2, encryptedMetadata: "meta-a-2", deleted: false, updatedSeq: 2,
+		}]);
+		expect(last.entries).toMatchObject([{
+			entryId: second, revision: 2, encryptedMetadata: "meta-b-delete", blobSize: null, deleted: true, updatedSeq: 4,
+		}]);
 
 		const recovered = await listEntryStates(stub, session, {
 			sinceCursor: 0, targetCursor: null, after: null, limit: 100,
-			entryIds: [testId("entry-b"), ...Array.from({ length: 99 }, (_, index) => testId(`missing-${index}`))],
+			entryIds: [second, ...Array.from({ length: 99 }, (_, index) => testId(`missing-${index}`))],
 		});
-		expect(recovered).toMatchObject({ targetCursor: 4, hasMore: false });
-		expect(recovered.entries).toEqual([expect.objectContaining({
-			entryId: testId("entry-b"), revision: 2, deleted: true,
-		})]);
+		expect(recovered).toMatchObject({
+			targetCursor: 4, hasMore: false, entries: [{ entryId: second, revision: 2, deleted: true }],
+		});
 	});
 });

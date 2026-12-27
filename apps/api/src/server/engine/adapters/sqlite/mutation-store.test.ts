@@ -6,7 +6,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

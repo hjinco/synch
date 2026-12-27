@@ -1,11 +1,11 @@
 import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { afterEach, expect, it } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
-import { confirmUpload, uploadPlan } from "../../../../../test/helpers/upload-sessions";
-import { commitMutation, sealUpload } from "../../../../../test/helpers/v3-commit";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture } from "../../../../../test/helpers/coordinator/vault-engine";
+import { confirmUpload, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
+import { commitMutation, sealUpload } from "../../../../../test/helpers/v3/commit";
 import { testId } from "../../../../../test/helpers/uuid";
-import { block } from "../../../../../test/helpers/v3-objects";
+import { block } from "../../../../../test/helpers/v3/objects";
 import { entryVersions, mutationReceipts } from "../../../db/do";
 import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import type { ContentRef, V3Mutation } from "../../domain/replication/v3-mutation";

@@ -1,12 +1,12 @@
 import { uploadBody, type UploadSource } from "./upload-source";
-import { socketServiceMock, testSocketSession } from "../../../../../test/helpers/coordinator";
+import { socketServiceMock, testSocketSession } from "../../../../../test/helpers/coordinator/fixtures";
 import { createCoordinatorApi } from "../coordinator-api";
 import { CoordinatorControlMessageHandler } from "../websocket/control-message-handler";
-import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3-route";
+import { barrier, blockMutation, holdBody, routeFixture as fixture } from "../../../../../test/helpers/v3/route";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
-import { author } from "../../../../../test/helpers/vault-engine";
-import { beginHeaders, child, id, json, mutation, object, plan } from "../../../../../test/helpers/v3-client";
+import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/coordinator/sqlite";
+import { author } from "../../../../../test/helpers/coordinator/vault-engine";
+import { beginHeaders, child, id, json, mutation, object, plan } from "../../../../../test/helpers/v3/client";
 
 afterEach(closeAllTestSqliteCoordinators);
 

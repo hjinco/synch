@@ -10,7 +10,7 @@ import { V3_DELETE_GRACE_MS } from "../../../src/server/engine/domain/gc/policy"
 import { V3_UPLOAD_IDLE_MS } from "../../../src/server/engine/domain/blobs/v3-objects";
 import { blobObjectKey } from "../../../src/server/platform/blob/object-key";
 import { testId } from "../../helpers/uuid";
-import { block, objectFixture, page } from "../../helpers/v3-objects";
+import { block, objectFixture, page } from "../../helpers/v3/objects";
 
 function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
 	handle: DurableObjectCoordinatorStorageHandle;

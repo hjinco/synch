@@ -1,6 +1,6 @@
 import { gcWindow } from "../../domain/gc/planner";
 import { Buffer } from "node:buffer";
-import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
+import { block, objectFixture } from "../../../../../test/helpers/v3/objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -11,12 +11,12 @@ import type { EntryVersionRecord, CommittedEntry } from "../../domain/replicatio
 import { claimForDeletion, settleDeletion } from "../../application/gc/accounting";
 import { purgeEntryHistory } from "../../application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "./unit-of-work";
-import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
+import { stageBlobForTest } from "../../../../../test/helpers/coordinator/fixtures";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 
 afterEach(closeAllTestSqliteCoordinators);
 const entry: CommittedEntry = {

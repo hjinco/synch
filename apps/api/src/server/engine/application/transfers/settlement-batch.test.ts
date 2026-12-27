@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../../test/helpers/sqlite-coordinator";
-import { objectRequest, uploadPlan } from "../../../../../test/helpers/upload-sessions";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
+import { closeAllTestSqliteCoordinators, createSqliteCoordinator } from "../../../../../test/helpers/coordinator/sqlite";
+import { objectRequest, uploadPlan } from "../../../../../test/helpers/coordinator/upload-sessions";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import { createSettlementBatch } from "./settlement-batch";
 
 afterEach(closeAllTestSqliteCoordinators);

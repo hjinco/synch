@@ -4,9 +4,9 @@ import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from ".
 import { createBlobDeletion } from "../gc/deletion";
 import { BlobOperationLocks } from "./operation-locks";
 import { testId } from "../../../../../test/helpers/uuid";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { createGcFixture, author } from "../../../../../test/helpers/vault-engine";
-import { objectFixture, block, page } from "../../../../../test/helpers/v3-objects";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { createGcFixture, author } from "../../../../../test/helpers/coordinator/vault-engine";
+import { objectFixture, block, page } from "../../../../../test/helpers/v3/objects";
 import { blobs, objectMembers, transfers } from "../../../db/do";
 import { eq } from "drizzle-orm";
 import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";

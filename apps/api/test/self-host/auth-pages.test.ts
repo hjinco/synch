@@ -5,20 +5,12 @@ import path from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parseOidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
 import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/modules/auth/oidc/auth";
-import { uniqueId } from "../helpers/api-client";
+import { cookieHeader, uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
 import { deferServerCleanup, testCleanup, API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer } from "./harness";
 
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
-
-function setCookieHeader(response: Response): string {
-	return response.headers
-		.getSetCookie()
-		.map((pair) => pair.split(";")[0] ?? "")
-		.filter(Boolean)
-		.join("; ");
-}
 
 async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: string }> {
 	const response = await fetch(`${baseUrl}/v1/auth/sign-in/social`, {
@@ -36,7 +28,7 @@ async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: str
 			`sign-in/social did not return an authorization url (status ${response.status})`,
 		);
 	}
-	return { url: new URL(body.url), cookie: setCookieHeader(response) };
+	return { url: new URL(body.url), cookie: cookieHeader(response) };
 }
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
@@ -131,7 +123,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		expect(callback.status).toBe(302);
 
 		const session = await fetch(`${baseUrl}/v1/auth/get-session`, {
-			headers: { cookie: setCookieHeader(callback), origin: baseUrl },
+			headers: { cookie: cookieHeader(callback), origin: baseUrl },
 		});
 		expect(session.status).toBe(200);
 		const sessionJson = (await session.json()) as { user?: { email?: string } } | null;
@@ -224,7 +216,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		expect(callback.status).toBe(302);
 
 		const session = await fetch(`${baseUrl}/v1/auth/get-session`, {
-			headers: { cookie: setCookieHeader(callback), origin: baseUrl },
+			headers: { cookie: cookieHeader(callback), origin: baseUrl },
 		});
 		expect(session.status).toBe(200);
 		const sessionJson = (await session.json()) as { user?: { email?: string } } | null;

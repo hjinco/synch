@@ -1,7 +1,7 @@
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import type { PurgeInput } from "../../domain/replication/types";
 import { staleStagedBlobReason, STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";

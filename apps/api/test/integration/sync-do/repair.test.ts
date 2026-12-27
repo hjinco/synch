@@ -1,28 +1,45 @@
-import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "@synch/cloudflare-test/worker";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "bun:test";
+import { env } from "cloudflare:workers";
+import {
+	apiRequest,
+	apiRequestFor,
+	asUser,
+	blobApi,
+	expectStatus,
+	issueSyncToken,
+	postJson,
+	readJson,
+	signUpAccount,
+} from "../../helpers/cloudflare/api";
+import { openSyncSocket, socketRequest } from "../../helpers/cloudflare/socket";
+import { testId } from "../../helpers/uuid";
+import { blockMutation, expectCiphertext, json, plan, transferClient } from "../../helpers/v3/client";
+import { createAuthorizedSyncSession, createStagedSyncSession } from "./helpers";
 
-import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
-import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
-import { createAuthorizedSyncSession, uploadBlob } from "./helpers";
-import { expectCiphertext, json, mutation, plan, transferClient } from "../../helpers/v3-client";
+function adminApi(vaultId: string) {
+	const ADMIN_TOKEN = "integration-admin-token";
+	const request = apiRequestFor({ ...env, ADMIN_TOKEN });
+	const headers = { authorization: `Bearer ${ADMIN_TOKEN}` };
+	const base = `/admin/v1/vaults/${vaultId}`;
+	return {
+		state: () => request(`${base}/sync-state`, { headers }),
+		pause: (reason: string) => request(`${base}/sync-pause`, postJson({ reason }, headers)),
+		resume: () => request(`${base}/sync-resume`, postJson(undefined, headers)),
+		repair: () => request(`${base}/sync-repair`, postJson(undefined, headers)),
+	};
+}
 
-const ADMIN_TOKEN = "integration-admin-token";
+async function expectPaused(response: Promise<Response>) {
+	expect(await readJson(response, 503)).toMatchObject({ error: "sync_paused" });
+}
 
-describe("admin sync repair integration", () => {
+describe("admin sync repair", () => {
 	it("repairs an unreferenced stale staged blob through the admin API", async () => {
-		const primary = await signUpAndCreateVault();
-		const syncToken = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			testId("repair-device"),
-		);
-		const blobId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, syncToken.token, blobId, "stale blob");
-
+		const localVaultId = testId("repair-device");
+		const { primary, stub, blobs, blobId } = await createStagedSyncSession(localVaultId, "stale blob");
+		const { vaultId, sessionCookie } = primary;
 		const now = Date.now();
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
 			state.storage.sql.exec(
 				"UPDATE blobs SET created_at = ?, last_uploaded_at = ?, delete_after = ? WHERE blob_id = unhex(?, '-')",
@@ -38,206 +55,112 @@ describe("admin sync repair integration", () => {
 			);
 		});
 
-		const pausedToken = await apiRequest("/v1/sync/token", {
-			method: "POST",
-			headers: { cookie: primary.sessionCookie, "content-type": "application/json" },
-			body: JSON.stringify({ vaultId: primary.vaultId, localVaultId: testId("repair-device") }),
-		});
-		expect(pausedToken.status).toBe(503);
-		expect(await pausedToken.json()).toMatchObject({ error: "sync_paused" });
-
-		const repaired = await adminRepairRequest(primary.vaultId);
-		const body = (await repaired.json()) as {
-			status: string;
-			deletedStagedBlobCount: number;
-			remainingStaleStagedBlobCount: number;
-		};
-
-		expect(repaired.status).toBe(200);
-		expect(body).toMatchObject({
+		await expectPaused(asUser(primary).post("/v1/sync/token", { vaultId, localVaultId }));
+		expect(await readJson(adminApi(vaultId).repair())).toMatchObject({
 			status: "repaired",
 			deletedStagedBlobCount: 1,
 			remainingStaleStagedBlobCount: 0,
 		});
-
-		const missing = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{ headers: { authorization: `Bearer ${syncToken.token}` } },
-		);
-		expect(missing.status).toBe(404);
-
-		const state = await runInDurableObject(stub, async (_instance, durableState) => ({
-			pause: durableState.storage.sql
-				.exec<{ sync_paused_at: number | null }>(
-					"SELECT sync_paused_at FROM coordinator_state WHERE id = 1",
-				)
-				.toArray()[0]?.sync_paused_at ?? null,
-			blob: durableState.storage.sql
-				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId)
-				.toArray()[0],
-		}));
-		expect(state.pause).toBeNull();
-		expect(state.blob).toBeUndefined();
-		const renewed = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("repair-device"));
-		await uploadBlob(primary.vaultId, renewed.token, blobId, "retry after repair");
-		const downloaded = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
-			headers: { authorization: `Bearer ${renewed.token}` },
+		await expectStatus(blobs.get(blobId), 404);
+		await runInDurableObject(stub, async (_instance, state) => {
+			const { sql } = state.storage;
+			expect(sql.exec("SELECT sync_paused_at FROM coordinator_state WHERE id = 1").one().sync_paused_at).toBeNull();
+			expect(sql.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId).toArray()).toEqual([]);
 		});
+
+		const renewed = await issueSyncToken(sessionCookie, vaultId, localVaultId);
+		const active = blobApi(vaultId, renewed.token);
+		await expectStatus(active.put(blobId, "retry after repair"), 201);
+		const downloaded = await expectStatus(active.get(blobId), 200);
 		expect(await downloaded.text()).toBe("retry after repair");
-
-	});
-});
-
-async function adminRepairRequest(vaultId: string): Promise<Response> {
-	return adminRequest(vaultId, "sync-repair");
-}
-
-async function adminRequest(vaultId: string, action: string, reason?: string): Promise<Response> {
-	const origin = process.env.BETTER_AUTH_URL ?? "http://localhost";
-	const url = new URL(`/admin/v1/vaults/${encodeURIComponent(vaultId)}/${action}`, origin);
-	const request = new Request(url, {
-		method: action === "sync-state" ? "GET" : "POST",
-		body: reason ? JSON.stringify({ reason }) : undefined,
-		headers: {
-			"content-type": "application/json",
-			origin: url.origin,
-			referer: `${url.origin}/`,
-			authorization: `Bearer ${ADMIN_TOKEN}`,
-		},
 	});
 
-	return await createManagedApp(
-		{ ...env, ADMIN_TOKEN } as typeof env,
-		request,
-	).fetch(request);
-}
-
-
-describe("admin sync pause integration", () => {
 	it("blocks socket reconnects and blob transfers until resume, preserving stored ciphertext", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
-		const blobId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, token.token, blobId, "keep this ciphertext");
-		const headers = { authorization: `Bearer ${token.token}` };
-		const socketUrl = `/v1/vaults/${primary.vaultId}/socket`;
-		const opened = await apiRequest(socketUrl, { headers: { ...headers, upgrade: "websocket" } });
-		expect(opened.status).toBe(101);
-		const socket = opened.webSocket!;
-		socket.accept();
-		const closed = new Promise<CloseEvent>((resolve) => socket.addEventListener("close", resolve, { once: true }));
-
-		const paused = await adminRequest(primary.vaultId, "sync-pause", "excessive requests");
-		expect(paused.status).toBe(200);
-		const pauseState = await paused.json();
+		const localVaultId = testId("pause-device");
+		const { primary, token, blobs, blobId } = await createStagedSyncSession(localVaultId, "keep this ciphertext");
+		const { vaultId, sessionCookie } = primary;
+		const { closed } = await openSyncSocket(vaultId, token, "bearer");
+		const admin = adminApi(vaultId);
+		const pauseState = await readJson(admin.pause("excessive requests"));
 		expect(pauseState).toMatchObject({ syncPause: { reason: "manual: excessive requests" } });
-		const close = await closed;
-		expect(close.code).toBe(1013);
-		expect(close.reason).toBe("sync paused for vault repair");
-		expect(await (await adminRequest(primary.vaultId, "sync-state")).json()).toEqual(pauseState);
-		expect(await (await adminRequest(primary.vaultId, "sync-pause", "retry")).json()).toEqual(pauseState);
-		expect((await adminRepairRequest(primary.vaultId)).status).toBe(409);
+		expect(await closed).toMatchObject({ code: 1013, reason: "sync paused for vault repair" });
+		expect(await readJson(admin.state())).toEqual(pauseState);
+		expect(await readJson(admin.pause("retry"))).toEqual(pauseState);
+		await expectStatus(admin.repair(), 409);
 
-		const blockedUrl = `/v1/vaults/${primary.vaultId}/blobs/${crypto.randomUUID()}`;
-		const blobUrl = `/v1/vaults/${primary.vaultId}/blobs/${blobId}`;
-		const requests: [string, RequestInit][] = [
-			[socketUrl, { headers: { ...headers, upgrade: "websocket" } }],
-			[blobUrl, { headers }],
-			[blockedUrl, { method: "PUT", headers: { ...headers, "x-blob-size": "1" }, body: "x" }],
-		];
-		for (const [url, init] of requests) {
-			const response = await apiRequest(url, init);
-			expect(response.status).toBe(503);
-			expect(await response.json()).toMatchObject({ error: "sync_paused" });
-		}
+		const blockedId = crypto.randomUUID();
+		await expectPaused(socketRequest(vaultId, token, "bearer"));
+		await expectPaused(blobs.get(blobId));
+		await expectPaused(blobs.put(blockedId, "x"));
 
-		expect(await (await adminRequest(primary.vaultId, "sync-resume")).json()).toEqual({ syncPause: null });
-		expect((await apiRequest(blockedUrl, { headers })).status).toBe(404);
-		const downloaded = await apiRequest(blobUrl, { headers });
+		expect(await readJson(admin.resume())).toEqual({ syncPause: null });
+		await expectStatus(blobs.get(blockedId), 404);
+		const downloaded = await expectStatus(blobs.get(blobId), 200);
 		expect(await downloaded.text()).toBe("keep this ciphertext");
-		await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
+		await issueSyncToken(sessionCookie, vaultId, localVaultId);
 	});
-});
 
-it("allows an authorized explicit restart but never resumes through automatic token refresh", async () => {
-	const owner = await signUpAndCreateVault();
-	const other = await signUpAndCreateVault();
-	const token = await issueSyncToken(owner.sessionCookie, owner.vaultId, testId("restart-device"));
-	await uploadBlob(owner.vaultId, token.token, crypto.randomUUID(), "preserve");
-	expect((await adminRequest(owner.vaultId, "sync-pause", "manual restart test")).status).toBe(200);
-	const requestToken = (cookie: string, resumeSync?: boolean) => apiRequest("/v1/sync/token", {
-		method: "POST", headers: { cookie, "content-type": "application/json" },
-		body: JSON.stringify({ vaultId: owner.vaultId, localVaultId: testId("restart-device"), ...(resumeSync ? { resumeSync } : {}) }),
-	});
-	const refresh = await requestToken(owner.sessionCookie);
-	expect(refresh.status).toBe(503);
-	expect(await refresh.json()).toMatchObject({ error: "sync_paused" });
-	expect(await (await adminRequest(owner.vaultId, "sync-state")).json()).toMatchObject({ syncPause: { reason: "manual: manual restart test" } });
-	expect((await requestToken(other.sessionCookie, true)).status).toBe(403);
-	expect(await (await adminRequest(owner.vaultId, "sync-state")).json()).toMatchObject({ syncPause: { reason: "manual: manual restart test" } });
-	expect((await requestToken(owner.sessionCookie, true)).status).toBe(200);
-	expect(await (await adminRequest(owner.vaultId, "sync-state")).json()).toEqual({ syncPause: null });
+	it("allows an authorized explicit restart but never resumes through automatic token refresh", async () => {
+		const localVaultId = testId("restart-device");
+		const { primary: owner, stub } = await createStagedSyncSession(localVaultId, "preserve");
+		const other = await signUpAccount();
+		const { vaultId } = owner;
+		const admin = adminApi(vaultId);
+		const refresh = { vaultId, localVaultId };
+		const restart = { ...refresh, resumeSync: true };
+		const paused = await readJson(admin.pause("manual restart test"));
+		expect(paused).toMatchObject({ syncPause: { reason: "manual: manual restart test" } });
+		await expectPaused(asUser(owner).post("/v1/sync/token", refresh));
+		expect(await readJson(admin.state())).toEqual(paused);
+		await expectStatus(asUser(other).post("/v1/sync/token", restart), 403);
+		expect(await readJson(admin.state())).toEqual(paused);
+		await expectStatus(asUser(owner).post("/v1/sync/token", restart), 200);
+		expect(await readJson(admin.state())).toEqual({ syncPause: null });
 
-	const stub = env.SYNC_COORDINATOR.getByName(owner.vaultId);
-	await runInDurableObject(stub, async (_instance, state) => {
-		state.storage.sql.exec("UPDATE coordinator_state SET sync_paused_at = 1, sync_pause_reason = 'repair required' WHERE id = 1");
+		await runInDurableObject(stub, async (_instance, state) => {
+			state.storage.sql.exec("UPDATE coordinator_state SET sync_paused_at = 1, sync_pause_reason = 'repair required' WHERE id = 1");
+		});
+		await expectPaused(asUser(owner).post("/v1/sync/token", restart));
+		expect(await readJson(admin.state())).toMatchObject({ syncPause: { reason: "repair required" } });
 	});
-	const repair = await requestToken(owner.sessionCookie, true);
-	expect(repair.status).toBe(503);
-	expect(await repair.json()).toMatchObject({ error: "sync_paused" });
-	expect(await (await adminRequest(owner.vaultId, "sync-state")).json()).toMatchObject({ syncPause: { reason: "repair required" } });
-});
 
-it("holds v3 sync during an incident until operator resume, without disturbing other vaults", async () => {
-	const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("incident-device"));
-	const { sessionCookie, vaultId } = primary;
-	const client = transferClient(apiRequest, token.token);
-	const file = plan();
-	const pending = plan();
-	await json(client.begin(file));
-	const commit = (input: typeof file) => runInDurableObject(stub, instance =>
-		instance.commitMutations(session, { type: "commit_mutations", requestId: input.mutationId, mutations: [{
-			...mutation(input), op: "upsert", contentRef: { rootKind: "block", rootId: input.root.blobId },
-		}] }));
-	expect((await commit(file)).message).toMatchObject({ cursor: 1, results: [{ revision: 1 }] });
-	await json(client.begin(pending));
-	const opened = await apiRequest(`/v1/vaults/${vaultId}/socket`, {
-		headers: { authorization: "Bearer " + token.token, upgrade: "websocket" },
-	});
-	expect(opened.status).toBe(101);
-	const socket = opened.webSocket!;
-	socket.accept();
-	const closed = new Promise<CloseEvent>(resolve => socket.addEventListener("close", resolve, { once: true }));
-	const pause = await adminRequest(vaultId, "sync-pause", "incident: sync rollout");
-	expect(pause.status).toBe(200);
-	const original = await pause.json();
-	expect((await closed).code).toBe(1013);
-	const resume = await apiRequest("/v1/sync/token", {
-		method: "POST", headers: { cookie: sessionCookie, "content-type": "application/json" },
-		body: JSON.stringify({ vaultId, localVaultId: session.localVaultId, resumeSync: true }),
-	});
-	expect(resume.status).toBe(503);
-	expect(await resume.json()).toMatchObject({ error: "sync_paused" });
-	expect(await (await adminRequest(vaultId, "sync-state")).json()).toEqual(original);
-	for (const request of [
-		() => client.begin(plan()), () => client.status(pending), () => client.direct(file.root.blobId, file.entryId, 1),
-	]) {
-		const denied = await request();
-		expect(denied.status).toBe(503);
-		expect(await denied.json()).toMatchObject({ error: "sync_paused" });
-	}
-	await expect(commit(pending)).rejects.toMatchObject({ status: 503 });
-	await runInDurableObject(stub, async (instance, state) => {
-		await expect(instance.listEntryVersions(session, {
-			type: "list_entry_versions", requestId: "versions", entryId: file.entryId, before: null, limit: 5,
-		})).rejects.toMatchObject({ status: 503 });
-		expect(state.storage.sql.exec("SELECT current_cursor FROM coordinator_state").one().current_cursor).toBe(1);
-	});
-	const other = await createAuthorizedSyncSession(testId("unaffected-device"));
-	const active = transferClient(apiRequest, other.token.token);
-	expect(await json(active.begin(plan()))).toMatchObject({ phase: "sealed" });
+	it("holds v3 sync during an incident until operator resume, without disturbing other vaults", async () => {
+		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("incident-device"));
+		const { vaultId } = primary;
+		const admin = adminApi(vaultId);
+		const client = transferClient(apiRequest, token);
+		const file = plan();
+		const pending = plan();
+		const commit = (input: typeof file) => runInDurableObject(stub, instance =>
+			instance.commitMutations(session, {
+				type: "commit_mutations", requestId: input.mutationId, mutations: [blockMutation(input)],
+			}));
+		await json(client.begin(file));
+		expect((await commit(file)).message).toMatchObject({ cursor: 1, results: [{ revision: 1 }] });
+		await json(client.begin(pending));
+		const { closed } = await openSyncSocket(vaultId, token, "bearer");
+		const original = await readJson(admin.pause("incident: sync rollout"));
+		expect((await closed).code).toBe(1013);
+		await expectPaused(asUser(primary).post("/v1/sync/token", {
+			vaultId, localVaultId: session.localVaultId, resumeSync: true,
+		}));
+		expect(await readJson(admin.state())).toEqual(original);
+		await expectPaused(client.begin(plan()));
+		await expectPaused(client.status(pending));
+		await expectPaused(client.direct(file.root.blobId, file.entryId, 1));
+		await expect(commit(pending)).rejects.toMatchObject({ status: 503 });
+		await runInDurableObject(stub, async (instance, state) => {
+			await expect(instance.listEntryVersions(session, {
+				type: "list_entry_versions", requestId: "versions", entryId: file.entryId, before: null, limit: 5,
+			})).rejects.toMatchObject({ status: 503 });
+			expect(state.storage.sql.exec("SELECT current_cursor FROM coordinator_state").one().current_cursor).toBe(1);
+		});
+		const other = await createAuthorizedSyncSession(testId("unaffected-device"));
+		const active = transferClient(apiRequest, other.token);
+		expect(await json(active.begin(plan()))).toMatchObject({ phase: "sealed" });
 
-	expect((await adminRequest(vaultId, "sync-resume")).status).toBe(200);
-	expect((await commit(pending)).message).toMatchObject({ cursor: 2, results: [{ revision: 1 }] });
-	await expectCiphertext(client.direct(file.root.blobId, file.entryId, 1), file.root);
+		await expectStatus(admin.resume(), 200);
+		expect((await commit(pending)).message).toMatchObject({ cursor: 2, results: [{ revision: 1 }] });
+		await expectCiphertext(client.direct(file.root.blobId, file.entryId, 1), file.root);
+	});
 });

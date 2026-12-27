@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { expect, it, vi } from "bun:test";
-import { verifyV3Migration } from "../../helpers/v3-migration";
+import { verifyV3Migration } from "../../helpers/v3/migration";
 import migrations from "../../../drizzle-do/migrations";
 import { DurableCoordinatorStorage } from "../../../src/deploy/runtimes/cloudflare/durable-object-storage";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";

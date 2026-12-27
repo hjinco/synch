@@ -1,8 +1,8 @@
 import { testId } from "../../../../../test/helpers/uuid";
-import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { createTestRuntime } from "../../../../../test/helpers/coordinator/engine-runtime";
 import { afterEach, expect, it, vi } from "bun:test";
-import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
-import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
+import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/coordinator/sqlite";
+import { author, createTestEngine } from "../../../../../test/helpers/coordinator/vault-engine";
 import type { RestoreInput } from "../../domain/replication/types";
 
 afterEach(closeAllTestSqliteCoordinators);

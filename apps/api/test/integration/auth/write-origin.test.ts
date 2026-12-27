@@ -1,6 +1,6 @@
 import { exports as workerExports } from "cloudflare:workers";
 import { describe, expect, it } from "bun:test";
-import { signUpAccount, signUpAndCreateVault } from "../../helpers/api";
+import { bearerAuthorization, signUpAccount, signUpAndCreateVault } from "../../helpers/cloudflare/api";
 
 const vaultId = "a7b4782c-6282-4365-a755-a409d2696e8d";
 
@@ -36,7 +36,7 @@ describe("session write origins", () => {
 			origin: new URL(path, process.env.BETTER_AUTH_URL).origin,
 		});
 		const bearer = await request("POST", path, {
-			authorization: `Bearer ${sessionCookie.slice(sessionCookie.indexOf("=") + 1)}`,
+			authorization: bearerAuthorization(sessionCookie),
 		});
 		for (const response of [browser, bearer]) {
 			expect(response.status).toBe(410);
@@ -68,7 +68,7 @@ describe("session write origins", () => {
 		expect((await rename({ ...browser, origin: "https://external.example" }, "External")).status).toBe(403);
 		expect(await readName()).toBe(limit);
 
-		const authorization = "Bearer " + sessionCookie.slice(sessionCookie.indexOf("=") + 1);
+		const authorization = bearerAuthorization(sessionCookie);
 		expect((await rename({ authorization }, "Updated")).status).toBe(200);
 		expect(await readName()).toBe("Updated");
 	});

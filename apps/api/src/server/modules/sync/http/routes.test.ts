@@ -1,5 +1,5 @@
 import { testId } from "../../../../../test/helpers/uuid";
-import { testSocketSession } from "../../../../../test/helpers/coordinator";
+import { testSocketSession } from "../../../../../test/helpers/coordinator/fixtures";
 import { describe, expect, it, vi } from "bun:test";
 
 import { VaultAccessError } from "../../../engine";

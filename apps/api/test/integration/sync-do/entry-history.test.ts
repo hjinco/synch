@@ -1,27 +1,64 @@
-import { decodeId } from "../../../src/server/db/do/uuid";
-import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { describe, expect, it } from "bun:test";
 import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { describe, expect, it } from "bun:test";
-
 import * as schema from "../../../src/server/db/do";
+import { decodeId } from "../../../src/server/db/do/uuid";
 import { SqliteCoordinatorUnitOfWork } from "../../../src/server/engine/adapters/sqlite/unit-of-work";
+import { expectStatus, initializeCoordinatorState } from "../../helpers/cloudflare/api";
+import { testId } from "../../helpers/uuid";
 import {
-	apiRequest,
-	initializeCoordinatorState,
-} from "../../helpers/api";
-import {
-	createAuthorizedSyncSession,
 	commitMutation,
+	createAuthorizedSyncSession,
+	createStagedSyncSession,
+	createSyncSession,
 	listDeletedEntries,
 	listEntryVersions,
 	purgeDeletedEntries,
 	restoreEntryVersion,
-	uploadBlob,
 } from "./helpers";
 
 const { entries, entryVersions } = schema;
+const DAY = 24 * 60 * 60 * 1000;
+
+function blobState(sql: SqlStorage, blobId: string) {
+	return sql.exec<{ state: string; deleteAfter: number | null }>(
+		"SELECT state, delete_after AS deleteAfter FROM blobs WHERE blob_id = unhex(?, '-')", blobId,
+	).toArray()[0];
+}
+
+function blobReferences(sql: SqlStorage, blobId: string) {
+	return sql.exec<{ source: string }>(`
+		SELECT 'current_entry' AS source FROM entries WHERE blob_id = unhex(?, '-')
+		UNION
+		SELECT 'entry_version' AS source FROM entry_versions WHERE blob_id = unhex(?, '-')
+		ORDER BY source
+	`, blobId, blobId).toArray().map(row => row.source);
+}
+
+function storageUsed(sql: SqlStorage) {
+	return sql.exec<{ bytes: number }>("SELECT storage_used_bytes AS bytes FROM coordinator_state WHERE id = 1").one().bytes;
+}
+
+function versionCount(sql: SqlStorage, entryId: string) {
+	return sql.exec<{ count: number }>(
+		"SELECT count(*) AS count FROM entry_versions WHERE entry_id = unhex(?, '-')", entryId,
+	).one().count;
+}
+
+async function createAndDeleteEntry(
+	{ stub, session, blobId }: Awaited<ReturnType<typeof createStagedSyncSession>>,
+	entryId: string,
+) {
+	await commitMutation(stub, session, {
+		mutationId: crypto.randomUUID(), entryId, op: "upsert", baseRevision: 0,
+		blobId, encryptedMetadata: `meta-create-${entryId}`,
+	});
+	await commitMutation(stub, session, {
+		mutationId: crypto.randomUUID(), entryId, op: "delete", baseRevision: 1,
+		blobId: null, encryptedMetadata: `meta-delete-${entryId}`,
+	});
+}
 
 describe("sync durable object entry history integration", () => {
 	it("seeks past equal timestamps in deleted entries and version history using binary UUIDs", async () => {
@@ -65,508 +102,161 @@ describe("sync durable object entry history integration", () => {
 		});
 	});
 
-	it("keeps sampled entry versions, lists history, and restores client-assisted history", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-history"));
+	it("starts history on the second revision and restores a client-selected version", async () => {
+		const { stub, session, blobs, blobId: blobA } = await createStagedSyncSession(testId("history"), "body-a");
 		const entryId = testId("entry-history");
-		const blobA = crypto.randomUUID();
+		const history = (limit = 500) => listEntryVersions(stub, session, { entryId, before: null, limit });
+		await commitMutation(stub, session, {
+			mutationId: testId("mutation-history-a"), entryId, op: "upsert", baseRevision: 0,
+			blobId: blobA, encryptedMetadata: "meta-a",
+		});
+		await runInDurableObject(stub, (_, state) => {
+			expect(versionCount(state.storage.sql, entryId)).toBe(0);
+		});
+		expect(await history()).toMatchObject({ versions: [], hasMore: false });
+
 		const blobB = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobA, "body-a");
+		await expectStatus(blobs.put(blobB, "body-b"), 201);
 		await commitMutation(stub, session, {
-			mutationId: testId("mutation-history-a"),
-			entryId,
-			op: "upsert",
-			baseRevision: 0,
-			blobId: blobA,
-			encryptedMetadata: "meta-a",
+			mutationId: testId("mutation-history-b"), entryId, op: "upsert", baseRevision: 1,
+			blobId: blobB, encryptedMetadata: "meta-b",
 		});
 
-		await uploadBlob(primary.vaultId, token.token, blobB, "body-b");
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-history-b"),
-			entryId,
-			op: "upsert",
-			baseRevision: 1,
-			blobId: blobB,
-			encryptedMetadata: "meta-b",
+		await runInDurableObject(stub, (_, state) => {
+			const { sql } = state.storage;
+			const original = blobState(sql, blobA);
+			expect(original).toEqual({ state: "pending_delete", deleteAfter: expect.any(Number) });
+			expect(original.deleteAfter).toBeLessThanOrEqual(Date.now());
+			expect(blobReferences(sql, blobA)).toEqual([]);
 		});
-
-		const historicalBlob = await runInDurableObject(stub, async (_instance, state) => {
-			const row = state.storage.sql
-				.exec<{ state: string; delete_after: number | null }>(
-					"SELECT state, delete_after FROM blobs WHERE blob_id = unhex(?, '-')",
-					blobA,
-				)
-				.toArray()[0];
-			const references = state.storage.sql
-				.exec<{ source: string }>(
-					`
-					SELECT 'current_entry' AS source FROM entries WHERE blob_id = unhex(?, '-')
-					UNION
-					SELECT 'entry_version' AS source FROM entry_versions WHERE blob_id = unhex(?, '-')
-					ORDER BY source
-					`,
-					blobA,
-					blobA,
-				)
-				.toArray()
-				.map((reference) => reference.source);
-			return {
-				state: row?.state ?? null,
-				deleteAfter: row?.delete_after === null ? null : Number(row.delete_after),
-				references,
-			};
+		const listed = await history();
+		expect(listed).toMatchObject({
+			entryId, hasMore: false, nextBefore: null,
+			versions: [{ sourceRevision: 2, blobId: blobB, encryptedMetadata: "meta-b", reason: "auto" }],
 		});
-		expect(historicalBlob.state).toBe("pending_delete");
-		expect(historicalBlob.references).toEqual([]);
-		expect(historicalBlob.deleteAfter).not.toBeNull();
-		expect(
-			historicalBlob.deleteAfter ?? Number.POSITIVE_INFINITY,
-		).toBeLessThanOrEqual(Date.now());
-
-		const history = await listEntryVersions(stub, session, {
-			entryId,
-			before: null,
-			limit: 500,
-		});
-		expect(history.entryId).toBe(entryId);
-		expect(history.versions.map((version) => version.sourceRevision)).toEqual([2]);
-		expect(history.versions.map((version) => version.blobId)).toEqual([blobB]);
-		expect(history.versions.map((version) => version.encryptedMetadata)).toEqual(["meta-b"]);
-		expect(history.versions.map((version) => version.reason)).toEqual(["auto"]);
-		expect(history.hasMore).toBe(false);
-		expect(history.nextBefore).toBeNull();
-
-		const restore = {
-			entryId,
-			versionId: history.versions[0].versionId,
-			baseRevision: 2,
-			op: history.versions[0].op,
-			blobId: history.versions[0].blobId,
-			encryptedMetadata: "meta-b-restored",
-		};
+		const { versionId, op, blobId } = listed.versions[0];
+		const restore = { entryId, versionId, baseRevision: 2, op, blobId, encryptedMetadata: "meta-b-restored" };
 		await expect(restoreEntryVersion(stub, session, { ...restore, baseRevision: 1 }))
-			.rejects.toMatchObject({
-				status: 409,
-				message: "expected base revision 2 but received 1",
-			});
+			.rejects.toMatchObject({ status: 409, message: "expected base revision 2 but received 1" });
 		await expect(restoreEntryVersion(stub, session, { ...restore, op: "delete", blobId: null }))
-			.rejects.toMatchObject({
-				status: 409,
-				message: "restore payload does not match the requested version",
-			});
+			.rejects.toMatchObject({ status: 409, message: "restore payload does not match the requested version" });
 		const restored = await restoreEntryVersion(stub, session, restore);
-		expect(restored.message).toEqual(
-			expect.objectContaining({
-				type: "entry_version_restored",
-				entryId,
-				restoredFromVersionId: history.versions[0].versionId,
-				restoredFromRevision: 2,
-				revision: 3,
-			}),
-		);
-
-		const restoredEntry = await runInDurableObject(stub, async (_instance, state) => {
-			const row = state.storage.sql
-				.exec<{ revision: number; blob_id: ArrayBuffer | null; encrypted_metadata: string }>(
-					"SELECT revision, blob_id, encrypted_metadata FROM entries WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			return { ...row, blob_id: row.blob_id && decodeId(row.blob_id) };
-		});
-		expect(restoredEntry).toEqual({
-			revision: 3,
-			blob_id: blobB,
-			encrypted_metadata: "meta-b-restored",
+		expect(restored.message).toMatchObject({
+			type: "entry_version_restored", entryId, restoredFromVersionId: versionId, restoredFromRevision: 2, revision: 3,
 		});
 
-		const pagedHistory = await listEntryVersions(stub, session, {
-			entryId,
-			before: null,
-			limit: 1,
-		});
-		expect(pagedHistory.versions.map((version) => version.reason)).toEqual(["before_restore"]);
-		expect(pagedHistory.hasMore).toBe(true);
-		expect(pagedHistory.nextBefore).not.toBeNull();
-
-		const blobStates = await runInDurableObject(stub, async (_instance, state) => {
-			const rows = state.storage.sql
-				.exec<{ blob_id: ArrayBuffer; state: string; delete_after: number | null }>(
-					"SELECT blob_id, state, delete_after FROM blobs WHERE blob_id IN (unhex(?, '-'), unhex(?, '-')) ORDER BY blob_id",
-					blobA,
-					blobB,
-				)
-				.toArray();
-			return rows.map((row) => ({
-				blobId: decodeId(row.blob_id),
-				state: row.state,
-				deleteAfter: row.delete_after === null ? null : Number(row.delete_after),
-				references: state.storage.sql
-					.exec<{ source: string }>(
-						`
-						SELECT 'current_entry' AS source FROM entries WHERE blob_id = ?
-						UNION
-						SELECT 'entry_version' AS source FROM entry_versions WHERE blob_id = ?
-						ORDER BY source
-						`,
-						row.blob_id,
-						row.blob_id,
-					)
-					.toArray()
-					.map((reference) => reference.source),
-			}));
-		});
-		const blobAState = blobStates.find((blob) => blob.blobId === blobA);
-		if (blobAState) {
-			expect(blobAState).toEqual({
-				blobId: blobA,
-				state: "pending_delete",
-				deleteAfter: expect.any(Number),
-				references: [],
+		const page = await history(1);
+		expect(page).toMatchObject({ versions: [{ reason: "before_restore" }], hasMore: true });
+		expect(page.nextBefore).not.toBeNull();
+		await runInDurableObject(stub, (_, state) => {
+			const { sql } = state.storage;
+			const row = sql.exec<{ revision: number; blob_id: ArrayBuffer; encrypted_metadata: string }>(
+				"SELECT revision, blob_id, encrypted_metadata FROM entries WHERE entry_id = unhex(?, '-')", entryId,
+			).one();
+			expect({ ...row, blob_id: decodeId(row.blob_id) }).toEqual({
+				revision: 3, blob_id: blobB, encrypted_metadata: "meta-b-restored",
 			});
-		}
-		expect(blobStates).toEqual(
-			expect.arrayContaining([
-				{
-					blobId: blobB,
-					state: "live",
-					deleteAfter: null,
-					references: expect.arrayContaining(["current_entry", "entry_version"]),
-				},
-			]),
-		);
-	});
-
-	it("does not create entry history for an initial create revision", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-initial-history"));
-		const entryId = testId("entry-initial-history");
-		const blobId = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobId, "initial body");
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-initial-history"),
-			entryId,
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-initial",
+			// The alarm may already have collected the first blob.
+			const original = blobState(sql, blobA);
+			if (original) expect(original).toEqual({ state: "pending_delete", deleteAfter: expect.any(Number) });
+			expect(blobReferences(sql, blobA)).toEqual([]);
+			expect(blobState(sql, blobB)).toEqual({ state: "live", deleteAfter: null });
+			expect(blobReferences(sql, blobB)).toEqual(["current_entry", "entry_version"]);
 		});
-
-		const historyCount = await runInDurableObject(stub, async (_instance, state) => {
-			const row = state.storage.sql
-				.exec<{ count: number }>(
-					"SELECT count(*) AS count FROM entry_versions WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			return Number(row?.count ?? 0);
-		});
-		expect(historyCount).toBe(0);
-
-		const history = await listEntryVersions(stub, session, {
-			entryId,
-			before: null,
-			limit: 500,
-		});
-		expect(history.versions).toEqual([]);
-		expect(history.hasMore).toBe(false);
 	});
 
 	it("keeps deleted entry blobs until before-delete history expires", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-delete-history"));
+		const fixture = await createStagedSyncSession(testId("delete-history"), "deleted body");
+		const { stub, blobs, blobId } = fixture;
 		const entryId = testId("entry-delete-history");
-		const blobId = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobId, "deleted body");
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-delete-history-create"),
-			entryId,
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-create",
-		});
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-delete-history-delete"),
-			entryId,
-			op: "delete",
-			baseRevision: 1,
-			blobId: null,
-			encryptedMetadata: "meta-delete",
-		});
-
-		const beforeExpiry = await runInDurableObject(stub, async (instance, state) => {
+		await createAndDeleteEntry(fixture, entryId);
+		await runInDurableObject(stub, async (instance, state) => {
 			await instance.runGc();
-			const blob = state.storage.sql
-				.exec<{ state: string; delete_after: number | null }>(
-					"SELECT state, delete_after FROM blobs WHERE blob_id = unhex(?, '-')",
-					blobId,
-				)
-				.toArray()[0];
-			const version = state.storage.sql
-				.exec<{ reason: string; blob_id: ArrayBuffer | null }>(
-					"SELECT reason, blob_id FROM entry_versions WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			return {
-				blob: {
-					state: blob?.state ?? null,
-					deleteAfter:
-						blob?.delete_after === null ? null : Number(blob?.delete_after),
-				},
-				version: { ...version, blob_id: version.blob_id && decodeId(version.blob_id) },
-			};
+			const { sql } = state.storage;
+			const blob = blobState(sql, blobId);
+			expect(blob.state).toBe("pending_delete");
+			expect(blob.deleteAfter).toBeGreaterThan(Date.now());
+			const version = sql.exec<{ reason: string; blob_id: ArrayBuffer }>(
+				"SELECT reason, blob_id FROM entry_versions WHERE entry_id = unhex(?, '-')", entryId,
+			).one();
+			expect(version.reason).toBe("before_delete");
+			expect(decodeId(version.blob_id)).toBe(blobId);
 		});
-		expect(beforeExpiry.blob.state).toBe("pending_delete");
-		expect(
-			beforeExpiry.blob.deleteAfter ?? 0,
-		).toBeGreaterThan(Date.now());
-		expect(beforeExpiry.version).toEqual({
-			reason: "before_delete",
-			blob_id: blobId,
-		});
-
-		const stillDownloadable = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(stillDownloadable.status).toBe(200);
-		await stillDownloadable.arrayBuffer();
+		const retained = await expectStatus(blobs.get(blobId), 200);
+		expect(await retained.text()).toBe("deleted body");
 
 		await runInDurableObject(stub, async (instance, state) => {
 			state.storage.sql.exec(
-				"UPDATE entry_versions SET expires_at = ? WHERE blob_id = unhex(?, '-')",
-				Date.now() - 1,
-				blobId,
+				"UPDATE entry_versions SET expires_at = ? WHERE blob_id = unhex(?, '-')", Date.now() - 1, blobId,
 			);
 			await instance.runGc();
 		});
-
-		const deleted = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(deleted.status).toBe(404);
+		await expectStatus(blobs.get(blobId), 404);
 	});
 
 	it("closes access when history is purged and releases bytes only after R2 deletion", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-purge-history"));
+		const fixture = await createStagedSyncSession(testId("purge-history"), "purged body");
+		const { primary, stub, session, blobs, blobId } = fixture;
 		const entryId = testId("entry-purge-history");
-		const blobId = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobId, "purged body");
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-purge-history-create"),
-			entryId,
-			op: "upsert",
-			baseRevision: 0,
-			blobId,
-			encryptedMetadata: "meta-create",
-		});
-		await commitMutation(stub, session, {
-			mutationId: testId("mutation-purge-history-delete"),
-			entryId,
-			op: "delete",
-			baseRevision: 1,
-			blobId: null,
-			encryptedMetadata: "meta-delete",
-		});
-
-		const beforePurge = await runInDurableObject(stub, async (_instance, state) => {
-			const storage = state.storage.sql
-				.exec<{ storage_used_bytes: number }>(
-					"SELECT storage_used_bytes FROM coordinator_state WHERE id = 1",
-				)
-				.toArray()[0];
-			return Number(storage?.storage_used_bytes ?? 0);
-		});
+		await createAndDeleteEntry(fixture, entryId);
+		const beforePurge = await runInDurableObject(stub, (_, state) => storageUsed(state.storage.sql));
 		expect(beforePurge).toBeGreaterThan(0);
 
-		const purged = await purgeDeletedEntries(stub, session, [
-			{ entryId, revision: 2 },
-		]);
-		expect(purged.message.results).toEqual([
-			{
-				status: "accepted",
-				entryId,
-			},
-		]);
-
-		const listed = await listDeletedEntries(stub, session, {
-			before: null,
-			limit: 25,
+		const purged = await purgeDeletedEntries(stub, session, [{ entryId, revision: 2 }]);
+		expect(purged.message.results).toEqual([{ status: "accepted", entryId }]);
+		const listed = await listDeletedEntries(stub, session, { before: null, limit: 25 });
+		expect(listed.entries).toEqual([]);
+		await runInDurableObject(stub, (_, state) => {
+			const { sql } = state.storage;
+			expect(storageUsed(sql)).toBe(beforePurge);
+			expect(blobState(sql, blobId)).toBeDefined();
+			expect(versionCount(sql, entryId)).toBe(0);
+			expect(sql.exec("SELECT deleted, revision FROM entries WHERE entry_id = unhex(?, '-')", entryId).one())
+				.toEqual({ deleted: 1, revision: 2 });
 		});
-		expect(listed.entries.map((entry) => entry.entryId)).not.toContain(entryId);
-
-		const afterPurge = await runInDurableObject(stub, async (_instance, state) => {
-			const storage = state.storage.sql
-				.exec<{ storage_used_bytes: number }>(
-					"SELECT storage_used_bytes FROM coordinator_state WHERE id = 1",
-				)
-				.toArray()[0];
-			const blob = state.storage.sql
-				.exec<{ blob_id: ArrayBuffer }>(
-					"SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')",
-					blobId,
-				)
-				.toArray()[0];
-			const versions = state.storage.sql
-				.exec<{ count: number }>(
-					"SELECT count(*) AS count FROM entry_versions WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			const entry = state.storage.sql
-				.exec<{ deleted: number; revision: number }>(
-					"SELECT deleted, revision FROM entries WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			return {
-				storageUsedBytes: Number(storage?.storage_used_bytes ?? 0),
-				hasBlob: !!blob,
-				versionCount: Number(versions?.count ?? 0),
-				entry,
-			};
-		});
-		expect(afterPurge).toEqual({
-			storageUsedBytes: beforePurge,
-			hasBlob: true,
-			versionCount: 0,
-			entry: {
-				deleted: 1,
-				revision: 2,
-			},
-		});
-
-		const deletedBlob = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(deletedBlob.status).toBe(404);
+		await expectStatus(blobs.get(blobId), 404);
 		const key = `${primary.vaultId}/${blobId}`;
 		expect(await env.SYNC_BLOBS.head(key)).not.toBeNull();
 		await runInDurableObject(stub, async (instance, state) => {
 			await instance.runGc();
-			expect(state.storage.sql.exec("SELECT storage_used_bytes FROM coordinator_state WHERE id = 1").one())
-				.toEqual({ storage_used_bytes: 0 });
-			expect(state.storage.sql.exec("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId).toArray())
-				.toEqual([]);
+			expect(storageUsed(state.storage.sql)).toBe(0);
+			expect(blobState(state.storage.sql, blobId)).toBeUndefined();
 		});
 		expect(await env.SYNC_BLOBS.head(key)).toBeNull();
-		const retry = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
-			method: "PUT",
-			headers: { authorization: `Bearer ${token.token}`, "x-blob-size": "4" },
-			body: "test",
-		});
-		expect(retry.ok).toBe(true);
-		expect(await (await env.SYNC_BLOBS.get(key))?.text()).toBe("test");
+		await expectStatus(blobs.put(blobId, "test"), 201);
+		const stored = await env.SYNC_BLOBS.get(key);
+		expect(await stored?.text()).toBe("test");
 	});
 
 	it("does not delete purged history blobs that are still pinned by another version", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-purge-shared-history"));
-		const blobId = crypto.randomUUID();
+		const fixture = await createStagedSyncSession(testId("shared-history"), "shared body");
+		const { stub, session, blobs, blobId } = fixture;
+		const first = testId("entry-shared-a");
+		const second = testId("entry-shared-b");
+		await createAndDeleteEntry(fixture, first);
+		await createAndDeleteEntry(fixture, second);
 
-		await uploadBlob(primary.vaultId, token.token, blobId, "shared body");
-		for (const entryId of [testId("entry-shared-a"), testId("entry-shared-b")]) {
-			await commitMutation(stub, session, {
-				mutationId: testId(`mutation-${entryId}-create`),
-				entryId,
-				op: "upsert",
-				baseRevision: 0,
-				blobId,
-				encryptedMetadata: `meta-create-${entryId}`,
-			});
-			await commitMutation(stub, session, {
-				mutationId: testId(`mutation-${entryId}-delete`),
-				entryId,
-				op: "delete",
-				baseRevision: 1,
-				blobId: null,
-				encryptedMetadata: `meta-delete-${entryId}`,
-			});
-		}
-
-		const purged = await purgeDeletedEntries(stub, session, [
-			{ entryId: testId("entry-shared-a"), revision: 2 },
-		]);
-		expect(purged.message.results).toEqual([
-			{
-				status: "accepted",
-				entryId: testId("entry-shared-a"),
-			},
-		]);
-
-		const stillDownloadable = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(stillDownloadable.status).toBe(200);
-		await stillDownloadable.arrayBuffer();
-
-		const state = await runInDurableObject(stub, async (_instance, storageState) => {
-			const versions = storageState.storage.sql
-				.exec<{ entry_id: ArrayBuffer }>(
-					"SELECT entry_id FROM entry_versions WHERE blob_id = unhex(?, '-') ORDER BY entry_id",
-					blobId,
-				)
-				.toArray()
-				.map((row) => decodeId(row.entry_id));
-			const storage = storageState.storage.sql
-				.exec<{ storage_used_bytes: number }>(
-					"SELECT storage_used_bytes FROM coordinator_state WHERE id = 1",
-				)
-				.toArray()[0];
-			const blob = storageState.storage.sql
-				.exec<{ state: string }>(
-					"SELECT state FROM blobs WHERE blob_id = unhex(?, '-')",
-					blobId,
-				)
-				.toArray()[0];
-			return {
-				versions,
-				storageUsedBytes: Number(storage?.storage_used_bytes ?? 0),
-				blobState: blob?.state ?? null,
-			};
+		const purged = await purgeDeletedEntries(stub, session, [{ entryId: first, revision: 2 }]);
+		expect(purged.message.results).toEqual([{ status: "accepted", entryId: first }]);
+		const retained = await expectStatus(blobs.get(blobId), 200);
+		expect(await retained.text()).toBe("shared body");
+		await runInDurableObject(stub, (_, state) => {
+			const { sql } = state.storage;
+			const version = sql.exec<{ entry_id: ArrayBuffer }>(
+				"SELECT entry_id FROM entry_versions WHERE blob_id = unhex(?, '-')", blobId,
+			).one();
+			expect(decodeId(version.entry_id)).toBe(second);
+			expect(storageUsed(sql)).toBeGreaterThan(0);
+			expect(blobState(sql, blobId).state).toBe("pending_delete");
 		});
-		expect(state.versions).toEqual([testId("entry-shared-b")]);
-		expect(state.storageUsedBytes).toBeGreaterThan(0);
-		expect(state.blobState).toBe("pending_delete");
 	});
 
 	it("returns per-entry failures when purging invalid deleted entries", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-purge-failures"));
-
-		const activeBlobId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, token.token, activeBlobId, "active body");
+		const { primary, stub, session, blobId } = await createStagedSyncSession(testId("purge-failures"), "active body");
 		await commitMutation(stub, session, {
-			mutationId: testId("mutation-purge-active-create"),
-			entryId: testId("entry-active"),
-			op: "upsert",
-			baseRevision: 0,
-			blobId: activeBlobId,
-			encryptedMetadata: "meta-active",
+			mutationId: testId("mutation-purge-active-create"), entryId: testId("entry-active"), op: "upsert",
+			baseRevision: 0, blobId, encryptedMetadata: "meta-active",
 		});
-
-		await initializeCoordinatorState(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
 			const db = drizzle(state.storage);
 			db.insert(entries).values({
@@ -578,7 +268,7 @@ describe("sync durable object entry history integration", () => {
 				updatedSeq: 2,
 				updatedAt: Date.now(),
 				updatedByUserId: primary.userId,
-				updatedByLocalVaultId: testId("local-vault-purge-failures"),
+				updatedByLocalVaultId: session.localVaultId,
 			}).run();
 		});
 
@@ -589,283 +279,133 @@ describe("sync durable object entry history integration", () => {
 			{ entryId: testId("entry-no-history"), revision: 2 },
 		]);
 
-		expect(purged.message.results).toEqual([
-			expect.objectContaining({
-				status: "rejected",
-				entryId: testId("entry-missing"),
-				code: "not_found",
-			}),
-			expect.objectContaining({
-				status: "rejected",
-				entryId: testId("entry-active"),
-				code: "not_deleted",
-			}),
-			expect.objectContaining({
-				status: "rejected",
-				entryId: testId("entry-no-history"),
-				code: "stale_revision",
-				expectedRevision: 2,
-			}),
-			expect.objectContaining({
-				status: "rejected",
-				entryId: testId("entry-no-history"),
-				code: "no_history",
-			}),
+		expect(purged.message.results).toMatchObject([
+			{ status: "rejected", entryId: testId("entry-missing"), code: "not_found" },
+			{ status: "rejected", entryId: testId("entry-active"), code: "not_deleted" },
+			{ status: "rejected", entryId: testId("entry-no-history"), code: "stale_revision", expectedRevision: 2 },
+			{ status: "rejected", entryId: testId("entry-no-history"), code: "no_history" },
 		]);
 	});
 
-	it("lists restorable deleted entries in retention-window pages", async () => {
-		const { primary, stub, session } = await createAuthorizedSyncSession(testId("local-vault-deleted-list"));
+	it("lists only restorable deleted entries and caps pages at 100", async () => {
+		const { primary, stub, session } = await createSyncSession(testId("deleted-list"));
 		const now = Date.now();
-		const oldTimestamp = now - 25 * 60 * 60 * 1000;
-
 		await initializeCoordinatorState(primary.vaultId);
-		await runInDurableObject(stub, async (_instance, state) => {
+		await runInDurableObject(stub, (_, state) => {
 			const db = drizzle(state.storage);
-			const insertDeletedEntry = (
-				entryId: string,
-				deletedAt: number,
-				encryptedMetadata: string,
-			) => {
+			function addDeleted(label: string, deletedAt: number, blobId: string | null = testId(`blob-${label}`), capturedAt = now) {
+				const entryId = testId(`entry-${label}`);
 				db.insert(entries).values({
-					entryId,
-					revision: 2,
-					blobId: null,
-					encryptedMetadata,
-					deleted: 1,
-					updatedSeq: deletedAt,
-					updatedAt: deletedAt,
-					updatedByUserId: primary.userId,
-					updatedByLocalVaultId: testId("local-vault-deleted-list"),
+					entryId, revision: 2, blobId: null, deleted: 1, encryptedMetadata: testId(`delete-${label}`),
+					updatedSeq: deletedAt, updatedAt: deletedAt,
+					updatedByUserId: session.userId, updatedByLocalVaultId: session.localVaultId,
 				}).run();
-			};
-			const insertVersion = (
-				entryId: string,
-				versionId: string,
-				blobId: string | null,
-				capturedAt: number,
-			) => {
 				db.insert(entryVersions).values({
-					versionId,
-					entryId,
-					sourceRevision: 1,
-					opType: blobId ? "upsert" : "delete",
-					blobId,
-					encryptedMetadata: `history-${entryId}`,
-					reason: "before_delete",
-					bucketStartMs: null,
-					capturedAt,
-					expiresAt: capturedAt + 24 * 60 * 60 * 1000,
-					createdByUserId: primary.userId,
-					createdByLocalVaultId: testId("local-vault-deleted-list"),
+					entryId, versionId: testId(`version-${label}`), sourceRevision: 1, opType: blobId ? "upsert" : "delete",
+					blobId, encryptedMetadata: `history-${entryId}`, reason: "before_delete", bucketStartMs: null,
+					capturedAt, expiresAt: capturedAt + DAY,
+					createdByUserId: session.userId, createdByLocalVaultId: session.localVaultId,
 				}).run();
-			};
-
-			insertDeletedEntry(testId("entry-a"), now + 300, testId("delete-a"));
-			insertVersion(testId("entry-a"), testId("version-a"), testId("blob-a"), now);
-			insertDeletedEntry(testId("entry-c"), now + 200, testId("delete-c"));
-			insertVersion(testId("entry-c"), testId("version-c"), testId("blob-c"), now);
-			insertDeletedEntry(testId("entry-b"), now + 200, testId("delete-b"));
-			insertVersion(testId("entry-b"), testId("version-b"), testId("blob-b"), now);
-			insertDeletedEntry(testId("entry-no-upsert"), now + 100, testId("delete-no-upsert"));
-			insertVersion(testId("entry-no-upsert"), testId("version-no-upsert"), null, now);
-			insertDeletedEntry(testId("entry-expired"), now + 50, testId("delete-expired"));
-			insertVersion(testId("entry-expired"), testId("version-expired"), testId("blob-expired"), oldTimestamp);
-
-			for (let index = 0; index < 101; index += 1) {
-				const entryId = testId(`entry-cap-${String(index).padStart(3, "0")}`);
-				insertDeletedEntry(entryId, now - 1_000 - index, testId(`delete-cap-${index}`));
-				insertVersion(entryId, testId(`version-cap-${index}`), testId(`blob-cap-${index}`), now);
 			}
+
+			addDeleted("a", now + 300);
+			addDeleted("c", now + 200);
+			addDeleted("b", now + 200);
+			addDeleted("no-upsert", now + 100, null);
+			addDeleted("expired", now + 50, testId("blob-expired"), now - DAY - 3_600_000);
+			for (let i = 0; i < 101; i++) addDeleted(`cap-${String(i).padStart(3, "0")}`, now - 1_000 - i);
 		});
 
-		// Both entries have the same deletion timestamp. The larger UUID comes first.
+		// Equal deletion timestamps are ordered by descending UUID.
 		const [lower, higher] = [testId("entry-b"), testId("entry-c")].sort();
-		const firstPage = await listDeletedEntries(stub, session, {
-			before: null,
-			limit: 2,
+		const first = await listDeletedEntries(stub, session, { before: null, limit: 2 });
+		expect(first).toMatchObject({
+			entries: [{ entryId: testId("entry-a") }, { entryId: higher }],
+			hasMore: true, nextBefore: { deletedAt: now + 200, entryId: higher },
 		});
-		expect(firstPage.entries.map((entry) => entry.entryId)).toEqual([
-			testId("entry-a"),
-			higher,
-		]);
-		expect(firstPage.hasMore).toBe(true);
-		expect(firstPage.nextBefore).toEqual({
-			deletedAt: now + 200,
-			entryId: higher,
-		});
+		const second = await listDeletedEntries(stub, session, { before: first.nextBefore, limit: 2 });
+		expect(second.entries.map(entry => entry.entryId)).toEqual([lower, testId("entry-cap-000")]);
 
-		const secondPage = await listDeletedEntries(stub, session, {
-			before: firstPage.nextBefore,
-			limit: 2,
-		});
-		expect(secondPage.entries.map((entry) => entry.entryId)).toEqual([
-			lower,
-			testId("entry-cap-000"),
-		]);
-		expect(
-			secondPage.entries.some((entry) =>
-				[testId("entry-no-upsert"), testId("entry-expired")].includes(entry.entryId),
-			),
-		).toBe(false);
-
-		const capped = await listDeletedEntries(stub, session, {
-			before: null,
-			limit: 500,
-		});
+		const capped = await listDeletedEntries(stub, session, { before: null, limit: 500 });
 		expect(capped.entries).toHaveLength(100);
 		expect(capped.hasMore).toBe(true);
+		const ids = capped.entries.map(entry => entry.entryId);
+		expect(ids).not.toContain(testId("entry-no-upsert"));
+		expect(ids).not.toContain(testId("entry-expired"));
 	});
 
 	it("retains sampled entry versions after older blobs are collected", async () => {
-		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-checkpoints"));
+		const { primary, stub, session, blobs } = await createAuthorizedSyncSession(testId("checkpoints"));
+		await initializeCoordinatorState(primary.vaultId);
 		const entryId = testId("entry-checkpoint");
-		const blobIds: string[] = [];
-
-		for (let revision = 1; revision <= 31; revision += 1) {
-			const blobId = crypto.randomUUID();
-			blobIds.push(blobId);
-			await uploadBlob(primary.vaultId, token.token, blobId, `body-${revision}`);
+		const blob = (revision: number) => testId(`checkpoint-blob-${revision}`);
+		for (let revision = 1; revision <= 31; revision++) {
+			const blobId = blob(revision);
+			await expectStatus(blobs.put(blobId, `body-${revision}`), 201);
 			await commitMutation(stub, session, {
-				mutationId: testId(`mutation-checkpoint-${revision}`),
-				entryId,
-				op: "upsert",
-				baseRevision: revision - 1,
-				blobId,
-				encryptedMetadata: `meta-${revision}`,
+				mutationId: testId(`mutation-checkpoint-${revision}`), entryId, op: "upsert", baseRevision: revision - 1,
+				blobId, encryptedMetadata: `meta-${revision}`,
 			});
 		}
 
-		const collected = await runInDurableObject(stub, async (instance, state) => {
+		await runInDurableObject(stub, async (instance, state) => {
 			await instance.runGc();
-			const version = state.storage.sql
-				.exec<{ source_revision: number; blob_id: ArrayBuffer | null; encrypted_metadata: string }>(
-					"SELECT source_revision, blob_id, encrypted_metadata FROM entry_versions WHERE entry_id = unhex(?, '-')",
-					entryId,
-				)
-				.toArray()[0];
-			const readState = (blobId: string) => state.storage.sql
-				.exec<{ state: string }>("SELECT state FROM blobs WHERE blob_id = unhex(?, '-')", blobId).toArray()[0]?.state;
-			return { version: { ...version, blob_id: version.blob_id && decodeId(version.blob_id) }, first: readState(blobIds[0]), previous: readState(blobIds[29]), current: readState(blobIds[30]) };
+			const { sql } = state.storage;
+			const version = sql.exec<{ source_revision: number; blob_id: ArrayBuffer; encrypted_metadata: string }>(
+				"SELECT source_revision, blob_id, encrypted_metadata FROM entry_versions WHERE entry_id = unhex(?, '-')", entryId,
+			).one();
+			expect({ ...version, blob_id: decodeId(version.blob_id) }).toEqual({
+				source_revision: 2, blob_id: blob(2), encrypted_metadata: "meta-2",
+			});
+			expect(blobState(sql, blob(1))).toBeUndefined();
+			expect(blobState(sql, blob(30))).toBeUndefined();
+			expect(blobState(sql, blob(31)).state).toBe("live");
 		});
 
-		expect(collected.version).toEqual({
-			source_revision: 2,
-			blob_id: blobIds[1],
-			encrypted_metadata: "meta-2",
-		});
-		expect(collected.first).toBeUndefined();
-		expect(collected.previous).toBeUndefined();
-		expect(collected.current).toBe("live");
-
-		const history = await listEntryVersions(stub, session, {
-			entryId,
-			before: null,
-			limit: 10,
-		});
+		const history = await listEntryVersions(stub, session, { entryId, before: null, limit: 10 });
+		const { versionId, op, blobId } = history.versions[0];
 		const restored = await restoreEntryVersion(stub, session, {
-			entryId,
-			versionId: history.versions[0].versionId,
-			baseRevision: 31,
-			op: history.versions[0].op,
-			blobId: history.versions[0].blobId,
-			encryptedMetadata: "meta-2-restored",
+			entryId, versionId, baseRevision: 31, op, blobId, encryptedMetadata: "meta-2-restored",
 		});
-		expect(restored.message).toEqual(
-			expect.objectContaining({
-				type: "entry_version_restored",
-				entryId,
-				restoredFromVersionId: history.versions[0].versionId,
-				restoredFromRevision: 2,
-				revision: 32,
-			}),
-		);
+		expect(restored.message).toMatchObject({
+			type: "entry_version_restored", entryId, restoredFromVersionId: versionId, restoredFromRevision: 2, revision: 32,
+		});
 	});
 
-	it("limits entry history and restore to the last 1 day", async () => {
-		const { primary, stub, session } = await createAuthorizedSyncSession(testId("local-vault-history-window"));
+	it("limits entry history and restore to the last day", async () => {
+		const { primary, stub, session } = await createSyncSession(testId("history-window"));
+		const entryId = testId("entry-window");
 		const now = Date.now();
-		const oldTimestamp = now - 25 * 60 * 60 * 1000;
-
 		await initializeCoordinatorState(primary.vaultId);
-		await runInDurableObject(stub, async (_instance, state) => {
+		await runInDurableObject(stub, (_, state) => {
 			const db = drizzle(state.storage);
 			db.insert(entries).values({
-				entryId: testId("entry-window"),
-				revision: 2,
-				blobId: null,
-				encryptedMetadata: "meta-new",
-				deleted: 0,
-				updatedSeq: 2,
-				updatedAt: now,
-				updatedByUserId: primary.userId,
-				updatedByLocalVaultId: testId("local-vault-window"),
+				entryId, revision: 2, blobId: null, encryptedMetadata: "meta-new", deleted: 0, updatedSeq: 2, updatedAt: now,
+				updatedByUserId: primary.userId, updatedByLocalVaultId: testId("local-vault-window"),
 			}).run();
-			db.insert(entryVersions).values({
-				versionId: testId("window-old"),
-				entryId: testId("entry-window"),
-				sourceRevision: 1,
-				opType: "upsert",
-				blobId: null,
-				encryptedMetadata: "meta-old",
-				reason: "auto",
-				bucketStartMs: oldTimestamp - (oldTimestamp % (5 * 60 * 1000)),
-				capturedAt: oldTimestamp,
-				expiresAt: oldTimestamp + 24 * 60 * 60 * 1000,
-				createdByUserId: primary.userId,
-				createdByLocalVaultId: testId("local-vault-window-old"),
-			}).run();
-			db.insert(entryVersions).values({
-				versionId: testId("window-new"),
-				entryId: testId("entry-window"),
-				sourceRevision: 2,
-				opType: "upsert",
-				blobId: null,
-				encryptedMetadata: "meta-new",
-				reason: "auto",
-				bucketStartMs: now - (now % (5 * 60 * 1000)),
-				capturedAt: now,
-				expiresAt: now + 24 * 60 * 60 * 1000,
-				createdByUserId: primary.userId,
-				createdByLocalVaultId: testId("local-vault-window-new"),
-			}).run();
+			for (const [label, sourceRevision, capturedAt] of [["old", 1, now - DAY - 3_600_000], ["new", 2, now]] as const) {
+				db.insert(entryVersions).values({
+					versionId: testId(`window-${label}`), entryId, sourceRevision, opType: "upsert", blobId: null,
+					encryptedMetadata: `meta-${label}`, reason: "auto", bucketStartMs: capturedAt - (capturedAt % 300_000),
+					capturedAt, expiresAt: capturedAt + DAY,
+					createdByUserId: primary.userId, createdByLocalVaultId: testId(`local-vault-window-${label}`),
+				}).run();
+			}
 		});
 
-		const history = await listEntryVersions(stub, session, {
-			entryId: testId("entry-window"),
-			before: null,
-			limit: 500,
-		});
-		expect(history.versions).toEqual([
-			expect.objectContaining({
-				sourceRevision: 2,
-				blobId: null,
-				encryptedMetadata: "meta-new",
-				op: "upsert",
-			}),
+		const history = await listEntryVersions(stub, session, { entryId, before: null, limit: 500 });
+		expect(history.versions).toMatchObject([
+			{ sourceRevision: 2, blobId: null, encryptedMetadata: "meta-new", op: "upsert" },
 		]);
-
-		await expect(
-			restoreEntryVersion(stub, session, {
-				entryId: testId("entry-window"),
-				versionId: testId("window-old"),
-				baseRevision: 2,
-				op: "upsert",
-				blobId: null,
-				encryptedMetadata: "meta-old-restored",
-			}),
-		).rejects.toMatchObject({
-			status: 404,
-		});
+		await expect(restoreEntryVersion(stub, session, {
+			entryId, versionId: testId("window-old"), baseRevision: 2,
+			op: "upsert", blobId: null, encryptedMetadata: "meta-old-restored",
+		})).rejects.toMatchObject({ status: 404 });
 
 		await runInDurableObject(stub, async (instance, state) => {
 			await instance.runGc();
-			const rows = state.storage.sql
-				.exec<{ version_id: ArrayBuffer }>(
-					"SELECT version_id FROM entry_versions ORDER BY version_id ASC",
-				)
-				.toArray();
-			expect(rows.map(row => decodeId(row.version_id))).toEqual([testId("window-new")]);
+			const row = state.storage.sql.exec<{ version_id: ArrayBuffer }>("SELECT version_id FROM entry_versions").one();
+			expect(decodeId(row.version_id)).toBe(testId("window-new"));
 		});
 	});
 });

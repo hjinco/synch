@@ -4,7 +4,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 	testSession,
-} from "../../../../../test/helpers/sqlite-coordinator";
+} from "../../../../../test/helpers/coordinator/sqlite";
 import { createQueries } from "../../application/entries/queries";
 import type { Mutation } from "../../domain/replication/types";
 

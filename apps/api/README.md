@@ -49,8 +49,19 @@ first with `pnpm -C apps/api build:public` if you skipped the unit tests.
 
 ```sh
 pnpm test:api
+pnpm test:api sharing/
 pnpm test:api sync-do/routes.test.ts -t "fixed heartbeat"
 ```
+
+Add `*.test.ts` files to the relevant [integration](test/integration) directory
+(`auth`, `billing`, `sharing`, `sync-do`, `v3` or `vaults`). Cases in one file
+share storage, so create fresh accounts and vaults for each case.
+
+Use [Cloudflare helpers](test/helpers/cloudflare) for Worker bindings,
+authenticated requests and WebSocket cleanup. See [vaults.test.ts](test/integration/vaults/vaults.test.ts)
+for examples of `asUser` and `readJson`. [Coordinator fixtures](test/helpers/coordinator)
+support storage and engine tests. Put V3 scenarios shared by Cloudflare and
+the self-hosted server in [v3/checks](test/helpers/v3/checks).
 
 [The Bun loader](../../packages/cloudflare-test/README.md) registers each case
 with Bun and runs its body in the same workerd isolate as the managed Worker.

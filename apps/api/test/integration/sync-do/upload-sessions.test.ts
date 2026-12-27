@@ -7,10 +7,10 @@ import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runti
 import { entryVersions, mutationReceipts, objectMembers } from "../../../src/server/db/do";
 import { V3_UPLOAD_IDLE_MS } from "../../../src/server/engine/domain/blobs/v3-objects";
 import { R2BlobObjectStorage } from "../../../src/deploy/runtimes/cloudflare/r2-object-storage";
-import { confirmUpload, objectRequest, restoredSessions, uploadPlan } from "../../helpers/upload-sessions";
-import { commitMutation, sealUpload } from "../../helpers/v3-commit";
+import { confirmUpload, objectRequest, restoredSessions, uploadPlan } from "../../helpers/coordinator/upload-sessions";
+import { commitMutation, sealUpload } from "../../helpers/v3/commit";
 import { testId } from "../../helpers/uuid";
-import { block, page } from "../../helpers/v3-objects";
+import { block, page } from "../../helpers/v3/objects";
 
 function withVault(test: (handle: DurableObjectCoordinatorStorageHandle, vaultId: string) => Promise<void>) {
 	const vaultId = crypto.randomUUID();
