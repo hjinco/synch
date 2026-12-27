@@ -14,11 +14,11 @@ pub(in crate::execution::coordinator) struct Journal {
 
 impl Coordinator {
     pub(crate) fn move_vault(&self) -> Option<Id> {
-        self.0.borrow().journal.vault
+        self.0.scans.borrow().journal.vault
     }
 
     pub(crate) fn restore_moves(&self, vault: Id, observations: Vec<ObservedMove>) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         // Two unrelated paths can be admitted while the store read waits.
         if state.journal.vault.is_some() {
             return;
@@ -37,16 +37,18 @@ impl Coordinator {
                         waiting: false,
                     },
                 );
-                state.rescan_path(target.path.clone(), target.hash.clone());
+                state
+                    .rescan
+                    .record(target.path.clone(), target.hash.clone());
             } else {
-                state.rescan = Some(std::rc::Rc::new(()));
+                state.rescan.request();
             }
             state.journal.saved.insert(entry, observation);
         }
     }
 
     pub(crate) fn observed_at(&self, path: &str) -> Option<ObservedMove> {
-        let state = self.0.borrow();
+        let state = self.0.scans.borrow();
         state.journal.vault?;
         let mut matching = state
             .deferred_moves
@@ -70,11 +72,11 @@ impl Coordinator {
     }
 
     pub(crate) fn saved_move(&self, entry: &str) -> Option<ObservedMove> {
-        self.0.borrow().journal.saved.get(entry).cloned()
+        self.0.scans.borrow().journal.saved.get(entry).cloned()
     }
 
     pub(crate) fn set_saved_move(&self, id: String, after: Option<ObservedMove>) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         if let Some(observation) = after {
             state.journal.saved.insert(id, observation);
         } else {
@@ -91,6 +93,7 @@ impl Watch {
     pub(crate) fn deleted_move(&self, entry: &str, path: &str, hash: &str) -> bool {
         self.coordinator
             .0
+            .scans
             .borrow()
             .journal
             .saved
@@ -99,7 +102,7 @@ impl Watch {
     }
 
     pub(crate) fn moves_to_prune(&self, updated: &[String]) -> Option<(Id, Vec<String>)> {
-        let state = self.coordinator.0.borrow();
+        let state = self.coordinator.0.scans.borrow();
         let vault = state.journal.vault?;
         if state.journal.saved.is_empty() {
             return None;
@@ -114,7 +117,7 @@ impl Watch {
     }
 
     pub(crate) fn forget_moves(&self, entries: Vec<String>) {
-        let mut state = self.coordinator.0.borrow_mut();
+        let mut state = self.coordinator.0.scans.borrow_mut();
         for entry in entries {
             state.journal.saved.remove(&entry);
         }

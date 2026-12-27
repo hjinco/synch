@@ -2,11 +2,12 @@
 //! request was in flight. Receipts and exact authenticated echoes use the
 //! same conditional write, including any follow-up edit.
 use super::*;
+use crate::execution::coordinator::UploadWatch;
 use crate::execution::observation::{self, FollowUp};
 use sync_content::v3::MAX_FILE;
 
 pub(super) enum Confirmation<'a> {
-    Push(Option<Id>),
+    Push(Option<&'a UploadWatch<'a>>),
     Pull(Option<&'a RemoteRow>),
 }
 
@@ -100,7 +101,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Confirmation::Push(Some(upload)) = confirmation
             && !row.deleted
             && old_name.is_none()
-            && let Some(mtime) = self.coordinator.observed_mtime(path, upload)
+            && let Some(mtime) = upload.mtime(path)
         {
             self.check(path, direction)?;
             let mut next = installed(row);

@@ -2,13 +2,36 @@
 use super::*;
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Confirm ownership once, including a create racing with a queued rename.
-    pub(super) async fn lock_draft(
+    pub(super) async fn claim_draft(
         &self,
         entry: Id,
         path: &str,
         expected: FileDigest,
         draft: &StateRow,
-    ) -> Result<Option<crate::execution::coordinator::Guard>, H::Error> {
+    ) -> Result<Option<crate::execution::coordinator::UploadClaim>, H::Error> {
+        if self.coordinator.recovery_pending(&draft.entry_id) {
+            return Ok(None);
+        }
+        let pending = draft
+            .dirty
+            .as_ref()
+            .ok_or_else(|| H::invalid("Missing upload draft"))?;
+        if !draft.keys_available(self.version)
+            || !pending.queued_block()
+            || pending.v3.is_none()
+            || pending.blocked.is_some()
+            || pending.base_revision != draft.base.revision
+            || pending.op != Operation::Upsert
+            || draft.entry_id != entry.to_string()
+        {
+            return Err(H::invalid("Incompatible pending mutation"));
+        }
+        if !match &draft.remote {
+            Some(remote) => draft.base.v3.is_some() && draft.base.matches_live_source(remote),
+            None => draft.base.revision == 0,
+        } {
+            return Err(H::invalid("Stale block edit base"));
+        }
         let mut resources = Resources {
             entries: vec![entry.to_string()],
             paths: vec![path.to_owned()],
@@ -49,7 +72,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if current.as_ref() != Some(draft) {
             return Err(H::invalidated(TransferChange::UploadPlan));
         }
-        Ok(Some(guard))
+        Ok(Some(guard.release_for_upload()))
     }
 
     // The local move was deleted before dispatch. Its authenticated

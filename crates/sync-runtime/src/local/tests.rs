@@ -571,12 +571,16 @@ fn a_queued_event_invalidates_only_its_upload_paths_before_read_admission() {
     let state = crate::execution::coordinator::Coordinator::default();
     let first = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     let second = "00000000-0000-4000-8000-000000000002".parse().unwrap();
-    let old = state.watch_upload("a.md", first);
-    let successor = state.watch_upload("a.md", second);
-    assert!(!old.current());
+    let mut old = state.watch_upload("a.md", first);
+    let mut successor = state.watch_upload("a.md", second);
+    successor.observed(Some(2.0));
+    old.observed(Some(1.0));
+    assert_eq!(old.mtime("a.md"), None);
     drop(old);
-    assert!(successor.current());
-    let other = state.watch_upload("b.md", first);
+    assert_eq!(successor.mtime("a.md"), Some(2.0));
+    assert_eq!(successor.mtime("b.md"), None);
+    let mut other = state.watch_upload("b.md", first);
+    other.observed(Some(3.0));
     let gate = EventGate::default();
     let submit = |path: &str, change| {
         observe(
@@ -593,8 +597,8 @@ fn a_queued_event_invalidates_only_its_upload_paths_before_read_admission() {
         )
     };
     drop(submit("a.md", Change::Modify));
-    assert!(!successor.current());
-    assert!(other.current());
+    assert_eq!(successor.mtime("a.md"), None);
+    assert_eq!(other.mtime("b.md"), Some(3.0));
     let target = state.watch_upload("c.md", second);
     drop(submit(
         "c.md",

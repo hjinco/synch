@@ -1,4 +1,5 @@
 use super::*;
+use crate::execution::coordinator::{UploadClaim, UploadWatch};
 use manifest::Source;
 use sync_content::v3::{
     MIN_BLOCK, OVERHEAD, SealedRevision,
@@ -30,6 +31,45 @@ impl File {
             version: scope.key_version,
         }
     }
+}
+
+struct Draft<'a> {
+    entry: Id,
+    path: &'a str,
+    expected: FileDigest,
+    queued: &'a StateRow,
+}
+
+impl Draft<'_> {
+    fn moved(&self) -> bool {
+        self.queued
+            .base
+            .path
+            .as_deref()
+            .is_some_and(|base| base != self.path)
+    }
+
+    fn mtime(&self) -> Option<f64> {
+        self.queued
+            .local
+            .as_ref()?
+            .local_mtime
+            .filter(|t| t.is_finite())
+    }
+}
+
+struct Uploaded {
+    target: File,
+    sealed: SealedRevision,
+    transfer: http::Upload,
+    ownership: UploadClaim,
+    batch: bool,
+}
+
+struct PendingAck {
+    target: File,
+    journal: StateRow,
+    claim: UploadClaim,
 }
 
 enum Payload<B> {
@@ -151,80 +191,92 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
         if attempt.attempt_cost(path, expected.length, direct) != Some(cost) {
             return Ok(None);
         }
+        let draft = Draft {
+            entry,
+            path,
+            expected,
+            queued,
+        };
         attempt
             .grant()?
             .hold(0)?
-            .scope(Box::pin(
-                attempt.push_reserved(entry, path, expected, queued, direct),
-            ))
+            .scope(Box::pin(attempt.push_reserved(draft, direct)))
             .await
     }
 
-    async fn push_reserved(
-        &self,
-        entry: Id,
-        path: &str,
-        expected: FileDigest,
-        queued: &StateRow,
-        direct: bool,
-    ) -> Result<Option<u64>, H::Error> {
-        if self.coordinator.recovery_pending(&queued.entry_id) {
+    async fn push_reserved(&self, draft: Draft<'_>, direct: bool) -> Result<Option<u64>, H::Error> {
+        let path = draft.path;
+        let Some(claim) = self
+            .claim_draft(draft.entry, path, draft.expected, draft.queued)
+            .await?
+        else {
             return Ok(None);
-        }
-        let pending = queued
-            .dirty
-            .as_ref()
-            .ok_or_else(|| H::invalid("Missing upload draft"))?;
-        if !queued.keys_available(self.version)
-            || !pending.queued_block()
-            || pending.v3.is_none()
-            || pending.blocked.is_some()
-            || pending.base_revision != queued.base.revision
-            || pending.op != Operation::Upsert
-            || queued.entry_id != entry.to_string()
-        {
-            return Err(H::invalid("Incompatible pending mutation"));
-        }
-        if !match &queued.remote {
-            Some(remote) => queued.base.v3.is_some() && queued.base.matches_live_source(remote),
-            None => queued.base.revision == 0,
-        } {
-            return Err(H::invalid("Stale block edit base"));
-        }
-        let Some(guard) = self.lock_draft(entry, path, expected, queued).await? else {
-            return Ok(None);
-        };
-        let ownership = guard.release_for_upload();
-        let scope = Scope {
-            vault: self.vault,
-            entry,
-            key_version: self.version,
         };
         let mutation = self.host.uuid()?;
-        let queued_mtime = queued
-            .local
-            .as_ref()
-            .and_then(|local| local.local_mtime)
-            .filter(|t| t.is_finite());
-        let moved = queued.base.path.as_deref().is_some_and(|base| base != path);
-        let watch = if !moved && self.host.config_path(path)? == rules::ConfigPath::Ordinary {
-            Some(self.coordinator.watch_upload(path, mutation))
-        } else {
-            None
-        };
+        let mut watch =
+            if !draft.moved() && self.host.config_path(path)? == rules::ConfigPath::Ordinary {
+                Some(self.coordinator.watch_upload(path, mutation))
+            } else {
+                None
+            };
         let mut source = self
             .stage(
                 ResourceStage::Disk,
                 self.host
-                    .upload_source(self.grant()?, path, expected, watch.is_some()),
+                    .upload_source(self.grant()?, path, draft.expected, watch.is_some()),
             )
             .await?;
-        if let (Some(watch), Some(mtime)) = (&watch, source.observed_mtime().or(queued_mtime)) {
-            watch.observed(mtime);
+        if let Some(watch) = &mut watch {
+            watch.observed(source.observed_mtime().or_else(|| draft.mtime()));
         }
-        let (target, sealed, payload) = self
-            .seal_upload(queued, path, scope, expected, direct, &mut source)
-            .await?;
+        let Some(sent) = self
+            .send_upload(&draft, mutation, direct, claim, &mut source)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let commits = if sent.batch {
+            self.commit_queue(&sent.target)?
+        } else {
+            None
+        };
+        let slot = || {
+            commits
+                .and(self.pipeline.as_ref())
+                .and_then(|p| p.transfer_slot())
+        };
+        let ready = {
+            let _slot = slot();
+            self.prepare_commit(&draft, sent, watch.as_ref(), &source)
+                .await?
+        };
+        let Some((sealed, pending)) = ready else {
+            return Ok(None);
+        };
+
+        self.check_generation()?;
+        let result = if let Some(commits) = commits {
+            commits.submit_upload(self, mutation, sealed, path).await?
+        } else {
+            self.send_commit(mutation, &sealed, V3Proof::Transfer(mutation))
+                .await?
+        };
+        let _slot = slot();
+        self.finish_upload(draft, pending, watch.as_ref(), result)
+            .await
+            .map(Some)
+    }
+
+    async fn send_upload(
+        &self,
+        draft: &Draft<'_>,
+        mutation: Id,
+        direct: bool,
+        ownership: UploadClaim,
+        source: &mut impl Source<Error = H::Error, Bytes = H::Bytes>,
+    ) -> Result<Option<Uploaded>, H::Error> {
+        let path = draft.path;
+        let (target, sealed, payload) = self.seal_upload(draft, direct, source).await?;
         let transfer = http::Upload {
             transfer: mutation,
             root: *target
@@ -239,7 +291,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             self.coordinator.request_rescan();
             return Ok(None);
         }
-        let batch = !moved && matches!(payload, Payload::Block(BlockUpload::New { .. }));
+        let batch = !draft.moved() && matches!(payload, Payload::Block(BlockUpload::New { .. }));
         let sending = Hold::retain(Coordinator::transfer(self.vault, mutation).await);
         let result = match payload {
             Payload::Block(body) => {
@@ -248,7 +300,7 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             }
             Payload::Manifest(manifest, origins) => {
                 let sent = Box::pin(
-                    self.send_manifest(&target, transfer, manifest, origins, &source, sending),
+                    self.send_manifest(&target, transfer, manifest, origins, &*source, sending),
                 )
                 .await;
                 source.release_bytes();
@@ -260,64 +312,96 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             let _ = self.abandon(path, transfer).await;
             return Err(error);
         }
-        let commits = if batch {
-            self.commit_queue(&target)?
+        Ok(Some(Uploaded {
+            target,
+            sealed,
+            transfer,
+            batch,
+            ownership,
+        }))
+    }
+
+    // Reacquire the file after the last PUT. The commit cannot reach the
+    // socket until the exact request has been recorded under this lock.
+    async fn prepare_commit(
+        &self,
+        draft: &Draft<'_>,
+        sent: Uploaded,
+        watch: Option<&UploadWatch<'_>>,
+        source: &impl Source<Error = H::Error, Bytes = H::Bytes>,
+    ) -> Result<Option<(SealedRevision, PendingAck)>, H::Error> {
+        let Uploaded {
+            target,
+            sealed,
+            transfer,
+            ownership,
+            ..
+        } = sent;
+        let Draft {
+            entry,
+            path,
+            queued,
+            ..
+        } = *draft;
+        let (guard, unchanged) = ownership.reacquire().await;
+        self.admit(path, Direction::Upload).await?;
+        let current = if self.coordinator.recovery_pending(&queued.entry_id)
+            || ((!unchanged || draft.moved())
+                && self.edit_snapshot(entry, path, queued).await?.as_ref() != Some(queued))
+        {
+            Ok(false)
+        } else if watch.is_some_and(|w| w.mtime(path).is_some()) {
+            Ok(true)
         } else {
-            None
+            self.stage(ResourceStage::ReadAndHash, source.check_current())
+                .await
         };
-        let (claim, journal) = {
-            let _slot = commits
-                .and(self.pipeline.as_ref())
-                .and_then(|p| p.transfer_slot());
-            let (guard, unchanged) = ownership.reacquire().await;
-            self.admit(path, Direction::Upload).await?;
-            let current = if self.coordinator.recovery_pending(&queued.entry_id)
-                || ((!unchanged || moved)
-                    && self.edit_snapshot(entry, path, queued).await?.as_ref() != Some(queued))
-            {
-                Ok(false)
-            } else if self.coordinator.observed_mtime(path, mutation).is_some() {
-                Ok(true)
-            } else {
-                self.stage(ResourceStage::ReadAndHash, source.check_current())
-                    .await
-            };
-            if !matches!(current, Ok(true)) {
-                drop(guard);
-                self.coordinator.request_rescan();
-                self.abandon(path, transfer).await?;
-                return current.map(|_| None);
-            }
-            // Persist the actual envelope and mutation under the path lock,
-            // after the last PUT and before the commit can reach the socket.
-            let journal = if watch.is_some() {
-                let write = PushWrite::prepare_upload_commit(
-                    queued,
-                    mutation,
-                    self.host.now(),
-                    sealed.wire(),
-                    target.info(),
-                    self.coordinator
-                        .observed_mtime(path, mutation)
-                        .or(queued_mtime),
-                )
-                .ok_or_else(|| H::invalid("Missing upload draft"))?;
-                self.advance(write).await?
-            } else {
-                queued.clone()
-            };
-            (guard.release_for_upload(), journal)
-        };
-        self.check_generation()?;
-        let result = if let Some(commits) = commits {
-            commits.submit_upload(self, mutation, sealed, path).await?
+        if !matches!(current, Ok(true)) {
+            drop(guard);
+            self.coordinator.request_rescan();
+            self.abandon(path, transfer).await?;
+            return current.map(|_| None);
+        }
+        let journal = if let Some(watch) = watch {
+            let write = PushWrite::prepare_upload_commit(
+                queued,
+                transfer.transfer,
+                self.host.now(),
+                sealed.wire(),
+                target.info(),
+                watch.mtime(path).or_else(|| draft.mtime()),
+            )
+            .ok_or_else(|| H::invalid("Missing upload draft"))?;
+            self.advance(write).await?
         } else {
-            self.send_commit(mutation, &sealed, V3Proof::Transfer(mutation))
-                .await?
+            queued.clone()
         };
-        let _slot = commits
-            .and(self.pipeline.as_ref())
-            .and_then(|p| p.transfer_slot());
+        let pending = PendingAck {
+            target,
+            journal,
+            claim: guard.release_for_upload(),
+        };
+        Ok(Some((sealed, pending)))
+    }
+
+    async fn finish_upload(
+        &self,
+        draft: Draft<'_>,
+        pending: PendingAck,
+        watch: Option<&UploadWatch<'_>>,
+        result: Result<u64, ServerRejection>,
+    ) -> Result<u64, H::Error> {
+        let Draft {
+            entry,
+            path,
+            queued,
+            ..
+        } = draft;
+        let PendingAck {
+            target,
+            journal,
+            claim,
+        } = pending;
         self.record_rejection(&journal, &result).await?;
         let cursor = result.map_err(|e| self.host.rejected(e))?;
         let (_guard, unchanged) = claim.reacquire().await;
@@ -347,10 +431,10 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             current,
             target.row(self.host.now()),
             entry,
-            Confirmation::Push(unchanged.then_some(mutation)),
+            Confirmation::Push(watch.filter(|_| unchanged)),
         )
         .await?;
-        Ok(Some(cursor))
+        Ok(cursor)
     }
 
     async fn abandon(&self, path: &str, transfer: http::Upload) -> Result<(), H::Error> {
@@ -367,18 +451,20 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
 
     async fn seal_upload(
         &self,
-        snapshot: &StateRow,
-        path: &str,
-        scope: Scope,
-        expected: FileDigest,
+        draft: &Draft<'_>,
         direct: bool,
         source: &mut impl Source<Error = H::Error, Bytes = H::Bytes>,
     ) -> Result<(File, SealedRevision, Payload<H::Bytes>), H::Error> {
-        let target = |root| File::upload(scope, snapshot.base.revision, path, expected, root);
+        let scope = Scope {
+            vault: self.vault,
+            entry: draft.entry,
+            key_version: self.version,
+        };
+        let base = &draft.queued.base;
+        let target = |root| File::upload(scope, base.revision, draft.path, draft.expected, root);
         let (file, origin) = if direct {
             let root = ContentRef::Block(self.host.uuid()?);
-            if snapshot
-                .base
+            if base
                 .v3
                 .as_ref()
                 .is_some_and(|v| v.content_ref == Some(root))
@@ -387,10 +473,8 @@ impl<'h, H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'h, H, T> {
             }
             (target(root), Origin::Fresh)
         } else {
-            let plan = self
-                .plan_upload(path, scope, &snapshot.base, source)
-                .await?;
-            if plan.file() != expected {
+            let plan = self.plan_upload(draft.path, scope, base, source).await?;
+            if plan.file() != draft.expected {
                 return Err(H::invalidated(TransferChange::UploadSource));
             }
             let file = target(plan.reference());

@@ -2,7 +2,7 @@
 //! Explicit notifications survive restart. A scan without a notification
 //! can only infer a unique match by content.
 pub(super) mod journal;
-use super::{Coordinator, Key, State, Watch};
+use super::{Coordinator, Key, Scans, Watch};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct DeferredMove {
@@ -51,7 +51,7 @@ pub(crate) struct MoveTarget {
     pub(crate) occupant: Option<String>,
 }
 
-impl State {
+impl Scans {
     pub(super) fn released_move(&mut self, entry: &str) {
         if self.deferred_moves.is_empty() {
             return;
@@ -59,11 +59,7 @@ impl State {
         for (source, m) in &mut self.deferred_moves {
             if m.occupant.as_ref().unwrap_or(source) == entry && std::mem::take(&mut m.waiting) {
                 // A scan that still sees the journal will wait for the next release.
-                self.unclaimed
-                    .entry(m.path.clone())
-                    .or_default()
-                    .insert(m.hash.clone());
-                self.rescan = Some(std::rc::Rc::new(()));
+                self.rescan.record(m.path.clone(), m.hash.clone());
             }
         }
     }
@@ -78,7 +74,7 @@ impl Coordinator {
         hash: &str,
         occupant: Option<&str>,
     ) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         let waiting = state.deferred_moves.get(entry).is_some_and(|m| m.waiting);
         state.deferred_moves.insert(
             entry.to_owned(),
@@ -90,14 +86,14 @@ impl Coordinator {
                 waiting,
             },
         );
-        state.rescan_path(path.to_owned(), hash.to_owned());
+        state.rescan.record(path.to_owned(), hash.to_owned());
     }
 
     // A move through an unclaimed name can arrive while only the
     // next destination has an index entry. A return to the original
     // upload must still go through the undo path.
     pub(crate) fn moving_other(&self, from: &str, hash: &str, owner: &str) -> bool {
-        let state = self.0.borrow();
+        let state = self.0.scans.borrow();
         let mut found = state
             .deferred_moves
             .iter()
@@ -108,7 +104,7 @@ impl Coordinator {
     // The first destination may still have no local row when the user
     // moves it a second time. Only extend a unique, unchanged observation.
     pub(crate) fn follow_move(&self, from: &str, path: &str, hash: &str, occupant: Option<String>) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         let mut found = state
             .deferred_moves
             .values_mut()
@@ -124,7 +120,7 @@ impl Coordinator {
     // A save after an explicit rename changes the target's digest, not
     // the digest of the upload still awaiting its receipt.
     pub(crate) fn save_moved(&self, path: &str, hash: &str) -> bool {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         let mut found = state
             .deferred_moves
             .values_mut()
@@ -140,6 +136,7 @@ impl Coordinator {
 
     pub(crate) fn is_replaced(&self, entry: &str, path: &str) -> bool {
         self.0
+            .scans
             .borrow()
             .deferred_moves
             .values()
@@ -148,6 +145,7 @@ impl Coordinator {
 
     pub(crate) fn is_move_source(&self, entry: &str, path: &str) -> bool {
         self.0
+            .scans
             .borrow()
             .deferred_moves
             .get(entry)
@@ -156,7 +154,7 @@ impl Coordinator {
     }
 
     pub(crate) fn moved_from(&self, entry: &str, path: &str, hash: &str) -> bool {
-        let state = self.0.borrow();
+        let state = self.0.scans.borrow();
         state
             .journal
             .saved
@@ -170,32 +168,29 @@ impl Coordinator {
     }
 
     pub(crate) fn undo_move(&self, entry: &str, from: &str, path: &str, hash: &str) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         if state.deferred_moves.get(entry).is_some_and(|m| {
             m.path == from && m.hash == hash && m.from.as_ref().is_some_and(|(p, _)| p == path)
         }) {
             state.deferred_moves.remove(entry);
-            state.unclaimed.remove(from);
+            state.rescan.forget(from);
         }
     }
 
     pub(crate) fn forget_destination(&self, path: &str) -> bool {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.scans.borrow_mut();
         let before = state.deferred_moves.len();
         state.deferred_moves.retain(|_, m| m.path != path);
         if before == state.deferred_moves.len() {
             return false;
         }
-        state.unclaimed.remove(path);
+        state.rescan.forget(path);
         true
     }
 
     pub(crate) fn awaiting_scan(&self, path: &str, hash: &str) -> bool {
-        let state = self.0.borrow();
-        state
-            .unclaimed
-            .get(path)
-            .is_some_and(|digests| digests.contains(hash))
+        let state = self.0.scans.borrow();
+        state.rescan.contains(path, hash)
             || state
                 .deferred_moves
                 .values()
@@ -209,12 +204,12 @@ impl Watch {
     }
 
     pub(crate) fn has_moves(&self) -> bool {
-        let state = self.coordinator.0.borrow();
+        let state = self.coordinator.0.scans.borrow();
         !state.deferred_moves.is_empty() || !state.journal.saved.is_empty()
     }
 
     pub(crate) fn move_target(&self, entry: &str, from: &str, hash: &str) -> Option<MoveTarget> {
-        let state = self.coordinator.0.borrow();
+        let state = self.coordinator.0.scans.borrow();
         if state.deferred_moves.is_empty() {
             return None;
         }
@@ -232,23 +227,24 @@ impl Watch {
     }
 
     pub(crate) fn wait_for_occupant(&self, entry: &str, path: &str) -> Vec<String> {
-        let mut state = self.coordinator.0.borrow_mut();
+        let mut state = self.coordinator.0.scans.borrow_mut();
         let plan = plan_occupant(&state.deferred_moves, &self.changed.borrow(), entry, path);
         for source in &plan.sources {
             state.deferred_moves.get_mut(source).unwrap().waiting = !plan.rescan;
         }
         if plan.rescan {
-            state.rescan = Some(std::rc::Rc::new(()));
+            state.rescan.request();
         }
         plan.sources
     }
 
     pub(crate) fn defer_move(&self, entry: &str, path: &str, hash: &str) {
         let key = Key::Entry(entry.to_owned());
-        let mut state = self.coordinator.0.borrow_mut();
+        let mut state = self.coordinator.0.scans.borrow_mut();
         // The receipt could have arrived while the scan was hashing.
         let changed = self.changed.borrow();
-        let waiting = !changed.contains(&key) || state.active.contains(&key);
+        let waiting =
+            !changed.contains(&key) || self.coordinator.0.locks.borrow().active.contains(&key);
         let observed = state.deferred_moves.get_mut(entry).filter(|m| {
             m.from.is_some()
                 && ((m.path == path && m.hash == hash)
@@ -271,7 +267,7 @@ impl Watch {
             );
         }
         if !waiting {
-            state.rescan_path(path.to_owned(), hash.to_owned());
+            state.rescan.record(path.to_owned(), hash.to_owned());
         }
     }
 }

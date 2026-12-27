@@ -49,7 +49,7 @@ fn bindings_reserve_in_call_order_without_blocking_files_or_other_stores() {
     assert!(next.as_mut().now_or_never().is_none());
     drop(active);
     drop(next.now_or_never().unwrap());
-    assert!(store.0.borrow().queues.is_empty());
+    assert!(store.0.locks.borrow().queues.is_empty());
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
     assert!(third.as_mut().now_or_never().is_none());
     drop(second);
     drop(third.now_or_never().unwrap());
-    assert!(c.0.borrow().queues.is_empty());
+    assert!(c.0.locks.borrow().queues.is_empty());
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
     drop(next.now_or_never().unwrap());
     assert!(c.acquire(&a).now_or_never().is_none());
     drop(first);
-    assert!(c.0.borrow().queues.is_empty());
+    assert!(c.0.locks.borrow().queues.is_empty());
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn upload_claims_track_only_their_entry_and_path_until_reacquired_or_dropped() {
     let first = lock(&store, &file).release_for_upload();
     drop(lock(&store, &keys(&["b"], &["other.md"])));
     assert!(first.current());
-    assert!(store.0.borrow().watches.is_empty());
+    assert!(store.0.locks.borrow().watches.is_empty());
     let (guard, unchanged) = first.reacquire().now_or_never().unwrap();
     assert!(unchanged);
     let second = guard.release_for_upload();
@@ -141,7 +141,7 @@ fn upload_claims_track_only_their_entry_and_path_until_reacquired_or_dropped() {
     drop(stale);
     assert!(replacement.current());
     drop(replacement);
-    assert!(store.0.borrow().upload_claims.is_empty());
+    assert!(store.0.locks.borrow().upload_claims.is_empty());
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn rejected_preparation_does_not_invalidate_a_fresh_watch() {
                 .is_none()
         );
         assert!(fresh.current(&file));
-        assert!(store.0.borrow().queues.is_empty());
+        assert!(store.0.locks.borrow().queues.is_empty());
     }
     let _guard = fresh.acquire(&file).now_or_never().unwrap().unwrap();
     assert!(!fresh.current(&file));
@@ -259,7 +259,7 @@ fn stale_preparation_returns_immediately_and_continuous_edits_have_a_bound() {
             Some("stale")
         );
         assert_eq!(s.reads.get(), if prepared { 1 } else { 3 });
-        assert!(s.state.0.borrow().queues.is_empty());
+        assert!(s.state.0.locks.borrow().queues.is_empty());
     }
 }
 
@@ -514,14 +514,16 @@ fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
             assert_eq!(started.get(), !already_locked);
             assert_eq!(memory.usage().reserved, 32.);
             assert_eq!(memory.pending(), 1);
-            assert_eq!(owner.0.borrow().queues.len(), 2);
+            assert_eq!(owner.0.locks.borrow().queues.len(), 2);
             assert!(owner.acquire(&paths).now_or_never().is_none());
             drop(lock(&owner, &keys(&["peer"], &["note.md"])));
             queue.close();
         }));
         assert!(active.is_err() && pending.is_err());
         drop(previous);
-        assert!(owner.0.borrow().queues.is_empty() && owner.0.borrow().active.is_empty());
+        assert!(
+            owner.0.locks.borrow().queues.is_empty() && owner.0.locks.borrow().active.is_empty()
+        );
         drop(lock(&owner, &paths));
         assert_eq!(queue.pipeline_usage(), PipelineUsage::default());
         assert_eq!(memory.pending(), 0);
