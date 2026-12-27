@@ -1,13 +1,15 @@
+import { gcWindow } from "../../../src/server/engine/domain/gc/planner";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import { objectMembers, transfers } from "../../../src/server/db/do";
 import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";
-import { claimForDeletion, settleDeletion } from "../../../src/server/engine/application/blobs/accounting";
-import { V3_DELETE_GRACE_MS } from "../../../src/server/engine/domain/blobs/gc-policy";
+import { claimForDeletion, settleDeletion } from "../../../src/server/engine/application/gc/accounting";
+import { V3_DELETE_GRACE_MS } from "../../../src/server/engine/domain/gc/policy";
 import { V3_UPLOAD_IDLE_MS } from "../../../src/server/engine/domain/blobs/v3-objects";
 import { blobObjectKey } from "../../../src/server/platform/blob/object-key";
+import { testId } from "../../helpers/uuid";
 import { block, objectFixture, page } from "../../helpers/v3-objects";
 
 function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
@@ -28,7 +30,7 @@ function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
 			const claims = work.run(stores => {
 				stores.gc.expireTransfers(now, 100);
 				const due = stores.gc.dueBlobIds(now, 100, now);
-				return claimForDeletion(stores, due, (id, obj) => blobObjectKey(vaultId, id, obj), now, now);
+				return claimForDeletion(stores, due, (id, obj) => blobObjectKey(vaultId, id, obj), now, gcWindow("idle", now));
 			});
 			work.run(stores => settleDeletion(stores, claims));
 			return claims.map(claim => claim.blobId);
@@ -36,6 +38,18 @@ function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
 		test({ ...fixture, handle, collect });
 	});
 }
+
+it("collects tied deadlines in ID order across Durable SQLite batch boundaries", () =>
+	withObjectStore(({ work, collect }) => {
+		const ids = Array.from({ length: 103 }, (_, i) => testId(`tie-${i}`)).sort();
+		work.run(({ blobs, state }) => {
+			for (const id of ids.toReversed()) blobs.persistStage(id, { now: 1, sizeBytes: 1, deleteAfter: 200 });
+			state.adjustStorageUsedBytes(ids.length);
+		});
+		expect(collect(200)).toEqual(ids.slice(0, 100));
+		expect(collect(200)).toEqual(ids.slice(100));
+		expect(work.stores.state.readStorageUsedBytes()).toBe(0);
+	}));
 
 it("resumes a shared page across GC passes on Durable SQLite with a full 100-object settlement", () =>
 	withObjectStore(({ work, start, read, collect, handle }) => {

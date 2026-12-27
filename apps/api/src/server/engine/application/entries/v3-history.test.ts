@@ -7,7 +7,7 @@ import { commitMutation, sealUpload } from "../../../../../test/helpers/v3-commi
 import { testId } from "../../../../../test/helpers/uuid";
 import { block } from "../../../../../test/helpers/v3-objects";
 import { entryVersions, mutationReceipts } from "../../../db/do";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import type { ContentRef, V3Mutation } from "../../domain/replication/v3-mutation";
 
 afterEach(closeAllTestSqliteCoordinators);

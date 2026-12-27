@@ -9,8 +9,8 @@ import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { VaultActivity } from "../../../engine/application/vault/activity";
 import { BlobOperationLocks } from "../../../engine/application/blobs/operation-locks";
 import { createBlobOperations } from "../../../engine/application/blobs/uploads";
-import { createBlobDeletion } from "../../../engine/application/blobs/deletion";
-import { createBlobGc } from "../../../engine/application/blobs/gc";
+import { createBlobDeletion } from "../../../engine/application/gc/deletion";
+import { createBlobGc } from "../../../engine/application/gc/collector";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,

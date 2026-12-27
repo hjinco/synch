@@ -5,10 +5,11 @@ import { attachObjectBatch, confirmObject, ownedPage, releaseRootPin, reserveObj
 import { V3_UPLOAD_IDLE_MS } from "../../src/server/engine/domain/blobs/v3-objects";
 import { testId } from "./uuid";
 
-export function objectFixture(handle: CoordinatorStorageHandle, clock: { now(): number }) {
+export function objectFixture(handle: CoordinatorStorageHandle, clock: { now(): number; newId?(): string }) {
 	const work = new SqliteCoordinatorUnitOfWork(handle);
 	const read = (blobId: string) => work.stores.objects.read(blobId);
-	const newId = () => crypto.randomUUID();
+	let sequence = 0;
+	const newId = () => clock.newId?.() ?? testId(`v3-fixture-${++sequence}`);
 	function start(
 		rootId: string, memberKind: "page" | "block" | null, expectedMembers: number,
 		{ expiresAt = clock.now() + V3_UPLOAD_IDLE_MS, entryId = testId("entry"), reuse = false } = {},

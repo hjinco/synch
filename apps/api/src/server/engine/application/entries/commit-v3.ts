@@ -1,6 +1,6 @@
 import { rejectOversizedMetadata } from "../../domain/replication/metadata-envelope";
 import { sameSocketAuthorization } from "../../domain/access/socket-policy";
-import { receiptGcDeadline } from "../../domain/blobs/gc-policy";
+import { receiptGcDeadline } from "../../domain/gc/policy";
 import type { MetadataBudget } from "../vault/metadata-budget";
 import { planEntryChange } from "../../domain/replication/entry-policy";
 import { historyExpiry } from "../../domain/replication/history-policy";

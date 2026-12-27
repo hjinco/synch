@@ -1,3 +1,4 @@
+import { gcWindow } from "../../domain/gc/planner";
 import { afterEach, expect, it, vi } from "bun:test";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import { createSqliteCoordinator, closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -5,7 +6,7 @@ import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 import { createBlobDeletion } from "./deletion";
-import { BlobOperationLocks } from "./operation-locks";
+import { BlobOperationLocks } from "../blobs/operation-locks";
 
 afterEach(closeAllTestSqliteCoordinators);
 
@@ -43,7 +44,7 @@ it.each(["gc", "repair"] as const)("commits the %s claim and retry before issuin
 		},
 	});
 	if (mode === "gc") {
-		expect(await deletion.collectBatch(vaultId, now, now)).toEqual({ deleted: 1, failedKeys: [] });
+		expect(await deletion.collectBatch(vaultId, gcWindow("idle", now), now)).toEqual({ deleted: 1, failedKeys: [] });
 	} else {
 		expect(await deletion.deleteStaleStage(vaultId, id, now)).toEqual({ kind: "deleted" });
 	}
@@ -68,7 +69,7 @@ it("skips an in-flight repair even when its retry becomes due during a GC batch"
 			deleteMany,
 			async delete() {
 				// The repair is still waiting for storage when scheduled GC runs.
-				await deletion.collectBatch(vaultId, retryAt, retryAt);
+				await deletion.collectBatch(vaultId, gcWindow("idle", retryAt), retryAt);
 				expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(7);
 			},
 		},

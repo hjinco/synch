@@ -1,13 +1,14 @@
+import { gcWindow } from "../../domain/gc/planner";
 import { Buffer } from "node:buffer";
 import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as schema from "../../../db/do";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 import type { EntryVersionRecord, CommittedEntry } from "../../domain/replication/revision";
-import { claimForDeletion, settleDeletion } from "../../application/blobs/accounting";
+import { claimForDeletion, settleDeletion } from "../../application/gc/accounting";
 import { purgeEntryHistory } from "../../application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "./unit-of-work";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
@@ -177,6 +178,28 @@ describe("coordinator unit of work", () => {
 		expect(details).not.toMatch(/SCAN (entries|entry_versions|blobs)\b/);
 	});
 
+	it.each(["forward", "reverse"])("breaks expiry ties before limiting GC pages (%s inserts)", async order => {
+		const { sqlite, handle, unitOfWork } = await createSqliteCoordinator();
+		const ids = Array.from({ length: 103 }, (_, i) => testId(`tie-${i}`)).sort();
+		const states = ["staged", "pending_delete", "deleting"] as const;
+		const rows = [...ids.entries()];
+		if (order === "reverse") rows.reverse();
+		unitOfWork.run(({ blobs, versions }) => {
+			for (const [i, id] of rows) {
+				blobs.persistStage(id, { now: 1, sizeBytes: 1, deleteAfter: 200 });
+				blobs.updateState(id, states[i % states.length], 200);
+				versions.insertEntryVersion({ ...version, versionId: id, entryId: id, blobId: null, expiresAt: 200 });
+			}
+		});
+		const { work, queryPlan } = traceQueries(sqlite, handle);
+		work.run(({ gc, versions }) => {
+			expect(gc.dueBlobIds(200, 100, 200)).toEqual(ids.slice(0, 100));
+			versions.expireEntryVersions(200, 100);
+		});
+		expect(handle.db.select().from(schema.entryVersions).all().map(row => row.versionId).sort()).toEqual(ids.slice(100));
+		expect(queryPlan()).not.toContain("USE TEMP B-TREE");
+	});
+
 	it("uses bounded index reads to expire transfers and detach a batch of shared parents", async () => {
 		const { sqlite, handle } = await createSqliteCoordinator();
 		const { start } = objectFixture(handle, { now: () => 100 });
@@ -192,7 +215,7 @@ describe("coordinator unit of work", () => {
 			const now = 100 + V3_UPLOAD_IDLE_MS;
 			stores.gc.expireTransfers(now, 100);
 			const ids = stores.gc.dueBlobIds(now, 100, now);
-			const claims = claimForDeletion(stores, ids, id => id, now, now);
+			const claims = claimForDeletion(stores, ids, id => id, now, gcWindow("idle", now));
 			expect(claims).toHaveLength(90);
 			expect(settleDeletion(stores, claims)).toHaveLength(90);
 		});
@@ -216,9 +239,9 @@ describe("coordinator unit of work", () => {
 		start(rootId, null, 0).confirm(rootId);
 		const { db } = handle;
 		const { mutationReceipts, transfers } = schema;
+		const leaseIds = Array.from({ length: 101 }, (_, i) => testId(`lease-${i}`)).sort();
 		work.run(() => {
-			for (let i = 0; i < 101; i++) {
-				const id = testId(`lease-${i}`);
+			for (const [i, id] of leaseIds.toReversed().entries()) {
 				const identity = { userId: "user", localVaultId: testId("device"), entryId: testId("entry") };
 				db.insert(transfers).values({
 					...identity, transferId: id, rootId, phase: "open", direction: "read", expiresAt: 200,
@@ -229,19 +252,21 @@ describe("coordinator unit of work", () => {
 				}).run();
 			}
 		});
-		const expire = (now: number) => work.run(({ gc }) => {
-			gc.expireTransfers(now, 100);
+		const expire = (now: number, retiredAt = now) => work.run(({ gc }) => {
+			gc.expireTransfers(now, 100, retiredAt);
 			return gc.nextDeadline(now);
 		});
 		expect(expire(199)).toBe(200);
-		expect(expire(200)).toBe(200);
+		const expired = work.run(({ gc }) => gc.expireTransfers(200, 100));
+		expect(expired.map(row => row.transferId)).toEqual(leaseIds.slice(0, 100));
+		expect(work.stores.gc.nextDeadline(200)).toBe(200);
 		expect(db.select().from(transfers).all()).toHaveLength(2);
-		expect(db.select().from(mutationReceipts).all()).toHaveLength(1);
+		expect(db.select().from(mutationReceipts).all()).toMatchObject([{ mutationId: leaseIds[100] }]);
 		expect(expire(200)).toBe(uploadExpiry);
 		expect(db.select().from(transfers).all()).toMatchObject([{ rootId, phase: "sealed" }]);
 		expect(db.select().from(mutationReceipts).all()).toEqual([]);
 		expect(read(rootId)?.state).toBe("live");
-		expect(expire(uploadExpiry)).toBe(uploadExpiry + V3_DELETE_GRACE_MS);
+		expect(expire(uploadExpiry, uploadExpiry + 500)).toBe(uploadExpiry + 500 + V3_DELETE_GRACE_MS);
 		expect(read(rootId)?.state).toBe("pending_delete");
 	});
 

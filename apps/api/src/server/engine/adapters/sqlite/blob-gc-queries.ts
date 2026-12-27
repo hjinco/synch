@@ -1,13 +1,14 @@
 import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { blobs, objectMembers } from "../../../db/do";
 import type {
-	BlobGcCandidate,
 	BlobGcQueries,
 	DeletionClaim,
 } from "../../application/ports/blob-gc-queries";
 import { decodeId, encodeId, type StoredId } from "../../../db/do/uuid";
-import { GC_QUIET_MS, receiptGcDeadline } from "../../domain/blobs/gc-policy";
-import { compareIds, idBatches } from "./id-batches";
+import { GC_QUIET_MS, receiptGcDeadline } from "../../domain/gc/policy";
+import type { BlobGcCandidate } from "../../domain/gc/planner";
+import { compareIds } from "../../domain/identity";
+import { idBatches } from "./id-batches";
 import { pageState } from "./blob-collectability";
 import { activeTransfer, blobReferenceColumns, currentBlobReference, incomingEdge, lastHistoryExpiry, outgoingEdge } from "./blob-reference-facts";
 import { retireUnpinnedObjects } from "./retire-objects";
@@ -31,8 +32,6 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 			.from(blobs)
 			.where(inArray(blobs.blobId, batch))
 			.all())
-			.sort((a, b) => (a.deleteAfter ?? -Infinity) - (b.deleteAfter ?? -Infinity)
-				|| compareIds(a.blobId, b.blobId))
 			.map(row => ({
 				...row,
 				state: row.state as BlobGcCandidate["state"],
@@ -68,31 +67,32 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 		).toArray()[0]?.retry_count ?? 0;
 	}
 
-	expireTransfers(now: number, limit: number) {
+	expireTransfers(cutoff: number, limit: number, retiredAt = cutoff) {
 		// Constrain the first index column so each phase is a deadline range.
 		const expired = this.handle.db.all<{
 			transfer_id: StoredId; root_id: StoredId; user_id: string; local_vault_id: StoredId; direction: string;
 		}>(sql`
 			DELETE FROM transfers WHERE transfer_id IN (
 				SELECT transfer_id FROM transfers
-				WHERE phase IN ('open', 'sealed', 'closed', 'committed') AND expires_at <= ${now}
+				WHERE phase IN ('open', 'sealed', 'closed', 'committed') AND expires_at <= ${cutoff}
 				ORDER BY phase, expires_at, transfer_id LIMIT ${limit}
 			) RETURNING transfer_id, root_id, user_id, local_vault_id, direction`);
 		const roots = expired.map(row => decodeId(row.root_id));
-		retireUnpinnedObjects(this.handle, roots, now);
+		retireUnpinnedObjects(this.handle, roots, cutoff, retiredAt);
 		// Receipts own no references, even if the original upload is still present.
 		this.handle.exec(`DELETE FROM mutation_receipts WHERE (local_vault_id, mutation_id) IN (
 			SELECT local_vault_id, mutation_id FROM mutation_receipts
-			WHERE expires_at <= ? ORDER BY expires_at LIMIT ?
-		)`, now, limit);
+			WHERE expires_at <= ? ORDER BY expires_at, local_vault_id, mutation_id LIMIT ?
+		)`, cutoff, limit);
+		// SQLite RETURNING does not preserve the subquery's order.
 		return expired.map((row, i) => ({
 			transferId: decodeId(row.transfer_id), userId: row.user_id, localVaultId: decodeId(row.local_vault_id),
 			readRootId: row.direction === "read" ? roots[i] : undefined,
-		}));
+		})).sort((a, b) => compareIds(a.transferId, b.transferId));
 	}
 
 	dueBlobIds(now: number, limit: number, retryBefore: number) {
-		// Merge three ordered (state, delete_after) index ranges. A failed
+		// Merge three ordered (state, delete_after, blob_id) index ranges. A failed
 		// claim moves behind older work when its retry deadline advances.
 		return this.handle.db.all<{ blob_id: StoredId }>(sql`
 			SELECT blob_id, delete_after FROM blobs WHERE state = 'deleting' AND delete_after <= ${retryBefore}
@@ -100,7 +100,7 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 			 SELECT blob_id, delete_after FROM blobs WHERE state = 'pending_delete' AND delete_after <= ${now}
 			 UNION ALL
 			 SELECT blob_id, delete_after FROM blobs WHERE state = 'staged' AND delete_after <= ${now}
-			 ORDER BY delete_after LIMIT ${limit}
+			 ORDER BY delete_after, blob_id LIMIT ${limit}
 		`).map(row => decodeId(row.blob_id));
 	}
 
@@ -133,7 +133,7 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 		}
 	}
 
-	detach(parentIds: readonly string[], budget: number, now: number) {
+	detach(parentIds: readonly string[], budget: number, cutoff: number, now: number) {
 		const remaining = new Set<string>();
 		const children: string[] = [];
 		for (const batch of idBatches(parentIds)) {
@@ -156,7 +156,7 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 		}
 		// A block can occur under many of these parents. Recheck it only
 		// once, after removing all the edges from this pass.
-		retireUnpinnedObjects(this.handle, children, now);
+		retireUnpinnedObjects(this.handle, children, cutoff, now);
 		return remaining;
 	}
 

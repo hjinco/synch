@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { canReadV2Blob, v2PublicationStatus, type V2BlobFacts } from "./access-policy";
-import { decideBlobCollection } from "./gc-policy";
+import { decideBlobCollection } from "../gc/policy";
 
 it.each([
 	{ state: "staged", deleteAfter: 100, status: "available" },

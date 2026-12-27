@@ -26,8 +26,3 @@ function uniqueBatches(ids: readonly string[], size: number): string[][] {
 	}
 	return batches;
 }
-
-// Canonical UUID strings and their 16-byte values sort identically.
-export function compareIds(a: string, b: string): number {
-	return a === b ? 0 : a < b ? -1 : 1;
-}

@@ -1,7 +1,8 @@
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { BlobGcQueries, DeletionClaim } from "../ports/blob-gc-queries";
 import type { PhysicalObject } from "../../domain/blobs/model";
-import { decideBlobCollection, GC_EDGE_BUDGET } from "../../domain/blobs/gc-policy";
+import { planBlobDeletion, type GcWindow } from "../../domain/gc/planner";
+import { GC_EDGE_BUDGET } from "../../domain/gc/policy";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 
 export class DeletionKeyError extends Error {
@@ -10,13 +11,8 @@ export class DeletionKeyError extends Error {
 	}
 }
 
-function eligibleCandidates(gc: BlobGcQueries, ids: readonly string[], now: number, retryBefore?: number) {
-	return gc.readCandidates(ids, now)
-		.filter(row => decideBlobCollection(row, now, retryBefore).kind === "collectible");
-}
-
 export function eligibleClaims(gc: BlobGcQueries, ids: readonly string[], now: number, retryBefore?: number) {
-	return eligibleCandidates(gc, ids, now, retryBefore).map(row => row.blobId);
+	return planBlobDeletion(gc.readCandidates(ids, now), now, retryBefore).claims.map(row => row.blobId);
 }
 
 /** Both operations run in synchronous transactions, separated by storage I/O. */
@@ -25,19 +21,20 @@ export function claimForDeletion(
 	ids: readonly string[],
 	keyFor: (blobId: string, physical?: PhysicalObject) => string,
 	now: number,
-	retryBefore?: number,
+	window?: GcWindow,
 ): DeletionClaim[] {
-	const claimed = eligibleCandidates(gc, ids, now, retryBefore);
+	const cutoff = window?.cutoff ?? now;
+	const { claims: claimed, deferred } = planBlobDeletion(gc.readCandidates(ids, cutoff), cutoff, window?.retryBefore);
 	// Persist the scheduler's backoff before dispatch. A late failure has
 	// nothing to write back to a new generation or a subsequent retry.
 	const failures = claimed.some(row => row.kind !== "whole" && row.state === "deleting") ? gc.retryCount() : 0;
 	const retryAt = now + maintenanceRetryDelayMs(failures + 1);
 	gc.claim(claimed.map(row => row.blobId), retryAt);
-	if (claimed.length !== ids.length) gc.deferProtected(ids, now);
+	if (deferred.length) gc.deferProtected(deferred, cutoff);
 	if (claimed.length) maintenance.enqueueEarlier("blob_gc", retryAt, now);
 
 	const parents = claimed.filter(row => row.kind === "manifest" || row.kind === "page");
-	const remaining = gc.detach(parents.map(row => row.blobId), GC_EDGE_BUDGET, now);
+	const remaining = gc.detach(parents.map(row => row.blobId), GC_EDGE_BUDGET, cutoff, now);
 	const ready: DeletionClaim[] = [];
 	for (const { blobId, kind, storageGeneration: generation } of claimed) {
 		if (remaining.has(blobId)) continue;

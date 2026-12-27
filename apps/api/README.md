@@ -34,6 +34,11 @@ pnpm -C apps/api test:e2e:bun
 pnpm -C apps/api typecheck
 ```
 
+Run `pnpm -C apps/api test:gc` for the focused GC suite. The planner tests
+use plain values. Engine tests advance a virtual clock and use temporary SQLite
+databases. A pass freezes expiry at its start and rechecks references inside
+the claim transaction. New grace periods and retries start at claim time.
+
 For UI changes, also run `pnpm -C apps/api test:web`.
 
 Import from `bun:test` for unit, web and self-hosted E2E tests. Cloudflare

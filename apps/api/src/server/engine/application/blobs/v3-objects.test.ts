@@ -1,6 +1,7 @@
+import { gcWindow } from "../../domain/gc/planner";
 import { afterEach, expect, it, vi } from "bun:test";
 import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
-import { createBlobDeletion } from "./deletion";
+import { createBlobDeletion } from "../gc/deletion";
 import { BlobOperationLocks } from "./operation-locks";
 import { testId } from "../../../../../test/helpers/uuid";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -8,10 +9,10 @@ import { createGcFixture, author } from "../../../../../test/helpers/vault-engin
 import { objectFixture, block, page } from "../../../../../test/helpers/v3-objects";
 import { blobs, objectMembers, transfers } from "../../../db/do";
 import { eq } from "drizzle-orm";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 import { blobObjectKey } from "../../../platform/blob/object-key";
-import { claimForDeletion, settleDeletion } from "./accounting";
+import { claimForDeletion, settleDeletion } from "../gc/accounting";
 import { releaseRootPin, releaseUnconfirmedWrite } from "./v3-objects";
 import { purgeEntryHistory, replaceBlobReference } from "./lifecycle";
 
@@ -132,7 +133,7 @@ it("charges a staged block once across two pages, freezes confirmed pages and fe
 	const other = start(n, "block", 1);
 	expect(() => other.attach(n, [block(b, "reuse")])).toThrow("object_not_confirmed");
 	expect(() => first.confirm(p)).toThrow("page_incomplete");
-	expect(() => first.confirm(b, crypto.randomUUID())).toThrow("invalid_object");
+	expect(() => first.confirm(b, testId("wrong-generation"))).toThrow("invalid_object");
 	expect(first.confirm(b)).toBe(true);
 	expect(first.confirm(b)).toBe(false);
 	first.confirm(p);
@@ -181,7 +182,7 @@ it.each(["extra staged block", "foreign block"] as const)("rejects a page with a
 
 it("bounds detachment across parents and resumes a partially declared subtree without recursion", async () => {
 	const { start, advance, read, db, usage, blobStorage } = await fixture();
-	const ids = Array.from({ length: 105 }, () => crypto.randomUUID()).sort();
+	const ids = Array.from({ length: 105 }, (_, i) => testId(`subtree-page-${i}`)).sort();
 	const first = start(m, "page", 106);
 	first.attach(m, ids.map(id => page(id, 105)));
 	const last = ids.at(-1)!;
@@ -322,7 +323,7 @@ it.each(["release", "detach"])("protects a direct block and its incoming edge in
 		stores.entries.upsertEntry({
 			entryId, revision: 1, blobId, encryptedMetadata: "encrypted", deleted: !blobId,
 			updatedSeq: 1, updatedAt: clock.now(), updatedByUserId: author.userId,
-			updatedByLocalVaultId: author.localVaultId, lastMutationId: crypto.randomUUID(),
+			updatedByLocalVaultId: author.localVaultId, lastMutationId: testId(blobId ? "attach" : "release"),
 		});
 		replaceBlobReference(stores, blobId ? null : b, null, clock.now());
 	});
@@ -361,7 +362,7 @@ it.each(["purge", "expiry"])("retains the root while leases overlap history %s",
 	expect(read(m)?.state).toBe("live");
 	for (const expiresAt of [210, 250]) {
 		db.insert(transfers).values({
-			transferId: crypto.randomUUID(), direction: "read", phase: "open", rootId: m,
+			transferId: testId(`reader-${expiresAt}`), direction: "read", phase: "open", rootId: m,
 			entryId, userId: author.userId, localVaultId: author.localVaultId, expiresAt,
 		}).run();
 	}
@@ -437,7 +438,7 @@ it("does not grant v2 access or collect a due legacy key solely because a reader
 	await upload(b, 5);
 	db.update(blobs).set({ state: "pending_delete", deleteAfter: 101 }).run();
 	db.insert(transfers).values({
-		transferId: crypto.randomUUID(), direction: "read", phase: "open", rootId: b,
+		transferId: testId("legacy-reader"), direction: "read", phase: "open", rootId: b,
 		entryId: testId("entry"), userId: author.userId, localVaultId: author.localVaultId, expiresAt: 300,
 	}).run();
 	expect(await advance(10)).toBe(300);
@@ -472,7 +473,7 @@ it("rechecks a due legacy key when the last overlapping reader closes early", as
 it("recovers a claim from a reopened file with no in-memory state", async () => {
 	const { start, work, clock, vaultId, sqlite, blobStorage } = await fixture();
 	const first = start(m, "block", 101);
-	const ids = Array.from({ length: 101 }, () => crypto.randomUUID()).sort();
+	const ids = Array.from({ length: 101 }, (_, i) => testId(`recovery-block-${i}`)).sort();
 	first.attach(m, ids.map(id => block(id)));
 	first.close();
 	const claims = work.run(stores => claimForDeletion(stores, [m],
@@ -490,7 +491,10 @@ it("recovers a claim from a reopened file with no in-memory state", async () => 
 			unitOfWork: restored.work, blobLocks: new BlobOperationLocks(), blobStorage,
 			objectKeyBuilder: { blobObjectKey },
 		});
-		for (let i = 1; i <= 3; i++) await deletion.collectBatch(vaultId, clock.now() + i, clock.now() + i);
+		for (let i = 1; i <= 3; i++) {
+			const now = clock.now() + i;
+			await deletion.collectBatch(vaultId, gcWindow("idle", now), now);
+		}
 		expect(restored.work.stores.state.readStorageUsedBytes()).toBe(0);
 		expect(restored.read(m)).toBeNull();
 		expect(connection.query("PRAGMA foreign_key_check").all()).toEqual([]);

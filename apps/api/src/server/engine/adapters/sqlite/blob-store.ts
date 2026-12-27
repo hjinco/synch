@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNotNull, lte, not, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { BlobReferenceStore, BlobStore } from "../../application/ports/blob-store";
 import type { BlobReferenceFacts, BlobRow, BlobState } from "../../domain/blobs/model";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import { retireUnpinnedObjects } from "./retire-objects";
 import { pageState } from "./blob-collectability";
 import { currentBlobReference, lastHistoryExpiry, noObjectPins, retainedBlobReference } from "./blob-reference-facts";

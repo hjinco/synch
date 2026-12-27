@@ -6,7 +6,7 @@ import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "bun:test";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
-import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import { GC_BATCH_SIZE } from "../../domain/gc/policy";
 
 afterEach(() => {
 	vi.restoreAllMocks();

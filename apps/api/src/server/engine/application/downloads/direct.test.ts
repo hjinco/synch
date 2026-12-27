@@ -7,7 +7,7 @@ import { sealUpload } from "../../../../../test/helpers/v3-commit";
 import { testId } from "../../../../../test/helpers/uuid";
 import { transfers } from "../../../db/do";
 import { blobObjectKey } from "../../../platform/blob/object-key";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import { READ_LEASE_MS, type ObjectQuery } from "../../domain/transfers/download";
 
 afterEach(closeAllTestSqliteCoordinators);

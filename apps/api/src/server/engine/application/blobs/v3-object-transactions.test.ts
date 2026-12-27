@@ -6,7 +6,7 @@ import { testId } from "../../../../../test/helpers/uuid";
 import { block, objectFixture, page } from "../../../../../test/helpers/v3-objects";
 import { createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { blobs, coordinatorState, maintenanceJobs, objectMembers, transfers } from "../../../db/do";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 import { confirmObject, releaseUnconfirmedWrite } from "./v3-objects";
 

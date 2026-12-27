@@ -5,7 +5,8 @@ import type {
 	MutationHead,
 } from "../../domain/replication/revision";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
-import { compareIds, idBatches, lookupBatches } from "./id-batches";
+import { compareIds } from "../../domain/identity";
+import { idBatches, lookupBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
 import type { DeletedEntryPageCursor, EntryStatePageCursor } from "../../domain/replication/types";

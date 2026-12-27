@@ -4,8 +4,8 @@ import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
 } from "../../../../../test/helpers/sqlite-coordinator";
-import { decideBlobCollection } from "../../domain/blobs/gc-policy";
-import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
+import { decideBlobCollection } from "../../domain/gc/policy";
+import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/gc/accounting";
 import { canReadBlob } from "../../application/blobs/references";
 import type { BlobState } from "../../domain/blobs/model";
 
@@ -109,9 +109,9 @@ describe("SQL and domain GC contract", () => {
 
 	it("moves a bounded page of pinned rows aside so later candidates become reachable", async () => {
 		const { unitOfWork } = await createSqliteCoordinator();
+		const ids = Array.from({ length: 12 }, (_, i) => testId(`blob-${i}`)).sort();
 		unitOfWork.run((stores) => {
-			for (let i = 0; i < 12; i++) {
-				const id = testId(`blob-${String(i).padStart(2, "0")}`);
+			for (const [i, id] of ids.entries()) {
 				stores.blobs.persistStage(id, { sizeBytes: 1, now: 1, deleteAfter: 2 });
 				if (i < 10)
 					stores.entries.upsertEntry({
@@ -133,6 +133,6 @@ describe("SQL and domain GC contract", () => {
 		expect(first).toHaveLength(10);
 		expect(unitOfWork.run(stores => claimForDeletion(stores, first, id => `vault/${id}`, 2))).toEqual([]);
 		const next = gc.dueBlobIds(2, 1, 2);
-		expect(eligibleClaims(gc, next, 2)).toEqual([testId("blob-10")]);
+		expect(eligibleClaims(gc, next, 2)).toEqual([ids[10]]);
 	});
 });

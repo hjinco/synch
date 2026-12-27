@@ -3,7 +3,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 } from "../../../../../test/helpers/sqlite-coordinator";
-import { claimForDeletion, settleDeletion } from "../../application/blobs/accounting";
+import { claimForDeletion, settleDeletion } from "../../application/gc/accounting";
 
 afterEach(closeAllTestSqliteCoordinators);
 

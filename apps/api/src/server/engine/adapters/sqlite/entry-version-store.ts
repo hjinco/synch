@@ -1,7 +1,7 @@
 import { revisionContent } from "../../domain/replication/projections";
 import { decodeId, type StoredId } from "../../../db/do/uuid";
 import { retireUnpinnedObjects } from "./retire-objects";
-import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import { GC_BATCH_SIZE } from "../../domain/gc/policy";
 import type { EntryVersionCaptureReason } from "../../domain/replication/types";
 import type { EntryVersionRecord } from "../../domain/replication/revision";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
@@ -120,12 +120,12 @@ export class CoordinatorEntryVersionStore {
 		const { entryVersions } = doSchema;
 		this.handle.db.delete(entryVersions).where(eq(entryVersions.entryId, entryId)).run();
 	}
-	expireEntryVersions(now: number, limit = GC_BATCH_SIZE): void {
+	expireEntryVersions(cutoff: number, limit = GC_BATCH_SIZE, retiredAt = cutoff): void {
 		const removed = this.handle.db.all<{ blob_id: StoredId | null }>(
 			sql`DELETE FROM entry_versions WHERE rowid IN (
-				SELECT rowid FROM entry_versions WHERE expires_at <= ${now} ORDER BY expires_at LIMIT ${limit}
+				SELECT rowid FROM entry_versions WHERE expires_at <= ${cutoff} ORDER BY expires_at, version_id LIMIT ${limit}
 			) RETURNING blob_id`,
 		);
-		retireUnpinnedObjects(this.handle, removed.flatMap(row => row.blob_id ? [decodeId(row.blob_id)] : []), now);
+		retireUnpinnedObjects(this.handle, removed.flatMap(row => row.blob_id ? [decodeId(row.blob_id)] : []), cutoff, retiredAt);
 	}
 }

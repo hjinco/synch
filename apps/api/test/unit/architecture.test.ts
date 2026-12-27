@@ -135,7 +135,7 @@ it("keeps engine imports directed inward and wire validation outside the engine"
 		for (const dependency of dependencies) {
 			const publicOrFactory = /^server\/engine(?:\/(?:index|create-vault-engine)(?:\.ts)?)?$/.test(dependency);
 			const wireSchema = /^zod(?:\/|$)/.test(dependency);
-			const reverseEntryDependency = path.startsWith("server/engine/application/blobs/") &&
+			const reverseEntryDependency = (path.startsWith("server/engine/application/blobs/") || path.startsWith("server/engine/application/gc/")) &&
 				dependency.startsWith("server/engine/application/entries/");
 			if (publicOrFactory || wireSchema || reverseEntryDependency) {
 				violations.push(path + " -> " + dependency);

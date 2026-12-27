@@ -8,7 +8,7 @@ import { block, page } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { blobObjectKey } from "../../../platform/blob/object-key";
 import { READ_LEASE_MS } from "../../domain/transfers/download";
-import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_DELETE_GRACE_MS } from "../../domain/gc/policy";
 
 afterEach(closeAllTestSqliteCoordinators);
 

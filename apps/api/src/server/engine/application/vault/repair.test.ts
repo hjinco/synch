@@ -1,6 +1,6 @@
 import { encodeId } from "../../../db/do/uuid";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
-import { createBlobDeletion } from "../blobs/deletion";
+import { createBlobDeletion } from "../gc/deletion";
 import { BlobOperationLocks } from "../blobs/operation-locks";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";

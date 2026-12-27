@@ -1,7 +1,7 @@
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { VaultActivity } from "./activity";
-import type { BlobDeletion } from "../blobs/deletion";
-import type { BlobGc } from "../blobs/gc";
+import type { BlobDeletion } from "../gc/deletion";
+import type { BlobGc } from "../gc/collector";
 import { staleStagedBlobId, STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import { assessRepair, finishRepair, MAX_REPAIRABLE_STALE_STAGED_BLOBS, type SyncRepairResult } from "../../domain/vault-health/repair-policy";

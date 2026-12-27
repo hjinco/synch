@@ -1,11 +1,12 @@
+import { gcWindow } from "../../domain/gc/planner";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
-import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
-import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
+import { GC_BATCH_SIZE } from "../../domain/gc/policy";
+import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/gc/accounting";
 import { canReadBlob } from "../../application/blobs/references";
 import { enqueueBlobDeletion } from "../../application/blobs/lifecycle";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
@@ -307,7 +308,7 @@ describe("sqlite backend: blob staging", () => {
 			enqueueBlobDeletion(stores, id, 3_000);
 			expect(blobStore.readBlob(id)).toMatchObject({ state: "unknown", deleteAfter: 2_000 });
 			expect(canReadBlob(stores, id, 3_000)).toBe(false);
-			expect(claimForDeletion(stores, [id], id => `vault/${id}`, 3_000, 3_000)).toEqual([]);
+			expect(claimForDeletion(stores, [id], id => `vault/${id}`, 3_000, gcWindow("idle", 3_000))).toEqual([]);
 			expect(stores.state.readStorageUsedBytes()).toBe(100);
 		});
 	});

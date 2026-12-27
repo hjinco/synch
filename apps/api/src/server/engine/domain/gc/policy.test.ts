@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { decideBlobCollection } from "./gc-policy";
+import { decideBlobCollection } from "./policy";
 
 describe("blob GC policy", () => {
 	it("retains live blobs even when they have no references", () => {

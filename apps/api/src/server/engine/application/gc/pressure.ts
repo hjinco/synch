@@ -1,5 +1,5 @@
 import { checkStorageQuota } from "../../domain/blobs/quota";
-import { GC_MAX_PRESSURE_PASSES, GC_PRESSURE_WAIT_MS, type GcPassResult } from "../../domain/blobs/gc-policy";
+import { GC_MAX_PRESSURE_PASSES, GC_PRESSURE_WAIT_MS, type GcPassResult } from "../../domain/gc/policy";
 import type { CoordinatorStateStore } from "../ports/coordinator-state-store";
 import type { EngineRuntime } from "../ports/runtime";
 import type { VaultActivity } from "../vault/activity";

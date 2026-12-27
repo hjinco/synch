@@ -78,7 +78,7 @@ export const entryVersions = sqliteTable(
 			table.reason,
 			table.bucketStartMs,
 		),
-		index("idx_entry_versions_expires_at").on(table.expiresAt),
+		index("idx_entry_versions_expires_at").on(table.expiresAt, table.versionId),
 		index("idx_entry_versions_blob_expires_at").on(
 			table.blobId,
 			table.expiresAt,
@@ -132,7 +132,7 @@ export const blobs = sqliteTable(
 			.where(sql`${table.storageGeneration} IS NOT NULL`),
 		index("idx_blobs_pending_io").on(table.ioUntil, table.blobId)
 			.where(sql`${table.ioUntil} IS NOT NULL`),
-		index("idx_blobs_state_delete_after").on(table.state, table.deleteAfter),
+		index("idx_blobs_state_delete_after").on(table.state, table.deleteAfter, table.blobId),
 		index("idx_blobs_state_delete_after_cov")
 			.on(table.state, table.deleteAfter, table.ioUntil, table.blobId)
 			.where(sql`${table.state} = 'pending_delete' AND ${table.ioUntil} IS NULL`),

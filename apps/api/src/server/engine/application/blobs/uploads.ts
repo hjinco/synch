@@ -9,7 +9,7 @@ import { isBlobPinned } from "../../domain/blobs/lifecycle";
 import type { CoordinatorStores, CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { SyncTokenVerifier } from "../ports/token-verifier";
 import type { VaultConnections } from "../ports/session";
-import type { BlobGc } from "./gc";
+import type { BlobGc } from "../gc/collector";
 import type { StorageChangeNotifications } from "../ports/health-store";
 
 type Dependencies = {

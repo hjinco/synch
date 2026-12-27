@@ -1,11 +1,12 @@
-import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import type { GcWindow } from "../../domain/gc/planner";
+import { GC_BATCH_SIZE } from "../../domain/gc/policy";
 import { STAGED_BLOB_STALE_MS, type PhysicalObject } from "../../domain/blobs/model";
 import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { DeletionClaim, ExpiredTransfer } from "../ports/blob-gc-queries";
 import { claimForDeletion, DeletionKeyError, settleDeletion } from "./accounting";
-import type { BlobOperationLocks } from "./operation-locks";
+import type { BlobOperationLocks } from "../blobs/operation-locks";
 
 type Dependencies = {
 	blobLocks: BlobOperationLocks;
@@ -28,12 +29,12 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 		return (blobId: string, physical?: PhysicalObject) => objectKeyBuilder.blobObjectKey(vaultId, blobId, physical);
 	}
 
-	function prepareBatch(vaultId: string, now: number, retryBefore: number) {
+	function prepareBatch(vaultId: string, window: GcWindow, now: number) {
 		const { expired, claims } = unitOfWork.run(stores => {
-			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
-			const expired = stores.gc.expireTransfers(now, GC_BATCH_SIZE);
-			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
-			const claims = claimForDeletion(stores, blobLocks.available(ids), keyFor(vaultId), now, retryBefore);
+			stores.versions.expireEntryVersions(window.cutoff, GC_BATCH_SIZE, now);
+			const expired = stores.gc.expireTransfers(window.cutoff, GC_BATCH_SIZE, now);
+			const ids = stores.gc.dueBlobIds(window.cutoff, GC_BATCH_SIZE, window.retryBefore);
+			const claims = claimForDeletion(stores, blobLocks.available(ids), keyFor(vaultId), now, window);
 			return { expired, claims };
 		});
 		// Only a committed deletion makes the same ID available again.
@@ -51,8 +52,8 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 		});
 	}
 
-	async function collectBatch(vaultId: string, now: number, retryBefore: number) {
-		const claims = prepareBatch(vaultId, now, retryBefore);
+	async function collectBatch(vaultId: string, window: GcWindow, now: number) {
+		const claims = prepareBatch(vaultId, window, now);
 		if (!claims.length) return { deleted: 0, failedKeys: [] };
 
 		// The claim excludes new references without holding locks during storage I/O.

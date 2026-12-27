@@ -3,7 +3,7 @@ import {
 } from "../../domain/transfers/upload";
 import { requireVaultSession } from "../access/vault-session";
 import { hashRequest } from "../digest";
-import type { BlobGc } from "../blobs/gc";
+import type { BlobGc } from "../gc/collector";
 import { check, SyncCoordinatorApplicationError } from "../errors";
 import type { MetadataBudget } from "../vault/metadata-budget";
 import type { EngineRuntime } from "../ports/runtime";

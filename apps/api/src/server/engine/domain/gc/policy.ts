@@ -1,4 +1,4 @@
-import { blobPinReason, type BlobLifecycleFacts, type BlobPinReason } from "./lifecycle";
+import { blobPinReason, type BlobLifecycleFacts, type BlobPinReason } from "../blobs/lifecycle";
 
 export const V3_DELETE_GRACE_MS = 30 * 60_000;
 export const GC_EDGE_BUDGET = 100;

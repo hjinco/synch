@@ -23,6 +23,7 @@
 		"deploy": "pnpm run deploy:cloudflare:community",
 		"test:integration:cloudflare": "vitest run --config ./vitest.config.mts",
 		"test:integration:cloudflare:watch": "vitest --config ./vitest.config.mts",
+		"test:gc": "bun --no-env-file test --timeout 20000 ./src/server/engine/domain/gc/ ./src/server/engine/application/gc/ ./src/server/engine/adapters/sqlite/blob-collectability.test.ts ./src/server/engine/adapters/sqlite/unit-of-work.test.ts ./src/server/engine/application/blobs/v3-objects.test.ts",
 		"test:unit": "pnpm run build:public && bun --no-env-file test --parallel=4 --timeout 20000 ./src/ ./test/unit/",
 		"test:e2e:bun": "pnpm run build:public && bun --no-env-file test --parallel=4 --timeout 20000 ./test/self-host/",
 		"cf-typegen": "wrangler types",

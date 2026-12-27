@@ -1,7 +1,7 @@
-import { GC_QUIET_MS } from "../../domain/blobs/gc-policy";
+import { GC_QUIET_MS } from "../../domain/gc/policy";
 import type { MaintenanceJobKey } from "../../domain/vault-health/deadlines";
 import type { ReportError } from "../ports/runtime";
-import type { BlobGc } from "../blobs/gc";
+import type { BlobGc } from "../gc/collector";
 import type { HealthService } from "./health-service";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";

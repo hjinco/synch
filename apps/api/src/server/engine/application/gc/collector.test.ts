@@ -318,3 +318,45 @@ it("retries an interrupted delete after restart and releases its key only after 
 	await upload(testId("old"), 8);
 	expect(usage()).toBe(8);
 });
+
+it("freezes expiry before an asynchronous policy check but starts retry backoff at claim time", async () => {
+	const policy = Promise.withResolvers<boolean>();
+	const { clock, engine, upload, sqlite, blobStorage } = await createGcFixture({
+		canApplyPolicy: () => policy.promise,
+	});
+	await upload(testId("due"), 1);
+	clock.advanceTo(101);
+	await upload(testId("later"), 2);
+	clock.advanceTo(110);
+	blobStorage.deleteMany.mockResolvedValueOnce({ failedKeys: [testBlobKey("due")] });
+	const pass = engine.blobs.runGc();
+	clock.advanceTo(120);
+	policy.resolve(true);
+	await expect(pass).rejects.toThrow("blob_object_batch_delete_failed");
+	expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith([testBlobKey("due")]);
+	expect(sqlite.blobStore.readBlob(testId("due"))?.deleteAfter).toBe(120 + maintenanceRetryDelayMs(1));
+	expect(sqlite.blobStore.readBlob(testId("later"))?.state).toBe("staged");
+});
+
+it("rechecks a reference added while the policy check is pending", async () => {
+	const policy = Promise.withResolvers<boolean>();
+	const checking = Promise.withResolvers<void>();
+	const { engine, clock, upload, blobStorage, usage } = await createGcFixture({
+		canApplyPolicy: () => { checking.resolve(); return policy.promise; },
+	});
+	const id = testId("reused");
+	await upload(id, 7);
+	clock.advanceTo(110);
+	const pass = engine.blobs.runGc();
+	await checking.promise;
+	try {
+		await expect(engine.entries.commit(author, { mutations: [{
+			entryId: id, mutationId: id, op: "upsert", blobId: id, baseRevision: 0, encryptedMetadata: "note",
+		}] })).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+	} finally {
+		policy.resolve(true);
+		await pass;
+	}
+	expect(blobStorage.deleteMany).not.toHaveBeenCalled();
+	expect(usage()).toBe(7);
+});
