@@ -76,6 +76,7 @@ impl Host for JsHost {
     async fn download(
         &self,
         blob_id: &str,
+        limit: Option<u64>,
         hold: sync_resources::memory::Hold,
         transfer: &Transfer,
     ) -> Result<JsBytes, JsValue> {
@@ -84,6 +85,7 @@ impl Host for JsHost {
             &self.context.downloads,
             &self.context.vault,
             blob_id,
+            limit,
             transfer.clone(),
             hold,
         )

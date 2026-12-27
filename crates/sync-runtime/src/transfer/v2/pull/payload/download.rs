@@ -67,7 +67,16 @@ impl<H: Host> Payloads<H> {
         };
         let load = async |id: &str| {
             check("pull")?;
-            let encrypted = host.download(id, reservation.pin()?, &transfer).await?;
+            let available = reservation.remaining().map(WholeV2Sizes::download_limit);
+            if let Some(limit) = available
+                && (limit.0 == 0 || expected.is_some_and(|n| n.0 > limit.0))
+            {
+                return Err(H::invalid("Download exceeds remaining reservation"));
+            }
+            let limit = expected.or(available).map(|n| n.0);
+            let encrypted = host
+                .download(id, limit, reservation.pin()?, &transfer)
+                .await?;
             check("pull")?;
             let stored = StoredBytes(encrypted.len() as u64);
             if expected.is_some_and(|size| size != stored) {
@@ -76,8 +85,12 @@ impl<H: Host> Payloads<H> {
                     state.entry_id
                 )));
             }
+            if limit.is_some_and(|n| encrypted.capacity_bytes() > n) {
+                return Err(H::invalid("Download buffer exceeds its bound"));
+            }
             host.observe(&transfer, WholeV2Sizes::plaintext_hint(stored).0);
-            reservation.retain(WholeV2Sizes::download_working_bytes(stored).0)?;
+            let spare = encrypted.capacity_bytes().saturating_sub(stored.0);
+            reservation.retain(WholeV2Sizes::download_working_bytes(stored).0 + spare as f64)?;
             Ok(encrypted)
         };
         let mismatch = || {

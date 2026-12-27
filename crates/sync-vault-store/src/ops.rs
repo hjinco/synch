@@ -228,7 +228,7 @@ impl Draft {
         blobs: Vec<usize>,
         op: &Op,
         stage: Option<&mut memory::Stage<'_>>,
-    ) -> Result<Writes, Invalid> {
+    ) -> Result<Option<Writes>, Invalid> {
         let restoring = matches!(op, Op::Restore(_) | Op::RestoreSource { .. });
         for (id, change) in &self.after {
             if let Some(next) = change {
@@ -238,8 +238,10 @@ impl Draft {
                 }
             }
         }
-        if let Some(stage) = stage {
-            stage.prepare(op, &mut self);
+        if let Some(stage) = stage
+            && !stage.prepare(op, &mut self)
+        {
+            return Ok(None);
         }
         let Self {
             order,
@@ -303,7 +305,7 @@ impl Draft {
                 writes.put.push(record);
             }
         }
-        Ok(writes)
+        Ok(Some(writes))
     }
 }
 
@@ -678,6 +680,6 @@ impl Plan {
                 }
             }
         }
-        draft.finish(blobs, &self.0, stage).map(Some)
+        draft.finish(blobs, &self.0, stage)
     }
 }

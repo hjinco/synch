@@ -121,6 +121,7 @@ impl payload::Host for Host<Downloads> {
     async fn download(
         &self,
         id: &str,
+        _limit: Option<u64>,
         _hold: sync_resources::memory::Hold,
         _: &(),
     ) -> Result<Vec<u8>> {

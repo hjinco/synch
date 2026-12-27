@@ -22,7 +22,7 @@ impl ResourceLimits {
     }
 
     pub fn large_desktop_budget(self) -> bool {
-        self.bytes >= super::DESKTOP_MAX_BYTES
+        self.bytes >= 1 << 30
     }
 
     pub(super) fn initial_targets(self, profile: super::ResourceProfile) -> SchedulingTargets {

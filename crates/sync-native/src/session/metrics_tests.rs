@@ -38,6 +38,7 @@ async fn default_cli_session_uses_adaptive_scheduling() -> Result<()> {
     assert!(budget.resource_limits().is_some() && budget.measure_scan());
     assert!(!budget.planning_reads().adaptive);
     let snapshot = budget.scheduling_snapshot().unwrap();
+    assert_eq!(snapshot.limits.bytes, memory::limits().bytes);
     assert_eq!(snapshot.targets.http_requests, 12);
     assert_eq!(snapshot.limits.http_requests, 32);
     assert_eq!(snapshot.targets.disk_reads, 8);

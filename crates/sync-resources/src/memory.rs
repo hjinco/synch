@@ -38,28 +38,35 @@ pub trait Reservation {
     /// Account for additional live bytes. Legacy v2 operations may outgrow
     /// their estimate. Bounded operations must acquire capacity first.
     fn retain(&self, bytes: f64) -> Result<(), Self::Error>;
+    /// Uncommitted capacity for the next sequential read. Legacy grants
+    /// can grow after reading and have no fixed remaining capacity.
+    fn remaining(&self) -> Option<u64> {
+        None
+    }
     /// A detached host job must keep its own hold until it drops its bytes.
     fn pin(&self) -> Result<Hold, Self::Error>;
     fn release(&self);
 }
 
-pub(crate) const DESKTOP_MAX_BYTES: u64 = 1 << 30;
+const MOBILE_MAX_BYTES: u64 = 1 << 30;
+const DESKTOP_MAX_BYTES: u64 = 4 << 30;
 
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
-    // Keep the conservative fallback when Electron cannot report RAM.
-    let ceiling = if mobile {
-        256 << 20
-    } else if total.is_some_and(|n| n.is_finite() && n >= (8_u64 << 30) as f64) {
-        DESKTOP_MAX_BYTES
+    let Some(total) = total.filter(|n| n.is_finite() && *n > 0.0) else {
+        return if mobile {
+            (256_u64 << 20) as f64
+        } else {
+            (512_u64 << 20) as f64
+        };
+    };
+    let (share, ceiling) = if mobile {
+        (0.1, MOBILE_MAX_BYTES)
+    } else if total < (8_u64 << 30) as f64 {
+        (0.2, 512 << 20)
     } else {
-        512 << 20
-    } as f64;
-    match total.filter(|n| n.is_finite() && *n > 0.0) {
-        Some(total) => (total * if mobile { 0.1 } else { 0.2 })
-            .floor()
-            .clamp(1.0, ceiling),
-        None => ceiling,
-    }
+        (0.2, DESKTOP_MAX_BYTES)
+    };
+    (total * share).floor().clamp(1.0, ceiling as f64)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +262,16 @@ impl<K: PartialEq, V> Budget<K, V> {
         }
         if policy == Policy::Bulk && bytes > self.bulk_limit() {
             return Err("Reservation exceeds the bulk byte allowance.");
+        }
+        // A whole file can run alone above the normal RAM share, but
+        // cannot exceed the platform ceiling even with an empty queue.
+        if policy == Policy::Exclusive
+            && self
+                .schedule
+                .as_ref()
+                .is_some_and(|s| bytes > s.profile.max_bytes() as f64)
+        {
+            return Err("Reservation exceeds the device memory ceiling.");
         }
         if !matches!(policy, Policy::LegacyV2 | Policy::Exclusive) && bytes > self.limit {
             return Err("Reservation exceeds the byte budget.");

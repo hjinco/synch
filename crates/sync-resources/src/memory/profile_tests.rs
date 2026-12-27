@@ -37,13 +37,7 @@ fn profiles_share_the_device_memory_ceiling() {
         ),
         (ObsidianMobile, mobile),
     ] {
-        for total in [
-            None,
-            Some(f64::NAN),
-            Some(-1.),
-            Some(f64::INFINITY),
-            Some(8e9),
-        ] {
+        for total in [None, Some(f64::NAN), Some(-1.), Some(f64::INFINITY)] {
             let adaptive = Memory::adaptive(profile, total, caps, caps, str::to_owned).unwrap();
             assert_eq!(adaptive.resource_limits(), Some(expected));
             assert_eq!(
@@ -149,22 +143,41 @@ fn invalid_caps_are_rejected_even_if_the_other_cap_would_hide_them() {
 }
 
 #[test]
-fn desktop_sync_honors_resolved_ram_without_raising_mobile_or_unknown_limits() {
-    for (ram, expected) in [(4, 512), (8, 1024), (32, 1024)] {
-        let bytes = super::budget(Some((ram * 1024 * MIB) as f64), false) as u64;
-        assert_eq!(bytes, expected * MIB);
+fn resolved_host_budgets_preserve_ram_shares_and_device_ceilings() {
+    for (profile, mobile, ceiling) in [
+        (ObsidianDesktop, false, 4096 * MIB),
+        (Cli, false, 4096 * MIB),
+        (ObsidianMobile, true, 1024 * MIB),
+    ] {
+        for gib in [2, 4, 8, 16, 32] {
+            let total = gib * 1024 * MIB;
+            let expected = if mobile {
+                (total / 10).min(ceiling)
+            } else {
+                (total / 5).min(if gib < 8 { 512 * MIB } else { ceiling })
+            };
+            let bytes = super::budget(Some(total as f64), mobile) as u64;
+            assert_eq!(bytes, expected);
+            let cap = ResourceLimits {
+                bytes,
+                ..Default::default()
+            };
+            let budget = Memory::for_sync(profile, cap, str::to_owned).unwrap();
+            assert_eq!(budget.resource_limits().unwrap().bytes, expected);
+            assert!(budget.fits(expected));
+            assert!(!budget.fits(expected + 1));
+        }
         let cap = ResourceLimits {
-            bytes,
+            bytes: ceiling + 1,
             ..Default::default()
         };
-        for (profile, limit) in [
-            (ObsidianDesktop, expected),
-            (ObsidianMobile, 256),
-            (Cli, 512),
-        ] {
-            let budget = Memory::for_sync(profile, cap, str::to_owned).unwrap();
-            assert_eq!(budget.resource_limits().unwrap().bytes, limit * MIB);
-        }
+        assert_eq!(
+            profile
+                .resolve(None, cap, Default::default())
+                .unwrap()
+                .bytes,
+            ceiling
+        );
     }
     let cap = ResourceLimits {
         bytes: 2048 * MIB,
@@ -179,7 +192,7 @@ fn desktop_sync_honors_resolved_ram_without_raising_mobile_or_unknown_limits() {
             .resolve(None, cap, Default::default())
             .unwrap()
             .bytes,
-        1024 * MIB
+        2048 * MIB
     );
     assert_eq!(
         ObsidianDesktop
@@ -195,4 +208,13 @@ fn desktop_sync_honors_resolved_ram_without_raising_mobile_or_unknown_limits() {
             .bytes,
         2048 * MIB / 5
     );
+}
+
+#[test]
+fn exclusive_snapshots_can_exceed_the_ram_share_but_not_the_platform_ceiling() {
+    for (profile, ceiling) in [(ObsidianMobile, 1024 * MIB), (ObsidianDesktop, 4096 * MIB)] {
+        let memory = Memory::for_sync(profile, ResourceLimits::default(), str::to_owned).unwrap();
+        assert!(memory.fits_whole_file(ceiling, super::Purpose::Other));
+        assert!(!memory.fits_whole_file(ceiling + 1, super::Purpose::Other));
+    }
 }

@@ -709,6 +709,29 @@ describe("SyncRuntime", () => {
     ]);
   });
 
+  it("admits one recovery snapshot and its bridge copy up to the mobile ceiling", async ({ store }) => {
+    const largest = 512 * 1024 ** 2;
+    const interruptedWriteSize = vi.fn(async () => largest).mockResolvedValueOnce(largest + 1);
+    const recoverInterruptedWrites = vi.fn(async (_limit?: number) => {});
+    const vault = Object.assign(new InMemoryVaultAdapter(), { interruptedWriteSize, recoverInterruptedWrites });
+    const byteBudget = createAdaptiveBudget(true, undefined, {}, {});
+    const contentRuntime = new SyncContentRuntime({ byteBudget });
+    const { syncRuntime } = createTestRuntime(vault, { contentRuntime });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      syncRuntime.enableAdmissionMetrics();
+      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("device memory ceiling");
+      expect(recoverInterruptedWrites).not.toHaveBeenCalled();
+      await syncRuntime.reconcileOnce();
+      expect(recoverInterruptedWrites).toHaveBeenCalledWith(largest);
+      expect(syncRuntime.admissionMetrics()!.peakChargedBytes).toBe(2 * largest);
+    } finally {
+      await syncRuntime.dispose();
+      await contentRuntime.dispose();
+      byteBudget.dispose();
+    }
+  });
+
   it("forwards recovery errors and invokes the host again after reattachment", async ({ store }) => {
     const failure = new Error("interrupted");
     const recoverInterruptedWrites = vi.fn(async () => {}).mockRejectedValueOnce(failure);

@@ -33,6 +33,7 @@ extern "C" {
         vault: &str,
         blob_id: &str,
         check: &js_sys::Function,
+        limit: Option<f64>,
     ) -> Result<Promise, JsValue>;
 }
 
@@ -42,6 +43,7 @@ impl BlobFetch {
         downloads: &Downloads,
         vault: &str,
         id: &str,
+        limit: Option<u64>,
         log: Transfer,
         hold: Hold,
     ) -> Result<JsBytes, JsValue> {
@@ -52,7 +54,12 @@ impl BlobFetch {
                 match request {
                     DownloadRequest::V2Blob { vault, id } => bytes(
                         crate::platform::wait_held(
-                            js.download(&vault, &id, check.as_ref().unchecked_ref()),
+                            js.download(
+                                &vault,
+                                &id,
+                                check.as_ref().unchecked_ref(),
+                                limit.map(|n| n as f64),
+                            ),
                             hold,
                         )
                         .await?,
@@ -198,6 +205,7 @@ impl Fetch for JsFetch {
                 &self.downloads,
                 &vault,
                 blob_id,
+                Some(self.expected.unwrap_or(self.limit).min(self.limit)),
                 Transfer::default(),
                 Hold::current(),
             )

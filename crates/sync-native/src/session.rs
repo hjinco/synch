@@ -6,6 +6,7 @@ mod content;
 mod lifecycle;
 mod local;
 mod manifest;
+mod memory;
 #[cfg(test)]
 mod metrics_tests;
 mod pull;
@@ -187,7 +188,7 @@ impl Run {
             observer,
             ByteBudget::for_sync(
                 sync_resources::memory::ResourceProfile::Cli,
-                Default::default(),
+                memory::limits(),
                 invalid,
             )?,
         )

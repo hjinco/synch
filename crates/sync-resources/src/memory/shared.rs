@@ -419,6 +419,9 @@ impl<B: 'static, E> Reservation for ContentReservation<B, E> {
     fn retain(&self, bytes: f64) -> Result<(), E> {
         self.lease.retain(bytes).map_err(self.budget.invalid)
     }
+    fn remaining(&self) -> Option<u64> {
+        self.lease.remaining()
+    }
     fn pin(&self) -> Result<super::Hold, E> {
         self.hold(0)
     }

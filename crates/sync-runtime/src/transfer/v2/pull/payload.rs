@@ -46,6 +46,7 @@ pub trait Host: sync_vault_io::VaultContent + sync_content::ports::Stages<Self::
     async fn download(
         &self,
         blob_id: &str,
+        limit: Option<u64>,
         hold: sync_resources::memory::Hold,
         transfer: &Self::Transfer,
     ) -> Result<Self::Bytes, Self::Error>;

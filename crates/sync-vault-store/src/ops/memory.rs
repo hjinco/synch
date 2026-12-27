@@ -9,11 +9,15 @@ use std::{
     rc::Rc,
 };
 
+mod budget;
+use budget::{Charge, EditBudget};
+
 #[derive(Clone, Default)]
 pub struct Edits(Rc<RefCell<Queue>>);
 
 #[derive(Default)]
 struct Queue {
+    budget: EditBudget,
     rows: HashMap<String, Edit>,
     paths: HashMap<String, String>,
     mutations: HashMap<String, String>,
@@ -24,6 +28,7 @@ struct Queue {
 /// Keep just the edit and its compare-and-swap baseline. A fresh create
 /// has no baseline. Several saves can share the same submitted request.
 struct Edit {
+    _charge: Charge,
     saved: Option<Rc<Record>>,
     // Conversion can authenticate a v3 head at the saved v2 revision.
     converted: Option<Rc<RemoteRow>>,
@@ -60,6 +65,13 @@ impl Edit {
 pub struct Changes(Vec<(String, Option<Edit>)>);
 
 impl Edits {
+    #[cfg(test)]
+    pub(crate) fn with_limit(limit: u64) -> Self {
+        let edits = Self::default();
+        edits.0.borrow_mut().budget.limit = limit;
+        edits
+    }
+
     pub fn configure(&self, config_dir: &str) {
         config_dir.clone_into(&mut self.0.borrow_mut().config_dir);
     }
@@ -137,6 +149,13 @@ impl Edits {
                     .insert(edit.pending.mutation_id.clone(), id.clone());
                 queue.rows.insert(id, edit);
             }
+        }
+        if queue.rows.is_empty()
+            || (queue.rows.capacity() > 256 && queue.rows.len() * 4 < queue.rows.capacity())
+        {
+            queue.rows.shrink_to_fit();
+            queue.paths.shrink_to_fit();
+            queue.mutations.shrink_to_fit();
         }
     }
 }
@@ -259,7 +278,8 @@ impl Stage<'_> {
 
     /// Route the final change per entry before computing durable path claims.
     /// A mixed transaction publishes its queued edits only after disk succeeds.
-    pub(super) fn prepare(&mut self, op: &Op, draft: &mut Draft) {
+    pub(super) fn prepare(&mut self, op: &Op, draft: &mut Draft) -> bool {
+        let mut retry = false;
         let reconcile = matches!(op, Op::Reconcile(_));
         let replacements: HashSet<_> = match op {
             Op::Reconcile(updates) => updates
@@ -282,15 +302,31 @@ impl Stage<'_> {
                 && before.as_ref().is_none_or(|r| {
                     !r.is_dirty() || (!r.has_v3() && !r.phase().queued() && self.queue.ordinary(r))
                 });
-            if (save || submitted || edit.is_some())
-                && !replacements.contains(id)
-                && let Some(row) = change.as_ref()
-                && row.phase().queued()
-                && self.queue.ordinary(row)
-            {
-                let baseline = edit.map_or(before.as_ref(), |e| e.saved.as_deref());
+            let baseline = edit.map_or(before.as_ref(), |e| e.saved.as_deref());
+            let candidate = change.as_ref().filter(|row| {
+                (save || submitted || edit.is_some())
+                    && !replacements.contains(id)
+                    && row.phase().queued()
+                    && self.queue.ordinary(row)
+            });
+            let staged = candidate.and_then(|row| {
                 let advanced = row.base_revision > baseline.map_or(0, |r| r.base_revision);
+                let submitted_v2 = !advanced
+                    && baseline
+                        .is_some_and(|r| !r.has_v3() && r.has_pending() && !r.phase().queued());
+                let charge = self.queue.budget.reserve(row, baseline, submitted_v2);
+                // A lost reply requires the exact dispatched request on disk.
+                // Invalidate the entire batch so the host retries the save.
+                if charge.is_none() && submitted_v2 {
+                    retry = true;
+                }
+                Some((row, advanced, charge?))
+            });
+            // Otherwise overflow leaves the complete queued row in the write.
+            // Only retire the old overlay once that transaction succeeds.
+            if let Some((row, advanced, charge)) = staged {
                 let mut next = Edit {
+                    _charge: charge,
                     saved: None,
                     converted: None,
                     local: row.local().unwrap(),
@@ -324,6 +360,7 @@ impl Stage<'_> {
             }
             true
         });
+        !retry
     }
 }
 

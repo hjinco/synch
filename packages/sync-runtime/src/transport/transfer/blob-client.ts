@@ -54,16 +54,21 @@ export class SyncBlobClient {
     if (!successful(response.status)) throw transferError("upload", response);
   }
 
-  async downloadBlob(vaultId: string, blobId: string, beforeRequest?: () => void): Promise<Uint8Array> {
+  async downloadBlob(vaultId: string, blobId: string, beforeRequest?: () => void, limit?: number): Promise<Uint8Array> {
     const response = await this.requestClient.request({ beforeRequest, path: blobPath(vaultId, blobId) });
+    // Obsidian buffers the HTTP response. Check before constructing a
+    // view, decoding error JSON or handing any bytes to the Wasm runtime.
     if (!successful(response.status)) throw transferError("download", response);
     const buffer = response.arrayBuffer;
+    if (buffer && limit !== undefined && buffer.byteLength > limit) throw new Error("Rejected oversized blob download");
     if (!(buffer instanceof ArrayBuffer)) throw new Error("blob download response did not include an ArrayBuffer body");
     return new Uint8Array(buffer);
   }
 }
 
-function transferError(direction: SyncDiagnosticFileDirection, { status, json }: HttpResponseLike) {
+function transferError(direction: SyncDiagnosticFileDirection, response: HttpResponseLike) {
+  const { status, arrayBuffer } = response;
+  const json = arrayBuffer && arrayBuffer.byteLength > CONTROL_LIMIT ? undefined : response.json;
   const fields = json && typeof json === "object" ? json : null;
   const error = fields && "error" in fields ? fields.error : undefined;
   const detail = fields && "message" in fields ? fields.message : undefined;

@@ -296,16 +296,17 @@ impl FileIo for JsRecovery<'_> {
         let invalid = || Error::new("Invalid recovery size");
         let n = crate::local::byte_count(size.as_f64().ok_or_else(invalid)?)?;
         let limit = u32::try_from(n).map_err(|_| invalid())?;
-        // A prefix and its stage can each have a full bridge copy.
+        // The adapter compares prefix digests sequentially, retaining at
+        // most one file and its bridge copy across each host read.
         let grant = self
             .context
             .policy
             .host
             .live
             .budget
-            .request_whole_file(4 * n, sync_resources::memory::Purpose::Other)
+            .request_whole_file(2 * n, sync_resources::memory::Purpose::Other)
             .await?;
-        let hold = grant.hold(4 * n)?;
+        let hold = grant.hold(2 * n)?;
         wait_held(self.for_write()?.js.restore_files(Some(limit)), hold)
             .await
             .map(drop)

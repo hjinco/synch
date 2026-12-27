@@ -46,6 +46,13 @@ impl ResourceProfile {
     /// Prepare at most one socket commit's worth of direct blocks per request.
     pub const MAX_BATCH_ITEMS: usize = 100;
 
+    pub(super) fn max_bytes(self) -> u64 {
+        match self {
+            Self::ObsidianMobile => super::MOBILE_MAX_BYTES,
+            Self::ObsidianDesktop | Self::Cli => super::DESKTOP_MAX_BYTES,
+        }
+    }
+
     pub(super) fn initial_http(self, limits: ResourceLimits) -> u64 {
         match self {
             Self::ObsidianMobile => 8,
@@ -62,13 +69,10 @@ impl ResourceProfile {
     ) -> Result<ResourceLimits, &'static str> {
         let mobile = self == Self::ObsidianMobile;
         let mut limits = ResourceLimits {
-            // Obsidian supplies the resolved byte budget rather than total RAM.
-            // An unspecified host cap is not evidence of a high-memory device.
-            bytes: if self == Self::ObsidianDesktop
-                && total_memory_bytes.is_none()
-                && host.bytes != MAX_SAFE_INTEGER
-            {
-                super::DESKTOP_MAX_BYTES
+            // Production hosts supply a resolved budget. An omitted cap
+            // still uses the conservative fallback for unknown RAM.
+            bytes: if total_memory_bytes.is_none() && host.bytes != MAX_SAFE_INTEGER {
+                self.max_bytes()
             } else {
                 budget(total_memory_bytes, mobile) as u64
             },

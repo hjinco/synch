@@ -458,6 +458,15 @@ impl<K: PartialEq, V> Lease<K, V> {
         Ok(true)
     }
 
+    pub(super) fn remaining(&self) -> Option<u64> {
+        match *self.slot.borrow() {
+            State::Active { size, retained } if !self.released.get() => {
+                (self.policy != Policy::LegacyV2).then_some((size - retained) as u64)
+            }
+            _ => Some(0),
+        }
+    }
+
     pub fn retain(&self, bytes: f64) -> Result<(), &'static str> {
         if self.released.get() {
             return Err("Content reservation was released.");

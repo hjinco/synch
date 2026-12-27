@@ -47,9 +47,16 @@ impl WholeV2Sizes {
         LogicalBytes(stored.0.saturating_sub(encrypted_blob_size(0) as u64) as f64)
     }
 
+    const DOWNLOAD_COPIES: u64 = 3;
+
+    /// A batch may already own earlier envelopes in the same grant.
+    pub fn download_limit(remaining: u64) -> StoredBytes {
+        StoredBytes(remaining / Self::DOWNLOAD_COPIES)
+    }
+
     /// Reserve for the envelope, plaintext and a copy.
     pub fn download_working_bytes(stored: StoredBytes) -> WorkingBytes {
-        WorkingBytes(3.0 * stored.0 as f64)
+        WorkingBytes(Self::DOWNLOAD_COPIES as f64 * stored.0 as f64)
     }
 
     /// Download replay keeps the original journal envelope while reading a copy.
@@ -69,6 +76,7 @@ mod tests {
             let size = WholeV2Sizes::for_upload(logical);
             let stored = StoredBytes(plaintext + 33);
             assert_eq!(size.stored(), stored);
+            assert_eq!(WholeV2Sizes::download_limit(3 * stored.0 + 2), stored);
             assert_eq!(WholeV2Sizes::plaintext_hint(stored), logical);
             assert_eq!(
                 WholeV2Sizes::download_working_bytes(stored),

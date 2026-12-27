@@ -38,7 +38,11 @@ pub(crate) fn network(e: reqwest::Error) -> Error {
 }
 async fn rejected(response: Response) -> Error {
     let status = response.status().as_u16();
-    let body = response.json::<Value>().await.unwrap_or_default();
+    let body = bounded(response, CONTROL_LIMIT)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     remote_error(status, body)
 }
 fn remote_error(status: u16, body: Value) -> Error {
@@ -153,7 +157,9 @@ impl Access {
             }
             return Err(error);
         }
-        let token: Token = response.json().await.map_err(network)?;
+        let body = Zeroizing::new(bounded(response, CONTROL_LIMIT).await?);
+        let token: Token = serde_json::from_slice(&body)
+            .map_err(|_| Error::Local("Invalid sync token response".into()))?;
         if token.vault_id != self.vault
             || token.local_vault_id != self.local
             || token.token.is_empty()
@@ -253,14 +259,17 @@ impl Access {
         Ok(response)
     }
 
-    pub async fn download(&self, id: &str, check: &dyn Fn() -> Result<()>) -> Result<Vec<u8>> {
-        Ok(self
-            .blob(id, None, check)
-            .await?
-            .bytes()
-            .await
-            .map_err(network)?
-            .to_vec())
+    pub async fn download(
+        &self,
+        id: &str,
+        limit: usize,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        let mut bytes = bounded(self.blob(id, None, check).await?, limit).await?;
+        // A chunked body may end between growth steps. Do not consume the
+        // next file's share of a batched reservation with unused capacity.
+        bytes.shrink_to_fit();
+        Ok(bytes)
     }
     pub async fn upload(
         &self,
@@ -302,19 +311,27 @@ const CONTROL_LIMIT: usize = 128 * 1024;
 
 async fn bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     let too_large = || Error::Local("Transfer response exceeds its bound".into());
-    // With chunked encoding, geometric Vec growth could allocate beyond
-    // the admitted limit even for a valid final byte count.
-    let length = response.content_length().unwrap_or(limit as u64);
-    if length > limit as u64 {
+    let length = response.content_length();
+    if length.is_some_and(|n| n > limit as u64) {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
+    let allocation = |_| Error::Local("Cannot allocate transfer response".into());
     bytes
-        .try_reserve_exact(length as usize)
-        .map_err(|_| Error::Local("Cannot allocate transfer response".into()))?;
+        .try_reserve_exact(length.unwrap_or(0) as usize)
+        .map_err(allocation)?;
     while let Some(chunk) = response.chunk().await.map_err(network)? {
-        if chunk.len() > length as usize - bytes.len() {
+        if chunk.len() > limit - bytes.len() {
             return Err(too_large());
+        }
+        // A chunked v2 response may have no size hint at all. Grow only
+        // as needed, without allowing Vec's doubling to pass the grant.
+        let needed = bytes.len() + chunk.len();
+        if needed > bytes.capacity() {
+            let target = needed.max(bytes.capacity().saturating_mul(2)).min(limit);
+            bytes
+                .try_reserve_exact(target - bytes.len())
+                .map_err(allocation)?;
         }
         bytes.extend_from_slice(&chunk);
     }

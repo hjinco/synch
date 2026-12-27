@@ -145,14 +145,17 @@ async function finish(app: App, record: Replacement, bytes?: Uint8Array, limit?:
   return true;
 }
 
-// Recovery reads one file at a time, except for comparing an interrupted
-// prefix with its private stage. Never read file data while planning.
+// Recovery reads one file at a time. Only stat files the current phase
+// can inspect. Staging has never moved the live file.
 async function largestRecoveryFile(app: App, records: Replacement[]): Promise<number | null> {
   if (!records.length) return null;
   let largest = 0;
-  for (const { id, path } of records) {
+  for (const { id, path, phase } of records) {
     const prefix = ROOT + "/" + id;
-    for (const name of [path, prefix + ".source", prefix + ".incoming", prefix + ".partial"]) {
+    const names = [prefix + ".incoming"];
+    if (phase !== "staging") names.push(prefix + ".source", path);
+    if (phase === "publishing" || phase === "restoring") names.push(prefix + ".partial");
+    for (const name of names) {
       const stat = await app.vault.adapter.stat(name);
       if (stat?.type !== "file") continue;
       if (!Number.isSafeInteger(stat.size) || stat.size < 0) throw new Error("Invalid recovery size");
@@ -220,9 +223,17 @@ export function replaceAttachment(
     if (!valid(app, record)) throw new Error("Invalid attachment replacement");
     const key = vaultPathAliasKey(path);
     let records = pending(app);
+    // Rollback shares the active grant. Leave larger private files for
+    // recovery, which stats them again before reserving its own window.
+    const cleanupLimit = sourceLimit === undefined ? undefined : Math.max(sourceLimit, bytes.length);
     const previous = records.find(other => vaultPathAliasKey(other.path) === key);
     if (previous?.phase === "staging") {
-      const cleaned = await finish(app, previous, previous.target === target ? bytes : undefined);
+      let cleaned = false;
+      try {
+        cleaned = await finish(app, previous, previous.target === target ? bytes : undefined, cleanupLimit);
+      } catch (error) {
+        if (!(error instanceof StorageCheckError && error.code === "FILE_CHANGED") || previous.id === id) throw error;
+      }
       // Staging never moved the original. Leave unverified bytes isolated
       // under their old UUID, without blocking a new operation on this path.
       if (!cleaned && previous.id !== id) update(app, previous.id);
@@ -263,7 +274,7 @@ export function replaceAttachment(
       // the next recovery pass owns the record and the captured bytes.
       if (!installed) {
         const saved = pending(app).find(item => item.id === id);
-        if (saved) await finish(app, saved, bytes);
+        if (saved) await finish(app, saved, bytes, cleanupLimit);
       }
     }
   });

@@ -107,8 +107,12 @@ impl payload::Host for Download {
         Ok(())
     }
     fn observe(&self, _: &(), _: f64) {}
-    async fn download(&self, id: &str, hold: Hold, _: &()) -> Result<Vec<u8>> {
+    async fn download(&self, id: &str, limit: Option<u64>, hold: Hold, _: &()) -> Result<Vec<u8>> {
         let access = self.run.access.clone();
+        let limit = limit.unwrap_or_else(|| {
+            sync_content::blob::WholeV2Sizes::download_limit(self.run.live.budget.bulk_capacity()).0
+        });
+        let limit = usize::try_from(limit).map_err(|_| invalid("Invalid download limit"))?;
         self.context
             .downloads
             .download(&self.context.vault, id, (), async move |request, check| {
@@ -117,7 +121,7 @@ impl payload::Host for Download {
                 if vault != access.vault {
                     return Err(invalid("Vault changed during download"));
                 }
-                access.download(&id, &check).await
+                access.download(&id, limit, &check).await
             })
             .await
     }

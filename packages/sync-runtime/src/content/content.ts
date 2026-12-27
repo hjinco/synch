@@ -22,7 +22,12 @@ export interface SyncContentHasher {
 }
 
 export async function hashBytes(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", toArrayBuffer(bytes));
+  // WebCrypto snapshots the view. Preserve its range directly so hashing
+  // a recovery prefix never materializes another full-size copy first.
+  const input = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : toArrayBuffer(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", input);
   return digestToHex(digest);
 }
 

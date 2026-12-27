@@ -22,7 +22,8 @@
 - Count time spent reading and checking a note toward the wait for more edits, so slow saves can sync sooner.
 - Upload single notes without waiting for other files to join a batch.
 - Reduce local database reads when saving a note, including repeated saves with the same content.
-- For both v2 and v3 servers, Synch queues new files and edits in memory and writes a local record just before committing each upload. After a restart, Synch scans for unsynced files. On v3, if the reply is lost, Synch can still follow later changes from another device without uploading the same file again. If the server no longer has enough history to confirm the upload, Synch keeps a conflict copy.
+- Raise the sync memory budget to at most 1 GiB on mobile and 4 GiB on desktop. The usual budget scales with device RAM. A large file can sync on its own if its memory estimate fits the device ceiling.
+- For both v2 and v3 servers, Synch queues new files and edits in memory and writes a local record just before committing each upload. When the queue fills, Synch saves additional edits to the local database right away. After a restart, Synch scans for unsynced files. On v3, if the reply is lost, Synch can still follow later changes from another device without uploading the same file again. If the server no longer has enough history to confirm the upload, Synch keeps a conflict copy.
 - On upgrade, Synch discards queued and interrupted uploads from older versions and scans the vault for new and edited files. If the server had already accepted an upload, the file may reappear after a deletion on another device or be saved as a conflict copy.
 - Reuse file contents and hashes during uploads when the snapshot fits in memory. If a save, move or deletion goes unreported during an upload, the original version may appear in history before the next scan picks up the change.
 - Check the vault listing every 15 minutes during real-time sync, even when hidden folders are excluded. A missed edit can go undetected if both file size and modification time stay the same.
@@ -46,5 +47,7 @@
 
 - Respect ignore patterns across path capitalization and Unicode differences while keeping unrelated files in selected hidden folders.
 - Preserve consecutive file menu exclusions and confirm changes only after saving them.
+- Reject oversized v2 downloads before processing their contents.
+- Keep recovery information when a file grows beyond the memory limit during replacement and retry recovery later.
 - Stop sending new attachment blocks when the server reports that storage is full.
 - Prevent server changes during sign-in and block sign-in while saving a server address.
