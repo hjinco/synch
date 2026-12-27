@@ -277,7 +277,7 @@ fn protected_edit<E: Events>(
             && state
                 .dirty
                 .as_ref()
-                .is_some_and(|p| p.v3.is_some() && !p.queued_block() && p.blocked.is_none())
+                .is_some_and(|p| p.v3.is_some() && !p.queued() && p.blocked.is_none())
         {
             return Ok(Some(Recording::Rescan));
         }
@@ -287,7 +287,7 @@ fn protected_edit<E: Events>(
         && let Some(p) = state
             .dirty
             .as_ref()
-            .filter(|p| p.v3.is_none() && !p.queued_v2())
+            .filter(|p| p.v3.is_none() && !p.queued())
     {
         // Keep the exact request for echo verification. A missing file alone
         // cannot authorize a follow-up deletion after an accepted upsert.

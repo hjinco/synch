@@ -75,10 +75,7 @@ fn batch_candidate(state: &StateRow) -> bool {
         || state.base.revision == 0
             && state.remote.is_none()
             && independent_path(state).is_some()
-            && state
-                .dirty
-                .as_ref()
-                .is_some_and(|p| p.queued_v2() && p.v3.is_none())
+            && state.dirty.as_ref().is_some_and(|p| p.queued_v2())
             && state
                 .local
                 .as_ref()

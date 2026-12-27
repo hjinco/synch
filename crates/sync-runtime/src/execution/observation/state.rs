@@ -118,11 +118,11 @@ fn publication<'a>(state: &StateRow, p: &'a PendingRow) -> Result<Publication<'a
     if p.v3.is_none() {
         return Ok(Publication::Legacy {
             operation: &p.mutation_id,
-            queued: p.queued_v2(),
+            queued: p.queued(),
             deleted_after: p.deleted_after_v2(),
         });
     }
-    let phase = if p.queued_block() {
+    let phase = if p.queued() {
         Phase::Queued
     } else {
         Phase::Submitted

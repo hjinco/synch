@@ -1,6 +1,7 @@
 //! Conditional push acknowledgements. Only a fully matching batch can claim
 //! paths, release displaced owners or publish selected ciphertext.
 use super::{Draft, Invalid, Lookup, Reads, Record};
+use crate::record::UploadPhase;
 use crate::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -10,9 +11,7 @@ use sync_content::v3::Id;
 #[serde(rename_all = "camelCase")]
 pub struct PushWrite {
     #[serde(skip)]
-    queue_block: bool,
-    #[serde(skip)]
-    upload_commit: bool,
+    phase: Option<UploadPhase>,
     #[serde(skip)]
     merge_output: Option<Value>,
     #[serde(skip)]
@@ -73,8 +72,7 @@ impl Expected {
 impl PushWrite {
     pub fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
-            queue_block: false,
-            upload_commit: false,
+            phase: None,
             merge_output: None,
             chained_move: None,
             displacement: None,
@@ -173,19 +171,19 @@ impl PushWrite {
         let pending = state.dirty.as_mut()?;
         pending.dispatch(mutation, created_at);
         pending.encrypted_metadata = envelope.into();
-        pending.upload_commit = true;
+        pending.phase = UploadPhase::UploadCommit;
         let local = state.local.as_mut()?;
         local.local_mtime = mtime;
         local.local_size = Some(info.length? as f64);
         local.v3 = Some(Box::new(info));
         pending.v3.clone_from(&local.v3);
         let mut write = Self::observed(Some(expected.clone()), state.clone().into(), false);
-        write.upload_commit = true;
+        write.phase = Some(UploadPhase::UploadCommit);
         Some((write, state))
     }
 
     pub fn queue_block(mut self) -> Self {
-        self.queue_block = true;
+        self.phase = Some(UploadPhase::QueuedBlock);
         self
     }
 
@@ -197,7 +195,7 @@ impl PushWrite {
     ) -> (Self, StateRow) {
         let mut state = Record::from_state(&next).state();
         if let Some(pending) = &mut state.dirty {
-            pending.queued_block = true;
+            pending.reopen();
         }
         (
             Self::observed(expected.into(), next, false).queue_block(),
@@ -304,39 +302,23 @@ impl PushWrite {
             record
                 .extra
                 .insert(Record::DISPLACEMENT.into(), marker.as_ref().clone());
-        } else if replaced || self.queue_block {
+        } else if replaced || self.phase == Some(UploadPhase::QueuedBlock) {
             record.extra.remove(Record::DISPLACEMENT);
         }
         if let Some(output) = &self.merge_output {
             record
                 .extra
                 .insert(Record::MERGE_OUTPUT.into(), output.clone());
-        } else if self.queue_block {
+        } else if self.phase == Some(UploadPhase::QueuedBlock) {
             // Requeuing the same verified preimage can abandon a merge
             // without changing the mutation or its conflict path.
             record.extra.remove(Record::MERGE_OUTPUT);
         }
-        if self.upload_commit {
-            let id = record
-                .pending_mutation_id
-                .clone()
-                .ok_or_else(|| Invalid("Missing upload mutation".into()))?;
-            record
-                .extra
-                .insert(Record::UPLOAD_COMMIT.into(), Value::String(id));
-        } else if replaced || self.queue_block {
-            record.extra.remove(Record::UPLOAD_COMMIT);
+        if self.phase.is_some() && record.pending_mutation_id.is_none() {
+            return Err(Invalid("Missing pending mutation".into()));
         }
-        if self.queue_block {
-            let id = record
-                .pending_mutation_id
-                .as_ref()
-                .ok_or_else(|| Invalid("Missing queued block".into()))?;
-            record
-                .extra
-                .insert(Record::QUEUED_BLOCK.into(), Value::String(id.clone()));
-        } else if replaced || self.upload_commit {
-            record.extra.remove(Record::QUEUED_BLOCK);
+        if replaced || self.phase.is_some() {
+            record.set_phase(self.phase.unwrap_or_default());
         }
         Ok(record)
     }

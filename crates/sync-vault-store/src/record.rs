@@ -257,6 +257,23 @@ pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
     total
 }
 
+/// A matching mutation ID is the only evidence that a draft is still queued.
+/// An ordinary v3 upload additionally carries proof of its submitted envelope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UploadPhase {
+    QueuedV2,
+    QueuedBlock,
+    #[default]
+    Submitted,
+    UploadCommit,
+}
+
+impl UploadPhase {
+    pub(crate) fn queued(self) -> bool {
+        matches!(self, Self::QueuedV2 | Self::QueuedBlock)
+    }
+}
+
 impl Record {
     pub(crate) const RESTORE_INTENT: &'static str = "v3RestoreIntent";
     pub(super) const DISPLACEMENT: &'static str = "v3Displacement";
@@ -333,11 +350,40 @@ impl Record {
         self.pending_status.is_some()
     }
 
-    pub(super) fn queue_marker(&self) -> &'static str {
-        if self.pending_v3.is_some() {
-            Self::QUEUED_BLOCK
+    pub(super) fn phase(&self) -> UploadPhase {
+        if self.pending_v3.is_none() {
+            if self.marked(Self::QUEUED_V2) {
+                return UploadPhase::QueuedV2;
+            }
+        } else if self.marked(Self::QUEUED_BLOCK) {
+            return UploadPhase::QueuedBlock;
+        } else if self.pending_op == Some(Operation::Upsert) && self.marked(Self::UPLOAD_COMMIT) {
+            return UploadPhase::UploadCommit;
+        }
+        UploadPhase::Submitted
+    }
+
+    pub(super) fn queue(&mut self) {
+        self.extra.remove(Self::DELETED_AFTER_V2);
+        self.set_phase(if self.pending_v3.is_some() {
+            UploadPhase::QueuedBlock
         } else {
-            Self::QUEUED_V2
+            UploadPhase::QueuedV2
+        });
+    }
+
+    pub(super) fn set_phase(&mut self, phase: UploadPhase) {
+        self.extra.remove(Self::QUEUED_V2);
+        self.extra.remove(Self::QUEUED_BLOCK);
+        self.extra.remove(Self::UPLOAD_COMMIT);
+        let key = match phase {
+            UploadPhase::QueuedV2 => Self::QUEUED_V2,
+            UploadPhase::QueuedBlock => Self::QUEUED_BLOCK,
+            UploadPhase::UploadCommit => Self::UPLOAD_COMMIT,
+            UploadPhase::Submitted => return,
+        };
+        if let Some(id) = &self.pending_mutation_id {
+            self.extra.insert(key.into(), id.clone().into());
         }
     }
 
@@ -348,9 +394,7 @@ impl Record {
     }
 
     pub(super) fn queued_upsert(&self) -> bool {
-        self.pending_op == Some(Operation::Upsert)
-            && self.has_pending()
-            && self.marked(self.queue_marker())
+        self.pending_op == Some(Operation::Upsert) && self.has_pending() && self.phase().queued()
     }
 
     /// A complete pending mutation. Partial pending fields are ignored.
@@ -376,10 +420,8 @@ impl Record {
     }
 
     pub(super) fn clear_pending(&mut self) {
-        self.extra.remove(Self::QUEUED_V2);
+        self.set_phase(UploadPhase::Submitted);
         self.extra.remove(Self::DELETED_AFTER_V2);
-        self.extra.remove(Self::QUEUED_BLOCK);
-        self.extra.remove(Self::UPLOAD_COMMIT);
         self.pending_mutation_id = None;
         self.pending_op = None;
         self.pending_status = None;

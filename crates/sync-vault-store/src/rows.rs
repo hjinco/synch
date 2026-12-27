@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::record::UploadPhase;
 use crate::{ContentFields, Mutation, Pending, Record, RevisionInfo, Row, Status};
 use sync_content::{Operation, v3::Id};
 
@@ -85,14 +86,15 @@ pub struct EntryRow {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct PendingRow {
-    /// A local edit queued behind an acknowledgement, never dispatched.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) queued_block: bool,
-    #[serde(skip)]
-    pub(crate) upload_commit: bool,
-    /// Only a matching local marker proves this v2 edit is still unsent.
-    #[serde(skip)]
-    pub(crate) queued_v2: bool,
+    // Only queuedBlock is part of the host snapshot and the move/merge bindings.
+    #[serde(
+        rename = "queuedBlock",
+        default,
+        skip_serializing_if = "UploadPhase::private",
+        serialize_with = "UploadPhase::serialize_block",
+        deserialize_with = "UploadPhase::read_block"
+    )]
+    pub(crate) phase: UploadPhase,
     /// An explicit local deletion observed while awaiting a v2 acknowledgement.
     #[serde(skip)]
     pub(crate) deleted_after_v2: bool,
@@ -151,15 +153,32 @@ pub struct StateRow {
     pub dirty: Option<PendingRow>,
 }
 
+impl UploadPhase {
+    fn private(&self) -> bool {
+        *self != Self::QueuedBlock
+    }
+
+    fn serialize_block<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(*self == Self::QueuedBlock)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn read_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(if bool::deserialize(d)? {
+            Self::QueuedBlock
+        } else {
+            Self::Submitted
+        })
+    }
+}
+
 impl PendingRow {
-    /// A first scan can queue a v2 edit before discovering a v3 vault.
+    pub fn queued(&self) -> bool {
+        self.phase.queued()
+    }
+
     pub fn queued_upsert(&self) -> bool {
-        self.op == Operation::Upsert
-            && if self.v3.is_some() {
-                self.queued_block()
-            } else {
-                self.queued_v2()
-            }
+        self.op == Operation::Upsert && self.queued()
     }
 
     pub fn displacing(&self) -> bool {
@@ -168,26 +187,23 @@ impl PendingRow {
 
     /// Whether the current v3 edit has not yet been dispatched.
     pub fn queued_block(&self) -> bool {
-        self.queued_block
+        self.phase == UploadPhase::QueuedBlock
     }
 
     /// Bind the snapshot to the actual outgoing request.
     pub fn dispatch(&mut self, mutation: Id, created_at: f64) {
-        self.queued_block = false;
+        self.phase = UploadPhase::Submitted;
         self.mutation_id = mutation.to_string();
         self.created_at = created_at;
     }
 
     /// An ordinary upload is bound to its submitted envelope and transfer ID.
     pub fn upload_commit(&self) -> bool {
-        self.upload_commit
-            && self.op == Operation::Upsert
-            && self.v3.is_some()
-            && !self.queued_block
+        self.phase == UploadPhase::UploadCommit
     }
 
     pub fn queued_v2(&self) -> bool {
-        self.queued_v2
+        self.phase == UploadPhase::QueuedV2
     }
 
     pub fn deleted_after_v2(&self) -> bool {
@@ -195,8 +211,7 @@ impl PendingRow {
     }
 
     pub fn reopen(&mut self) {
-        self.upload_commit = false;
-        self.queued_block = true;
+        self.phase = UploadPhase::QueuedBlock;
     }
 }
 
@@ -436,9 +451,7 @@ impl Record {
             displacement: self.extra.get(Record::DISPLACEMENT).cloned().map(Box::new),
             merge_output: self.extra.get(Record::MERGE_OUTPUT).cloned(),
             deleted_after_v2: self.marked(Record::DELETED_AFTER_V2),
-            queued_v2: self.marked(Record::QUEUED_V2),
-            upload_commit: self.marked(Record::UPLOAD_COMMIT),
-            queued_block: self.marked(Record::QUEUED_BLOCK),
+            phase: self.phase(),
             mutation_id: self.pending_mutation_id.clone()?,
             entry_id: self.entry_id.clone(),
             op: self.pending_op?,

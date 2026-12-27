@@ -1,6 +1,22 @@
 import { createHash } from "node:crypto";
 import { expect } from "bun:test";
-import type { SyncStore } from "@synch/sync-runtime/store";
+import type { EntryRecord, SyncStore } from "@synch/sync-runtime/store";
+
+/** A commit must refer to the same bytes and mutation as the durable row. */
+export function expectSubmittedUpload(row: EntryRecord, protocol: "v2" | "v3") {
+  expect(row.pendingMutationId).toBeTruthy();
+  expect(row.pendingStatus).toBe("pending");
+  expect(row.pendingHash).toBe(row.localHash);
+  expect(row).not.toHaveProperty("queuedV2MutationId");
+  expect(row).not.toHaveProperty("queuedBlockMutationId");
+  if (protocol === "v3") {
+    expect(row).toHaveProperty("uploadCommitMutationId", row.pendingMutationId);
+    expect(row.pendingV3).toEqual(row.localV3);
+  } else {
+    expect(row).not.toHaveProperty("uploadCommitMutationId");
+    expect(row.pendingBlobId).toBe(row.localBlobId);
+  }
+}
 
 /** Detached data only. Assertions have no device, transport or sync command. */
 export interface ReplicaObservation {

@@ -224,11 +224,23 @@ impl Draft {
 
     /// Releases each unique path a write claims from an earlier owner first.
     fn finish(
-        self,
+        mut self,
         blobs: Vec<usize>,
-        restoring: bool,
-        mut stage: Option<&mut memory::Stage<'_>>,
+        op: &Op,
+        stage: Option<&mut memory::Stage<'_>>,
     ) -> Result<Writes, Invalid> {
+        let restoring = matches!(op, Op::Restore(_) | Op::RestoreSource { .. });
+        for (id, change) in &self.after {
+            if let Some(next) = change {
+                next.validate_v3()?;
+                if !restoring && let Some(old) = &self.before[id] {
+                    next.validate_replacement(old)?;
+                }
+            }
+        }
+        if let Some(stage) = stage {
+            stage.prepare(op, &mut self);
+        }
         let Self {
             order,
             before,
@@ -265,24 +277,10 @@ impl Draft {
             }
         }
         for id in &order {
-            let Some(mut change) = after.remove(id) else {
+            let Some(change) = after.remove(id) else {
                 continue;
             };
             let previous = before[id].as_ref();
-            let next = change.as_ref();
-            if previous == next {
-                continue;
-            }
-            if let Some(next) = next {
-                next.validate_v3()?;
-                if !restoring && let Some(old) = previous {
-                    next.validate_replacement(old)?;
-                }
-            }
-            let previous = match stage.as_deref_mut() {
-                Some(batch) => batch.split(id, previous, &mut change),
-                None => previous,
-            };
             let next = change.as_ref();
             if previous == next {
                 continue;
@@ -680,12 +678,6 @@ impl Plan {
                 }
             }
         }
-        draft
-            .finish(
-                blobs,
-                matches!(self.0.as_ref(), Op::Restore(_) | Op::RestoreSource { .. }),
-                stage,
-            )
-            .map(Some)
+        draft.finish(blobs, &self.0, stage).map(Some)
     }
 }

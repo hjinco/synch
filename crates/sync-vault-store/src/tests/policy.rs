@@ -36,7 +36,7 @@ fn only_fresh_local_edits_can_gain_a_v2_queue_marker() {
     for (id, tracked) in [("host", false), ("local", true)] {
         let row = reopened.get(id).unwrap().pending().unwrap();
         assert_eq!(row.queued_v2(), tracked);
-        assert!(!row.queued_block);
+        assert!(!row.queued_block());
         assert!(
             ask(&reopened, json!({"dirty":id}))
                 .get("queuedV2")
@@ -110,4 +110,108 @@ fn typed_acknowledgement_observes_private_v2_markers_across_restart() {
     assert_eq!(json!(before), json!(current.state()));
     assert!(!block_on(run(&reopened, Op::CommitPush(vec![stale]))).unwrap());
     assert_eq!(reopened.get("a").unwrap(), current);
+}
+
+#[test]
+fn local_creates_keep_only_the_latest_save_and_check_the_disk_before_cancellation() {
+    let id = "00000000-0000-4000-8000-00000000000b";
+    let first = "00000000-0000-4000-8000-00000000000c";
+    let last = "00000000-0000-4000-8000-00000000000d";
+    let key = KeyVersion::new(9).unwrap();
+    for v3 in [false, true] {
+        let create = |mutation| {
+            let mut edit = v3::local_create(mutation);
+            if !v3 {
+                let pending = &mut edit.dirty.as_mut().unwrap().pending;
+                pending.v3 = None;
+                pending.blob_id = Some("blob".into());
+                let local = edit.local.as_mut().unwrap();
+                local.v3 = None;
+                local.blob_id = pending.blob_id.clone();
+            }
+            edit
+        };
+        let edits = Edits::default();
+        let plan = Plan::new(Op::reconcile([create(first), create(last)], key));
+        let (writes, changes) = edits.decide(&plan, vec![vec![]], vec![]).unwrap().unwrap();
+        assert!(writes.is_empty());
+        assert!(edits.is_empty());
+        edits.apply(changes);
+        assert_eq!(edits.progress().total_entries, 1);
+        let lookups = [
+            Lookup::pending(Some(1), vec![]),
+            Lookup::MutationId(first.into()),
+            Lookup::LocalPath("new.md".into()),
+        ];
+        let rows = edits.read(&lookups, vec![vec![]; 3]);
+        assert_eq!(rows[0][0].entry_id, id);
+        assert_eq!(rows[0][0].pending_mutation_id.as_deref(), Some(last));
+        assert!(rows[0][0].queued_upsert());
+        assert!(rows[1].is_empty());
+        assert_eq!(rows[0], rows[2]);
+
+        let cancel = Plan::new(Op::reconcile(
+            [Update {
+                entry_id: id.into(),
+                local: create(last).local,
+                delete_entry: true,
+                ..Default::default()
+            }],
+            key,
+        ));
+        let other = Record::empty(id.into());
+        assert!(
+            edits
+                .decide(&cancel, vec![vec![other]], vec![])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(edits.read(&lookups, vec![vec![]; 3]), rows);
+        let (writes, changes) = edits
+            .decide(&cancel, vec![vec![]], vec![])
+            .unwrap()
+            .unwrap();
+        assert!(writes.is_empty());
+        edits.apply(changes);
+        assert!(edits.is_empty());
+        assert_eq!(edits.progress(), Progress::default());
+    }
+}
+
+#[test]
+fn a_save_over_a_newer_remote_head_persists_only_the_accepted_base() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert": {"entry": remote("a", "a.md", 1)}})).unwrap();
+    apply(&store, json!({"markDirty": {"mutation": mutation("a")}})).unwrap();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 2)})).unwrap();
+    block_on(run(&store, Op::ClearMutation("m-a".into()))).unwrap();
+    let old = store.get("a").unwrap();
+    assert_eq!((old.base_revision, old.remote_revision), (1, 2));
+    assert!(!old.is_dirty());
+
+    let mut save = legacy("a", "new");
+    let dirty = save.dirty.as_mut().unwrap();
+    dirty.pending.base_revision = 2;
+    dirty.base_hash = old.remote_hash.clone();
+    dirty.base_blob_id = old.remote_blob_id.clone();
+    save.local = Some(Row {
+        hash: dirty.pending.hash.clone(),
+        blob_id: dirty.pending.blob_id.clone(),
+        ..old.local().unwrap()
+    });
+    let plan = Plan::new(Op::reconcile([save], KeyVersion::MIN));
+    let edits = Edits::default();
+    let (writes, changes) = edits
+        .decide(&plan, vec![vec![old]], vec![])
+        .unwrap()
+        .unwrap();
+    assert_eq!(writes.put.len(), 1);
+    let accepted = &writes.put[0];
+    assert!(!accepted.is_dirty());
+    assert_eq!(accepted.base_revision, 2);
+    assert_eq!(accepted.local_hash, accepted.remote_hash);
+    edits.apply(changes);
+    let rows = edits.read(&[Lookup::Id("a".into())], vec![writes.put]);
+    assert_eq!(rows[0][0].pending_mutation_id.as_deref(), Some("new"));
+    assert_eq!(rows[0][0].base_revision, 2);
 }

@@ -1,5 +1,6 @@
 import { it, expect, vi } from "bun:test";
 import { waitForAutomaticSync } from "../world";
+import { expectSubmittedUpload } from "../observations";
 import { sample } from "../sample";
 import { MiB, path, changes, newBytes, hash, encode } from "./context";
 import type { Context, Replica } from "./context";
@@ -61,9 +62,8 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
       expect(await store.listDirtyEntries()).toMatchObject([{ baseRevision, hash: hash(bytes) }]);
       const sync = await device.network.controls.during("commit", () => runtime.syncOnce(undefined), async () => {
         const [submitted] = await store.readEntries(["all"]);
-        expect(submitted).toMatchObject([{ baseRevision, pendingStatus: "pending", pendingHash: hash(bytes) }]);
-        expect(submitted[0]).not.toHaveProperty("queuedV2MutationId");
-        expect(submitted[0]).not.toHaveProperty("queuedBlockMutationId");
+        expect(submitted).toMatchObject([{ baseRevision, pendingHash: hash(bytes) }]);
+        expectSubmittedUpload(submitted[0], protocol);
       });
       expect(sync.complete).toBe(true);
       expect(device.errors).toEqual([]);
@@ -290,6 +290,7 @@ export function snapshots({ setup, protocol, mobile, baseUrl }: Context) {
     await device.network.controls.during("commit", () => runtime.syncOnce(undefined), async () => {
       const submitted = await store.readEntries(["all"]);
       expect(submitted).toMatchObject([[{ pendingHash: hash(draft) }]]);
+      expectSubmittedUpload(submitted[0][0], protocol);
       await vault.save(name, saved);
       await reportModify(device, vault, name);
       expect(await store.readEntries(["all"])).toEqual(submitted);

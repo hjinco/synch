@@ -1,8 +1,8 @@
 //! Session-local edits overlay the last accepted revision or submitted request.
 //! All readers see the same edit, including scans and conflict resolution.
 //! Changes that also touch disk become visible only after the transaction succeeds.
-use super::{Invalid, Lookup, Op, Plan, Progress, Record, Writes};
-use crate::Status;
+use super::{Draft, Invalid, Lookup, Op, Plan, Progress, Record, Writes};
+use crate::{Mutation, RemoteRow, Row, Status, record::UploadPhase};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -21,9 +21,39 @@ struct Queue {
     config_dir: String,
 }
 
+/// Keep just the edit and its compare-and-swap baseline. A fresh create
+/// has no baseline. Several saves can share the same submitted request.
 struct Edit {
-    saved: Option<Record>,
-    current: Record,
+    saved: Option<Rc<Record>>,
+    // Conversion can authenticate a v3 head at the saved v2 revision.
+    converted: Option<Rc<RemoteRow>>,
+    local: Row,
+    pending: Mutation,
+}
+
+impl Edit {
+    fn record(&self) -> Record {
+        let mut row = self
+            .saved
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| Record::empty(self.pending.entry_id.clone()));
+        if let Some(head) = &self.converted {
+            row.set_remote(head);
+        }
+        row.set_local(&self.local);
+        row.set_pending(&self.pending);
+        row.queue();
+        row.normalized()
+    }
+
+    fn progress(&self) -> Progress {
+        let saved = Progress::of(self.saved.as_deref());
+        Progress {
+            completed_entries: -saved.completed_entries,
+            total_entries: 1 - saved.total_entries,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -53,7 +83,7 @@ impl Edits {
             return;
         }
         rows.retain(|r| !queue.rows.contains_key(id(r)));
-        rows.extend(queue.rows.values().map(|e| project(&e.current)));
+        rows.extend(queue.rows.values().map(|e| project(&e.record())));
         rows.sort_unstable_by(|a, b| id(a).cmp(id(b)));
     }
 
@@ -78,15 +108,6 @@ impl Edits {
         let mut stage = Stage {
             queue: &queue,
             changes: &mut changes,
-            local: matches!(plan.0.as_ref(), Op::Reconcile(_)),
-            replacements: match plan.0.as_ref() {
-                Op::Reconcile(updates) => updates
-                    .iter()
-                    .filter(|u| u.replaces_move)
-                    .map(|u| u.entry_id.as_str())
-                    .collect(),
-                _ => HashSet::new(),
-            },
         };
         Ok(plan
             .decide_inner(entries, hashes, Some(&mut stage))?
@@ -97,29 +118,23 @@ impl Edits {
         let mut queue = self.0.borrow_mut();
         for (id, change) in changes.0 {
             if let Some(old) = queue.rows.remove(&id) {
-                queue
-                    .progress
-                    .add(Progress::delta(Some(&old.current), old.saved.as_ref()));
-                if let Some(path) = old.current.local_path_key {
-                    if queue.paths.get(&path) == Some(&id) {
-                        queue.paths.remove(&path);
-                    }
+                let delta = old.progress();
+                queue.progress.completed_entries -= delta.completed_entries;
+                queue.progress.total_entries -= delta.total_entries;
+                let path = old.local.live_path().unwrap();
+                if queue.paths.get(path) == Some(&id) {
+                    queue.paths.remove(path);
                 }
-                if let Some(mid) = old.current.pending_mutation_id {
-                    queue.mutations.remove(&mid);
-                }
+                queue.mutations.remove(&old.pending.mutation_id);
             }
             if let Some(edit) = change {
-                queue
-                    .progress
-                    .add(Progress::delta(edit.saved.as_ref(), Some(&edit.current)));
+                queue.progress.add(edit.progress());
                 queue
                     .paths
-                    .insert(edit.current.local_path_key.clone().unwrap(), id.clone());
-                queue.mutations.insert(
-                    edit.current.pending_mutation_id.clone().unwrap(),
-                    id.clone(),
-                );
+                    .insert(edit.local.live_path().unwrap().into(), id.clone());
+                queue
+                    .mutations
+                    .insert(edit.pending.mutation_id.clone(), id.clone());
                 queue.rows.insert(id, edit);
             }
         }
@@ -138,7 +153,7 @@ impl Queue {
             }
             Lookup::All => {
                 rows.retain(|r| !self.rows.contains_key(&r.entry_id));
-                rows.extend(self.rows.values().map(|e| e.current.clone()));
+                rows.extend(self.rows.values().map(Edit::record));
                 rows.sort_unstable_by(|a, b| a.entry_id.cmp(&b.entry_id));
                 return;
             }
@@ -156,10 +171,9 @@ impl Queue {
                 let mut pending: Vec<_> = self
                     .rows
                     .values()
-                    .map(|e| &e.current)
                     .filter(|r| {
-                        !skip.contains(&r.entry_id)
-                            && event.as_ref().is_none_or(|e| r.pending_hash == e.hash)
+                        !skip.contains(&r.pending.entry_id)
+                            && event.as_ref().is_none_or(|e| r.pending.hash == e.hash)
                     })
                     .collect();
                 let order = |a: &Record, b: &Record| {
@@ -170,10 +184,15 @@ impl Queue {
                 };
                 // Only clone the requested page, even for a large initial scan.
                 if let Some(n) = limit.map(|n| n as usize).filter(|&n| n < pending.len()) {
-                    pending.select_nth_unstable_by(n, |a, b| order(a, b));
+                    pending.select_nth_unstable_by(n, |a, b| {
+                        a.pending
+                            .created_at
+                            .total_cmp(&b.pending.created_at)
+                            .then_with(|| a.pending.entry_id.cmp(&b.pending.entry_id))
+                    });
                     pending.truncate(n);
                 }
-                rows.extend(pending.into_iter().cloned());
+                rows.extend(pending.into_iter().map(Edit::record));
                 rows.sort_unstable_by(order);
                 if let Some(n) = limit {
                     rows.truncate(*n as usize);
@@ -183,7 +202,7 @@ impl Queue {
             Lookup::Blocked(_) | Lookup::Installing { .. } => return,
         };
         if let Some(edit) = one.and_then(|key| self.rows.get(key)) {
-            *rows = vec![edit.current.clone()];
+            *rows = vec![edit.record()];
         }
     }
 
@@ -218,11 +237,9 @@ impl Queue {
 pub(super) struct Stage<'a> {
     queue: &'a Queue,
     changes: &'a mut Changes,
-    local: bool,
-    replacements: HashSet<&'a str>,
 }
 
-impl<'a> Stage<'a> {
+impl Stage<'_> {
     pub(super) fn load(&self, lookups: &[Lookup], groups: &mut [Vec<Record>]) -> bool {
         if self.queue.rows.is_empty() {
             return true;
@@ -231,7 +248,7 @@ impl<'a> Stage<'a> {
             // Don't overwrite a durable revision changed by another writer.
             if let Lookup::Id(id) = lookup
                 && let Some(edit) = self.queue.rows.get(id)
-                && rows.first() != edit.saved.as_ref()
+                && rows.first() != edit.saved.as_deref()
             {
                 return false;
             }
@@ -240,51 +257,81 @@ impl<'a> Stage<'a> {
         true
     }
 
-    // Translate an already validated change back to the two durable states.
-    pub(super) fn split<'b>(
-        &'b mut self,
-        id: &str,
-        previous: Option<&'b Record>,
-        change: &mut Option<Record>,
-    ) -> Option<&'b Record> {
-        let edit = self.queue.rows.get(id);
-        let saved = edit.map_or(previous, |e| e.saved.as_ref());
-        let upload_commit = previous.is_some_and(|p| p.extra.contains_key(Record::UPLOAD_COMMIT));
-        let local_save = self.local
-            && previous.is_none_or(|p| {
-                !p.is_dirty()
-                    || (!p.has_v3() && !p.marked(Record::QUEUED_V2) && self.queue.ordinary(p))
-            });
-        if (edit.is_some() || upload_commit || local_save)
-            && let Some(next) = change.as_ref()
-            && !self.replacements.contains(id)
-            && next.marked(next.queue_marker())
-            && self.queue.ordinary(next)
-        {
-            // Keep the submitted request until its reply rebases the later save.
-            let baseline = if upload_commit && next.base_revision == 0 {
-                None
-            } else if upload_commit || next.base_revision > saved.map_or(0, |r| r.base_revision) {
-                let mut accepted = next.clone();
-                accepted.clear_pending();
-                accepted.set_local(&next.remote().unwrap().into());
-                Some(accepted.normalized())
-            } else {
-                saved.cloned()
-            };
-            let current = std::mem::replace(change, baseline.clone()).unwrap();
-            self.changes.0.push((
-                id.into(),
-                Some(Edit {
-                    saved: baseline,
-                    current,
-                }),
-            ));
-        } else if edit.is_some() {
-            self.changes.0.push((id.into(), None));
-        }
-        saved
+    /// Route the final change per entry before computing durable path claims.
+    /// A mixed transaction publishes its queued edits only after disk succeeds.
+    pub(super) fn prepare(&mut self, op: &Op, draft: &mut Draft) {
+        let reconcile = matches!(op, Op::Reconcile(_));
+        let replacements: HashSet<_> = match op {
+            Op::Reconcile(updates) => updates
+                .iter()
+                .filter(|u| u.replaces_move)
+                .map(|u| &u.entry_id)
+                .collect(),
+            _ => HashSet::new(),
+        };
+        draft.after.retain(|id, change| {
+            let before = draft.before.get_mut(id).unwrap();
+            if before == change {
+                return false;
+            }
+            let edit = self.queue.rows.get(id);
+            let submitted = before
+                .as_ref()
+                .is_some_and(|r| r.phase() == UploadPhase::UploadCommit);
+            let save = reconcile
+                && before.as_ref().is_none_or(|r| {
+                    !r.is_dirty() || (!r.has_v3() && !r.phase().queued() && self.queue.ordinary(r))
+                });
+            if (save || submitted || edit.is_some())
+                && !replacements.contains(id)
+                && let Some(row) = change.as_ref()
+                && row.phase().queued()
+                && self.queue.ordinary(row)
+            {
+                let baseline = edit.map_or(before.as_ref(), |e| e.saved.as_deref());
+                let advanced = row.base_revision > baseline.map_or(0, |r| r.base_revision);
+                let mut next = Edit {
+                    saved: None,
+                    converted: None,
+                    local: row.local().unwrap(),
+                    pending: row.pending().unwrap().into(),
+                };
+                if !submitted && !advanced {
+                    // Repeated saves share the accepted row or in-flight v2 request.
+                    next.converted = if reconcile {
+                        edit.and_then(|e| e.converted.clone())
+                    } else {
+                        row.remote()
+                            .filter(|head| baseline.and_then(Record::remote).as_ref() != Some(head))
+                            .map(Rc::new)
+                    };
+                    next.saved = match edit {
+                        Some(e) => e.saved.clone(),
+                        None => before.take().map(Rc::new),
+                    };
+                    self.changes.0.push((id.clone(), Some(next)));
+                    return false;
+                }
+                // Only the accepted base is durable when a newer save remains queued.
+                *change = change.take().and_then(accepted_base);
+                next.saved = change.clone().map(Rc::new);
+                self.changes.0.push((id.clone(), Some(next)));
+            } else if edit.is_some() {
+                self.changes.0.push((id.clone(), None));
+            }
+            if let Some(edit) = edit {
+                *before = edit.saved.as_deref().cloned();
+            }
+            true
+        });
     }
+}
+
+fn accepted_base(mut row: Record) -> Option<Record> {
+    let head = row.remote()?;
+    row.clear_pending();
+    row.set_local(&head.into());
+    Some(row.normalized())
 }
 
 impl Plan {

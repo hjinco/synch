@@ -110,11 +110,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .map_err(Into::into)?;
             // resolve_draft cannot absorb an unconfirmed dispatch on a
             // first pull. Authenticate both IDs before resolving it here.
-            let unconfirmed = occupant.remote.is_none()
-                && occupant
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|p| !p.queued_v2() && !p.queued_block());
+            let unconfirmed =
+                occupant.remote.is_none() && occupant.dirty.as_ref().is_some_and(|p| !p.queued());
             if !incoming.map_or(unconfirmed, |row| {
                 if row.base_deleted {
                     return row.remote_known

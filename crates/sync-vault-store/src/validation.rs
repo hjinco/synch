@@ -65,7 +65,7 @@ impl StateRow {
         let p = self.dirty.as_ref()?;
         let local = self.local.as_ref()?;
         let remote = self.remote.as_ref()?;
-        if !p.queued_block
+        if !p.queued_block()
             || p.blocked.is_some()
             || !p.matches_v3_edit(local, &self.base)
             || self.base.v3.is_none()
@@ -143,7 +143,7 @@ impl StateRow {
         } else {
             self.remote_matches_live_v3_base() && source != self.base.path.as_deref()?
         };
-        if !p.queued_block
+        if !p.queued_block()
             || p.merge_output.is_some()
             || p.blocked.is_some()
             || !p.matches_v3_edit(local, &self.base)
@@ -214,7 +214,7 @@ impl StateRow {
         };
         if let Some(p) = &self.dirty {
             if p.displacing()
-                || !reopened && !p.queued_block
+                || !reopened && !p.queued_block()
                 || p.blocked.is_some()
                 || !p.matches_v3_edit(local, &self.base)
             {

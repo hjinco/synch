@@ -1,5 +1,6 @@
 import { onTestFinished, describe, expect, test, vi } from "bun:test";
 import { signUp } from "@synch/sync-testkit/account";
+import { expectSubmittedUpload } from "../../../harness/observations";
 import { seedLegacy } from "../../../harness/legacy";
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { syncAndSettle, SyncWorld } from "../../../harness/world";
@@ -327,11 +328,11 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
       const [[saved]] = await a.store.readEntries(["all"]);
       expect(saved).toMatchObject({
         entryId: sent.entryId, baseRevision, localPath: "note.md",
-        uploadCommitMutationId: sent.mutationId, pendingMutationId: sent.mutationId,
+        pendingMutationId: sent.mutationId,
         pendingEncryptedMetadata: sent.encryptedMetadata,
         pendingV3: { contentRef: sent.contentRef },
       });
-      expect(saved).not.toHaveProperty("queuedBlockMutationId");
+      expectSubmittedUpload(saved, "v3");
       expect(await a.runtime.hasPendingMutations()).toBe(true);
       const reopened = await world.reopen(a);
       await b.connect();

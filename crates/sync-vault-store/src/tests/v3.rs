@@ -485,7 +485,7 @@ fn stored_revisions_require_named_nullable_fields() {
 const EDIT_KEY: KeyVersion = KeyVersion::new(9).unwrap();
 const WRONG_KEY: KeyVersion = KeyVersion::MIN;
 
-fn local_create(mutation: &str) -> Update {
+pub(super) fn local_create(mutation: &str) -> Update {
     let mut draft = pending_edit(&json!({"revision": 0}));
     draft["v3"]["contentKeyVersion"] = json!(EDIT_KEY);
     let pending: Pending = serde_json::from_value(draft).unwrap();
@@ -510,45 +510,6 @@ fn local_create(mutation: &str) -> Update {
         }),
         ..Default::default()
     }
-}
-
-#[test]
-fn a_memory_create_cannot_overwrite_an_intervening_durable_row() {
-    let edits = Edits::default();
-    let create = local_create(MUTATION);
-    let local = create.local.clone();
-    let plan = Plan::new(Op::reconcile([create], EDIT_KEY));
-    let (writes, changes) = edits.decide(&plan, vec![vec![]], vec![]).unwrap().unwrap();
-    assert!(writes.is_empty());
-    assert!(edits.is_empty());
-    edits.apply(changes);
-    assert_eq!(edits.progress().total_entries, 1);
-    let cancel = Plan::new(Op::reconcile(
-        [Update {
-            entry_id: ENTRY.into(),
-            local,
-            delete_entry: true,
-            ..Default::default()
-        }],
-        EDIT_KEY,
-    ));
-    let other = Record::empty(ENTRY.into());
-    assert!(
-        edits
-            .decide(&cancel, vec![vec![other]], vec![])
-            .unwrap()
-            .is_none()
-    );
-    let pending = edits.read(&[Lookup::pending(Some(1), vec![])], vec![vec![]]);
-    assert_eq!(pending[0][0].entry_id, ENTRY);
-    let (writes, changes) = edits
-        .decide(&cancel, vec![vec![]], vec![])
-        .unwrap()
-        .unwrap();
-    assert!(writes.is_empty());
-    edits.apply(changes);
-    assert!(edits.is_empty());
-    assert_eq!(edits.progress(), Progress::default());
 }
 
 #[test]

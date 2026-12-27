@@ -103,88 +103,40 @@ impl Op {
     }
 }
 
-enum Change<'a> {
-    Delete,
-    Update {
-        local: Option<&'a Row>,
-        pending: PendingChange<'a>,
-    },
-}
-
-enum PendingChange<'a> {
-    Keep,
-    Clear,
-    Set {
-        mutation: &'a Mutation,
-        require_base: bool,
-    },
-}
-
 impl Reconcile {
-    // An entry deletion overrides the whole edit. A fresh mutation overrides
-    // the clear flag inherited from a restored scan baseline.
-    fn change(&self) -> Change<'_> {
-        if self.delete_entry {
-            return Change::Delete;
-        }
-        let pending = match &self.dirty {
-            Some(Some(mutation)) => PendingChange::Set {
-                mutation,
-                require_base: self.require_base_blob,
-            },
-            Some(None) => PendingChange::Clear,
-            None if self.clear_dirty => PendingChange::Clear,
-            None => PendingChange::Keep,
-        };
-        Change::Update {
-            local: self.local.as_ref(),
-            pending,
-        }
-    }
-
     pub(super) fn required_base(&self) -> Option<&Mutation> {
-        match self.change() {
-            Change::Update {
-                pending:
-                    PendingChange::Set {
-                        mutation,
-                        require_base: true,
-                    },
-                ..
-            } => Some(mutation),
-            _ => None,
+        if self.delete_entry || !self.require_base_blob {
+            return None;
         }
+        self.dirty.as_ref()?.as_ref()
     }
 
     pub(super) fn apply(&self, draft: &mut Draft) {
-        match self.change() {
-            Change::Delete => draft.set(&self.entry_id, None),
-            Change::Update { local, pending } => draft.update(&self.entry_id, |record| {
-                match pending {
-                    PendingChange::Keep => {}
-                    PendingChange::Clear => record.clear_pending(),
-                    PendingChange::Set { mutation, .. } => {
-                        // Replaying a submitted v2 mutation must not mark it unsent again.
-                        let queue = match self.edit {
-                            Some(LocalEdit::V2) => {
-                                record.pending_mutation_id.as_ref() != Some(&mutation.mutation_id)
-                            }
-                            Some(LocalEdit::V3(_)) => true,
-                            None => false,
-                        };
-                        record.set_pending(mutation);
-                        if queue {
-                            let marker = record.queue_marker();
-                            record
-                                .extra
-                                .insert(marker.into(), mutation.mutation_id.clone().into());
-                        }
-                    }
-                }
-                if let Some(local) = local {
-                    record.set_local(local);
-                }
-            }),
+        if self.delete_entry {
+            draft.set(&self.entry_id, None);
+            return;
         }
+        draft.update(&self.entry_id, |record| {
+            // A new mutation overrides clearDirty from a restored scan baseline.
+            if let Some(Some(mutation)) = &self.dirty {
+                // A replay of a submitted v2 request must stay submitted.
+                let fresh = match self.edit {
+                    Some(LocalEdit::V2) => {
+                        record.pending_mutation_id.as_ref() != Some(&mutation.mutation_id)
+                    }
+                    Some(LocalEdit::V3(_)) => true,
+                    None => false,
+                };
+                record.set_pending(mutation);
+                if fresh {
+                    record.queue();
+                }
+            } else if self.dirty.is_some() || self.clear_dirty {
+                record.clear_pending();
+            }
+            if let Some(local) = &self.local {
+                record.set_local(local);
+            }
+        });
     }
 }

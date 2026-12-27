@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { expect, it, vi } from "bun:test";
 import { cli } from "../../harness/clients/cli";
+import { expectSubmittedUpload } from "../../harness/observations";
 import { sample } from "../../harness/sample";
 import { digest, wasm } from "../../harness/wasm";
 import { MiB, scratch, transferFixture } from "./fixture";
@@ -133,10 +134,7 @@ it("records creates and edits after upload and clears each record on acceptance"
       for (const row of writes?.put ?? []) {
         expect(row).not.toHaveProperty("v3UploadAttempt");
         if (row.pendingMutationId) {
-          expect(row).toHaveProperty("uploadCommitMutationId", row.pendingMutationId);
-          expect(row.pendingHash).toBe(row.localHash);
-          expect(row.pendingV3).toEqual(row.localV3);
-          expect(row).not.toHaveProperty("queuedBlockMutationId");
+          expectSubmittedUpload(row, "v3");
         } else {
           expect(row).not.toHaveProperty("uploadCommitMutationId");
         }

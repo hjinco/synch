@@ -149,7 +149,7 @@ pub(super) async fn protect_transfers<S: Scan>(
 
         let queued = pending
             .and_then(|s| s.dirty.as_ref())
-            .is_some_and(|p| p.queued_v2() && p.v3.is_none());
+            .is_some_and(|p| p.queued_v2());
         match e.projection().protection(
             protect_legacy,
             protect_legacy && watch.recovery_pending(&e.entry_id),
