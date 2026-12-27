@@ -13,6 +13,10 @@ export function createTestRuntime(start = 100) {
 		scheduleTimer(fire, delay) {
 			const timer = { at: time + delay, fire };
 			pending.add(timer);
+			// A next-turn flush must progress without advancing virtual time.
+			if (delay === 0) queueMicrotask(() => {
+				if (pending.delete(timer)) fire();
+			});
 			return () => { pending.delete(timer); };
 		},
 		reportError: () => {},

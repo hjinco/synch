@@ -11,6 +11,7 @@ import {
 	probeCiphertext, withPreparedUpload, withStorageDeadline, type UploadBody, type UploadSource, type WriteOutcome,
 } from "./ciphertext";
 import { pinWrite, postpone, settleWrite, type DigestRollback } from "./settlement";
+import { createSettlementBatch } from "./settlement-batch";
 import { UploadLocks } from "./upload-locks";
 
 const PROBE_BUDGET_MS = 10_000;
@@ -37,6 +38,7 @@ export function createUploadStorage(deps: UploadStorageDependencies, execute: Ex
 	const { activity, unitOfWork, runtime, objectKeyBuilder, blobStorage, gc } = deps;
 	const running = new Map<string, PendingWrite>();
 	const locks = new UploadLocks();
+	const batchSettlement = createSettlementBatch(unitOfWork, runtime.scheduleTimer);
 
 	function key(vaultId: string, write: Pick<PendingWrite, "blobId" | "kind" | "generation">) {
 		return objectKeyBuilder.blobObjectKey(vaultId, write.blobId, write);
@@ -77,8 +79,11 @@ export function createUploadStorage(deps: UploadStorageDependencies, execute: Ex
 			]);
 			// Leave ambiguous writes pinned for their first scheduled probe.
 			if (outcome === "unknown") return "pending";
-			const result = unitOfWork.run(stores =>
-				settleWrite(stores, write, outcome, runtime.now(), () => deps.requireSessionAccess(author), onBadDigest));
+			const settle = (stores: TransferStores) =>
+				settleWrite(stores, write, outcome, runtime.now(), () => deps.requireSessionAccess(author), onBadDigest);
+			const result = outcome === "stored" && running.size > 1
+				? await batchSettlement(settle)
+				: unitOfWork.run(settle);
 			if (result === "checksum_mismatch" && onBadDigest === "discard") deps.notifyStorageStatusChanged();
 			check(result !== "checksum_mismatch", "checksum_mismatch");
 			if (result === "abandoned" || result === "mismatch") await gc.wake(author.vaultId);
