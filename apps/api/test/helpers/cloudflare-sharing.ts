@@ -1,7 +1,7 @@
 import { encodeBase64, type KeyTransferContext, type KeyTransferEnvelope } from "../../web/vendor/vault-crypto.js";
 import { jsonRequest } from "./api";
 import { env } from "cloudflare:workers";
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import type { VaultClientRequest } from "./vault-client.mjs";
 
 export async function plus(organizationId: string) {

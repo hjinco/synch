@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { requestWithEnv } from "./helpers";
 
 it.each(["/signin", "/signup/"])("renders OIDC-only %s before JavaScript runs", async (path) => {

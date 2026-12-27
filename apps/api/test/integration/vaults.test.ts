@@ -1,7 +1,7 @@
 import { testId } from "../helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { env } from "cloudflare:workers";
-import { createScheduledController } from "cloudflare:test";
+import { createScheduledController } from "@synch/cloudflare-test/worker";
 import { SHARING_REFRESH_CRON } from "../../src/deploy/runtimes/cloudflare/sharing-refresh";
 import { blobObjectKey } from "../../src/server/platform/blob/object-key";
 import { eq } from "drizzle-orm";

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { requestWithEnv } from "./helpers";
 
 describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provider) => {

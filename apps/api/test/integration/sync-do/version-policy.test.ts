@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
-import { expect, it } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { expect, it } from "bun:test";
 import metadata from "../../../metadata.json";
 import { CoordinatorSocketService } from "../../../src/deploy/runtimes/cloudflare/durable-object-service";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";

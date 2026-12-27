@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import type { BlobObjectStorage, SocketGateway } from "../../src/server/modules/sync";
 import { envelope } from "./metadata-envelope";
 import { batchChecks } from "./v3-batch-checks";

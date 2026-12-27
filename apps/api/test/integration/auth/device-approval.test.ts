@@ -1,5 +1,5 @@
 import { testId } from "../../helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import {
 	DEFAULT_VAULT_WRAPPER,
@@ -37,7 +37,7 @@ describe("auth device approval integration", () => {
 			deviceCode.json?.verification_uri_complete,
 		);
 		expect(completeVerificationUrl.searchParams.get("user_code")).toBe(
-			deviceCode.json?.user_code,
+			deviceCode.json!.user_code,
 		);
 		expect(deviceCode.json?.expires_in).toBeGreaterThan(0);
 		expect(deviceCode.json?.interval).toBeGreaterThan(0);

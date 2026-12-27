@@ -178,6 +178,7 @@ test("Turbo covers workspace imports reachable from each integration entry point
     "@synch/sync-tests#integration:upgrade": "tests/integration/upgrade",
     "@synch/sync-tests#e2e:cli": "tests/e2e/cli",
     "@synch/api#test:e2e:bun": "apps/api/test/self-host",
+    "@synch/api#test:integration:cloudflare": "apps/api/test/integration",
     "@synch/api#build:bun": "apps/api/src/deploy/targets/bun-community/main.ts",
     "//#ci:simulation": "apps/api/test/simulation/server.ts",
   };

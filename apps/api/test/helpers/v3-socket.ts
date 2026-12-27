@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished } from "bun:test";
 import { id, transferClient, type ApiRequest } from "./v3-client";
 
 type Frame = Record<string, unknown>;

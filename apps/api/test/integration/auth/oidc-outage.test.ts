@@ -1,9 +1,8 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { installFailingFetch } from "./fake-idp-fetch";
-import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
+import { captureOidcDiagnostics, requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
 const FAKE_IDP_ISSUER = "https://fake-idp.test";
 const DISCOVERY_URL = `${FAKE_IDP_ISSUER}/.well-known/openid-configuration`;
@@ -48,13 +47,12 @@ async function flushMicrotasksAndTimers(): Promise<void> {
 }
 
 describe("OIDC init diagnostics during an IdP outage", () => {
-	let recordSpy: MockInstance<typeof oidcDiagnostics.recordOidcDiagnostic> | undefined;
+	let diagnostics: ReturnType<typeof captureOidcDiagnostics>;
 	let rejections: PromiseRejectionEvent[];
 	let onUnhandledRejection: (event: PromiseRejectionEvent) => void;
 
 	beforeEach(() => {
-		oidcDiagnostics.resetOidcDiagnosticsStateForTests();
-		recordSpy = vi.spyOn(oidcDiagnostics, "recordOidcDiagnostic");
+		diagnostics = captureOidcDiagnostics();
 
 		rejections = [];
 		onUnhandledRejection = (event) => {
@@ -65,7 +63,7 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 
 	afterEach(() => {
 		removeEventListener("unhandledrejection", onUnhandledRejection);
-		recordSpy?.mockRestore();
+		diagnostics.restore();
 	});
 
 	it("does not start discovery for blob transfers or health checks", async () => {
@@ -76,7 +74,7 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 		await requestWithEnv("/health", testEnv);
 		await flushMicrotasksAndTimers();
 
-		expect(recordSpy).not.toHaveBeenCalled();
+		expect(diagnostics.entries()).toHaveLength(0);
 	});
 
 	it("bounds diagnostics across explicit OIDC requests during an outage", async () => {
@@ -88,8 +86,8 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 			});
 			expect(response.status).toBe(503);
 		}
-		expect(recordSpy!.mock.calls.length).toBeGreaterThanOrEqual(1);
-		expect(recordSpy!.mock.calls.length).toBeLessThanOrEqual(MAX_EXPECTED_DIAGNOSTIC_EMISSIONS);
+		expect(diagnostics.entries().length).toBeGreaterThanOrEqual(1);
+		expect(diagnostics.entries().length).toBeLessThanOrEqual(MAX_EXPECTED_DIAGNOSTIC_EMISSIONS);
 		expect(rejections).toHaveLength(0);
 	});
 

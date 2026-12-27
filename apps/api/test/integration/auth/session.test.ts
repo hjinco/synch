@@ -1,5 +1,5 @@
 import { testId } from "../../helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import {
 	jsonRequest,
@@ -33,7 +33,7 @@ describe.each(["/api/auth", "/v1/auth"])("auth session integration through %s", 
 		);
 		expect(organizations.response.status).toBe(200);
 		expect(organizations.json).toHaveLength(1);
-		expect(organizations.json?.[0]?.id).toBe(session.json?.session?.activeOrganizationId);
+		expect(session.json?.session?.activeOrganizationId).toBe(organizations.json?.[0]?.id);
 
 		const signOut = await jsonRequest(`${authPath}/sign-out`, {
 			method: "POST",

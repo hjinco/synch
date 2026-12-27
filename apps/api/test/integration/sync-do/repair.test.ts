@@ -1,7 +1,7 @@
 import { testId } from "../../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";

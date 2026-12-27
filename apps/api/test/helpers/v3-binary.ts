@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { digest, id, mutation, type Plan } from "./v3-client";
 import type { TestSocket } from "./v3-socket";
 

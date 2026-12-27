@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import type { SocketGateway } from "../../src/server/modules/sync";
 import { decodeBatch, ref } from "./v3-batch-checks";
 import { download, publish, uploadFrame } from "./v3-binary";

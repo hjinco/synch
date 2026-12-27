@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
@@ -89,7 +89,7 @@ describe("vault inactivity retention integration", () => {
 		expect(email.send).toHaveBeenCalledWith(
 			expect.objectContaining({ to: fixture.email }),
 		);
-		expect(noticeMessage.ack).toHaveBeenCalledOnce();
+		expect(noticeMessage.ack).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps a vault that has synced content inside the inactivity window", async () => {

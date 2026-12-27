@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { SqliteLeaseStore } from "../../src/server/engine/adapters/sqlite/lease-store";
 import type { BlobObjectStorage } from "../../src/server/modules/sync";
 import { download, publish } from "./v3-binary";
@@ -31,7 +31,7 @@ export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectStorage)
 		const writes = afterBlockPut(storage, stored);
 		const pending = publish(b, binary);
 		try {
-			await vi.waitFor(() => expect(stored).toHaveBeenCalledOnce(), { timeout: 4_000 });
+			await vi.waitFor(() => expect(stored).toHaveBeenCalledTimes(1), { timeout: 4_000 });
 			expect(await json(peer.status(binary))).toMatchObject({ phase: "open", root: { state: "writing" } });
 			expect(await commit(a, mutation(http))).toMatchObject({ results: [{ status: "accepted", cursor: 2, revision: 2 }] });
 			expect(await b.next(m => m.type === "cursor_advanced")).toMatchObject({ cursor: 2 });
@@ -71,7 +71,7 @@ export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectStorage)
 		try {
 			await vi.waitFor(() => {
 				expect(reads).toHaveBeenCalledTimes(31);
-				expect(writes).toHaveBeenCalledOnce();
+				expect(writes).toHaveBeenCalledTimes(1);
 			}, { timeout: 4_000 });
 			const busy = { code: "transfer_busy", message: "file transfer failed", retryable: true };
 			expect(await publish(reader, retry)).toEqual({ status: "failed", ...busy });
@@ -118,8 +118,9 @@ export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectStorage)
 				await body.cancel();
 			}
 			await vi.waitFor(() => {
-				expect(cancelled).toHaveBeenCalledOnce();
-				expect(release).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Number), "read");
+				expect(cancelled).toHaveBeenCalledTimes(1);
+				expect(release).toHaveBeenCalledTimes(1);
+				expect(release).toHaveBeenCalledWith(expect.any(String), expect.any(Number), "read");
 				expect(release).toHaveReturnedWith(file.root.blobId);
 			}, { timeout: 4_000 });
 		} finally {

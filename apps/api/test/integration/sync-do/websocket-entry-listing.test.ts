@@ -1,5 +1,5 @@
 import { testId } from "../../helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { ClientControlMessage } from "../../../src/server/modules/sync/websocket/requests";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 

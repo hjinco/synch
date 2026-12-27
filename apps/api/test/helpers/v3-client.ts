@@ -1,5 +1,5 @@
 import { envelope } from "./metadata-envelope";
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import type { createApiRequest } from "./api-client";
 
 export type ApiRequest = ReturnType<typeof createApiRequest>;

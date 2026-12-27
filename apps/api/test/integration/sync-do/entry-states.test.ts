@@ -1,7 +1,7 @@
 import { testId } from "../../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import * as schema from "../../../src/server/db/do";
 import { CoordinatorEntryStore } from "../../../src/server/engine/adapters/sqlite/entry-store";

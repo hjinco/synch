@@ -1,9 +1,9 @@
 import { decodeId } from "../../../src/server/db/do/uuid";
 import { testId } from "../../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import * as schema from "../../../src/server/db/do";
 import { SqliteCoordinatorUnitOfWork } from "../../../src/server/engine/adapters/sqlite/unit-of-work";

@@ -82,9 +82,9 @@ jobs:
 
       - uses: ./.github/actions/setup-js
         with:
-          cache-scope: api
+          cache-scope: api-integration
 
-      - run: pnpm install --frozen-lockfile --filter @synch/api...
+      - run: pnpm install --frozen-lockfile --filter @synch/api... --filter @synch/cloudflare-test...
 
       # This job runs in parallel with self-hosted tests and needs its own assets.
       - run: pnpm -C apps/api build:public

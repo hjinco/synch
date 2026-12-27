@@ -1,7 +1,7 @@
 import { gcWindow } from "../../../src/server/engine/domain/gc/planner";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import { objectMembers, transfers } from "../../../src/server/db/do";
 import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";

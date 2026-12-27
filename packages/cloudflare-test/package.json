@@ -1,0 +1,27 @@
+{
+  "name": "@synch/cloudflare-test",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/runner.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "scripts": {
+    "test": "bun --no-env-file test ./test/runner.test.ts",
+    "typecheck": "bun check --noEmit"
+  },
+  "dependencies": {
+    "@cloudflare/workers-utils": "0.63.0",
+    "@sinonjs/fake-timers": "15.5.0",
+    "expect": "30.5.2",
+    "jest-mock": "30.5.2",
+    "miniflare": "5.20261207.1",
+    "wrangler": "4.172.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261207.1",
+    "@types/node": "^25.6.0",
+    "bun-types": "1.5.0",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,5 +1,5 @@
 import { commit, hello, type SyncFixture } from "./v3-socket";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { beginHeaders, child, expectCiphertext, id, json, mutation, object, plan } from "./v3-client";
 
 export function transferChecks(setup: SyncFixture) {

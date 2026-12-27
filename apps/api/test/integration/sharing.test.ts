@@ -8,8 +8,8 @@ import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import { invitation, member, sharingRefresh, vault, vaultKeyRequest, vaultMembership } from "../../src/server/db/d1";
-import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { describe, expect, it, vi } from "bun:test";
 import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
 import {
 	apiRequest,
@@ -693,6 +693,6 @@ async function deliverPolicyRefresh(organizationId: string): Promise<void> {
 		retry: vi.fn(),
 	};
 	await createQueueConsumer(env).handleBatch({ messages: [message] } as never);
-	expect(message.ack).toHaveBeenCalledOnce();
+	expect(message.ack).toHaveBeenCalledTimes(1);
 	expect(message.retry).not.toHaveBeenCalled();
 }

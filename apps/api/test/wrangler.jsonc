@@ -1,4 +1,4 @@
-// Local bindings for the managed Worker. Vitest supplies test credentials
+// Local bindings for the managed Worker. Bun supplies test credentials
 // and migrations without loading either deployment's required secrets.
 {
 	"$schema": "../node_modules/wrangler/config-schema.json",

@@ -1,5 +1,5 @@
 import { publish } from "./v3-binary";
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { child, expectCiphertext, json, manifestReader, mutation, object, plan } from "./v3-client";
 import { commit, expectUsage, hello, states, type MaintainedVault, type SyncDevice, type TestSocket } from "./v3-socket";
 
@@ -86,7 +86,8 @@ export async function verifyStorageRecovery({ owner, peer, maintenance }: Mainta
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
 		expect(await publish(writer, file)).toEqual(pending);
-		expect(log).toHaveBeenCalledExactlyOnceWith("[sync-coordinator] ciphertext storage outcome uncertain", {
+		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledWith("[sync-coordinator] ciphertext storage outcome uncertain", {
 			error: expect.any(Error),
 		});
 	} finally {

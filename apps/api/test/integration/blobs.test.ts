@@ -1,7 +1,7 @@
 import { testId } from "../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
 import {
@@ -42,7 +42,7 @@ describe("blob integration", () => {
 		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("blob-device"));
 		await initializeCoordinatorState(primary.vaultId);
 		const blobId = crypto.randomUUID();
-		const payload = new TextEncoder().encode("blob bytes from vitest");
+		const payload = new TextEncoder().encode("blob bytes from bun");
 
 		const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {
 			method: "PUT",
@@ -184,7 +184,7 @@ describe("blob integration", () => {
 
 		expect(uploaded.status).toBe(400);
 		expect(await uploaded.json()).toMatchObject({ error: "size_mismatch" });
-		await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
 		expect(await env.SYNC_BLOBS.head(primary.vaultId + "/" + blobId)).toBeNull();
 		expect(bytesProduced).toBeLessThan(1024 * 1024);
 	});

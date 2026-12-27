@@ -1,8 +1,8 @@
 import { envelope } from "../../helpers/metadata-envelope";
 import { createMetadataBudget } from "../../../src/server/engine/application/vault/metadata-budget";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import { entryVersions, mutationReceipts, objectMembers } from "../../../src/server/db/do";
 import { V3_UPLOAD_IDLE_MS } from "../../../src/server/engine/domain/blobs/v3-objects";

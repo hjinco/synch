@@ -1,13 +1,13 @@
 import { testId } from "../helpers/uuid";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import * as schema from "../../src/server/db/d1";
 import { createSharingStore } from "../../src/server/modules/sharing/storage";
 import community from "../../src/deploy/targets/cloudflare-community/worker";
 import managed from "../../src/deploy/targets/cloudflare-managed/worker";
 import { SHARING_REFRESH_CRON } from "../../src/deploy/runtimes/cloudflare/sharing-refresh";
-import { createScheduledController } from "cloudflare:test";
+import { createScheduledController } from "@synch/cloudflare-test/worker";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,

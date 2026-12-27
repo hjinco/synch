@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { uniqueId } from "../../helpers/api";
 import type { FakeIdp } from "../../helpers/fake-idp";
 import {
@@ -12,20 +11,19 @@ import {
 	signIdTokenForCallback,
 	startOidcSignIn,
 } from "./oidc-helpers";
-import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
+import { captureOidcDiagnostics, requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 
 describe("auth OIDC integration", () => {
-	let recordSpy: MockInstance<typeof oidcDiagnostics.recordOidcDiagnostic> | undefined;
+	let diagnostics: ReturnType<typeof captureOidcDiagnostics>;
 
 	beforeEach(() => {
-		oidcDiagnostics.resetOidcDiagnosticsStateForTests();
-		recordSpy = vi.spyOn(oidcDiagnostics, "recordOidcDiagnostic");
+		diagnostics = captureOidcDiagnostics();
 	});
 
 	afterEach(() => {
-		recordSpy?.mockRestore();
+		diagnostics.restore();
 	});
 
 	it("returns a spec-correct authorization URL for POST /v1/auth/sign-in/social", async () => {
@@ -248,8 +246,8 @@ describe("auth OIDC integration", () => {
 		});
 		expect(response.status).toBe(403);
 
-		expect(recordSpy).toHaveBeenCalledTimes(1);
-		const [, detail] = recordSpy?.mock.calls[0] ?? [];
+		expect(diagnostics.entries()).toHaveLength(1);
+		const [detail] = diagnostics.entries();
 		expect(detail).toMatchObject({
 			code: "SIGN_UP_EMAIL_NOT_ALLOWED",
 			method: "email-password",

@@ -1,8 +1,8 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { verifyV3Migration } from "../../helpers/v3-migration";
 import migrations from "../../../drizzle-do/migrations";
 import { DurableCoordinatorStorage } from "../../../src/deploy/runtimes/cloudflare/durable-object-storage";
@@ -77,7 +77,8 @@ it("logs the failed migration and SQLite constraint, rolls back and permits retr
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
 		try {
 			await expect(lifecycle.migrate()).rejects.toThrow("check_updated_by_local_vault_id_uuid");
-			expect(log).toHaveBeenCalledExactlyOnceWith("[sync-coordinator] migration failed", expect.objectContaining({
+			expect(log).toHaveBeenCalledTimes(1);
+			expect(log).toHaveBeenCalledWith("[sync-coordinator] migration failed", expect.objectContaining({
 				objectId: state.id.toString(),
 				vaultId,
 				migration: "0009_pack_uuid_ids",
@@ -109,7 +110,7 @@ it("upgrades a populated 0009 Durable Object and purges shared pages with foreig
 			new DurableCoordinatorStorage(state),
 		);
 		expect(state.storage.sql.exec("SELECT max(created_at) AS version FROM __drizzle_migrations").one())
-			.toEqual({ version: migrations.journal.entries.at(-1)?.when });
+			.toEqual({ version: migrations.journal.entries.at(-1)!.when });
 	});
 });
 

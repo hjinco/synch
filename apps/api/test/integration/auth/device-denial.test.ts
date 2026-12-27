@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { jsonRequest, signUpAccount } from "../../helpers/api";
 import { apiAuthPageHeaders } from "./helpers";

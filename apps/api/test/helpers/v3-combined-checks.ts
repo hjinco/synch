@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { download, publish, uploadFrame } from "./v3-binary";
 import { envelope } from "./metadata-envelope";
 import { child, expectCiphertext, json, manifestReader, mutation, object, plan } from "./v3-client";

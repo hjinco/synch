@@ -1,6 +1,6 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import type { V3Mutation } from "../../../src/server/engine";
 import { CoordinatorHealthStore } from "../../../src/server/engine/adapters/sqlite/health-store";

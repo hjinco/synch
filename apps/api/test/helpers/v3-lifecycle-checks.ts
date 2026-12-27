@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import type { BlobObjectStorage } from "../../src/server/modules/sync";
 import { publish } from "./v3-binary";
 import { verifyStorageRecovery } from "./v3-recovery";
@@ -29,7 +29,7 @@ export function lifecycleChecks(setup: LifecycleFixture, storage: BlobObjectStor
 		});
 		try {
 			await verifyStorageRecovery(fixture);
-			expect(writes).toHaveBeenCalledOnce();
+			expect(writes).toHaveBeenCalledTimes(1);
 		} finally {
 			writes.mockRestore();
 		}
@@ -104,7 +104,8 @@ export function lifecycleChecks(setup: LifecycleFixture, storage: BlobObjectStor
 		const collecting = maintenance.collect();
 		try {
 			await vi.waitFor(() => {
-				expect(deletion).toHaveBeenCalledExactlyOnceWith([expect.stringContaining(file.root.blobId)]);
+				expect(deletion).toHaveBeenCalledTimes(1);
+				expect(deletion).toHaveBeenCalledWith([expect.stringContaining(file.root.blobId)]);
 			}, { timeout: 4_000 });
 			expect(await json(owner.declare(next, [child(page, "reuse")]))).toMatchObject({ missingIds: [] });
 			await json(owner.put(next, next.root));

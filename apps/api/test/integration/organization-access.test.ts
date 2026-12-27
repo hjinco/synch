@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { DEFAULT_VAULT_WRAPPER, jsonRequest, signUpAccount, signUpAndCreateVault } from "../helpers/api";
 import { mutation, plus, startTransfer } from "../helpers/cloudflare-sharing";
 

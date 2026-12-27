@@ -290,7 +290,7 @@
       "inputs": [
         "src/**", "test/unit/**", "test/helpers/**", "test/fixtures/**", "test/wrangler.jsonc",
         "scripts/{self-host-*,load-env,build-update-parser,update-jsonc-parser}.mjs",
-        "wrangler*.jsonc", "vitest.config.mts", "drizzle/**", "drizzle-do/**"
+        "wrangler*.jsonc", "drizzle/**", "drizzle-do/**"
       ],
       "env": ["SYNCH_API_TREE"]
     },
@@ -306,7 +306,7 @@
       "inputs": ["src/auth.ts", "src/auth/**", "!**/*.test.*", "!**/__tests__/**"]
     },
     "@synch/api#typecheck": {
-      "dependsOn": ["@synch/sync-client#remote"],
+      "dependsOn": ["@synch/sync-client#remote", "@synch/cloudflare-test#source"],
       "inputs": [
         "**/*.{ts,mts,tsx,mjs}", "!web/stories/**", "wrangler.jsonc", "tsconfig.json", "web/tsconfig.json",
         "metadata.json", "$TURBO_ROOT$/tsconfig.base.json"
@@ -319,8 +319,11 @@
       "cache": false
     },
     "@synch/api#test:integration:cloudflare": {
-      "dependsOn": ["managed", "public"],
-      "inputs": ["test/**", "!test/unit/**", "!test/self-host/**", "!test/simulation/**", "!test/fixtures/**", "vitest.config.mts"],
+      "dependsOn": ["managed", "public", "@synch/cloudflare-test#source"],
+      "inputs": [
+        "test/**", "!test/unit/**", "!test/self-host/**", "!test/simulation/**", "!test/fixtures/**",
+        "src/deploy/editions/community.ts", "src/deploy/targets/cloudflare-community/**", "!src/**/*.test.*"
+      ],
       "cache": false
     },
     "//#check:api-lockfile": {
@@ -463,7 +466,7 @@
     },
     "@synch/sync-tests#integration:transfer": {
       "dependsOn": ["//#sync-native", "//#sync-peer", "sync-runtime-wasm#build:adaptive"],
-      "inputs": ["integration/transfer/**", "harness/snapshot.ts"],
+      "inputs": ["integration/transfer/**", "harness/snapshot.ts", "harness/observations.ts"],
       "cache": false
     },
     "@synch/sync-tests#integration:cli": {

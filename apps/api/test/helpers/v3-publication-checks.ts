@@ -1,7 +1,7 @@
 import { publish } from "./v3-binary";
 import { decodeBatch, ref } from "./v3-batch-checks";
 import { envelope } from "./metadata-envelope";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { id, json, mutation, object, plan } from "./v3-client";
 import { commit, expectUsage, hello, history, states, type SyncDevice, type SyncFixture } from "./v3-socket";
 

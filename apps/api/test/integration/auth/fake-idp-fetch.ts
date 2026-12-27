@@ -1,4 +1,4 @@
-import { onTestFinished } from "vitest";
+import { onTestFinished } from "bun:test";
 
 import type { FakeIdp } from "../../helpers/fake-idp";
 
@@ -45,8 +45,7 @@ function jsonResponse(body: unknown, status = 200): Response {
  * every other URL (including the request the test itself is driving) falls
  * through to the real `fetch`. This works because `@better-fetch/fetch` and
  * `jose`'s `fetchJwks`/`createRemoteJWKSet` both resolve `globalThis.fetch`
- * per call, and `@cloudflare/vitest-plugin`'s `main` worker shares the
- * isolate with the test file - no `vitest.config.mts` change is needed.
+ * per call. The Worker shares its isolate with the test file.
  *
  * Restores the original `fetch` in `onTestFinished`, per test rather than a
  * shared `afterEach`: the runtime app is reconstructed per request, so a

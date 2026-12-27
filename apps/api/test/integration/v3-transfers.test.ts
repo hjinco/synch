@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { expect, it } from "vitest";
+import { evictDurableObject, runInDurableObject } from "@synch/cloudflare-test/worker";
+import { expect, it } from "bun:test";
 import { CoordinatorSocketService } from "../../src/deploy/runtimes/cloudflare/durable-object-service";
 import { R2BlobObjectStorage } from "../../src/deploy/runtimes/cloudflare/r2-object-storage";
 import { apiRequest, initializeCoordinatorState, issueSyncToken, signUpAccount, signUpAndCreateVault } from "../helpers/api";

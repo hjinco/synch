@@ -1,5 +1,5 @@
 import { env, exports as workerExports } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 
 import { encodeId } from "../../src/server/db/do/uuid";
 import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
@@ -76,7 +76,7 @@ export async function jsonRequest<T = unknown>(
 export async function signUpAccount({
 	email = `${uniqueId("sync-e2e")}@test.invalid`,
 	password = "supersecret123",
-	name = "Synch Vitest",
+	name = "Synch Test",
 }: Partial<TestAccount> = {}) {
 	// Fixture accounts sign up on the self-hosted profile. Vault and token requests use the Worker.
 	const accountEnv = { ...env, AUTH_ALLOWED_EMAILS: email };

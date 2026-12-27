@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { batchBody, batchHeaders, expectCiphertext, json, mutation, object, plan, type Plan } from "./v3-client";
 import { commit, expectUsage, hello, states, type SyncFixture } from "./v3-socket";
 

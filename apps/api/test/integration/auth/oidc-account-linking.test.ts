@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { createDb } from "../../../src/deploy/runtimes/cloudflare/app-db";
 import * as schema from "../../../src/server/db/d1";

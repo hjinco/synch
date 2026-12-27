@@ -1,4 +1,5 @@
-import { expect } from "vitest";
+import { expect, vi } from "bun:test";
+import { resetOidcDiagnosticsStateForTests } from "../../../src/server/modules/auth/oidc/diagnostics";
 
 import type { ManagedEnv } from "../../../src/deploy/targets/cloudflare-managed/config";
 import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
@@ -47,4 +48,14 @@ export async function requestWithEnv(
 
 	const createApp = testEnv.target === "community" ? createCommunityApp : createManagedApp;
 	return await createApp(testEnv, request).fetch(request);
+}
+
+// Bundled ESM exports are immutable. Observe the actual diagnostic sink.
+export function captureOidcDiagnostics() {
+	resetOidcDiagnosticsStateForTests();
+	const log = vi.spyOn(console, "error");
+	return {
+		entries: () => log.mock.calls.filter(([message]) => message === "[api] oidc init diagnostic").map(([, detail]) => detail),
+		restore: () => log.mockRestore(),
+	};
 }

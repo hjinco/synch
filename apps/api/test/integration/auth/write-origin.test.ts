@@ -1,5 +1,5 @@
 import { exports as workerExports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { signUpAccount, signUpAndCreateVault } from "../../helpers/api";
 
 const vaultId = "a7b4782c-6282-4365-a755-a409d2696e8d";

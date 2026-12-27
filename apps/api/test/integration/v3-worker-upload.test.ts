@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
 import { StreamedPut } from "../../src/deploy/runtimes/cloudflare/streamed-put";
 import { R2BlobObjectStorage } from "../../src/deploy/runtimes/cloudflare/r2-object-storage";
@@ -89,7 +89,7 @@ it.each([48, 128 * 1024])("lets R2 reject a corrupt %i-byte PUT and retries with
 	corrupt[size - 1] ^= 1;
 	const request = client.send("transfers/" + file.transferId, "PUT", corrupt, await beginHeaders(file));
 	expect(await json(request, 400)).toMatchObject({ error: "checksum_mismatch" });
-	expect(put).toHaveBeenCalledOnce();
+	expect(put).toHaveBeenCalledTimes(1);
 	expect(await env.SYNC_BLOBS.head(put.mock.calls[0][0])).toBeNull();
 	expect(await json(client.status(file))).toMatchObject({ phase: "open", root: { state: "missing" } });
 	expect(await json(client.begin(file))).toMatchObject({ phase: "sealed" });
@@ -107,7 +107,7 @@ it("lets a manifest member correct a bad checksum without losing its declaration
 		"x-synch-object-kind": "block", "x-synch-cipher-bytes": String(block.sizeBytes),
 		"x-synch-cipher-sha256": "0".repeat(64),
 	}), 400)).toMatchObject({ error: "checksum_mismatch" });
-	expect(put).toHaveBeenCalledOnce();
+	expect(put).toHaveBeenCalledTimes(1);
 	await json(client.put(file, block));
 	await json(client.put(file, file.root));
 	expect(await json(client.seal(file))).toMatchObject({ phase: "sealed" });
@@ -147,7 +147,7 @@ it("starts the first R2 write before the second SBT2 body and can retry a short 
 	const init = { method: "PUT", body, headers: { ...batchHeaders, authorization: `Bearer ${token}` } };
 	const pending = request("/v1/sync/transfers/batch", init);
 	try {
-		await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
 	} finally {
 		controller.close();
 	}
@@ -170,7 +170,7 @@ it("unblocks a stalled HTTP body if R2 rejects the prefix before consuming it", 
 	put.mockRejectedValueOnce(new Error("R2 unavailable"));
 	const response = client.send("transfers/" + input.transferId, "PUT", body, await beginHeaders(input));
 	expect(await json(response, 503)).toMatchObject({ error: "object_write_failed" });
-	expect(cancel).toHaveBeenCalledOnce();
+	expect(cancel).toHaveBeenCalledTimes(1);
 	expect(await json(client.begin(input))).toMatchObject({ phase: "sealed" });
 });
 
@@ -328,7 +328,7 @@ it("streams a prefix before EOF but cannot finish after DELETE", async () => {
 	const response = client.send(path, "PUT", body, headers);
 	controller.enqueue(input.root.bytes.subarray(0, 1024));
 	try {
-		await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
 		expect(await json(client.status(input))).toMatchObject({ phase: "open", root: { state: "missing" } });
 		expect((await client.cancel(input)).status).toBe(204);
 	} finally {
@@ -360,7 +360,7 @@ it("checks EOF even after an exact prefix and leaves a clean retry after an inte
 	expect(await json(client.send(path, "PUT", interrupted, headers), 409)).toMatchObject({ error: "upload_cancelled" });
 	expect(put).not.toHaveBeenCalled();
 	expect(await json(client.begin(input))).toMatchObject({ phase: "sealed" });
-	expect(put).toHaveBeenCalledOnce();
+	expect(put).toHaveBeenCalledTimes(1);
 });
 
 it.each(["block", "batch"])("stops a stalled %s on client abort without waiting for EOF", async kind => {
@@ -379,7 +379,7 @@ it.each(["block", "batch"])("stops a stalled %s on client abort without waiting 
 	await start.promise;
 	controller.abort();
 	expect(await json(response, 409)).toMatchObject({ error: "upload_cancelled" });
-	expect(cancel).toHaveBeenCalledOnce();
+	expect(cancel).toHaveBeenCalledTimes(1);
 	expect(put).not.toHaveBeenCalled();
 	expect(await json(client.begin(input))).toMatchObject({ phase: "sealed" });
 });

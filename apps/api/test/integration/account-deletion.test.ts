@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import * as s from "../../src/server/db/d1";
 import { SYNC_WEBSOCKET_PROTOCOL, SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX } from "../../src/server/modules/sync";

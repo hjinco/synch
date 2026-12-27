@@ -1,6 +1,6 @@
 import { testId } from "../../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { describe, expect, it } from "bun:test";
 
 import {
 	apiRequest,

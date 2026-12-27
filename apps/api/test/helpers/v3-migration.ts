@@ -5,7 +5,7 @@ import { envelope } from "./metadata-envelope";
 import { restoredSessions } from "./upload-sessions";
 import { Buffer } from "node:buffer";
 import { eq } from "drizzle-orm";
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import * as schema from "../../src/server/db/do";
 import { encodeId } from "../../src/server/db/do/uuid";
 import type { CoordinatorStorageHandle, CoordinatorStorageLifecycle } from "../../src/server/engine";

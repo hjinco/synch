@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import { SHARING_REFRESH_CRON } from "../../src/deploy/runtimes/cloudflare/sharing-refresh";
 import { runScheduledTasks } from "../../src/deploy/targets/cloudflare-managed/scheduled";
@@ -104,7 +104,7 @@ describe("subscription policy refresh integration", () => {
 			storageLimitBytes: 5_000_000_000, versionHistoryRetentionDays: 365,
 		});
 		await run();
-		expect(sendBatch).toHaveBeenCalledOnce();
+		expect(sendBatch).toHaveBeenCalledTimes(1);
 	});
 
 	it("applies changed subscription policy limits to active vault durable object state", async () => {
@@ -142,7 +142,7 @@ describe("subscription policy refresh integration", () => {
 			versionHistoryRetentionDays:
 				starterPolicy.limits.versionHistoryRetentionDays,
 		});
-		expect(message.ack).toHaveBeenCalledOnce();
+		expect(message.ack).toHaveBeenCalledTimes(1);
 		expect(message.retry).not.toHaveBeenCalled();
 	});
 });
@@ -159,7 +159,7 @@ function expirySchedule() {
 async function consumeRefresh(body: SubscriptionPolicyRefreshMessage) {
 	const message = { body, ack: vi.fn(), retry: vi.fn() };
 	await createQueueConsumer(env).handleBatch({ messages: [message] } as never);
-	expect(message.ack).toHaveBeenCalledOnce();
+	expect(message.ack).toHaveBeenCalledTimes(1);
 	expect(message.retry).not.toHaveBeenCalled();
 }
 

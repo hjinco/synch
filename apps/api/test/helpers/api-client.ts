@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { z } from "zod";
 
 export const DEFAULT_VAULT_WRAPPER = {

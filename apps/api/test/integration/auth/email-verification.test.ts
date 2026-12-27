@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { extractCookieHeader, uniqueId } from "../../helpers/api";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";

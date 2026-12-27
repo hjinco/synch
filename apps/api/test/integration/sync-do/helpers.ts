@@ -1,6 +1,6 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
 import { env } from "cloudflare:workers";
-import { expect } from "vitest";
+import { expect } from "bun:test";
 
 import type { SyncCoordinator } from "../../../src/deploy/targets/cloudflare-managed/worker";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";

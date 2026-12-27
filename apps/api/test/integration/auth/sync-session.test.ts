@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
-import { expect, it, vi } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { expect, it, vi } from "bun:test";
 import { JoseSyncTokenCodec } from "../../../src/server/modules/sync";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 import { testId } from "../../helpers/uuid";

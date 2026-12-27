@@ -1,7 +1,7 @@
 import { decodeId } from "../../../src/server/db/do/uuid";
 import { testId } from "../../helpers/uuid";
-import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { runInDurableObject } from "@synch/cloudflare-test/worker";
+import { describe, expect, it } from "bun:test";
 
 import { initializeCoordinatorState } from "../../helpers/api";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";

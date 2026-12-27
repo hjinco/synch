@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { DEFAULT_VAULT_WRAPPER } from "./api-client";
 import type { runVaultClient } from "./vault-client.mjs";
 import { id, type ApiRequest } from "./v3-client";
