@@ -53,17 +53,22 @@ struct Waiter {
 
 #[derive(Default)]
 struct State {
+    edits: sync_vault_store::Edits,
     next_order: u64,
     queues: HashMap<Key, VecDeque<Rc<Waiter>>>,
     active: HashSet<Key>,
+    // A PUT already knows its keys. Index those directly so unrelated
+    // writes do not accumulate in every concurrent upload's watch.
+    upload_claims: HashMap<Key, u64>,
     // The last completed journal pass can leave an excluded install or
     // merge in place even when the entry's other path is included.
     deferred_recovery: HashSet<String>,
     // A scan may have skipped the old and new names of an unconfirmed edit.
     // Keep the obligation across socket changes and cancelled scans.
     rescan: Option<Rc<()>>,
-    // A watcher may supersede a PUT, never a commit awaiting its receipt.
-    superseded_uploads: HashSet<Id>,
+    // Only active uploads need a token. An event invalidates it
+    // before waiting for memory or a file lock to compute the new digest.
+    upload_watches: HashMap<String, (Id, Option<f64>)>,
     // Keep the destination attached to its owner through the receipt
     // rescan, even when the published name has been reused.
     deferred_moves: HashMap<String, moves::DeferredMove>,
@@ -148,6 +153,10 @@ impl PollWatch {
 }
 
 impl Coordinator {
+    pub fn edits(&self) -> sync_vault_store::Edits {
+        self.0.borrow().edits.clone()
+    }
+
     pub fn watch_poll(&self, config_dir: &str) -> Rc<PollWatch> {
         let mut state = self.0.borrow_mut();
         let watch = Rc::new(PollWatch {
@@ -174,17 +183,25 @@ impl Coordinator {
         self.0.borrow().deferred_recovery.contains(id)
     }
 
-    pub(crate) fn observe_upload_save(&self, upload: Id, changed: bool) {
-        let mut state = self.0.borrow_mut();
-        if changed {
-            state.superseded_uploads.insert(upload);
-        } else {
-            state.superseded_uploads.remove(&upload);
+    pub(crate) fn watch_upload<'a>(&'a self, path: &'a str, upload: Id) -> UploadWatch<'a> {
+        self.0
+            .borrow_mut()
+            .upload_watches
+            .insert(path.to_owned(), (upload, None));
+        UploadWatch {
+            coordinator: self,
+            path,
+            upload,
         }
     }
 
-    pub(crate) fn upload_superseded(&self, upload: Id) -> bool {
-        self.0.borrow().superseded_uploads.contains(&upload)
+    pub(crate) fn observed_mtime(&self, path: &str, upload: Id) -> Option<f64> {
+        let (id, mtime) = *self.0.borrow().upload_watches.get(path)?;
+        mtime.filter(|_| id == upload)
+    }
+
+    pub(crate) fn invalidate_upload(&self, path: &str) {
+        self.0.borrow_mut().upload_watches.remove(path);
     }
 
     pub(crate) fn request_rescan(&self) {
@@ -225,7 +242,6 @@ impl Coordinator {
         {
             state.rescan = None;
             state.unclaimed.clear();
-            state.superseded_uploads.clear();
             state.deferred_moves.retain(|_, m| m.waiting);
         }
         Ok(true)
@@ -233,6 +249,41 @@ impl Coordinator {
 
     pub(crate) fn same_store(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub(crate) struct UploadWatch<'a> {
+    coordinator: &'a Coordinator,
+    path: &'a str,
+    upload: Id,
+}
+
+impl UploadWatch<'_> {
+    pub(crate) fn current(&self) -> bool {
+        self.coordinator
+            .0
+            .borrow()
+            .upload_watches
+            .get(self.path)
+            .is_some_and(|(id, _)| *id == self.upload)
+    }
+
+    pub(crate) fn observed(&self, mtime: f64) {
+        let mut state = self.coordinator.0.borrow_mut();
+        if let Some((id, observed)) = state.upload_watches.get_mut(self.path)
+            && *id == self.upload
+        {
+            *observed = Some(mtime);
+        }
+    }
+}
+
+impl Drop for UploadWatch<'_> {
+    fn drop(&mut self) {
+        // A cancelled attempt must not invalidate the next one at this path.
+        if self.current() {
+            self.coordinator.invalidate_upload(self.path);
+        }
     }
 }
 
@@ -319,10 +370,26 @@ pub(crate) struct Guard {
 }
 
 impl Guard {
+    pub(crate) fn release_for_upload(self) -> UploadClaim {
+        let order = self.ticket.order;
+        let mut state = self.coordinator.0.borrow_mut();
+        for key in &self.keys {
+            state.upload_claims.insert(key.clone(), order);
+        }
+        UploadClaim {
+            coordinator: self.coordinator.clone(),
+            keys: self.keys.clone(),
+            order,
+        }
+    }
+
     // Only file locks invalidate observations. Binding and transfer tickets
     // use the same queues but never activate their keys.
     fn activate(mut self) -> Self {
         let mut state = self.coordinator.0.borrow_mut();
+        for key in &self.keys {
+            state.upload_claims.remove(key);
+        }
         state.active.extend(self.keys.iter().cloned());
         for changed in state.watches.iter().filter_map(Weak::upgrade) {
             changed.borrow_mut().extend(self.keys.iter().cloned());
@@ -337,6 +404,38 @@ impl Guard {
         drop(state);
         self.active = true;
         self
+    }
+}
+
+pub(crate) struct UploadClaim {
+    coordinator: Coordinator,
+    keys: HashSet<Key>,
+    order: u64,
+}
+
+impl UploadClaim {
+    pub(crate) fn current(&self) -> bool {
+        let state = self.coordinator.0.borrow();
+        self.keys
+            .iter()
+            .all(|k| state.upload_claims.get(k) == Some(&self.order))
+    }
+
+    pub(crate) async fn reacquire(self) -> (Guard, bool) {
+        let guard = self.coordinator.enqueue(self.keys.clone()).await;
+        let current = self.current();
+        (guard.activate(), current)
+    }
+}
+
+impl Drop for UploadClaim {
+    fn drop(&mut self) {
+        let mut state = self.coordinator.0.borrow_mut();
+        for key in &self.keys {
+            if state.upload_claims.get(key) == Some(&self.order) {
+                state.upload_claims.remove(key);
+            }
+        }
     }
 }
 
@@ -396,8 +495,6 @@ impl Coordinator {
 
     // A detached host request may outlive its store wrapper. Order a PUT
     // and its cancellation by vault and transfer, independent of file locks.
-    // Acquire this before file locks so a stale retry verifies its entry
-    // only after an earlier cancellation has made the edit replaceable.
     pub(crate) fn transfer(vault: Id, id: Id) -> impl Future<Output = Guard> + use<> {
         thread_local! {
             static TRANSFERS: Coordinator = Coordinator::default();

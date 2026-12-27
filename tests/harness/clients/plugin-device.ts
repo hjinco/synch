@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { isDeepStrictEqual } from "node:util";
 import { CONFIG_DIR } from "../device";
 import { observeStore } from "../observations";
 import type { TestDevice } from "../../contracts/typescript/runner";
@@ -31,19 +30,25 @@ export async function observePlugin(peer: Session) {
 
 /** Every action targets the current load of the same Obsidian vault. */
 export async function pluginDevice(initial: PluginPeer) {
-  const baseline = await pluginFiles(initial);
   let current: Session = initial;
+  let durableChange = false;
   const actions: TestDevice = {
     write: (path, bytes) => current.vault.save(path, bytes),
     writeUnnoticed: (path, bytes) => current.vault.storage.writeBinary(path, bytes.slice().buffer),
-    rename: (from, to) => current.vault.rename(from, to),
-    remove: path => current.vault.remove(path),
+    async rename(from, to) {
+      await current.vault.rename(from, to);
+      durableChange = true;
+    },
+    async remove(path) {
+      await current.vault.remove(path);
+      durableChange = true;
+    },
     manualSync: () => current.sync(),
     async reopen() {
       const draft = await pluginFiles(current);
       if (current === initial) {
-        // An active store must persist observed edits before any startup scan.
-        if (!isDeepStrictEqual(baseline, draft)) await expect.poll(current.pending).toBe(true);
+        // Allow the watcher to publish the move/delete before unloading the plugin.
+        if (durableChange) await expect.poll(current.pending).toBe(true);
         await current.expectOffline();
       }
       // Offline startup defers opening the store. New edits can exist only on

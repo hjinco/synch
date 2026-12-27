@@ -13,6 +13,100 @@ fn published() -> Result<(World, String)> {
     Ok((world, id))
 }
 
+fn queued_upload(edit: bool) -> Result<(World, String)> {
+    if edit {
+        let (world, id) = published()?;
+        world.write(0, NOTE, b"submitted")?;
+        return Ok((world, id));
+    }
+    let world = World::pair()?;
+    world.write(0, NOTE, b"submitted")?;
+    let id = world.new_draft_id(0, NOTE)?;
+    Ok((world, id))
+}
+
+#[test]
+fn a_lost_upload_reply_follows_a_peer_move_or_deletion_without_republishing() -> Result<()> {
+    for edit in [false, true] {
+        for (deleted, expired) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut world, id) = queued_upload(edit)?;
+            world.interrupt(0, Fault::AfterCommit)?;
+            world.pull(1)?;
+            assert_eq!(world.verify_store(1)?[NOTE], id);
+            if expired {
+                // The receipt expires before the peer acts. The pre-delete
+                // history is still available when the original device returns.
+                world.advance_by(86_400_001)?;
+            }
+            if deleted {
+                world.delete(1, NOTE)?;
+            } else {
+                world.rename(1, NOTE, MOVED)?;
+            }
+            world.push(1)?;
+            let writes = world.writes();
+            world.sync_once(0)?;
+            if deleted {
+                world.expect_files(&[])?;
+            } else {
+                world.expect_histories(&[(MOVED, b"submitted", &id)])?;
+            }
+            // The original mutation is replayed to recover the receipt, without a new revision or PUT.
+            assert_eq!(
+                world.writes(),
+                (writes.0, writes.1, writes.2 + usize::from(!expired))
+            );
+            world.expect_stable()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_peer_delete_after_a_lost_upload_reply_preserves_unconfirmed_local_bytes() -> Result<()> {
+    for edit in [false, true] {
+        for expired in [false, true] {
+            let (mut world, id) = queued_upload(edit)?;
+            world.interrupt(0, Fault::AfterCommit)?;
+            world.pull(1)?;
+            assert_eq!(world.verify_store(1)?[NOTE], id);
+            world.delete(1, NOTE)?;
+            world.push(1)?;
+            let expected = if expired {
+                // Neither the receipt nor the pre-delete snapshot remains.
+                world.advance_by(86_400_001)?;
+                b"submitted".as_slice()
+            } else {
+                world.write_unnoticed(0, NOTE, b"later save");
+                b"later save".as_slice()
+            };
+            world.reopen(0)?;
+            world.sync_once(0)?;
+            world.pull(1)?;
+            let copy = super::conflict_path(&world)?;
+            world.expect_files(&[(&copy, expected)])?;
+            world.expect_stable()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_before_commit_retries_with_the_same_identity() -> Result<()> {
+    for edit in [false, true] {
+        let (mut world, id) = queued_upload(edit)?;
+        world.cancel_upload(0, UploadStage::Commit)?;
+        world.reopen(0)?;
+        assert_eq!(world.cursor(), u64::from(edit));
+        world.sync_once(0)?;
+        world.pull(1)?;
+        world.expect_histories(&[(NOTE, b"submitted", &id)])?;
+        assert_eq!(world.cursor(), u64::from(edit) + 1);
+        world.expect_stable()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_newer_download_supersedes_an_interrupted_installation() -> Result<()> {
     for fault in [Fault::NetworkError, Fault::WriteError, Fault::AfterWrite] {

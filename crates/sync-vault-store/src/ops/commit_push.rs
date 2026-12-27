@@ -1,16 +1,10 @@
 //! Conditional push acknowledgements. Only a fully matching batch can claim
 //! paths, release displaced owners or publish selected ciphertext.
-use super::{Draft, Invalid, Lookup, Reads, Record, cancellations};
+use super::{Draft, Invalid, Lookup, Reads, Record};
 use crate::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sync_content::v3::Id;
-
-#[derive(Clone, Copy, Debug)]
-enum Retirement {
-    Draft,
-    Sending(Id),
-}
 
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -18,7 +12,7 @@ pub struct PushWrite {
     #[serde(skip)]
     queue_block: bool,
     #[serde(skip)]
-    upload_attempt: Option<Value>,
+    upload_commit: bool,
     #[serde(skip)]
     merge_output: Option<Value>,
     #[serde(skip)]
@@ -26,7 +20,7 @@ pub struct PushWrite {
     #[serde(skip)]
     displacement: Option<Box<Value>>,
     #[serde(skip)]
-    retire: Option<Retirement>,
+    retire: bool,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
     expected: Expected,
@@ -80,11 +74,11 @@ impl PushWrite {
     pub fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
             queue_block: false,
-            upload_attempt: None,
+            upload_commit: false,
             merge_output: None,
             chained_move: None,
             displacement: None,
-            retire: None,
+            retire: false,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
@@ -162,16 +156,32 @@ impl PushWrite {
     /// path to the authenticated owner. Never release a server-backed row.
     pub fn retire_draft(draft: StateRow) -> Self {
         let mut write = Self::observed(Some(draft.clone()), draft.into(), false);
-        write.retire = Some(Retirement::Draft);
+        write.retire = true;
         write
     }
 
-    /// The same transaction must keep the transfer ID until the server
-    /// confirms that the staged blocks no longer have a reservation.
-    pub fn retire_sending(draft: StateRow, vault: Id) -> Self {
-        let mut write = Self::retire_draft(draft);
-        write.retire = Some(Retirement::Sending(vault));
-        write
+    /// Bind the uploaded content to the commit request before sending it.
+    pub fn prepare_upload_commit(
+        expected: &StateRow,
+        mutation: Id,
+        created_at: f64,
+        envelope: &str,
+        info: crate::RevisionInfo,
+        mtime: Option<f64>,
+    ) -> Option<(Self, StateRow)> {
+        let mut state = expected.clone();
+        let pending = state.dirty.as_mut()?;
+        pending.dispatch(mutation, created_at);
+        pending.encrypted_metadata = envelope.into();
+        pending.upload_commit = true;
+        let local = state.local.as_mut()?;
+        local.local_mtime = mtime;
+        local.local_size = Some(info.length? as f64);
+        local.v3 = Some(Box::new(info));
+        pending.v3.clone_from(&local.v3);
+        let mut write = Self::observed(Some(expected.clone()), state.clone().into(), false);
+        write.upload_commit = true;
+        Some((write, state))
     }
 
     pub fn queue_block(mut self) -> Self {
@@ -195,27 +205,6 @@ impl PushWrite {
         )
     }
 
-    /// Keep the projection used for the next CAS identical to the entry
-    /// written by apply, including the unsent -> dispatched transition.
-    pub fn upload(
-        expected: Option<StateRow>,
-        next: StateInput,
-        phase: crate::UploadPhase,
-        vault: sync_content::v3::Id,
-    ) -> (Self, StateRow) {
-        let mut state = Record::from_state(&next).state();
-        let mut write = Self::observed(expected, next, false);
-        write.queue_block = phase == crate::UploadPhase::Planning;
-        state.dirty.as_mut().unwrap().queued_block = write.queue_block;
-        write.upload_attempt = Some(
-            state
-                .upload_binding(vault, phase)
-                .expect("complete upload edit"),
-        );
-        state.dirty.as_mut().unwrap().upload_attempt = write.upload_attempt.clone();
-        (write, state)
-    }
-
     // The expected snapshot is checked inside the transaction. An unchanged
     // live path already belongs to this entry and needs no additional lookup.
     fn claimed_path(&self) -> Option<&str> {
@@ -236,11 +225,7 @@ pub(super) fn reads(writes: &[PushWrite]) -> Reads {
             let owner = write
                 .claimed_path()
                 .map(|path| Lookup::RemotePath(path.to_owned()));
-            let cleanup = match write.retire {
-                Some(Retirement::Sending(vault)) => Some(Lookup::Id(cancellations::key(vault))),
-                _ => None,
-            };
-            std::iter::once(id).chain(owner).chain(cleanup)
+            std::iter::once(id).chain(owner)
         }),
     )
 }
@@ -255,15 +240,15 @@ pub(super) fn apply(
         if !write.expected.matches(current) {
             return Ok(false);
         }
-        if let Some(retirement) = write.retire {
+        if write.retire {
             let Some(record) = current else {
                 return Ok(false);
             };
             if record.base_revision != 0
                 || record.remote_known
-                || !record.has_pending()
+                || !record.queued_upsert()
                 || !writes.iter().any(|other| {
-                    other.retire.is_none()
+                    !other.retire
                         && other
                             .next
                             .local
@@ -273,20 +258,23 @@ pub(super) fn apply(
             {
                 return Ok(false);
             }
-            let state = record.state();
-            match retirement {
-                Retirement::Draft if !state.sending() && !state.committing() => {}
-                Retirement::Sending(vault) if state.sending() && state.matches_upload(vault) => {
-                    let transfer = state.upload_id().map_err(|e| Invalid(e.into()))?;
-                    cancellations::update(draft, vault, transfer, false)?;
-                }
-                _ => return Ok(false),
-            }
             draft.set(&write.next.entry_id, None);
             continue;
         }
-        write.next.validate_v3_entry()?;
-        let mut record = Record::from_state(&write.next);
+        let record = write.record(current)?;
+        draft.set(&write.next.entry_id, Some(record));
+        if write.blob {
+            blobs.push(index);
+        }
+    }
+    release_displaced_paths(draft, writes);
+    Ok(true)
+}
+
+impl PushWrite {
+    pub(crate) fn record(&self, current: Option<&Record>) -> Result<Record, Invalid> {
+        self.next.validate_v3_entry()?;
+        let mut record = Record::from_state(&self.next);
         // A push acknowledges sync state. Other host fields can
         // change independently after the snapshot was read.
         if let Some(current) = current {
@@ -305,37 +293,41 @@ pub(super) fn apply(
         // one mutation so unrelated writes can never mark a later upload unsent.
         let replaced = record.pending_mutation_id.as_ref()
             != current.and_then(|r| r.pending_mutation_id.as_ref());
-        if let Some(marker) = &write.chained_move {
+        if let Some(marker) = &self.chained_move {
             record
                 .extra
                 .insert(Record::CHAINED_MOVE.into(), marker.as_ref().clone());
         } else {
             record.extra.remove(Record::CHAINED_MOVE);
         }
-        if let Some(marker) = &write.displacement {
+        if let Some(marker) = &self.displacement {
             record
                 .extra
                 .insert(Record::DISPLACEMENT.into(), marker.as_ref().clone());
-        } else if replaced || write.queue_block {
+        } else if replaced || self.queue_block {
             record.extra.remove(Record::DISPLACEMENT);
         }
-        if let Some(output) = &write.merge_output {
+        if let Some(output) = &self.merge_output {
             record
                 .extra
                 .insert(Record::MERGE_OUTPUT.into(), output.clone());
-        } else if write.queue_block {
+        } else if self.queue_block {
             // Requeuing the same verified preimage can abandon a merge
             // without changing the mutation or its conflict path.
             record.extra.remove(Record::MERGE_OUTPUT);
         }
-        if let Some(attempt) = &write.upload_attempt {
+        if self.upload_commit {
+            let id = record
+                .pending_mutation_id
+                .clone()
+                .ok_or_else(|| Invalid("Missing upload mutation".into()))?;
             record
                 .extra
-                .insert(Record::UPLOAD_ATTEMPT.into(), attempt.clone());
-        } else if replaced || write.queue_block {
-            record.extra.remove(Record::UPLOAD_ATTEMPT);
+                .insert(Record::UPLOAD_COMMIT.into(), Value::String(id));
+        } else if replaced || self.queue_block {
+            record.extra.remove(Record::UPLOAD_COMMIT);
         }
-        if write.queue_block {
+        if self.queue_block {
             let id = record
                 .pending_mutation_id
                 .as_ref()
@@ -343,16 +335,11 @@ pub(super) fn apply(
             record
                 .extra
                 .insert(Record::QUEUED_BLOCK.into(), Value::String(id.clone()));
-        } else if replaced || write.upload_attempt.is_some() {
+        } else if replaced || self.upload_commit {
             record.extra.remove(Record::QUEUED_BLOCK);
         }
-        draft.set(&write.next.entry_id, Some(record));
-        if write.blob {
-            blobs.push(index);
-        }
+        Ok(record)
     }
-    release_displaced_paths(draft, writes);
-    Ok(true)
 }
 
 // A rename or restore can be acknowledged before the former owner's

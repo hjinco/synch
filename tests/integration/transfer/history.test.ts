@@ -68,14 +68,14 @@ it.each(["quota", "temporary"])("reports a %s rejection without losing the stage
   expect(signals).toEqual(fault === "quota" ? [{ type: "storage_quota_exceeded" }] :
     [{ type: "retry_scheduled", attempt: 1, delayMs: 1000 }]);
   expect(await store.getCursor()).toBe(0);
-  const [[pending]] = await store.readEntries(["all"]);
-  expect(pending).toMatchObject({ pendingStatus: "pending", baseRevision: 0 });
+  expect(await store.readEntries(["all"])).toEqual([[]]);
+  expect(await store.listDirtyEntries()).toHaveLength(1);
   await peer.close();
   const next = await wasm(baseUrl, remote, vault, store);
   expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
   expect(await store.getCursor()).toBe(1);
   const [[synced]] = await store.readEntries(["all"]);
-  expect(synced).toMatchObject({ entryId: pending.entryId, baseRevision: 1 });
+  expect(synced).toMatchObject({ localPath: "retry.md", baseRevision: 1 });
   expect(synced.pendingStatus).toBeUndefined();
   expect(await vault.readText("retry.md")).toBe("keep");
 });

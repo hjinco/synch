@@ -207,8 +207,7 @@ fn a_journal_wins_over_a_local_reappearance_or_settings_reset() {
         inspect(true, Setting::Ordinary, false, true),
         Action::ScanDraft
     );
-    assert!(track_move(true, true, true, false, || panic!()));
-    assert!(track_move(false, false, true, true, || panic!()));
-    assert!(!track_move(false, false, true, false, || false));
-    assert!(!track_move(false, false, false, false, || panic!()));
+    assert!(track_move(true, true, true, || panic!()));
+    assert!(!track_move(false, false, true, || false));
+    assert!(!track_move(false, false, false, || panic!()));
 }

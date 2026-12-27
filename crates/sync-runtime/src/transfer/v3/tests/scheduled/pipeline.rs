@@ -38,38 +38,7 @@ fn work(stage: Stage) -> Work {
 }
 
 #[test]
-fn journal_quota_defers_only_the_manifest() {
-    let server = Rc::default();
-    let client = mobile(&server);
-    client.0.cursor.set(32);
-    client.edit(&manifests::sample());
-    client.edit_at(id(3), NOTE, b"note");
-    server.page(32, false);
-    client.0.tables.fail_part.set(Some("quota"));
-    let result = run_ready(
-        client
-            .queue()
-            .push(vec![id(2).to_string(), id(3).to_string()], || false),
-    )
-    .unwrap();
-    assert_eq!(result.mutations_pushed, 1);
-    assert_eq!(*server.commits.borrow(), [json!(id(3))]);
-    assert!(server.manifest.writes.borrow().is_empty());
-    assert!(client.state().editable_v3(crate::VAULT_KEY_VERSION));
-    idle(&client);
-}
-
-#[test]
 fn a_new_note_can_commit_before_the_first_manifest_block() {
-    assert_eq!(blocks_before_note(false), 0);
-}
-
-#[test]
-fn a_note_resuming_planning_can_also_commit_before_the_first_manifest_block() {
-    assert_eq!(blocks_before_note(true), 0);
-}
-
-fn blocks_before_note(resume: bool) -> usize {
     let server = Rc::default();
     let client = mobile(&server);
     client.0.cursor.set(32);
@@ -87,18 +56,6 @@ fn blocks_before_note(resume: bool) -> usize {
         )
         .unwrap();
         block_on(client.blocks().write_block(draft)).unwrap();
-    }
-    if resume {
-        // An interrupted plan still needs the ordinary planning pass.
-        let note = client.0.tables.get(&id(3).to_string()).unwrap().state();
-        block_on(client.blocks().start_plan(
-            id(3),
-            NOTE,
-            FileDigest::of(b"note"),
-            Some(note),
-            true,
-        ))
-        .unwrap();
     }
     server.http_ms.set(7);
     let queue = client.queue();
@@ -120,7 +77,7 @@ fn blocks_before_note(resume: bool) -> usize {
     assert!(timing.http.calls >= 6);
     assert_eq!(timing.http.service_ms, timing.http.calls as f64 * 7.);
     idle(&client);
-    server.blocks_at_note.get()
+    assert_eq!(server.blocks_at_note.get(), 0);
 }
 
 #[test]
@@ -292,7 +249,7 @@ fn stalled_manifest_put_pins_its_grant_and_journal_until_reconciliation() {
     let mut push = Box::pin(queue.push(vec![], || false));
     assert!(push.as_mut().now_or_never().is_none());
     assert!(server.late_body.borrow().is_some());
-    assert_eq!(client.0.tables.uploads.borrow().len(), 2);
+    assert!(client.state().dirty.unwrap().queued_block());
     stages.invalidate();
     assert!(run_ready(push).is_err());
     assert!(client.budget().usage().retained > 0.);
@@ -301,7 +258,7 @@ fn stalled_manifest_put_pins_its_grant_and_journal_until_reconciliation() {
     drop(server.late_body.take());
     idle(&client);
     assert!(client.state().dirty.is_some());
-    assert_eq!(client.0.tables.uploads.borrow().len(), 2);
+    assert!(client.state().dirty.unwrap().queued_block());
 }
 
 #[test]
@@ -1219,14 +1176,7 @@ fn waiting_for_put_can_prepare_one_successor_without_advancing_the_journal() {
         );
         let stages = client.stages().unwrap();
         assert_eq!(stages.pipeline_usage().bulk, if parallel { 2 } else { 1 });
-        let key = (
-            id(2).to_string(),
-            client.state().dirty.unwrap().mutation_id,
-            "cursor".into(),
-        );
-        let cursor: Value = serde_json::from_str(&client.0.tables.uploads.borrow()[&key]).unwrap();
-        assert_eq!(cursor["remaining"], 2);
-        assert_eq!(cursor["last"]["size"], first);
+        assert!(client.state().dirty.unwrap().queued_block());
         assert!(server.manifest.writes.borrow().is_empty());
         stages.invalidate();
         assert!(run_ready(push).is_err());
@@ -1240,7 +1190,7 @@ fn waiting_for_put_can_prepare_one_successor_without_advancing_the_journal() {
 }
 
 #[test]
-fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
+fn an_error_or_exclusion_during_a_put_leaves_the_draft() {
     for failure in [true, false] {
         let server = Rc::default();
         let client = desktop(&server);
@@ -1250,7 +1200,6 @@ fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
         if failure {
             server.manifest.fail_range_at.set(2);
         }
-        server.lose_put.set(true);
         let engine = client.blocks();
         let mut push = Box::pin(engine.push(id(2), PATH, 0, FileDigest::of(&bytes)));
         run_ready(std::future::poll_fn(|cx| {
@@ -1265,8 +1214,6 @@ fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
             client.0.excluded.borrow_mut().push(PATH.into());
         }
         server.pause_put.resume();
-        // Even if preparation failed first, status and a byte-identical
-        // retry of the first PUT must finish before we see its error.
         let expected = if failure {
             "Range read failed"
         } else {
@@ -1275,7 +1222,8 @@ fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
         assert_eq!(run_ready(push), Err(expected.into()));
         assert_eq!(*server.manifest.writes.borrow(), ["block"]);
         assert!(server.commits.borrow().is_empty());
-        assert!(!server.cancelled.get());
+        assert!(client.state().dirty.unwrap().queued_block());
+        server.manifest.writes.borrow_mut().clear();
         idle(&client);
 
         client.0.excluded.borrow_mut().clear();
@@ -1290,8 +1238,8 @@ fn an_error_or_exclusion_during_a_put_only_discards_the_successor() {
 }
 
 #[test]
-fn only_a_new_immutable_plan_skips_copying_reused_ranges() {
-    for (snapshot, resume, reads) in [(true, false, 1), (true, true, 2), (false, false, 2)] {
+fn an_immutable_plan_skips_copying_reused_ranges() {
+    for (snapshot, resume, reads) in [(true, false, 1), (true, true, 1), (false, false, 2)] {
         let server = Rc::default();
         let client = desktop(&server);
         if !snapshot {

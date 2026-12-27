@@ -320,7 +320,7 @@ impl Case {
         let expected: Vec<_> = self
             .expected
             .iter()
-            .map(|f| (f.path.as_str(), f.content.bytes()))
+            .map(|file| (file.path.as_str(), file.content.bytes()))
             .collect();
         let ids = world.expect_files(&expected)?;
         for file in &self.expected {

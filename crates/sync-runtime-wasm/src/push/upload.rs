@@ -85,9 +85,19 @@ impl Host for JsUploads {
         &self,
         path: &str,
         source: SourceInfo,
+        expected_hash: &str,
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
+        if let Ok(digest) = sync_runtime::execution::mutation::parse_digest(expected_hash)
+            && let Some(bytes) = self.context.run.scans.current().uploads.take(path, digest)
+            && bytes.observed_mtime() == source.mtime
+            && source
+                .bytes
+                .is_some_and(|size| size.0 == bytes.0.length() as f64)
+        {
+            return Ok(sync_content::upload::SourceData::Bytes(bytes));
+        }
         let bounded = self
             .context
             .content

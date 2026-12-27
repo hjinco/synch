@@ -52,6 +52,9 @@ pub trait Source {
     fn take_direct(&mut self) -> Option<Charged<Self::Bytes>> {
         None
     }
+    fn observed_mtime(&self) -> Option<f64> {
+        None
+    }
     /// The exact bytes scanned by this attempt remain immutable through
     /// transfer. A recovered journal always revalidates its own records.
     fn immutable_snapshot(&self) -> bool {
@@ -102,6 +105,7 @@ pub struct Buffered<H: SnapshotHost> {
     host: H,
     path: String,
     bytes: Option<Charged<H::Bytes>>,
+    observed_mtime: Option<f64>,
     expected: FileDigest,
     pages: Pages,
     spill: Option<H::Scratch>,
@@ -119,6 +123,30 @@ impl<H: SnapshotHost> Buffered<H> {
                 host.snapshot(path, expected.length, hold).await
             })
             .await?;
+        Self::from_bytes(host, path, expected, bytes, None)
+    }
+
+    pub fn observed(
+        host: H,
+        grant: &Grant<H>,
+        path: &str,
+        expected: FileDigest,
+        bytes: H::Bytes,
+        mtime: f64,
+    ) -> Result<Self, H::Error> {
+        if bytes.snapshot_sha256() != Some(expected.sha256) || !mtime.is_finite() {
+            return Err(H::invalidated(TransferChange::UploadSource));
+        }
+        Self::from_bytes(host, path, expected, grant.track(bytes)?, Some(mtime))
+    }
+
+    fn from_bytes(
+        host: H,
+        path: &str,
+        expected: FileDigest,
+        bytes: Charged<H::Bytes>,
+        observed_mtime: Option<f64>,
+    ) -> Result<Self, H::Error> {
         if bytes.len() as u64 != expected.length {
             return Err(H::invalidated(TransferChange::UploadSource));
         }
@@ -126,6 +154,7 @@ impl<H: SnapshotHost> Buffered<H> {
             host,
             path: path.into(),
             bytes: Some(bytes),
+            observed_mtime,
             expected,
             pages: Pages::default(),
             spill: None,
@@ -210,7 +239,7 @@ where
             .bytes
             .as_ref()
             .ok_or_else(|| H::invalid("Released snapshot"))?;
-        let mut scan = plan::Scan::new(
+        let scan = plan::Scan::new(
             scope,
             index,
             Planner {
@@ -222,16 +251,9 @@ where
             self.expected.length,
         )
         .await?;
-        let mut scratch = [0; 16384];
-        for offset in (0..bytes.len()).step_by(scratch.len()) {
-            if offset > 0 && offset % (1024 * 1024) == 0 {
-                self.host.yield_upload().await?;
-            }
-            let n = scratch.len().min(bytes.len() - offset);
-            bytes.read(offset, &mut scratch[..n]);
-            scan.push(&scratch[..n]).await?;
-        }
-        let (root, _) = scan.finish().await?;
+        let (root, _) = scan
+            .snapshot(&**bytes, async || self.host.yield_upload().await)
+            .await?;
         Ok(root)
     }
 }
@@ -333,14 +355,19 @@ where
         Ok(source.copy_range(offset as usize, length as usize))
     }
     fn take_direct(&mut self) -> Option<Charged<Self::Bytes>> {
-        if H::Bytes::STABLE {
+        if self.immutable_snapshot() {
             self.bytes.take()
         } else {
             None
         }
     }
+    fn observed_mtime(&self) -> Option<f64> {
+        self.observed_mtime
+    }
     fn immutable_snapshot(&self) -> bool {
-        H::Bytes::STABLE && self.bytes.is_some()
+        self.bytes
+            .as_ref()
+            .is_some_and(|b| H::Bytes::STABLE || b.snapshot_sha256().is_some())
     }
     fn release_bytes(&mut self) {
         self.bytes = None;

@@ -139,14 +139,10 @@ fn rejects_a_snapshot_that_would_silently_rebase_an_edit() {
 
 #[test]
 fn typed_reconciliation_matches_the_persisted_update_format() {
-    let policy = EditPolicy {
-        track_v2: true,
-        key_version: sync_content::v3::KeyVersion::MIN,
-    };
-
     let check = |update: Update| {
         let wire: Reconcile = serde_json::from_value(json!(update)).unwrap();
-        let Op::Reconcile(typed) = Op::reconcile([update], policy) else {
+        let Op::Reconcile(typed) = Op::reconcile([update], sync_content::v3::KeyVersion::MIN)
+        else {
             unreachable!()
         };
         assert_eq!(json!(typed[0]), json!(wire));

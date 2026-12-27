@@ -22,7 +22,6 @@ pub enum Error {
     Unavailable(String),
     FilesChanged(Vec<String>),
     StaleLocal,
-    JournalFull,
     StorageFull,
     StagingFull,
 }
@@ -74,7 +73,6 @@ impl fmt::Display for Error {
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
             Self::StorageFull | Self::StagingFull => f.write_str("Insufficient disk space"),
-            Self::JournalFull => f.write_str("Insufficient space for upload journal"),
             Self::StaleLocal => f.write_str("Vault changed during a local read"),
         }
     }

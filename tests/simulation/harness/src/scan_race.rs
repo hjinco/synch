@@ -234,11 +234,11 @@ impl World {
         if end == ScanEnd::Restart {
             // The old session loses its queued event. A delayed or duplicate
             // notification may still reach the new session after reopening.
-            let durable = device.store.checked_records()?;
+            let durable = device.store.durable_records();
             let files = self.files(peer);
             self.reopen(peer)?;
             if self.files(peer) != files || self.devices[peer].store.checked_records()? != durable {
-                return Err("restart changed files or pending work".into());
+                return Err("restart changed files or durable records".into());
             }
         }
         let device = &self.devices[peer];

@@ -152,10 +152,7 @@ mod deliveries {
     fn the_durable_fence_selects_the_command_before_any_worker_starts() {
         assert_eq!(
             Planner::command(Input::Pending(JOURNAL)),
-            Ok(Command::Publish(Request::Resolve(
-                Mutation(42),
-                Proof::Transfer
-            )))
+            Ok(Command::Publish(Request::Seal))
         );
         let legacy = Journal {
             publication: Publication::Legacy {

@@ -64,8 +64,11 @@ impl Injection {
             let mut previous = admission::checked(device)?;
             *device = simulation.restart(device)?;
             device.budget.enable_metrics();
-            // The new session resumes the saved transfer without a timer.
+            // Pull the accepted revision before retrying any remaining drafts.
             device.stats().borrow_mut().retry_count += 1;
+            if self.kind == Fault::AfterCommit {
+                device.clock.run(device.transfer(Request::Pull))?;
+            }
             device.clock.run(device.transfer(Request::Push))?;
             previous.append(admission::checked(device)?);
             previous

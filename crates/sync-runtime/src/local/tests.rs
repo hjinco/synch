@@ -567,6 +567,48 @@ fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer(
 }
 
 #[test]
+fn a_queued_event_invalidates_only_its_upload_paths_before_read_admission() {
+    let state = crate::execution::coordinator::Coordinator::default();
+    let first = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let second = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+    let old = state.watch_upload("a.md", first);
+    let successor = state.watch_upload("a.md", second);
+    assert!(!old.current());
+    drop(old);
+    assert!(successor.current());
+    let other = state.watch_upload("b.md", first);
+    let gate = EventGate::default();
+    let submit = |path: &str, change| {
+        observe(
+            state.clone(),
+            EmptyOwners,
+            synced(),
+            path.into(),
+            change,
+            Observation {
+                local_only: false,
+                gate: &gate,
+                check: &|| Ok(()),
+            },
+        )
+    };
+    drop(submit("a.md", Change::Modify));
+    assert!(!successor.current());
+    assert!(other.current());
+    let target = state.watch_upload("c.md", second);
+    drop(submit(
+        "c.md",
+        Change::Rename {
+            old_path: "b.md".into(),
+            from_included: true,
+            has_file: true,
+        },
+    ));
+    assert!(!other.current());
+    assert!(!target.current());
+}
+
+#[test]
 fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
     use crate::execution::coordinator::{Coordinator, Resources};
     let state = Coordinator::default();

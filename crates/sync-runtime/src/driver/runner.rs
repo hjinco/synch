@@ -26,6 +26,9 @@ pub trait Control: Clock {
     fn idle(&self) -> Result<(), Self::Error>;
     fn retry(&self, retry: super::Retry) -> Result<(), Self::Error>;
     fn polling(&self) -> bool;
+    fn needs_fresh_listing(&self) -> bool {
+        self.polling()
+    }
     fn ready_to_poll(&self) -> bool;
     fn changed(&self);
     fn scan_error(&self, error: Self::Error);

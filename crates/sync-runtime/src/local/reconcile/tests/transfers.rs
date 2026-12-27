@@ -2,7 +2,7 @@ use super::*;
 use crate::execution::coordinator::Coordinator;
 use std::rc::Rc;
 use sync_vault_store::{
-    Dirty, EditPolicy, Lookup, Plan, Record, Tables, Update,
+    Dirty, Lookup, Plan, Record, Tables, Update,
     fixture::{Memory, block_on},
 };
 
@@ -30,24 +30,6 @@ impl Tables for Reads {
     async fn transact(&self, _: Plan) -> std::result::Result<bool, String> {
         unreachable!()
     }
-    async fn upload_part(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> std::result::Result<Option<String>, String> {
-        unreachable!()
-    }
-    async fn write_upload_part(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: Option<&str>,
-        _: &str,
-    ) -> std::result::Result<bool, String> {
-        unreachable!()
-    }
 }
 
 // Stage v2 edits that have never reached the transport. The compact scan
@@ -71,13 +53,7 @@ fn queued(paths: &[&str]) -> Vault {
         }),
         ..Default::default()
     });
-    let op = Op::reconcile(
-        updates,
-        EditPolicy {
-            track_v2: true,
-            key_version: crate::VAULT_KEY_VERSION,
-        },
-    );
+    let op = Op::reconcile(updates, crate::VAULT_KEY_VERSION);
     assert!(block_on(sync_vault_store::run(&*reads.store, op)).unwrap());
     let entries = paths
         .iter()

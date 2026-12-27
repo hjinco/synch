@@ -1,6 +1,7 @@
 //! Block transfers and retained history for v3 sessions. Neither an upload
 //! receipt nor an installation advances a cursor.
 mod acknowledge;
+use acknowledge::Confirmation;
 mod attempt;
 mod batch;
 mod dispatch;
@@ -72,8 +73,6 @@ use sync_vault_store::{
 };
 
 const SLOT: u64 = 36 * 1024 * 1024;
-
-pub type Cache<B, E> = std::rc::Rc<sync_resources::memory::CiphertextCache<B, E>>;
 
 type WriterText<H> = <<H as FileTarget>::Writer as Writer>::Text;
 

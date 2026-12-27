@@ -326,14 +326,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 current = Some(state);
             } else if !record.remote_known
                 && record.base_revision == 0
-                && state.dirty.as_ref().is_some_and(|p| {
-                    p.op == Operation::Upsert
-                        && if p.v3.is_some() {
-                            p.queued_block()
-                        } else {
-                            p.queued_v2()
-                        }
-                })
+                && state.dirty.as_ref().is_some_and(|p| p.queued_upsert())
             {
                 draft = Some(state);
             } else {

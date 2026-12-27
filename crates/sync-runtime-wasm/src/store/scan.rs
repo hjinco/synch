@@ -188,6 +188,7 @@ impl ScanCache {
 
 #[derive(Default)]
 pub(crate) struct IndexCache {
+    pub(crate) uploads: crate::local::observed::Uploads,
     pages: Cell<Option<(Entries, Vec<Page>)>>,
     pub(crate) poll: RefCell<Option<crate::local::scan::PollSnapshot>>,
 }
@@ -287,7 +288,13 @@ impl IndexCache {
         let index = tables
             .pages(ScanFields::Reconcile, index, Index::append)
             .await?;
-        let rows = Rc::new(index.rows);
+        let edits = tables.edits();
+        let mut rows = index.rows;
+        if !edits.is_empty() {
+            edits.project(&mut rows, |r| &r.entry_id, |r| r.reconcile_state().into());
+            return Ok(Rc::new(rows));
+        }
+        let rows = Rc::new(rows);
         if index.remaining > 0 && !rows.is_empty() && index.next == index.pages.len() {
             self.pages.set(Some((rows.clone(), index.pages)));
         }

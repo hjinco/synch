@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi, type TestContext } from "bun:test";
 import { createVault } from "@synch/sync-testkit/account";
 import { recordPass } from "../../../contracts/typescript/coverage";
-import { executeActions, expectIdentities, fileBytes, fixtureFiles, sharedScenarios } from "../../../contracts/typescript/runner";
+import { executeActions, expectScenario, fileBytes, fixtureFiles, sharedScenarios } from "../../../contracts/typescript/runner";
 import type { Scenario } from "../../../contracts/typescript/schema";
 import { suiteAccount, testRuntimes } from "../../../harness/server";
 import { cli } from "../../../harness/clients/cli";
@@ -33,20 +33,14 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
   }
 
   await executeActions(s, new Map([...peers].map(([name, peer]) => [name, nativeDevice(peer, s.initial, seed.cursor)])));
-  const expected = fixtureFiles(s.expected);
-  async function checkOutcome() {
-    const ids = expectReplicas(await observe(), expected, cursor);
-    expectIdentities(s, initial, ids);
-    return ids;
-  }
-
-  let ids: Map<string, string>;
+  const checkOutcome = async () => expectScenario(s, await observe(), initial, cursor);
+  let outcome;
   if (s.sync === "automatic") {
     // Require convergence while the watchers are still live. Neither a pull
     // nor the shutdown flush may deliver the change under test.
-    ids = await vi.waitFor(checkOutcome, { timeout: 15000 });
+    outcome = await vi.waitFor(checkOutcome, { timeout: 15000 });
     for (const stop of stops) await stop();
-    expect(await checkOutcome()).toEqual(ids);
+    expect(await checkOutcome()).toEqual(outcome);
   } else {
     // Actions such as publish and writeDuringCommit can advance the server
     // before the first command. Each round must see every earlier revision.
@@ -62,9 +56,10 @@ async function run(s: Scenario, connect: () => Promise<Peer>) {
     // The last ordered publisher must already be at the target.
     if (Array.isArray(s.sync)) required.set(rounds.at(-1)![0], cursor);
     for (const [peer, minimum] of required) await catchUp(peer, { known: minimum, target: cursor });
-    ids = await checkOutcome();
+    outcome = await checkOutcome();
   }
 
+  const { ids, expected } = outcome;
   const fresh = await connect();
   const reference = Object.fromEntries(ids);
   expect((await quiet(fresh, "pull", cursor)).ids).toEqual(reference);
@@ -103,10 +98,9 @@ describe.each(testRuntimes())("native sync (%s)", runtime => {
     expect(() => expectReplicas([unnoticed], unnoticed.files, seed.cursor)).toThrow("stale file contents at note.md");
     expect(await writer.note()).toBe("draft");
     await writer.offlineScan();
-    const draft = { ...clean, pending: true, entries: [{ path: "note.md", id, hash: hash("draft") }] };
-    expect(await writer.inspect()).toEqual(draft);
+    expect(await writer.inspect()).toEqual(clean);
     await writer.during("upload", async () => {
-      expect(await writer.inspect()).toEqual(draft);
+      expect(await writer.inspect()).toEqual(clean);
       expect(await reader.inspect()).toEqual(clean);
       expect(await reader.note()).toBe("published");
     });

@@ -154,5 +154,5 @@ fn a_reader_lost_while_waiting_for_memory_cannot_start_an_upload() {
     assert!(block_on(work).is_err());
     assert_eq!(client.0.snapshot_reads.get(), 0);
     assert_eq!(client.budget().usage().reserved, 0.);
-    assert!(client.0.tables.get(&id(2).to_string()).is_none());
+    assert!(client.state().dirty.unwrap().queued_block());
 }

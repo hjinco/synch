@@ -64,7 +64,7 @@ fn a_published_file_waits_for_the_old_owners_receipt() -> Result<()> {
 #[test]
 fn a_recreated_file_can_move_back_over_an_unconfirmed_rename() -> Result<()> {
     for edited in [false, true] {
-        let (mut world, _, c) = published()?;
+        let (mut world, a, c) = published()?;
         world.rename(0, "a.md", "b.md")?;
         if edited {
             world.write(0, "b.md", b"edited")?;
@@ -73,7 +73,12 @@ fn a_recreated_file_can_move_back_over_an_unconfirmed_rename() -> Result<()> {
         world.delete_unnoticed(0, "b.md")?;
         world.rename(0, "c.md", "b.md")?;
         sync_after_move(&world)?;
-        assert_eq!(world.expect_files(&[("b.md", b"incoming")])?["b.md"], c);
+        if edited {
+            let copy = super::conflict_path(&world)?;
+            world.expect_histories(&[("b.md", b"edited", &a), (&copy, b"incoming", &c)])?;
+        } else {
+            world.expect_histories(&[("b.md", b"incoming", &c)])?;
+        }
         world.expect_stable()?;
     }
     Ok(())
@@ -93,9 +98,11 @@ fn a_missing_move_of_the_occupant_survives_its_own_receipt() -> Result<()> {
         world.rename_unnoticed(0, "b.md", "d.md")?;
         world.rename(0, "c.md", "b.md")?;
         sync_after_move(&world)?;
-        let ids = world.expect_files(&[("b.md", b"incoming"), ("d.md", b"edited")])?;
-        assert_eq!(ids["b.md"], c);
-        assert_eq!(ids["d.md"], a);
+        if accepted {
+            world.expect_histories(&[("b.md", b"edited", &a), ("c.md", b"incoming", &c)])?;
+        } else {
+            world.expect_histories(&[("b.md", b"incoming", &c), ("d.md", b"edited", &a)])?;
+        }
         world.expect_stable()?;
     }
     Ok(())

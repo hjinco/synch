@@ -110,9 +110,7 @@ fn returning_an_untracked_save_with_the_same_stat_keeps_the_verified_edit() -> R
         world.rename(0, "temp.md", "note.md")?;
         world.push(0)?;
         world.pull_all()?;
-        world
-            .expect_histories(&[("note.md", b"other", &original)])
-            .map_err(|e| format!("pending={pending}: {e}"))?;
+        world.expect_histories(&[("note.md", b"other", &original)])?;
     }
     Ok(())
 }
@@ -266,7 +264,7 @@ fn replay_counts_delivered_notifications_not_lost_queue_tickets() -> Result<()> 
 }
 
 #[test]
-fn a_restart_between_scan_transactions_keeps_the_first_batch() -> Result<()> {
+fn a_restart_between_scan_batches_rediscovers_both_batches() -> Result<()> {
     let mut world = World::pair()?;
     let names: Vec<_> = (0..501).map(|i| format!("{i:03}.md")).collect();
     let mut files: Vec<_> = names
@@ -283,17 +281,14 @@ fn a_restart_between_scan_transactions_keeps_the_first_batch() -> Result<()> {
         Watcher::Missed,
         ScanEnd::Restart,
     )?;
-    let durable = stopped.expect_files(&files[..500])?;
-    assert_eq!(stopped.upserts().count(), durable.len());
-    assert_eq!(world.local_snapshot(0)?, stopped);
+    stopped.expect_files(&files[..500])?;
+    assert_eq!(stopped.upserts().count(), 500);
+    world.local_snapshot(0)?.expect_files(&[])?;
     files.push(("extra.md", b"extra"));
     assert_eq!(world.files(0).len(), files.len());
     assert_eq!(world.cursor(), 0);
     world.scan(0)?;
-    let recovered = world.expect_local(0, &files)?;
-    for (path, id) in durable {
-        assert_eq!(recovered[&path], id);
-    }
+    world.expect_local(0, &files)?;
     Ok(())
 }
 
@@ -349,7 +344,7 @@ fn filtered_notifications_do_not_claim_a_queue_ticket() -> Result<()> {
 }
 
 #[test]
-fn a_visible_race_keeps_an_excluded_draft_until_reinclusion() -> Result<()> {
+fn a_visible_race_leaves_an_excluded_save_on_disk_until_reinclusion() -> Result<()> {
     let mut world = World::pair()?;
     let ids = world.seed(&[("notes/draft.md", b"before"), ("visible.md", b"base")])?;
     world.write(0, "notes/draft.md", b"private")?;
@@ -362,11 +357,12 @@ fn a_visible_race_keeps_an_excluded_draft_until_reinclusion() -> Result<()> {
         Watcher::Concurrent,
         ScanEnd::Complete,
     )?;
-    assert!(stopped.upserts().any(|p| p == "notes/draft.md"));
+    assert!(!stopped.upserts().any(|p| p == "notes/draft.md"));
+    assert_eq!(world.files(0)["notes/draft.md"], b"later");
     assert_eq!(
         world.expect_local(
             0,
-            &[("notes/draft.md", b"private"), ("visible.md", b"edited")]
+            &[("notes/draft.md", b"before"), ("visible.md", b"edited")]
         )?,
         ids
     );

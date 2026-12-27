@@ -121,7 +121,8 @@ type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "cont
 
 export function testSessionRuntime(
   { contentRuntime, vault, ...io }: TestHost = {},
-  app = testPlatform(),
+  // The whole-file pipeline fixtures share a durable v2 store across Wasm instances.
+  app = testPlatform({ readDeployment: async () => "v2" }),
   client: SessionClient = { openSession: unexpected },
 ): SyncRuntime {
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();

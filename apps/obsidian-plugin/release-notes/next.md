@@ -22,6 +22,10 @@
 - Count time spent reading and checking a note toward the wait for more edits, so slow saves can sync sooner.
 - Upload single notes without waiting for other files to join a batch.
 - Reduce local database reads when saving a note, including repeated saves with the same content.
+- For both v2 and v3 servers, Synch queues new files and edits in memory and writes a local record just before committing each upload. After a restart, Synch scans for unsynced files. On v3, if the reply is lost, Synch can still follow later changes from another device without uploading the same file again. If the server no longer has enough history to confirm the upload, Synch keeps a conflict copy.
+- On upgrade, Synch discards queued and interrupted uploads from older versions and scans the vault for new and edited files. If the server had already accepted an upload, the file may reappear after a deletion on another device or be saved as a conflict copy.
+- Reuse file contents and hashes during uploads when the snapshot fits in memory. If a save, move or deletion goes unreported during an upload, the original version may appear in history before the next scan picks up the change.
+- Check the vault listing every 15 minutes during real-time sync, even when hidden folders are excluded. A missed edit can go undetected if both file size and modification time stay the same.
 - Speed up creating and moving notes by skipping unrelated pending deletions in v3 vaults.
 - Use less local storage for both synced files and pending edits.
 - Limit scan cache lookups when saving individual files in large vaults.

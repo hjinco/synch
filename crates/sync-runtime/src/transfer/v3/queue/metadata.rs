@@ -151,7 +151,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             AfterMetadata::Dispatch => {
                 let mutation = blocks.host.uuid()?;
                 let p = journal.dirty.as_mut().ok_or_else(invalid)?;
-                p.dispatch_metadata(mutation, blocks.host.now());
+                p.dispatch(mutation, blocks.host.now());
                 blocks
                     .persist(Some(state.clone()), journal.clone().into())
                     .await?;
@@ -228,7 +228,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             let _rescan = (!first).then(|| blocks.rescan_after_dispatch());
             blocks
-                .acknowledge(journal, row, entry, Direction::Upload)
+                .acknowledge(journal, row, entry, Confirmation::Push(None))
                 .await?;
         }
         Ok(Some(seq))

@@ -74,11 +74,13 @@ impl Run {
 impl SessionHost<Socket> for Run {
     type Abort = crate::connection::AbortController;
     fn invalidate_stages(&self) {
+        self.scans.current().uploads.clear();
         if let Some(queue) = &self.live.stages {
             queue.invalidate();
         }
     }
     fn close_stages(&self) {
+        self.scans.current().uploads.clear();
         if let Some(queue) = &self.live.stages {
             queue.close();
         }

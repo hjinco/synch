@@ -31,7 +31,6 @@ struct Index {
     mutations: HashMap<String, String>,
     pending: BTreeSet<(u64, String)>,
     installing: BTreeSet<String>,
-    parts: HashMap<(String, String, String), String>,
 }
 
 fn pending(row: &Record) -> Option<(u64, String)> {
@@ -180,10 +179,6 @@ impl Index {
             }
             self.entries.insert(id.clone(), row);
         }
-        for (id, old) in writes.retire_uploads {
-            self.parts
-                .retain(|(entry, mutation, _), _| entry != &id || mutation != &old);
-        }
         Ok(())
     }
 }
@@ -200,7 +195,7 @@ struct State {
 }
 
 #[derive(Clone, Default)]
-pub struct Store(Rc<State>);
+pub struct Store(Rc<State>, sync_vault_store::Edits);
 
 impl Store {
     #[cfg(feature = "correctness")]
@@ -211,13 +206,26 @@ impl Store {
     }
 
     pub(crate) fn new(local: String, _clock: &crate::clock::Clock) -> Self {
-        Self(Rc::new(State {
-            local,
-            #[cfg(feature = "correctness")]
-            events: _clock.recording().map(|log| (_clock.peer_id(), log)),
-            ..State::default()
-        }))
+        Self(
+            Rc::new(State {
+                local,
+                #[cfg(feature = "correctness")]
+                events: _clock.recording().map(|log| (_clock.peer_id(), log)),
+                ..State::default()
+            }),
+            Default::default(),
+        )
     }
+
+    pub(crate) fn reopen(&self) -> Self {
+        Self(self.0.clone(), Default::default())
+    }
+
+    fn find(&self, lookup: Lookup) -> Option<Record> {
+        let rows = self.0.db.borrow().find(&lookup);
+        self.1.read(&[lookup], vec![rows]).pop()?.pop()
+    }
+
     #[cfg(feature = "correctness")]
     fn record(&self, event: impl FnOnce(u64) -> crate::replay::events::Event) {
         if let Some((peer, log)) = &self.0.events {
@@ -235,20 +243,16 @@ impl Store {
         self.0.cursor.get()
     }
     pub fn note(&self, id: &str) -> bool {
-        self.0
-            .db
-            .borrow()
-            .entries
-            .get(id)
-            .and_then(|r| r.local_path.as_ref())
+        self.find(Lookup::Id(id.into()))
+            .and_then(|r| r.local_path)
             .is_some_and(|s| s.ends_with(".md"))
     }
     pub fn verify_scan(&self, files: &BTreeMap<String, String>) -> Result<()> {
         let db = self.0.db.borrow();
-        if db.pending.len() != files.len()
-            || db.entries.len() != files.len()
-            || db.entries.values().any(|row| {
-                row.pending_encrypted_metadata.is_none()
+        let rows = self.1.read(&[Lookup::All], vec![db.find(&Lookup::All)]);
+        if rows[0].len() != files.len()
+            || rows[0].iter().any(|row| {
+                !row.has_pending()
                     || row.pending_hash != row.local_hash
                     || row.local_hash.is_none()
                     || row.local_path.as_ref().and_then(|p| files.get(p)) != row.local_hash.as_ref()
@@ -263,9 +267,8 @@ impl Store {
     // enough to identify a new file that now occupies the same name.
     #[cfg(feature = "correctness")]
     pub fn published_id(&self, path: &str, bytes: &[u8]) -> Option<String> {
-        let db = self.0.db.borrow();
-        let id = db.local.get(path)?;
-        let record = db.entries.get(id)?;
+        let record = self.find(Lookup::LocalPath(path.into()))?;
+        let id = &record.entry_id;
         (record.base_revision > 0
             && !record.is_dirty()
             && !record.has_pending()
@@ -278,15 +281,19 @@ impl Store {
 
     #[cfg(feature = "correctness")]
     pub fn tracked(&self, path: &str) -> bool {
-        self.0.db.borrow().local.contains_key(path)
+        self.find(Lookup::LocalPath(path.into())).is_some()
+    }
+
+    #[cfg(feature = "correctness")]
+    pub fn durable_records(&self) -> Vec<Record> {
+        self.0.db.borrow().find(&Lookup::All)
     }
 
     // A scan can still follow a missed move when its bytes identify the
     // file. The timeline gives each private save distinct contents.
     #[cfg(feature = "correctness")]
     pub fn matching_source(&self, id: &str, bytes: &[u8]) -> Option<String> {
-        let db = self.0.db.borrow();
-        let record = db.entries.get(id)?;
+        let record = self.find(Lookup::Id(id.into()))?;
         if record.local_hash.as_ref() != Some(&crate::digest(bytes)) {
             return None;
         }
@@ -295,28 +302,27 @@ impl Store {
 
     #[cfg(feature = "correctness")]
     pub(crate) fn local_owner(&self, path: &str) -> Option<String> {
-        self.0.db.borrow().local.get(path).cloned()
+        self.find(Lookup::LocalPath(path.into()))
+            .map(|r| r.entry_id)
     }
 
     #[cfg(feature = "correctness")]
     pub(crate) fn has_pending_edit(&self, id: &str, operation: sync_content::Operation) -> bool {
-        let db = self.0.db.borrow();
-        db.entries.get(id).is_some_and(|row| {
+        self.find(Lookup::Id(id.into())).is_some_and(|row| {
             row.local_deleted == (operation == sync_content::Operation::Delete)
                 && row.pending_op == Some(operation)
-                && pending(row).is_some_and(|key| db.pending.contains(&key))
+                && pending(&row).is_some()
         })
     }
 
     #[cfg(feature = "correctness")]
     pub(crate) fn contains_entry(&self, id: &str) -> bool {
-        self.0.db.borrow().entries.contains_key(id)
+        self.find(Lookup::Id(id.into())).is_some()
     }
 
     #[cfg(feature = "correctness")]
     pub fn local_state(&self, path: &str) -> Option<sync_vault_store::StateRow> {
-        let db = self.0.db.borrow();
-        db.entries.get(db.local.get(path)?).map(|r| r.state())
+        self.find(Lookup::LocalPath(path.into())).map(|r| r.state())
     }
 
     /// Include pending deletions and unindexed rows. Reading through the
@@ -350,68 +356,11 @@ impl Store {
         if db.local.len() != paths || db.mutations.len() != drafts || db.pending.len() != queued {
             return Err("orphaned local index key".into());
         }
-        Ok(db.entries.values().cloned().collect())
-    }
-
-    #[cfg(feature = "correctness")]
-    fn tracked_upload(record: &Record) -> Option<sync_vault_store::PendingRow> {
-        let state = record.state();
-        if !state.matches_upload(crate::device::vault_id()) {
-            return None;
-        }
-        state.dirty.filter(|edit| {
-            edit.op == sync_content::Operation::Upsert
-                && edit.v3.is_some()
-                && edit.blocked.is_none()
-        })
-    }
-
-    #[cfg(feature = "correctness")]
-    pub fn unconfirmed_upload(&self, path: &str) -> Option<(String, String)> {
-        use sync_vault_store::UploadPhase::{Committing, Sending};
-        let db = self.0.db.borrow();
-        let id = db.local.get(path)?;
-        let edit = Self::tracked_upload(db.entries.get(id)?)?;
-        matches!(edit.upload_phase(), Some(Sending | Committing))
-            .then_some((id.clone(), edit.mutation_id))
-    }
-
-    // A move can interrupt sending or a commit awaiting its receipt.
-    // Only the runtime reopening that exact mutation authorizes one retry.
-    #[cfg(feature = "correctness")]
-    pub fn take_reopened(&self, moved: &mut BTreeMap<String, String>) -> bool {
-        use sync_vault_store::UploadPhase::{Committing, Sending};
-        let db = self.0.db.borrow();
-        let mut reopened = false;
-        moved.retain(|id, mutation| {
-            let Some(edit) = db.entries.get(id).and_then(Self::tracked_upload) else {
-                return false;
-            };
-            if edit.mutation_id != *mutation {
-                return false;
-            }
-            reopened |= edit.queued_block() && edit.upload_attempt().is_none();
-            matches!(edit.upload_phase(), Some(Sending | Committing))
-        });
-        reopened
-    }
-
-    // A watcher may request a rescan without replacing the live upload
-    // journal. A later drain must first cancel that exact upload.
-    #[cfg(feature = "correctness")]
-    pub fn dispatched_move_from(&self, path: &str) -> bool {
-        let db = self.0.db.borrow();
-        let Some(record) = db.remote.get(path).and_then(|id| db.entries.get(id)) else {
-            return false;
-        };
-        let state = record.state();
-        state.base.path.as_deref() == Some(path)
-            && state
-                .local
-                .as_ref()
-                .and_then(|l| l.live_path())
-                .is_some_and(|name| name != path)
-            && (state.sending() || state.committing())
+        Ok(self
+            .1
+            .read(&[Lookup::All], vec![db.find(&Lookup::All)])
+            .pop()
+            .unwrap())
     }
 
     pub fn identities(&self) -> BTreeMap<String, String> {
@@ -532,20 +481,19 @@ impl Store {
     pub fn verify(&self, files: &BTreeMap<String, String>, cursor: u64) -> Result<()> {
         let db = self.0.db.borrow();
         if self.cursor_value() != cursor
+            || !self.1.is_empty()
             || !db.pending.is_empty()
             || !db.markers.is_empty()
             || !db.installing.is_empty()
             || !db.mutations.is_empty()
-            || !db.parts.is_empty()
             || db.entries.values().filter(|r| !r.remote_deleted).count() != files.len()
         {
             return Err(format!(
-                "Incomplete store (cursor {}/{cursor}, pending {}, markers {}, installing {}, parts {}, rows {}/{})",
+                "Incomplete store (cursor {}/{cursor}, pending {}, markers {}, installing {}, rows {}/{})",
                 self.cursor_value(),
                 db.pending.len(),
                 db.markers.len(),
                 db.installing.len(),
-                db.parts.len(),
                 db.entries.len(),
                 files.len()
             ).into());
@@ -574,9 +522,8 @@ impl Store {
     }
 }
 
-impl Tables for Store {
-    type Error = Error;
-    async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>> {
+impl Store {
+    fn persisted(&self, lookups: &[Lookup]) -> Vec<Vec<Record>> {
         let db = self.0.db.borrow();
         let rows: Vec<_> = lookups.iter().map(|q| db.find(q)).collect();
         let mut stats = self.metrics().borrow_mut();
@@ -585,7 +532,13 @@ impl Tables for Store {
             stats.id_read_calls += 1;
         }
         stats.store_rows_read += rows.iter().map(Vec::len).sum::<usize>();
-        Ok(rows)
+        rows
+    }
+}
+impl Tables for Store {
+    type Error = Error;
+    async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>> {
+        Ok(self.1.read(lookups, self.persisted(lookups)))
     }
     async fn scan<T: 'static>(
         &self,
@@ -596,11 +549,15 @@ impl Tables for Store {
         let mut stats = self.metrics().borrow_mut();
         stats.store_reads += 1;
         stats.store_rows_read += db.entries.len();
-        Ok(db.entries.values().filter_map(project).collect())
+        if self.1.is_empty() {
+            return Ok(db.entries.values().filter_map(project).collect());
+        }
+        let rows = self.1.read(&[Lookup::All], vec![db.find(&Lookup::All)]);
+        Ok(rows[0].iter().filter_map(project).collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool> {
         let reads = plan.reads();
-        let rows = self.read(&reads.entries).await?;
+        let rows = self.persisted(&reads.entries);
         self.metrics().borrow_mut().store_transactions += 1;
         // A first offline scan can still reference the cached whole file
         // before the V3 session has authenticated and converted its base.
@@ -615,46 +572,20 @@ impl Tables for Store {
         };
         #[cfg(not(feature = "correctness"))]
         let hashes = vec![None; reads.blobs.len()];
-        let Some(writes) = plan.decide(rows, hashes)? else {
+        let Some((writes, changes)) = self.1.decide(&plan, rows, hashes)? else {
             #[cfg(feature = "correctness")]
             self.record(|peer| crate::replay::events::Event::Transaction { peer, rows: None });
             return Ok(false);
         };
         let count = writes.put.len() + writes.remove.len();
         self.0.db.borrow_mut().apply(writes)?;
+        self.1.apply(changes);
         self.metrics().borrow_mut().store_rows_written += count;
         #[cfg(feature = "correctness")]
         self.record(|peer| crate::replay::events::Event::Transaction {
             peer,
             rows: Some(count),
         });
-        Ok(true)
-    }
-    async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .db
-            .borrow()
-            .parts
-            .get(&(entry.into(), mutation.into(), part.into()))
-            .cloned())
-    }
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool> {
-        let mut db = self.0.db.borrow_mut();
-        let key = (entry.into(), mutation.into(), part.into());
-        if db.mutations.get(mutation).map(String::as_str) != Some(entry)
-            || db.parts.get(&key).map(String::as_str) != expected
-        {
-            return Ok(false);
-        }
-        db.parts.insert(key, value.into());
         Ok(true)
     }
 }
@@ -748,16 +679,14 @@ impl PullStore for Store {
 impl coordinator::Store for Store {
     type Error = Error;
     async fn owner(&self, path: &str) -> Result<Option<String>> {
-        Ok(self.0.db.borrow().local.get(path).cloned())
+        Ok(self
+            .find(Lookup::LocalPath(path.into()))
+            .map(|r| r.entry_id))
     }
     async fn path(&self, entry: &str) -> Result<Option<String>> {
         Ok(self
-            .0
-            .db
-            .borrow()
-            .entries
-            .get(entry)
-            .and_then(|r| r.local_path.clone()))
+            .find(Lookup::Id(entry.into()))
+            .and_then(|r| r.local_path))
     }
     fn stale(&self) -> Error {
         Error::StaleFile

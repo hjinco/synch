@@ -5,7 +5,7 @@ use crate::transfer::v2::push::whole::admission::UploadResult;
 use sync_content::ContentRef;
 
 /// Local evidence for a v2 commit. A retry can rely on a previous successful
-/// PUT, but both paths must still verify the current source.
+/// PUT, but both paths need a verified source.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PublicationProof {
     CommittedBase,
@@ -60,7 +60,6 @@ impl Uploads {
         let key = (vault.to_owned(), blob.to_owned());
         let uploaded = || reuse_base || self.contains(&key);
         let encrypt = !uploaded() || (retain && !transfer.cached(vault));
-        // Even a cache hit must read and verify the live file before commit.
         let verified = transfer.verify(encrypt).await?;
         let reusable = uploaded();
         Ok(verified.map_ready(|()| {

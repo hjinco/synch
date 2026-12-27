@@ -294,7 +294,7 @@ fn legacy_edit_survives_exclusion_and_resource_deferral_then_converts() {
     a.edit(b"changed");
     a.edit_at(id(3), "other.md", b"other");
     block(&a, id(3), "incompatible_path");
-    let other = a.0.tables.get(&id(3).to_string()).unwrap();
+    let mut other = a.0.tables.get(&id(3).to_string()).unwrap();
     let saved = a.state();
     a.0.excluded.replace(vec!["notes/".into()]);
     let queue = a.queue();
@@ -316,6 +316,10 @@ fn legacy_edit_survives_exclusion_and_resource_deferral_then_converts() {
         pending.hash,
         Some(digest(&FileDigest::of(b"latest").sha256))
     );
+    // Reopening a rejected commit rescans file stats without changing
+    // the blocked mutation on the unrelated file.
+    other.local_mtime = Some(99.);
+    other.local_size = Some(5.);
     assert_eq!(a.0.tables.get(&id(3).to_string()).unwrap(), other);
 }
 

@@ -245,7 +245,7 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     });
   }
 
-  it("recovers a lost batch PUT response after restart without sending sealed bodies again", async () => {
+  it.each(["retry", "restart"])("reuploads pending notes after a lost batch PUT on %s", async mode => {
     const sender = await setup();
     const notes = Array.from({ length: 32 }, (_, index) => `retry-${index}.md`);
     for (const note of notes) await sender.vault.save(note, encode(note));
@@ -259,11 +259,16 @@ describe.each(["desktop", "mobile"])("v3 block batches on %s", platform => {
     });
     expect((await sender.runtime.syncOnce(undefined)).complete).toBe(false);
     expect(lost).toBe(true);
-    expect((await sender.store.listDirtyEntries()).length).toBeGreaterThan(0);
-    await sender.close();
-    const resumed = await setup(undefined, sender);
+    const pending = await sender.store.listDirtyEntries();
+    expect(pending.length).toBeGreaterThan(0);
+    const previous = mode === "restart" ? 0 : network.uploads.length;
+    let resumed = sender;
+    if (mode === "restart") {
+      await sender.close();
+      resumed = await setup(undefined, sender);
+    }
     expect((await resumed.runtime.syncOnce(undefined)).complete, String(resumed.device.errors)).toBe(true);
-    expect(network.uploads.length + resumed.device.network.uploads.length).toBe(notes.length);
+    expect(resumed.device.network.uploads).toHaveLength(previous + pending.length);
     expect(await resumed.store.getCursor()).toBe(notes.length);
     expect(await resumed.store.listDirtyEntries()).toEqual([]);
     const peer = await setup(undefined, { remote: sender.remote });

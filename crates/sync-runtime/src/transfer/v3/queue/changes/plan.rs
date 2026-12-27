@@ -73,7 +73,6 @@ pub(super) fn plan_change(
         has_digest: local.hash.is_some(),
         same_content_as_base: local.hash == base.hash && local.v3 == base.v3,
         same_path_as_base: local.path == base.path,
-        at_target: local.live_path() == Some(path),
         legacy_identity_matches: base.v3.is_none()
             && local.legacy_identity().is_some()
             && local.blob_id == base.blob_id,
@@ -87,7 +86,6 @@ pub(super) fn plan_change(
         possible_echo: dispatch::possible_echo(p, row),
         queued: p.queued_block(),
         displacing: p.displacing(),
-        attempted: p.upload_attempt().is_some(),
     });
     let snapshot = Snapshot {
         base_revision: base.revision,

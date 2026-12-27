@@ -159,7 +159,9 @@ impl activity::Host<crate::store::Store> for crate::app::App {
         &self,
         store: &crate::store::Store,
     ) -> Result<sync_vault_store::Progress, JsValue> {
-        crate::local::decode(store.counts().await?)
+        let mut counts: sync_vault_store::Progress = crate::local::decode(store.counts().await?)?;
+        counts.add(store.edits().progress());
+        Ok(counts)
     }
 
     fn publish(&self, snapshot: activity::Snapshot) -> Result<(), JsValue> {

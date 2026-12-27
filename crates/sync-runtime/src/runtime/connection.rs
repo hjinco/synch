@@ -151,7 +151,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
         self.activities.borrow_mut().invalidate();
         let runtime = self.clone();
-        self.session.scheduler.shutdown(
+        let shutdown = self.session.scheduler.shutdown(
             move || {
                 // Admission is closed before any rejection or socket callback
                 // can reenter. Cancel sockets immediately, even with active I/O.
@@ -165,6 +165,16 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 }
             },
             release,
-        )
+        );
+        async move {
+            let result = shutdown.await;
+            // A caller can retain the disposed runtime to close its store later.
+            // Release the shared coordinator so it cannot keep a dead session's
+            // upload attempts alive when the store is reopened.
+            if let Some((_, coordinator)) = self.store.borrow_mut().as_mut() {
+                *coordinator = Default::default();
+            }
+            result
+        }
     }
 }

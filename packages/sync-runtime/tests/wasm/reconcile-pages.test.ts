@@ -48,7 +48,10 @@ it("reads the attachment only for the first v3 draft of each scan", async ({ onT
   expect(write).not.toHaveBeenCalled();
   expect((await syncRuntime.reconcileOnce()).filesQueuedForUpsert).toBe(1);
   expect(read).toHaveBeenCalledTimes(4);
-  expect(await store.listDirtyEntries()).toHaveLength(25);
+  expect(write).not.toHaveBeenCalled();
+  expect(await syncRuntime.hasPendingMutations()).toBe(true);
+  expect(await store.readEntries(["all"])).toEqual([[]]);
+  expect((await syncRuntime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
 });
 
 it.for([false, true])("preserves v2 and v3 identities when refreshing only a fractional mtime (paired=%s)", async (paired, { store }) => {

@@ -33,6 +33,34 @@ it("starts one JS polling timer and clears it on stop", async ({ sync }) => {
   expect(listFiles).toHaveBeenCalledOnce();
 });
 
+it("discovers a missed ordinary create without rereading unchanged notes or requiring hidden folders", async ({ sync, store }) => {
+  useTestTimers();
+  const stable = localFile("known.md", encodeUtf8("old"));
+  await store.upsertEntry(syncedEntry({
+    entryId: crypto.randomUUID(), path: stable.path, hash: await hashBytes(await stable.readBytes()),
+    blobId: "blob", localMtime: stable.mtime, localSize: stable.size,
+  }));
+  const read = vi.spyOn(stable, "readBytes");
+  const files = [stable];
+  const listFiles = vi.fn(async () => files.slice());
+  const queued = createDeferred();
+  const loop = await sync.create({
+    scanner: { listFiles }, selection: { fileRules: { includedHiddenFolders: [] }, vaultConfigRules: { enabled: false } },
+    shouldDeferSyncWork: () => true, onLocalChangeQueued: queued.resolve, onError: queued.reject,
+  });
+  await loop.startAutoSync();
+  files.push(localFile("missed.md", encodeUtf8("new")));
+  await vi.advanceTimersByTimeAsync(14 * 60_000);
+  expect(listFiles).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await queued.promise;
+  expect(listFiles).toHaveBeenCalledTimes(2);
+  expect(read).not.toHaveBeenCalled();
+  expect(await store.listDirtyEntries()).toMatchObject([{ hash: await hashBytes(encodeUtf8("new")), op: "upsert" }]);
+  const [rows] = await store.readEntries(["all"]);
+  expect(rows.some(row => row.localPath === "missed.md")).toBe(false);
+});
+
 it("checks hidden files and settings without reopening the index until the full scan is due", async ({ sync, store }) => {
   useTestTimers();
   const files = ["note.md", ".assets/note.md", ".obsidian/app.json"].map(path => localFile(path, encodeUtf8("file")));

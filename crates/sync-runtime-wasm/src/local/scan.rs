@@ -54,6 +54,7 @@ impl sync_runtime::session::ScanHost for Run {
     type Listing = crate::local::Io<crate::local::ScanSource>;
     async fn poll_unchanged(&self) -> bool {
         let cache = self.scans.current();
+        cache.uploads.clear();
         let Some(snapshot) = cache.poll.borrow().clone() else {
             return false;
         };
@@ -64,6 +65,9 @@ impl sync_runtime::session::ScanHost for Run {
                 .is_ok_and(|r| Rc::ptr_eq(&r, &snapshot.rules))
         {
             return false;
+        }
+        if !snapshot.rules.rules.needs_polling() {
+            return true;
         }
         let scan = Scan::from(self.vault.clone());
         let stages =
@@ -109,10 +113,7 @@ impl sync_runtime::session::ScanHost for Run {
         Ok((options, async move || {
             let protocol = self.edit_protocol().await?;
             let started = js_sys::Date::now();
-            let watch = rules
-                .rules
-                .needs_polling()
-                .then(|| crate::coordinator::for_store(&store).watch_poll(&rules.rules.config_dir));
+            let watch = crate::coordinator::for_store(&store).watch_poll(&rules.rules.config_dir);
             let listing = stages
                 .disk(async |hold| {
                     Ok(
@@ -123,14 +124,14 @@ impl sync_runtime::session::ScanHost for Run {
                 })
                 .await?;
             let files = listing.poll_snapshot();
-            let poll = watch
-                .filter(|_| !files.is_null_or_undefined())
-                .map(|watch| PollSnapshot {
+            let poll = (!rules.rules.needs_polling() || !files.is_null_or_undefined()).then(|| {
+                PollSnapshot {
                     rules: rules.clone(),
                     watch,
                     started,
                     files,
-                });
+                }
+            });
             let mut io = crate::local::Io::with_cipher(
                 scan.clone().into(),
                 store.clone(),

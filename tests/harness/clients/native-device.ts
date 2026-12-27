@@ -102,7 +102,11 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
       const pending = draft.size !== baseline.files.size ||
         [...baseline.files].some(([name, bytes]) => !draft.get(name)?.equals(bytes));
       expect(await peer.offlineScan()).toMatchObject({ uploads: 0, commits: 0, cursor: baseline.cursor, pending });
-      expect(await peer.inspect()).toMatchObject({ cursor: baseline.cursor, pending });
+      // A separate CLI invocation only sees durable moves and deletes.
+      const stored = await peer.inspect();
+      expect(stored.cursor).toBe(baseline.cursor);
+      if (!pending) expect(stored.pending).toBe(false);
+      expect(await snapshot(peer)).toEqual(draft);
     },
     async manualSync() { await peer.sync(); },
     transfers: {
@@ -112,10 +116,14 @@ export function nativeDevice(peer: Peer, initial: Scenario["initial"], cursor: n
       async duringTransfer(transfer, edit) {
         let disk = await snapshot(peer);
         const state: NativeState = await peer.during(transfer, async cursor => {
-          await observeProgress(disk, cursor);
+          const source = await observeProgress(disk, cursor);
+          // With no watcher the pending upload publishes this version. The
+          // next scan must compare the later disk edit against that revision.
+          if (transfer === "upload") baseline.files = source;
           await edit({ rename: (from, to) => move(peer, from, to), remove });
           disk = await snapshot(peer);
         });
+        if (transfer === "upload") expect(state.cursor).toBe(baseline.cursor + 1);
         // Record unwatched changes before another action can reuse a name.
         const stats: NativeState = await peer.offlineScan();
         expect(stats).toMatchObject({ uploads: 0, commits: 0, cursor: state.cursor });

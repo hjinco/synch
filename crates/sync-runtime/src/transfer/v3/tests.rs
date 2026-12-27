@@ -153,7 +153,6 @@ struct Device {
     budget: ByteBudget<Vec<u8>, String>,
     stages: Option<StageQueue<Vec<u8>, String>>,
     cipher: Cipher<MappedCrypto>,
-    cache: Rc<sync_resources::memory::CiphertextCache<Vec<u8>, String>>,
     next: Cell<u32>,
     v2: Cell<bool>,
     now: Cell<u64>,
@@ -201,7 +200,6 @@ impl Client {
             }),
             writer,
             stages: budget.stages(),
-            cache: Rc::new(budget.create_cache(1024).unwrap()),
             budget,
             cipher: Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![1; 32])),
             next: Cell::new(10),
@@ -262,7 +260,10 @@ impl Platform for Client {
     fn cipher(&self) -> &Cipher<MappedCrypto> {
         &self.0.cipher
     }
-    fn cancellation_session(&self) -> Result<NegotiatedSession, String> {
+    fn session(&self, _: &str, direction: Direction) -> Result<NegotiatedSession, String> {
+        if direction == Direction::Upload && self.0.server.deny_upload.get() {
+            return Err("Upload disabled".into());
+        }
         Ok(NegotiatedSession {
             capabilities: Capabilities {
                 block_put_batch: self.0.server.batch_put.enabled.get().then_some(
@@ -288,20 +289,9 @@ impl Platform for Client {
             },
         })
     }
-    fn session(&self, _: &str, direction: Direction) -> Result<NegotiatedSession, String> {
-        if direction == Direction::Upload && self.0.server.deny_upload.get() {
-            return Err("Upload disabled".into());
-        }
-        self.cancellation_session()
-    }
 }
 
 impl Worker for Client {
-    fn cache(
-        &self,
-    ) -> Result<Rc<sync_resources::memory::CiphertextCache<Vec<u8>, String>>, String> {
-        Ok(self.0.cache.clone())
-    }
     fn budget(&self) -> &ByteBudget<Vec<u8>, String> {
         &self.0.budget
     }
@@ -563,9 +553,6 @@ impl FileTarget for Client {
         }
         writes
     }
-    fn journal_full(error: &String) -> bool {
-        error == "Upload journal full"
-    }
     async fn restore_capture(
         &self,
         path: &str,
@@ -612,6 +599,7 @@ impl Host for Client {
         grant: &sync_resources::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
+        _reuse_observation: bool,
     ) -> std::result::Result<impl manifest::Source<Error = String, Bytes = Self::Bytes>, String>
     {
         manifests::Snapshot::open(self.clone(), grant, path, expected).await
@@ -746,7 +734,7 @@ impl http::Host for Client {
                 let h = r.headers();
                 let transfer = &h["x-synch-mutation-id"];
                 let state = self.0.tables.get(&h["x-synch-entry-id"]).unwrap().state();
-                assert_eq!(state.dirty.unwrap().mutation_id, *transfer);
+                assert!(state.dirty.as_ref().unwrap().queued_block());
                 assert_eq!(r.path(), format!("/v1/sync/transfers/{transfer}"));
                 if let Some(bytes) = body {
                     s.pause_note.check().await;
@@ -850,24 +838,6 @@ fn authenticated_round_trip_and_idempotent_echo() {
 }
 
 #[test]
-fn lost_upload_response_resumes_from_sealed_status_after_restart() {
-    let server = Rc::<Server>::default();
-    server.lose_put.set(true);
-    let a = Client::new(&server);
-    assert!(a.push(0, b"note").is_err());
-    let pending = a.state().dirty.unwrap();
-    let b = Client::new(&server);
-    a.0.tables.reopen_into(&b.0.tables);
-    assert!(b.push(0, b"another").is_err());
-    assert_eq!(b.push(0, b"note"), Ok(33));
-    assert_eq!(server.puts.get(), 1);
-    assert_eq!(
-        server.commit.borrow()["encryptedMetadata"],
-        pending.encrypted_metadata
-    );
-}
-
-#[test]
 fn changed_source_and_unsealed_transfer_never_commit() {
     for edit in [true, false] {
         let server = Rc::<Server>::default();
@@ -876,8 +846,8 @@ fn changed_source_and_unsealed_transfer_never_commit() {
         let a = Client::new(&server);
         assert!(a.push(0, b"note").is_err());
         assert!(server.commit.borrow().is_null());
-        assert_eq!(server.cancelled.get(), edit);
-        assert_eq!(a.state().editable_v3(crate::VAULT_KEY_VERSION), edit);
+        assert!(server.cancelled.get());
+        assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
         if edit {
             server.edit_on_put.set(false);
             assert_eq!(a.push(0, b"edited"), Ok(33));
@@ -891,7 +861,7 @@ fn changed_source_and_unsealed_transfer_never_commit() {
 }
 
 #[test]
-fn wrong_ack_requires_an_authenticated_matching_revision() {
+fn wrong_ack_keeps_the_upload_commit_until_an_authenticated_echo_arrives() {
     let server = Rc::<Server>::default();
     server.wrong_ack.set(true);
     let a = Client::new(&server);
@@ -901,8 +871,10 @@ fn wrong_ack_requires_an_authenticated_matching_revision() {
     remote.revision += 1;
     assert!(block_on(a.blocks().install(&remote)).is_err());
     assert!(a.state().dirty.is_some());
+    assert!(a.state().dirty.unwrap().upload_commit());
     block_on(a.blocks().install(&server.remote())).unwrap();
     assert!(a.state().dirty.is_none());
+    assert_eq!(a.received(), b"note");
     assert_eq!(server.gets.get(), 0);
 }
 
@@ -942,159 +914,39 @@ fn rejects_legacy_session_and_stale_base_before_put() {
 }
 
 #[test]
-fn missing_block_reuses_only_the_original_ciphertext() {
-    let s = Rc::<Server>::default();
-    s.open.set(true);
+fn accepted_edits_queue_the_new_bytes_across_restart() {
+    let s = Rc::default();
     let a = Client::new(&s);
-    assert!(a.push(0, b"note").is_err());
-    let bytes = s.body.borrow().clone();
-    assert_eq!(s.puts.get(), 1);
-    s.open.set(false);
-    assert_eq!(a.push(0, b"note"), Ok(33));
-    assert_eq!(s.puts.get(), 2);
-    assert_eq!(*s.body.borrow(), bytes);
-}
-
-#[test]
-fn an_open_block_without_retry_bytes_requires_confirmed_cancellation_and_fresh_ids() {
-    let s = Rc::<Server>::default();
-    s.open.set(true);
-    let a = Client::new(&s);
-    assert!(a.push(0, b"note").is_err());
-    let old = a.state();
-    let bytes = s.body.borrow().clone();
+    s.edit_on_commit.set(true);
+    a.push(0, b"note").unwrap();
+    assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
+    block_on(a.blocks().install(&s.remote())).unwrap();
+    let state = a.state();
+    assert_eq!(state.base.revision, 1);
+    assert_eq!(
+        state.base.hash,
+        Some(digest(&FileDigest::of(b"note").sha256))
+    );
+    let dirty = state.dirty.unwrap();
+    assert!(dirty.queued_block());
+    assert_eq!(dirty.base_revision, 1);
+    assert_eq!(
+        dirty.hash,
+        Some(digest(&FileDigest::of(b"late edit").sha256))
+    );
+    assert_eq!(s.gets.get(), 0);
     let b = Client::new(&s);
     a.0.tables.reopen_into(&b.0.tables);
-    b.0.next.set(500);
-    s.open.set(false);
-    s.cancel_error.set(true);
-    assert_eq!(b.push(0, b"note"), Err("lost cancellation".into()));
-    assert_eq!(b.state(), old);
-    assert_eq!(s.puts.get(), 1);
-    s.cancel_error.set(false);
-    assert_eq!(b.push(0, b"note"), Ok(33));
-    assert!(s.cancelled.get());
-    assert_eq!(s.puts.get(), 2);
-    assert_ne!(
-        s.commit.borrow()["mutationId"],
-        old.upload_id().unwrap().to_string()
-    );
-    assert_ne!(b.state().base.v3, old.dirty.unwrap().v3);
-    assert_ne!(*s.body.borrow(), bytes);
-}
-
-#[test]
-fn failed_cancellation_keeps_the_journal() {
-    let s = Rc::<Server>::default();
-    s.edit_on_put.set(true);
-    s.cancel_error.set(true);
-    let a = Client::new(&s);
-    assert_eq!(a.push(0, b"note"), Err("lost cancellation".into()));
-    assert!(a.state().dirty.is_some());
-    assert!(s.commit.borrow().is_null());
-}
-
-#[test]
-fn accepted_and_reconciled_edits_queue_the_new_bytes_across_restart() {
-    for lost in [false, true] {
-        let s = Rc::<Server>::default();
-        let a = Client::new(&s);
-        s.edit_on_commit.set(true);
-        s.wrong_ack.set(lost);
-        assert_eq!(a.push(0, b"note").is_err(), lost);
-        assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
-        block_on(a.blocks().install(&s.remote())).unwrap();
-        let state = a.state();
-        assert_eq!(state.base.revision, 1);
-        assert_eq!(
-            state.base.hash,
-            Some(digest(&FileDigest::of(b"note").sha256))
-        );
-        let dirty = state.dirty.unwrap();
-        assert!(dirty.queued_block());
-        assert_eq!(dirty.base_revision, 1);
-        assert_eq!(
-            dirty.hash,
-            Some(digest(&FileDigest::of(b"late edit").sha256))
-        );
-        assert_eq!(s.gets.get(), 0);
-        let b = Client::new(&s);
-        a.0.tables.reopen_into(&b.0.tables);
-        b.0.next.set(100);
-        s.edit_on_commit.set(false);
-        s.wrong_ack.set(false);
-        let latest = if lost {
-            b"newer save".as_slice()
-        } else {
-            b"late edit"
-        };
-        assert_eq!(b.push(1, latest), Ok(33));
-        assert_eq!(b.state().base.revision, 2);
-        assert_eq!(
-            b.state().base.hash,
-            Some(digest(&FileDigest::of(latest).sha256))
-        );
-        assert!(b.state().dirty.is_none());
-    }
-}
-
-#[test]
-fn missing_transfer_needs_a_definitive_rejection_before_changing_ids() {
-    for restart in [false, true] {
-        let s = Rc::<Server>::default();
-        let a = Client::new(&s);
-        let bytes = vec![0; if restart { 4 } else { 1024 }];
-        s.lose_put.set(true);
-        assert!(a.push(0, &bytes).is_err());
-        let mut old = a.state().dirty.unwrap();
-        let b = if restart {
-            let b = Client::new(&s);
-            a.0.tables.reopen_into(&b.0.tables);
-            b.0.next.set(100);
-            b
-        } else {
-            a
-        };
-        s.lose_put.set(false);
-        s.status_error.set(Some("upload_not_found"));
-        s.reject_once.set(Some("mutation_conflict"));
-        assert_eq!(b.push(0, &bytes), Err("mutation_conflict".into()));
-        let replay = b.state();
-        assert!(replay.committing());
-        assert!(replay.matches_upload(b.blocks().vault));
-        // Compare all pending fields, including the markers omitted from JSON.
-        // Reopening both snapshots removes the phase guard and resets the queue flag.
-        let mut lookup = replay.dirty.unwrap();
-        assert_eq!(lookup.queued_block(), old.queued_block());
-        lookup.reopen();
-        old.reopen();
-        assert_eq!(lookup, old);
-        assert_eq!(s.puts.get(), 1);
-        s.reject_once.set(Some("invalid_upload"));
-        assert_eq!(b.push(0, &bytes), Ok(33));
-        assert_ne!(s.commit.borrow()["mutationId"], old.mutation_id);
-        assert_ne!(b.state().base.v3, old.v3);
-        assert_eq!(s.puts.get(), 2);
-        assert!(b.state().dirty.is_none());
-    }
-}
-
-#[test]
-fn exact_receipt_replay_requires_typed_absence() {
-    let s = Rc::<Server>::default();
-    let a = Client::new(&s);
-    s.wrong_ack.set(true);
-    assert!(a.push(0, b"note").is_err());
-    s.wrong_ack.set(false);
-    let original = s.commit.take();
+    b.0.next.set(100);
     s.edit_on_commit.set(false);
-    s.status_error.set(Some("http_404"));
-    assert!(a.push(0, b"note").is_err());
-    assert!(s.commit.borrow().is_null());
-    s.status_error.set(Some("upload_not_found"));
-    assert_eq!(a.push(0, b"note"), Ok(33));
-    assert_eq!(original, *s.commit.borrow());
-    assert_eq!(s.puts.get(), 1);
+    let latest = b"late edit";
+    assert_eq!(b.push(1, latest), Ok(33));
+    assert_eq!(b.state().base.revision, 2);
+    assert_eq!(
+        b.state().base.hash,
+        Some(digest(&FileDigest::of(latest).sha256))
+    );
+    assert!(b.state().dirty.is_none());
 }
 
 #[test]
@@ -1135,32 +987,9 @@ fn interrupted_install_reopens_with_verified_bytes_and_no_second_write() {
 }
 
 #[test]
-fn retry_after_lost_put_requires_authorized_absence_and_preserves_ciphertext() {
-    let s = Rc::<Server>::default();
-    let a = Client::new(&s);
-    s.lose_put.set(true);
-    assert!(a.push(0, b"note").is_err());
-    let original = s.body.borrow().clone();
-    s.lose_put.set(false);
-    s.status_error.set(Some("http_404"));
-    assert!(a.push(0, b"note").is_err());
-    assert_eq!(s.puts.get(), 1);
-    s.status_error.set(Some("upload_not_found"));
-    assert_eq!(a.push(0, b"note"), Ok(33));
-    assert_eq!(s.puts.get(), 2);
-    assert_eq!(*s.body.borrow(), original);
-}
-
-#[test]
-fn expired_receipts_and_unsupported_creation_remain_pending() {
-    let s = Rc::<Server>::default();
-    let a = Client::new(&s);
-    s.wrong_ack.set(true);
-    assert!(a.push(0, b"note").is_err());
-    s.wrong_ack.set(false);
-    a.0.now.set(86_400_100);
-    assert!(a.push(0, b"note").is_err());
-    assert!(a.state().dirty.is_some());
+fn unsupported_creation_remains_pending() {
+    let s = Rc::default();
+    Client::new(&s).push(0, b"note").unwrap();
     let b = Client::new(&s);
     b.writer().conditional.set(false);
     assert!(block_on(b.blocks().install(&s.remote())).is_err());
@@ -1214,11 +1043,16 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
             let client = Client::with_budget(&server, budget.clone());
             client.0.upload_limit.set(read_limit);
             if available < required {
+                let blocks = client.blocks();
+                let file = FileDigest::of(b"note");
+                let draft = block_on(blocks.new_draft(id(2), "test.bin", file)).unwrap();
+                block_on(blocks.write_block(draft)).unwrap();
+                let before = budget.metrics().unwrap().grants;
                 assert_eq!(
-                    client.push(0, b"note"),
-                    Err("Upload exceeds the device memory budget".into())
+                    block_on(blocks.push_checked(id(2), "test.bin", file, &client.state(), false)),
+                    Ok(None)
                 );
-                assert_eq!(budget.metrics().unwrap().grants, 0);
+                assert_eq!(budget.metrics().unwrap().grants, before);
                 assert_eq!(client.0.snapshot_reads.get(), 0);
                 assert!(server.requests.borrow().is_empty());
                 continue;
@@ -1226,9 +1060,9 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
 
             // Only the protected byte is free beyond the cost of this upload.
             let peer = block_on(budget.request_bulk(1)).unwrap();
-            client.write(b"note");
+            client.write_at("test.bin", b"note");
             let blocks = client.blocks();
-            let mut push = Box::pin(blocks.push(id(2), PATH, 0, FileDigest::of(b"note")));
+            let mut push = Box::pin(blocks.push(id(2), "test.bin", 0, FileDigest::of(b"note")));
             assert!(push.as_mut().now_or_never().is_none());
             assert_eq!(budget.pending(), 1);
             assert_eq!(client.0.snapshot_reads.get(), 0);
@@ -1242,7 +1076,7 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
 }
 
 #[test]
-fn cancelled_put_keeps_the_transport_copy_and_returns_the_original_to_cache() {
+fn cancelled_put_charges_only_the_live_transport_copy() {
     use futures_util::FutureExt;
     let server = Rc::<Server>::default();
     let client = Client::new(&server);
@@ -1257,7 +1091,7 @@ fn cancelled_put_keeps_the_transport_copy_and_returns_the_original_to_cache() {
     assert_eq!(budget.usage().cached, 0.);
     drop(push);
     assert_eq!(budget.usage().retained, size);
-    assert_eq!(budget.usage().cached, size);
+    assert_eq!(budget.usage().cached, 0.);
     assert_eq!(budget.usage().reserved, SLOT as f64);
     let next = budget.request_bulk(SLOT);
     assert_eq!(budget.pending(), 1);

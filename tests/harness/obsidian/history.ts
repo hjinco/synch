@@ -348,7 +348,7 @@ export function history({ setup, baseUrl }: Context) {
     expect(restoreRequests(a)).toHaveLength(1);
   });
 
-  it("replays the original receipt when a later edit hides an interrupted acknowledgement", async () => {
+  it("applies a peer edit without re-uploading an unacknowledged first revision", async () => {
     const b = await setup();
     const name = "receipt.md";
     const submitted = encode("submitted\n");
@@ -368,6 +368,8 @@ export function history({ setup, baseUrl }: Context) {
     expect(interrupted).toBe(true);
     expect(result.complete).toBe(false);
     b.store.transactEntries = transact;
+    const [[original]] = await b.store.readEntries(["all"]);
+    expect(original).toMatchObject({ localPath: name, baseRevision: 0, uploadCommitMutationId: original.pendingMutationId });
     await b.close();
     const a = await setup(undefined, { remote: b.remote });
     await a.runtime.pullOnlyOnce();
@@ -376,16 +378,13 @@ export function history({ setup, baseUrl }: Context) {
 
     const next = await setup(undefined, b);
     expect((await next.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
-    const commits = (client: Replica) => client.device.network.sent
-      .map(frame => JSON.parse(frame)).filter(frame => frame.type === "commit_mutations")
-      .flatMap(frame => frame.mutations);
-    expect(commits(b)).toHaveLength(1);
-    expect(commits(next)).toEqual(commits(b));
     expect(next.device.network.uploads).toHaveLength(0);
+    const [rows] = await next.store.readEntries(["all"]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ entryId: original.entryId, localPath: name, baseRevision: 2 });
+    expect(rows[0].pendingStatus).toBeUndefined();
+    expect(rows[0]).not.toHaveProperty("uploadCommitMutationId");
     expect(await next.vault.adapter.readBytes(name)).toEqual(current);
-    const [[restored]] = await next.store.readEntries(["all"]);
-    expect(restored.pendingStatus).toBeUndefined();
-    expect(restored).toMatchObject({ baseRevision: 2 });
     expect(await next.store.getCursor()).toBe(2);
     expect(await next.store.deferredFiles.list()).toEqual([]);
   });
@@ -451,7 +450,8 @@ export function history({ setup, baseUrl }: Context) {
     await sender.runtime.syncOnce(undefined);
     await peer.runtime.syncOnce(undefined);
     const [pending] = await peer.store.readEntries(["all"]);
-    expect(pending).toMatchObject([{ pendingStatus: "pending", baseRevision: 1, baseHash: hash(base), localHash: hash(mine) }]);
+    expect(pending).toMatchObject([{ baseRevision: 1, baseHash: hash(base), localHash: hash(base) }]);
+    expect(await peer.store.listDirtyEntries()).toMatchObject([{ hash: hash(mine), baseRevision: 1 }]);
     await peer.close();
     const next = await setup(undefined, peer);
     await next.runtime.syncOnce(undefined);

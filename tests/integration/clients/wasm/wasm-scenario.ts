@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import type { Device } from "../../../harness/device";
 import type { SyncWorld } from "../../../harness/world";
 import type { Scenario } from "../../../contracts/typescript/schema";
-import { executeActions, expectIdentities, fileBytes, type TestDevice } from "../../../contracts/typescript/runner";
+import { executeActions, expectScenario, fileBytes, type TestDevice } from "../../../contracts/typescript/runner";
 
 function files(entries: Scenario["initial"]) {
   return Object.fromEntries(entries.map(file => [file.path, fileBytes(file.content)]));
@@ -10,7 +10,6 @@ function files(entries: Scenario["initial"]) {
 
 function wasmDevice(world: SyncWorld, device: Device): TestDevice {
   let peer = device;
-  let unconfirmed = false;
   const syncOnce = () => peer.runtime.syncOnce(undefined);
   const reopen = async () => { peer = await world.reopen(peer); };
   async function rename(from: string, to: string, observed: boolean) {
@@ -22,17 +21,7 @@ function wasmDevice(world: SyncWorld, device: Device): TestDevice {
     await (observed ? peer : peer.vault).remove(path);
   }
   return {
-    async write(path, bytes) {
-      try {
-        await peer.write(path, bytes);
-      } catch (error) {
-        // A lost receipt can block the next event. Require the new bytes
-        // on disk before resuming the original request.
-        if (!unconfirmed ||
-          !(error instanceof Error && "unresolvedEdit" in error && error.unresolvedEdit === "revision")) throw error;
-        expect(Buffer.from(await peer.vault.readBytes(path))).toEqual(Buffer.from(bytes));
-      }
-    },
+    write: (path, bytes) => peer.write(path, bytes),
     writeUnnoticed: (path, bytes) => peer.vault.writeBinary(path, bytes),
     rename: (from, to) => rename(from, to, true),
     remove: path => remove(path, true),
@@ -49,16 +38,12 @@ function wasmDevice(world: SyncWorld, device: Device): TestDevice {
           rename: (from, to) => rename(from, to, false),
           remove: path => remove(path, false),
         }));
-        if (transfer === "upload") {
-          // The edit removed the source during verification. The one-shot
-          // sync must report the deferred read even if it published the edit.
-          expect(result.complete).toBe(false);
-          expect(peer.diagnostics.getSnapshot().text).toMatch(/file_snapshot_changed .*stage="verify" check="missing"/);
-          expect(peer.errors).toEqual([]);
-        } else {
-          expect(result.complete).toBe(true);
-        }
+        // This disk-only edit deliberately sends no event. The current
+        // upload finishes, then the scan queues the move or deletion.
+        expect(result.complete).toBe(true);
+        expect(peer.errors).toEqual([]);
         await peer.runtime.reconcileOnce();
+        if (transfer === "upload") expect(await peer.runtime.hasPendingMutations()).toBe(true);
       },
       async reopenDuringTransfer(transfer) {
         const snapshot = async () => ({ files: await peer.snapshot(), cursor: await peer.store.getCursor() });
@@ -77,7 +62,6 @@ function wasmDevice(world: SyncWorld, device: Device): TestDevice {
         expect(lost).toBeGreaterThan(0);
         expect(result.complete).toBe(false);
         await reopen();
-        unconfirmed = true;
       },
     },
   };
@@ -92,8 +76,7 @@ export async function runScenario(world: SyncWorld, scenario: Scenario) {
   if (sync === "automatic") await world.waitForAutomaticSync(before + scenario.changes);
   else if (sync === "together") await world.converge();
   else await world.syncInOrder(...sync.map(participant));
-  const ids = await world.expectFiles(files(scenario.expected), before + scenario.changes);
-  expectIdentities(scenario, initial, ids);
+  expectScenario(scenario, await world.observe(), initial, before + scenario.changes);
   await world.join();
   await world.resyncAndExpectStable();
 }

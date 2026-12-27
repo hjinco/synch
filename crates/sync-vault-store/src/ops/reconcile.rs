@@ -11,14 +11,10 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-/// Supplied by the runtime for trusted local edits. Host updates cannot
-/// grant themselves an unsent marker or permission to replace a v3 draft.
-#[derive(Clone, Copy, Debug)]
-pub struct EditPolicy {
-    /// Track fresh v2 edits that have never reached the transport.
-    pub track_v2: bool,
-    /// The metadata and content key available to the editing session.
-    pub key_version: KeyVersion,
+#[derive(Debug)]
+enum LocalEdit {
+    V2,
+    V3(KeyVersion),
 }
 
 /// Host update format. `deleteEntry` removes the entire entry. Otherwise a
@@ -30,9 +26,9 @@ pub struct EditPolicy {
 pub struct Reconcile {
     // Only an internal local edit can be known never to have been dispatched.
     #[serde(skip)]
-    pub(crate) local_v3_key: Option<KeyVersion>,
+    edit: Option<LocalEdit>,
     #[serde(skip)]
-    queue_v2: bool,
+    pub(super) replaces_move: bool,
     pub entry_id: String,
     #[serde(default)]
     pub local: Option<Row>,
@@ -51,14 +47,31 @@ pub struct Reconcile {
 }
 
 impl Reconcile {
-    fn local(update: Update, policy: EditPolicy) -> Self {
-        let pending = update.dirty.as_ref().map(|d| &d.pending);
-        let cancel_v3 =
-            update.delete_entry && update.local.as_ref().is_some_and(|l| l.v3.is_some());
-        let queue_v3 = cancel_v3 || pending.is_some_and(|p| p.v3.is_some());
+    pub(super) fn local_edit(&self) -> bool {
+        self.edit.is_some() && !self.require_base_blob && !self.replaces_move
+    }
+
+    pub(crate) fn local_v3_key(&self) -> Option<KeyVersion> {
+        match self.edit {
+            Some(LocalEdit::V3(key)) => Some(key),
+            _ => None,
+        }
+    }
+
+    fn local(update: Update, key: KeyVersion) -> Self {
+        let edit = match &update.dirty {
+            Some(d) if d.pending.v3.is_none() => Some(LocalEdit::V2),
+            Some(_) => Some(LocalEdit::V3(key)),
+            None if update.delete_entry
+                && update.local.as_ref().is_some_and(|l| l.v3.is_some()) =>
+            {
+                Some(LocalEdit::V3(key))
+            }
+            None => None,
+        };
         Self {
-            queue_v2: policy.track_v2 && pending.is_some_and(|p| p.v3.is_none()),
-            local_v3_key: queue_v3.then_some(policy.key_version),
+            replaces_move: update.replaces_move,
+            edit,
             entry_id: update.entry_id,
             local: update.local,
             dirty: update.dirty.map(|d| Some(Mutation::from(d))),
@@ -71,11 +84,11 @@ impl Reconcile {
 
 impl Op {
     /// Scans, watcher events, uploads and recovery share this mapping.
-    pub fn reconcile(updates: impl IntoIterator<Item = Update>, policy: EditPolicy) -> Self {
+    pub fn reconcile(updates: impl IntoIterator<Item = Update>, key: KeyVersion) -> Self {
         Self::Reconcile(
             updates
                 .into_iter()
-                .map(|u| Reconcile::local(u, policy))
+                .map(|u| Reconcile::local(u, key))
                 .collect(),
         )
     }
@@ -151,20 +164,20 @@ impl Reconcile {
                     PendingChange::Keep => {}
                     PendingChange::Clear => record.clear_pending(),
                     PendingChange::Set { mutation, .. } => {
-                        let fresh =
-                            record.pending_mutation_id.as_ref() != Some(&mutation.mutation_id);
+                        // Replaying a submitted v2 mutation must not mark it unsent again.
+                        let queue = match self.edit {
+                            Some(LocalEdit::V2) => {
+                                record.pending_mutation_id.as_ref() != Some(&mutation.mutation_id)
+                            }
+                            Some(LocalEdit::V3(_)) => true,
+                            None => false,
+                        };
                         record.set_pending(mutation);
-                        if fresh && self.queue_v2 {
-                            record.extra.insert(
-                                super::Record::QUEUED_V2.into(),
-                                mutation.mutation_id.clone().into(),
-                            );
-                        }
-                        if self.local_v3_key.is_some() {
-                            record.extra.insert(
-                                super::Record::QUEUED_BLOCK.into(),
-                                mutation.mutation_id.clone().into(),
-                            );
+                        if queue {
+                            let marker = record.queue_marker();
+                            record
+                                .extra
+                                .insert(marker.into(), mutation.mutation_id.clone().into());
                         }
                     }
                 }

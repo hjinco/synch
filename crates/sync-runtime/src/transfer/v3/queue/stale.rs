@@ -72,10 +72,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(false);
         }
-        let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
-            replay.marked(id)
-        })
-        .map_err(H::invalid)?;
+        let decision =
+            dispatch::decide(&state, row, envelope, |id| replay.marked(id)).map_err(H::invalid)?;
         #[cfg(feature = "test-support")]
         self.blocks.planned_row(&row.entry_id, &decision);
         let (entry, path, before) = match decision {
@@ -118,7 +116,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let receipt = if before == BeforeRefresh::RecoverReceipt {
             Some(
                 self.blocks
-                    .recover_receipt(&state, &path, &resources)
+                    .recover_receipt(&state, &path, &resources, Some(row))
                     .await?,
             )
         } else {

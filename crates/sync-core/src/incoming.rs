@@ -76,7 +76,6 @@ pub struct Edit {
     pub possible_echo: bool,
     pub queued: bool,
     pub displacing: bool,
-    pub attempted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +84,6 @@ pub struct Source {
     pub has_digest: bool,
     pub same_content_as_base: bool,
     pub same_path_as_base: bool,
-    pub at_target: bool,
     pub legacy_identity_matches: bool,
 }
 
@@ -135,20 +133,25 @@ impl Snapshot {
                 if self.rotated_payload {
                     return install;
                 }
-                if matches!(self.head, Head::File { versioned: true }) {
-                    if clean && self.source.is_none() {
-                        return install;
-                    }
-                    // A journaled first-pull collision can resume only with
-                    // the original unsent create at the authenticated name.
-                    if self.base_revision == 0
-                        && self.source.is_some_and(|s| s.at_target)
-                        && self.edit.is_some_and(|e| {
-                            e.queued && e.matches_source && !e.displacing && !e.attempted
-                        })
-                    {
-                        return Planned(Plan::Conflict { merge: None });
-                    }
+                if matches!(self.head, Head::File { versioned: true })
+                    && clean
+                    && self.source.is_none()
+                {
+                    return install;
+                }
+                // A first-pull collision or a lost create reply can journal
+                // a conflict before moving the draft. A peer may already
+                // have moved or deleted the accepted file.
+                if matches!(
+                    self.head,
+                    Head::File { versioned: true } | Head::Deletion | Head::RecordedDeletion
+                ) && self.base_revision == 0
+                    && self.source.is_some_and(|s| !s.deleted && s.has_digest)
+                    && self
+                        .edit
+                        .is_some_and(|e| e.queued && e.matches_source && !e.displacing)
+                {
+                    return Planned(Plan::Conflict { merge: None });
                 }
             }
             Journal::Other => return defer,

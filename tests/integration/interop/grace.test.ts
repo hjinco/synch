@@ -72,17 +72,18 @@ it.each([
   await peer.vault.save("scan.md", encode("scan"));
   await local.runtime.reconcileOnce();
   const [initial] = await local.store.readEntries(["all"]);
-  expect(initial).toHaveLength(3);
-  expect(initial.every(row => !!row.pendingV3 === (before === "v3"))).toBe(true);
+  expect(initial).toEqual([]);
+  expect(await local.store.listDirtyEntries()).toHaveLength(3);
   await local.write("modify", "note.md", "latest");
   await peer.vault.remove("temporary.md");
   await local.device.change({ operation: "delete", path: "temporary.md" });
   await peer.vault.save("scan.md", encode("changed on disk"));
   await local.runtime.reconcileOnce();
   const [rows] = await local.store.readEntries(["all"]);
-  expect(rows).toHaveLength(2);
-  expect(rows.find(row => row.localPath === "note.md")?.pendingHash).toBe(digest(encode("latest")));
-  expect(rows.find(row => row.localPath === "scan.md")?.pendingHash).toBe(digest(encode("changed on disk")));
+  expect(rows).toEqual([]);
+  expect(await local.store.listDirtyEntries()).toHaveLength(2);
+  expect((await local.store.getEntryByPath("note.md"))?.hash).toBe(digest(encode("latest")));
+  expect((await local.store.getEntryByPath("scan.md"))?.hash).toBe(digest(encode("changed on disk")));
   await local.expectOffline();
   if (before !== after && after === "v3") await server.upgrade();
   const next = await peer.restart();
@@ -106,8 +107,8 @@ it.each([
   const peer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
   await peer.runtime.pullOnlyOnce();
   await peer.write("create", "note.md", "original");
-  const [draft] = await peer.store.readEntries(["all"]);
-  expect(draft[0]).toMatchObject({ queuedV2MutationId: draft[0]!.pendingMutationId });
+  expect(await peer.store.readEntries(["all"])).toEqual([[]]);
+  const [draft] = await peer.store.listDirtyEntries();
   // Stop after the durable dispatch boundary, on either side of the server commit.
   const transact = peer.store.transactEntries.bind(peer.store);
   const crash = new Error("Lost commit acknowledgement");
@@ -122,7 +123,7 @@ it.each([
   expect(peer.network.sent.some(frame => JSON.parse(frame).type === "commit_mutations")).toBe(timing === "after");
   const [sent] = await peer.store.readEntries(["all"]);
   expect(sent[0]).not.toHaveProperty("queuedV2MutationId");
-  expect(sent[0]!.pendingMutationId).toBe(draft[0]!.pendingMutationId);
+  expect(sent[0]!.pendingMutationId).toBe(draft!.mutationId);
   const local = await peer.restart();
   await local.disconnect();
   if (operation === "modify") await local.write("modify", "note.md", "latest");
@@ -157,8 +158,9 @@ it("commits unaffected files when a note is saved again during upload", async ()
   await peer.runtime.pullOnlyOnce();
   const paths = ["a.md", "b.md", "c.md"];
   for (const path of paths) await peer.write("create", path, path);
-  const [initial] = await peer.store.readEntries(["all"]);
-  const original = initial.find(row => row.localPath === "b.md")!;
+  const initial = await peer.store.listDirtyEntries();
+  expect(initial).toHaveLength(paths.length);
+  const original = initial.find(row => row.hash === digest(encode("b.md")))!;
   // Pause the three uploads together, regardless of PUT order.
   await peer.network.controls.during("upload",
     () => peer.runtime.syncOnce(undefined),
@@ -169,10 +171,10 @@ it("commits unaffected files when a note is saved again during upload", async ()
   const committedIds = (): string[] => peer.network.sent.map(frame => JSON.parse(frame))
     .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations)
     .map(mutation => mutation.mutationId);
-  const siblings = initial.filter(row => row !== original).map(row => row.pendingMutationId);
+  const siblings = initial.filter(row => row !== original).map(row => row.mutationId);
   expect(committedIds()).toEqual(expect.arrayContaining(siblings));
   await peer.sync();
-  expect(committedIds()).not.toContain(original.pendingMutationId);
+  expect(committedIds()).not.toContain(original.mutationId);
   expect(committedIds()).toHaveLength(paths.length);
   const receiver = await offlinePeer(server.baseUrl, cookie, false, remote, true);
   await receiver.runtime.pullOnlyOnce();
@@ -275,13 +277,13 @@ it.each([
     if (edit === "rename") await author.rename(other, path);
     else await author.write("create", path, "private");
     await author.expectOffline();
+    const [pending] = await author.store.listDirtyEntries();
+    expect(pending).toMatchObject({ baseRevision: edit === "rename" ? 1 : 0 });
     const [before] = await author.store.readEntries(["all"]);
-    const pending = before.find(row => row.localPath === path)!;
-    expect(pending.pendingMutationId).toBeTruthy();
-    expect(pending).toMatchObject({
-      queuedV2MutationId: pending.pendingMutationId, baseRevision: edit === "rename" ? 1 : 0,
-    });
-    localId = pending.entryId;
+    const saved = before.find(row => row.localPath === path);
+    if (edit === "rename") expect(saved).toMatchObject({ queuedV2MutationId: pending!.mutationId });
+    else expect(saved).toBeUndefined();
+    localId = pending!.entryId;
     expect(localId).not.toBe(deleted!.entryId);
   }
   await server.upgrade();
@@ -301,7 +303,9 @@ it.each([
     expect(result.complete).toBe(false);
     expect(next.device.diagnostics.getSnapshot().text).toContain('file_snapshot_changed path="old.md" stage="scan"');
     const [after] = await next.store.readEntries(["all"]);
-    const copy = after.find(row => row.entryId === localId)?.localPath;
+    const offline = after.find(row => row.localHash === digest(encode("private")));
+    if (edit === "rename") expect(offline?.entryId).toBe(localId);
+    const copy = offline?.localPath;
     if (!copy) throw new Error("Missing offline file");
     if (edit === "rename") expect(copy).toBe(other);
     else expect(copy).toMatch(/^old \(conflict .+\)\.md$/);
@@ -312,7 +316,7 @@ it.each([
     await next.sync();
     await restorer.runtime.pullOnlyOnce();
     expect(await restorer.adapter.readBytes(copy)).toEqual(encode("private"));
-    expect(await restorer.store.getEntryByPath(copy)).toMatchObject({ entryId: localId, revision: 1 });
+    expect(await restorer.store.getEntryByPath(copy)).toMatchObject({ entryId: offline!.entryId, revision: 1 });
   }
   expect(await next.adapter.readBytes(path)).toEqual(encode("original"));
   expect(await next.store.getEntryByPath(path)).toMatchObject({ entryId: deleted!.entryId, revision: 3 });

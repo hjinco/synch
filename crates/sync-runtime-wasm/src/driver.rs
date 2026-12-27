@@ -3,13 +3,11 @@ use crate::{
     connection::{Io, start},
     session::Run,
 };
-use sync_runtime::{
-    driver::{
-        self, Clock, Control,
-        status::{Mode, Notice},
-    },
-    session::RulesHost as _,
+use sync_runtime::driver::{
+    self, Clock, Control,
+    status::{Mode, Notice},
 };
+use sync_runtime::session::RulesHost as _;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -78,13 +76,15 @@ impl Control for Run {
         })
     }
     fn polling(&self) -> bool {
-        match self.current_rules() {
-            Ok(selection) => selection.rules.needs_polling(),
-            Err(error) => {
-                self.scan_error(error);
-                false
-            }
-        }
+        // Ordinary creates can miss their watcher too. The poll uses a
+        // metadata-only fast path between full vault listings.
+        true
+    }
+    fn needs_fresh_listing(&self) -> bool {
+        // A manual request can share the active listing unless the vault
+        // includes sources that rely on polling for ordinary edits.
+        self.current_rules()
+            .map_or(true, |r| r.rules.needs_polling())
     }
     fn ready_to_poll(&self) -> bool {
         self.app.active_vault() && self.engine.store().is_some()

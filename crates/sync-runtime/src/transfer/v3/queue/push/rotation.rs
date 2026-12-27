@@ -52,7 +52,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 || !state.remote_matches_live_v3_base()
                 || blocks.host.config_path(source)? != rules::ConfigPath::Ordinary
                 || state.base.revision >= sync_platform::MAX_SAFE_INTEGER
-                || p.upload_attempt().is_some()
                 || p.displacing()
                 || !p.matches_source(local, &state.base)
                 || !state.keys_available(blocks.version)
@@ -117,7 +116,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .dirty
                     .as_mut()
                     .ok_or_else(invalid)?
-                    .dispatch_metadata(blocks.host.uuid()?, blocks.host.now());
+                    .dispatch(blocks.host.uuid()?, blocks.host.now());
                 writes.push(PushWrite::observed(
                     Some(state.clone()),
                     journal.clone().into(),

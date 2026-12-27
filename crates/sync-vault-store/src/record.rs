@@ -262,9 +262,9 @@ impl Record {
     pub(super) const DISPLACEMENT: &'static str = "v3Displacement";
     pub(super) const CHAINED_MOVE: &'static str = "v3ChainedMove";
     pub(super) const MERGE_OUTPUT: &'static str = "v3MergeOutput";
-    pub(super) const UPLOAD_ATTEMPT: &'static str = "v3UploadAttempt";
     pub(super) const DELETED_AFTER_V2: &'static str = "deletedAfterV2MutationId";
     pub(super) const QUEUED_V2: &'static str = "queuedV2MutationId";
+    pub(super) const UPLOAD_COMMIT: &'static str = "uploadCommitMutationId";
     pub(super) const QUEUED_BLOCK: &'static str = "queuedBlockMutationId";
 
     /// Keep malformed values distinguishable from an absent restore journal.
@@ -333,6 +333,26 @@ impl Record {
         self.pending_status.is_some()
     }
 
+    pub(super) fn queue_marker(&self) -> &'static str {
+        if self.pending_v3.is_some() {
+            Self::QUEUED_BLOCK
+        } else {
+            Self::QUEUED_V2
+        }
+    }
+
+    pub(super) fn marked(&self, key: &str) -> bool {
+        self.pending_mutation_id
+            .as_deref()
+            .is_some_and(|id| self.extra.get(key).and_then(Value::as_str) == Some(id))
+    }
+
+    pub(super) fn queued_upsert(&self) -> bool {
+        self.pending_op == Some(Operation::Upsert)
+            && self.has_pending()
+            && self.marked(self.queue_marker())
+    }
+
     /// A complete pending mutation. Partial pending fields are ignored.
     pub fn has_pending(&self) -> bool {
         self.is_dirty()
@@ -356,8 +376,10 @@ impl Record {
     }
 
     pub(super) fn clear_pending(&mut self) {
+        self.extra.remove(Self::QUEUED_V2);
+        self.extra.remove(Self::DELETED_AFTER_V2);
         self.extra.remove(Self::QUEUED_BLOCK);
-        self.extra.remove(Self::UPLOAD_ATTEMPT);
+        self.extra.remove(Self::UPLOAD_COMMIT);
         self.pending_mutation_id = None;
         self.pending_op = None;
         self.pending_status = None;
@@ -370,7 +392,7 @@ impl Record {
     }
 
     fn set_pending_fields(&mut self, mutation: &Mutation) {
-        self.extra.remove(Self::UPLOAD_ATTEMPT);
+        self.extra.remove(Self::UPLOAD_COMMIT);
         let blocked = mutation.status == Some(Status::Blocked);
         self.pending_mutation_id = Some(mutation.mutation_id.clone());
         self.pending_op = Some(mutation.op);

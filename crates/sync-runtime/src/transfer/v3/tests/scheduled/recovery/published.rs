@@ -112,31 +112,17 @@ fn a_delete_can_replay_after_the_new_file_at_its_old_name_was_published() {
     }
 }
 
-fn late_merge(planning: bool, destination: &str) -> (Client, Client, Vec<u8>, store::Record) {
-    late_merge_with(planning, destination, b"mine\nb\nc\n", b"a\nb\ntheirs\n")
+fn late_merge(destination: &str) -> (Client, Client, Vec<u8>, store::Record) {
+    late_merge_with(destination, b"mine\nb\nc\n", b"a\nb\ntheirs\n")
 }
 
 fn late_merge_with(
-    planning: bool,
     destination: &str,
     local: &[u8],
     remote: &[u8],
 ) -> (Client, Client, Vec<u8>, store::Record) {
     let (a, b, body) = changes::markdown_base(b"a\nb\nc\n");
     b.change(Some((MOVED, local)));
-    if planning {
-        assert!(
-            block_on(b.blocks().start_plan(
-                id(2),
-                MOVED,
-                FileDigest::of(local),
-                Some(b.state()),
-                true
-            ))
-            .unwrap()
-            .is_some()
-        );
-    }
     b.recreate_source();
     a.change(Some(("remote.md", b"a\nb\nc\n")));
     block_on(a.queue().push(vec![], || false)).unwrap();
@@ -162,7 +148,7 @@ fn a_late_merge_cannot_reclaim_the_original_name_after_it_was_published() {
         Some((Point::EntryStored, 2)),
         Some((Point::BeforeEntryCommit, 3)),
     ] {
-        let (_a, mut b, body, published) = late_merge(false, "remote.md");
+        let (_a, mut b, body, published) = late_merge("remote.md");
         if let Some((point, n)) = fault {
             b.0.tables.faults.fail(point, n);
             assert!(resume_merge(&b, 36, body.clone()).is_err(), "{fault:?}");
@@ -202,7 +188,7 @@ fn a_late_merge_cannot_reclaim_the_original_name_after_it_was_published() {
 #[test]
 fn a_save_after_an_interrupted_merge_is_not_acknowledged_as_the_output() {
     for (point, n) in [(Point::EntryStored, 2), (Point::BeforeEntryCommit, 3)] {
-        let (_a, b, body, published) = late_merge(false, "remote.md");
+        let (_a, b, body, published) = late_merge("remote.md");
         b.0.tables.faults.fail(point, n);
         assert!(resume_merge(&b, 36, body.clone()).is_err());
         let b = restart(&b);
@@ -232,7 +218,7 @@ fn a_superseding_edit_can_resume_either_side_of_the_conditional_merge() {
             ("remote.md", true),
             ("again.md", true),
         ] {
-            let (a, b, body, published) = late_merge(false, "remote.md");
+            let (a, b, body, published) = late_merge("remote.md");
             let server = &a.0.server;
             let latest = server.remote();
             let previous = server.body.borrow().clone();
@@ -281,22 +267,9 @@ fn a_superseding_edit_can_resume_either_side_of_the_conditional_merge() {
 }
 
 #[test]
-fn a_queued_upload_plan_does_not_block_a_late_merge() {
-    let (_a, b, body, published) = late_merge(true, "remote.md");
-    assert_eq!(
-        b.state().dirty.unwrap().upload_phase(),
-        Some(store::UploadPhase::Planning)
-    );
-    resume_merge(&b, 36, body).unwrap();
-    assert_eq!(b.state().base.revision, 3);
-    assert_eq!(b.0.tables.get(&id(3).to_string()).unwrap(), published);
-    assert_eq!(b.writer().files.borrow()["remote.md"], b"mine\nb\ntheirs\n");
-}
-
-#[test]
 fn a_newer_head_at_the_local_name_merges_before_applying_the_conflict_policy() {
     for interrupted in [false, true] {
-        let (_a, mut b, body, published) = late_merge(false, MOVED);
+        let (_a, mut b, body, published) = late_merge(MOVED);
         b.0.prefer_remote.set(true);
         if interrupted {
             b.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
@@ -322,7 +295,7 @@ fn expired_merge_history_preserves_the_moved_preimage_in_a_conflict_copy() {
         (Point::EntryStored, 2, MOVED, true),
         (Point::EntryStored, 2, "remote.md", true),
     ] {
-        let (a, b, body, published) = late_merge(false, path);
+        let (a, b, body, published) = late_merge(path);
         b.0.tables.faults.fail(point, n);
         assert!(resume_merge(&b, 36, body).is_err());
         let mut b = restart(&b);
@@ -363,7 +336,7 @@ fn expired_merge_history_preserves_the_moved_preimage_in_a_conflict_copy() {
 #[test]
 fn an_excluded_copy_cannot_leave_an_abandoned_merge_over_a_remote_replacement() {
     for (n, newer) in [(1, false), (2, false), (2, true)] {
-        let (a, b, body, published) = late_merge(false, MOVED);
+        let (a, b, body, published) = late_merge(MOVED);
         b.0.tables.faults.fail(Point::EntryStored, 2);
         assert!(resume_merge(&b, 36, body).is_err());
         let mut b = restart(&b);
@@ -421,7 +394,7 @@ fn an_excluded_copy_cannot_leave_an_abandoned_merge_over_a_remote_replacement() 
 #[test]
 fn an_excluded_conflict_copy_holds_only_the_affected_move_until_reinclusion() {
     for already_moved in [false, true] {
-        let (a, b, body, published) = late_merge(false, MOVED);
+        let (a, b, body, published) = late_merge(MOVED);
         b.0.tables.faults.fail(Point::EntryStored, 2);
         assert!(resume_merge(&b, 36, body).is_err());
         let b = restart(&b);
@@ -461,7 +434,7 @@ fn an_excluded_conflict_copy_holds_only_the_affected_move_until_reinclusion() {
 
 #[test]
 fn a_recreated_preimage_source_cannot_replace_the_journal_after_the_merge_move() {
-    let (_a, b, body, published) = late_merge(false, "remote.md");
+    let (_a, b, body, published) = late_merge("remote.md");
     b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
     assert!(resume_merge(&b, 36, body.clone()).is_err());
     let b = restart(&b);

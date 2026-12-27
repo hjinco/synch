@@ -458,27 +458,81 @@ describe("Dexie reconcile pages", () => {
     expect(await scan(store)).toEqual(snapshot);
   });
 
-  it("retires upload ranges atomically and keeps unrelated cursors across batches", async () => {
-    const { db, store } = await fixture(40);
-    const ids = records(40).map(row => row.entryId);
-    const parts = ids.flatMap(entryId => ["old", "current"].flatMap(mutation =>
-      ["root", "cursor"].map(part => ({ entryId, mutation, part, value: part })),
-    ));
-    await db.uploadParts.bulkPut(parts);
-    const before = await scan(store);
-    const publish = (path: string) => store.transactEntries({ op: "commitPush", entries: [], blobs: [] }, () => ({
-      retireUploads: ids.map(id => [id, "old"]),
-      remove: ["0001"], put: [clean("0001", path)], blobs: [],
-      progress: { completedEntries: 0, totalEntries: 0 },
-    }));
-    // A unique path failure after all the deletes must roll them back.
-    await expect(publish("0002.md")).rejects.toThrow();
-    expect(await db.uploadParts.count()).toBe(parts.length);
-    expect(await scan(store)).toEqual(before);
-    expect(await publish("moved.md")).toBe(true);
-    expect(await db.uploadParts.toArray()).toEqual(parts.filter(p => p.mutation === "current")
-      .sort((a, b) => a.entryId.localeCompare(b.entryId) || a.part.localeCompare(b.part)));
-    expect((await db.entries.get("0001"))?.localPath).toBe("moved.md");
+  it("keeps local recovery and current commit records separate from abandoned uploads", async () => {
+    const name = syncStoreDbName(getOrCreateLocalVaultId(createPlugin()));
+    const old = legacyDatabase(name, 7);
+    const pendingV3 = { metadataKeyVersion: 1, contentKeyVersion: 1, length: 4, contentRef: null };
+    const protectedRows = [
+      { ...pending("move"), pendingV3, v3Displacement: { slot: 0 } },
+      { ...pending("merge"), pendingV3, v3MergeOutput: {} },
+      { ...pending("write"), pendingV3 },
+      { ...pending("commit"), pendingV3, uploadCommitMutationId: "mutation-commit" },
+    ];
+    await old.table("textMerges").put({ entryId: "write" });
+    await old.table("entries").bulkPut([
+      ...protectedRows, { ...pending("queued"), queuedV2MutationId: "mutation-queued" },
+    ]);
+    await old.table("entries").update("move", { v3UploadAttempt: { phase: "sending" } });
+    old.close();
+    const db = new SyncDexieDatabase(name);
+    onTestFinished(() => db.close());
+    expect(await db.entries.bulkGet(protectedRows.map(row => row.entryId))).toEqual(protectedRows);
+    expect(await db.entries.get("queued")).not.toHaveProperty("pendingMutationId");
+  });
+
+  it("rediscovers old uploads from disk after upgrade even when the saved file stats still match", async () => {
+    const plugin = createPlugin();
+    const old = legacyDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)), 7);
+    const id = "00000000-0000-4000-8000-000000000001";
+    const base = {
+      metadataKeyVersion: 1, contentKeyVersion: 1, length: 4,
+      contentRef: { rootKind: "block" as const, rootId: "00000000-0000-4000-8000-000000000002" },
+    };
+    const edit = {
+      ...pending(id), basePath: "edit.md", baseDeleted: false, baseV3: base, baseBlobId: null,
+      remotePath: "edit.md", remotePathKey: "edit.md", remoteV3: base, remoteBlobId: null,
+      baseHash: "ab".repeat(32), remoteHash: "ab".repeat(32), localHash: "cd".repeat(32),
+      localPath: "edit.md", localPathKey: "edit.md", localBlobId: null, localV3: { ...base, contentRef: null },
+      pendingV3: { ...base, contentRef: null }, v3UploadAttempt: { phase: "committing" },
+    };
+    const create = {
+      ...createEmptyEntryRecord("new"), localKnown: true, localDeleted: false, localPath: "new.md",
+      localPathKey: "new.md", pendingOp: "upsert", pendingStatus: "pending", pendingCreatedAt: 1,
+      pendingMutationId: "new-edit", queuedBlockMutationId: "new-edit", pendingV3: edit.pendingV3,
+    };
+    await old.table("entries").bulkPut([edit, create]);
+    await old.table("uploadParts").put({ entryId: id, mutation: edit.pendingMutationId, part: "1" });
+    await old.table("metadata").put({
+      id: METADATA_ID, remoteVaultId: "00000000-0000-4000-8000-000000000009", lastPulledCursor: 12,
+      progressSnapshotVersion: 1, progressCompletedEntries: 0, progressTotalEntries: 2,
+    });
+    old.close();
+
+    const store = await createDexieSyncStore(plugin);
+    onTestFinished(() => store.close());
+    const db = new SyncDexieDatabase(old.name);
+    onTestFinished(() => db.close());
+    const [row] = await db.entries.toArray();
+    expect(db.backendDB().objectStoreNames.contains("uploadParts")).toBe(false);
+    expect(await db.entries.count()).toBe(1);
+    expect(row).toMatchObject({
+      entryId: id, baseRevision: 1, localHash: edit.baseHash, localV3: base, localSize: null, localMtime: null,
+    });
+    expect(row).not.toHaveProperty("v3UploadAttempt");
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getCursor()).toBe(12);
+    expect(await store.countSyncProgress()).toEqual({ completedEntries: 1, totalEntries: 1 });
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(() => contentRuntime.dispose());
+    const service = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
+      scanner: { listFiles: async () => ["edit.md", "new.md"].map((path, i) => ({
+        path, size: 4, mtime: 1.25, readBytes: async () => new Uint8Array(4).fill(i),
+      })) },
+    });
+    expect(await service.reconcileOnce()).toEqual({
+      filesScanned: 2, filesQueuedForUpsert: 2, filesQueuedForDelete: 0,
+    });
   });
 
   it.each([1, undefined])("keeps pages disabled after a downgrade to progress version %s", async version => {

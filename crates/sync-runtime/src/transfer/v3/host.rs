@@ -14,7 +14,6 @@ pub trait Platform: Clone + 'static {
     fn now(&self) -> f64;
     fn cipher(&self) -> &Cipher<Self::Crypto>;
     /// Recheck the attached vault and socket for a transfer without a live file.
-    fn cancellation_session(&self) -> Result<NegotiatedSession, Self::Error>;
     fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession, Self::Error>;
     #[cfg(feature = "test-support")]
     fn planned_file(&self, _entry: sync_core::EntryId, _command: crate::driver::trace::File) {}
@@ -25,7 +24,6 @@ pub trait Platform: Clone + 'static {
 /// Per-attempt resource grants and cooperative scheduling.
 #[allow(async_fn_in_trait)]
 pub trait Worker: Platform {
-    fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
     fn budget(&self) -> &ByteBudget<Self::Bytes, Self::Error>;
     fn stages(&self) -> Option<&StageQueue<Self::Bytes, Self::Error>>;
     /// Finish best-effort release of an acquired server read lease when
@@ -63,9 +61,6 @@ pub trait Network: Platform {
     }
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;
-    fn transfer_forbidden(error: &Self::Error) -> bool {
-        Self::server_code(error).as_deref() == Some("upload_forbidden")
-    }
     fn rejected(&self, error: ServerRejection) -> Self::Error;
     /// An individual HTTP error has no transport status and must not be
     /// treated as a realtime session instruction.
@@ -183,9 +178,6 @@ pub trait FileTarget: FileSource + Worker {
     }
     fn writes(&self, _path: &str) -> manifest::Writes {
         manifest::Writes::default()
-    }
-    fn journal_full(_error: &Self::Error) -> bool {
-        false
     }
     /// A verified removal retains its original across restarts and
     /// restore_capture can publish it at a different, vacant path.
@@ -371,10 +363,12 @@ pub trait Host: Network + FileTarget {
     async fn finish_download(&self, _operation: Id) -> Result<(), Self::Error> {
         Ok(())
     }
+    /// Only a fresh plan can consume an observation from the current session.
     async fn upload_source(
         &self,
         grant: &sync_resources::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: FileDigest,
+        reuse_observation: bool,
     ) -> Result<impl manifest::Source<Error = Self::Error, Bytes = Self::Bytes>, Self::Error>;
 }

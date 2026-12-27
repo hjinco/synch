@@ -216,10 +216,13 @@ impl Device {
     async fn run_scan(self) -> Result<ScanResult> {
         #[cfg(feature = "correctness")]
         let op = self.clock.started(Work::Scan);
-        let result = match session::queue_scan(self) {
+        let result = match session::queue_scan(self.clone()) {
             Ok(scan) => scan.await,
             Err(e) => Err(e),
         };
+        if result.is_ok() {
+            self.session.startup_scan.set(false);
+        }
         #[cfg(feature = "correctness")]
         if let Some(op) = op {
             op.result(&result, |scan| Status::Scanned {

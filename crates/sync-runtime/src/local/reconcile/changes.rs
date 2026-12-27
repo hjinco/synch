@@ -150,6 +150,22 @@ impl Changes {
         self.baselines
             .retain(|u| self.positions.contains_key(&u.entry_id));
         self.group_replacements(entries);
+        // A replacement at a pending move's old name prevents recovery from
+        // mistaking it for an undo if the destination is temporarily absent.
+        let moved: HashSet<_> = entries
+            .iter()
+            .filter_map(|e| {
+                let path = e.remote.as_ref()?.live_path()?;
+                (e.local.as_ref()?.live_path() != Some(path)).then_some(path)
+            })
+            .collect();
+        for update in self.baselines.iter_mut().chain(&mut self.updates) {
+            update.replaces_move = update
+                .local
+                .as_ref()
+                .and_then(Row::live_path)
+                .is_some_and(|path| moved.contains(path));
+        }
         let updates = self.baselines.iter().chain(&self.updates);
         let candidate = possible_move(updates.clone(), entries);
         let mut ids: HashSet<_> = updates.clone().map(|u| u.entry_id.clone()).collect();

@@ -87,13 +87,13 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     },
     list: () => this.db.deferredFiles.toArray(),
     put: async (files, preserveSource) => {
-      const { entries, blobs, metadata, deferredFiles, uploadParts, scanPages } = this.db;
+      const { entries, blobs, metadata, deferredFiles, scanPages } = this.db;
       if (preserveSource) {
         await deferredFiles.bulkPut(files);
         return;
       }
       // The entry transaction below joins this one.
-      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, uploadParts, scanPages], async () => {
+      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, scanPages], async () => {
         await this.deferEntries(files);
         await deferredFiles.bulkPut(files);
       });
@@ -191,43 +191,14 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return counts;
   }
 
-  async readUploadPart(entryId: string, mutation: string, part: string) {
-    return (await this.db.uploadParts.get([entryId, mutation, part]))?.value ?? null;
-  }
-
-  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
-    const { entries, uploadParts } = this.db;
-    return this.db.transaction("rw", entries, uploadParts, async () => {
-      if ((await entries.get(entryId))?.pendingMutationId !== mutation ||
-          await this.readUploadPart(entryId, mutation, part) !== expected) return false;
-      await uploadParts.put({ entryId, mutation, part, value });
-      return true;
-    });
-  }
-
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
-    const { entries: table, blobs: contents, metadata, uploadParts, scanPages } = this.db;
-    return await this.db.transaction("rw", [table, contents, metadata, uploadParts, scanPages], async () => {
+    const { entries: table, blobs: contents, metadata, scanPages } = this.db;
+    return await this.db.transaction("rw", [table, contents, metadata, scanPages], async () => {
       const [entries, blobs] = await Promise.all([
         this.readEntries(reads.entries), reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
       ]);
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
-      // Retire independent upload ranges together. Bound outstanding requests
-      // even for a large reconciliation plan, in the same atomic transaction.
-      const retired = writes.retireUploads ?? [];
-      // Direct blocks also retire their attempt, but only multipart
-      // uploads have ranges. Check once inside the same transaction.
-      if (retired.length && await uploadParts.count()) {
-        const batchSize = 32;
-        for (let i = 0; i < retired.length; i += batchSize) {
-          await Promise.all(retired.slice(i, i + batchSize).map(([entryId, mutation]) =>
-            uploadParts.where("[entryId+mutation+part]").between(
-              [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
-            ).delete(),
-          ));
-        }
-      }
       if (writes.remove.length) await table.bulkDelete(writes.remove);
       const { completedEntries, totalEntries } = writes.progress;
       const [snapshot] = await Promise.all([

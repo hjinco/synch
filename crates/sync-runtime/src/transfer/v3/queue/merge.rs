@@ -211,11 +211,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // must leave an editable draft. Only a proven stale dispatch can
         // be returned to the queue, still based on the original revision.
         let mut journal = state.clone();
-        if !journal.matches_upload(blocks.vault) {
-            return Ok(Some(Action::Defer));
-        }
         if let Some(p) = journal.dirty.as_mut()
-            && (!p.queued_block() || owner.published_source() && p.upload_attempt().is_some())
+            && !p.queued_block()
         {
             p.reopen();
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);

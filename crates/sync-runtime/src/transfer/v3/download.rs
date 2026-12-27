@@ -299,7 +299,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Install::Installed => return Ok(Installation::Applied),
             Install::Acknowledge => {
                 let journal = old.ok_or_else(|| H::invalid("Missing dispatch journal"))?;
-                self.acknowledge(journal, row, remote.entry_id, Direction::Download)
+                self.acknowledge(journal, row, remote.entry_id, Confirmation::Pull(None))
                     .await?;
                 return Ok(Installation::Applied);
             }

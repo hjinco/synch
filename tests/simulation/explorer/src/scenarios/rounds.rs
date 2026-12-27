@@ -222,7 +222,7 @@ impl Round {
         }
         let winner = self.order[0];
         world.interrupt(winner, Fault::AfterCommit)?;
-        world.push(winner)?;
+        world.sync_once(winner)?;
         expected.insert(SHARED.to_owned(), version(winner));
 
         // Crash the first reader during installation. Each losing writer

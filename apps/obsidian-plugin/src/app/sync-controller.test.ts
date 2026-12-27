@@ -221,8 +221,9 @@ describe("SyncController", () => {
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async function (this: ObsidianSyncVaultAdapter) {
       return (await vault.listFiles()).filter(file => this.isSyncablePath(file.path));
     });
+    const attach = vi.spyOn(engine, "attachVault");
     await controller.initializeStore("vault-1", new AbortController().signal);
-    const store = await createDexieSyncStore(plugin);
+    const store = attach.mock.calls[0][0];
     try {
       const path = "a.pdf";
       const moved = "Archive/a.pdf";
@@ -255,7 +256,6 @@ describe("SyncController", () => {
       expect(archived?.entryId).not.toBe("original");
       expect(await store.listDirtyEntries()).toHaveLength(2);
     } finally {
-      await store.close();
       await controller.stop();
     }
   });
@@ -388,8 +388,9 @@ describe("SyncController", () => {
       const folder = source === "hidden folder" ? ".assets" : vault.configDir;
       const path = `${folder}/${source === "hidden folder" ? "note.md" : "app.json"}`;
       await vault.adapter.mkdir(folder);
+      const attach = vi.spyOn(engine, "attachVault");
       await controller.initializeStore("vault-1", new AbortController().signal);
-      const store = await createDexieSyncStore(deps.plugin);
+      const store = attach.mock.calls[0][0];
       const listed = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const listConfig = ObsidianVaultConfigSource.prototype.listFiles;
@@ -420,7 +421,6 @@ describe("SyncController", () => {
       } finally {
         release.resolve();
         await controller.stop();
-        await store.close();
       }
     },
   );

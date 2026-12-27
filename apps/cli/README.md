@@ -44,7 +44,7 @@ The CLI and native apps use the same per-user Synch data directory.
 
 Set `SYNCH_DATA_DIR` to an absolute directory to select a separate profile. Use the same profile in all native clients working on a folder. The data directory and the vault must be separate directory trees.
 
-Each connected folder gets its own local ID and `vaults/<local-id>/sync.sqlite`. This database contains the cursor, queued edits, encrypted blobs and recovery journals. The adjacent `writer.lock` allows one native writer at a time. Run `synch status` to see the active state directory, including while `watch` is running.
+Each connected folder gets its own local ID and `vaults/<local-id>/sync.sqlite`. The database stores the cursor, confirmed file revisions, encrypted blobs and recovery records for operations such as moves and deletes. For both v2 and v3 servers, the client queues ordinary file creations and edits in memory. Just before each commit, Synch records the file ID, mutation ID and encrypted request metadata so a restart can recover a lost reply. Confirmation replaces that record with the accepted revision. A new process scans the folder to rediscover unsynced changes. The adjacent `writer.lock` allows one native writer at a time. Run `synch status` to see the active state directory, including while `watch` is running.
 
 `vaults.sqlite` records each folder’s filesystem identity and last connected path. A rename on the same volume retains the replica when the filesystem supplies a stable directory ID. Connect a copied or replaced folder to register a fresh replica. Login and unlocked keys are kept separately in `credentials.json`, with owner-only file permissions on Unix.
 

@@ -29,18 +29,6 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
     #[derive(Clone)]
     pub type Tables;
-    #[wasm_bindgen(method, catch, js_name = readUploadPart)]
-    fn get_part(this: &Tables, entry: &str, mutation: &str, part: &str)
-    -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = writeUploadPart)]
-    fn put_part(
-        this: &Tables,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: JsValue,
-        value: &str,
-    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
     fn read_entries(this: &Tables, lookups: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = scanEntries)]
@@ -79,10 +67,6 @@ impl From<Invalid> for Failure {
     }
 }
 
-thread_local! {
-    pub(crate) static JOURNAL_FULL: JsValue = js_sys::Error::new("Insufficient space for upload journal").into();
-}
-
 mod scan;
 mod session;
 pub(crate) use scan::{IndexCache, ScanCache};
@@ -90,65 +74,32 @@ pub(crate) use session::Store;
 
 impl store::Tables for Tables {
     type Error = Failure;
-    async fn upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-    ) -> Result<Option<String>, Failure> {
-        let value = crate::platform::wait_held(
-            self.get_part(entry, mutation, part),
-            sync_resources::memory::Hold::current(),
-        )
-        .await?;
-        if value.is_null() {
-            return Ok(None);
-        }
-        value
-            .as_string()
-            .map(Some)
-            .ok_or_else(|| Failure("Invalid upload journal record".into()))
-    }
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool, Failure> {
-        let promise = self.put_part(
-            entry,
-            mutation,
-            part,
-            expected.map_or(JsValue::NULL, JsValue::from_str),
-            value,
-        );
-        crate::platform::wait_held(promise, sync_resources::memory::Hold::current())
-            .await
-            .map_err(|error| {
-                if js_sys::Reflect::get(&error, &"name".into())
-                    .is_ok_and(|name| name == "QuotaExceededError")
-                {
-                    JOURNAL_FULL.with(Clone::clone)
-                } else {
-                    error
-                }
-            })?
-            .as_bool()
-            .ok_or_else(|| Failure("Invalid upload journal result".into()))
-    }
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Failure> {
         let promise = self
             .read_entries(encode(lookups).map_err(Failure)?)
             .map_err(Failure)?;
-        decode(JsFuture::from(promise).await.map_err(Failure)?).map_err(Failure)
+        let rows = decode(JsFuture::from(promise).await.map_err(Failure)?)?;
+        Ok(self.edits().read(lookups, rows))
     }
     async fn scan<T: 'static>(
         &self,
         fields: store::ScanFields,
         project: fn(&Record) -> Option<T>,
     ) -> Result<Vec<T>, Failure> {
+        if !self.edits().is_empty()
+            && matches!(
+                fields,
+                store::ScanFields::Local | store::ScanFields::Reconcile
+            )
+        {
+            return Ok(self
+                .read(&[Lookup::All])
+                .await?
+                .iter()
+                .flatten()
+                .filter_map(project)
+                .collect());
+        }
         self.project_pages(fields, project).await.map_err(Failure)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
@@ -191,28 +142,33 @@ fn borrowed_blob_record(blob: &JsValue) -> Result<JsValue, JsValue> {
 type Decision = Closure<dyn FnMut(JsValue, JsValue) -> Result<JsValue, JsValue>>;
 
 impl Tables {
+    pub(crate) fn edits(&self) -> store::Edits {
+        crate::coordinator::for_store(self).edits()
+    }
+
     /// Resolve only the blob indexes selected by the transaction decision.
     fn begin_transaction(
         &self,
         plan: Plan,
         record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
-        decided: impl FnOnce(bool) + 'static,
+        decided: impl FnOnce(Option<store::Changes>) + 'static,
     ) -> Result<(Promise, Decision), JsValue> {
+        let edits = self.edits();
         let reads = encode(&plan.reads())?;
         // The host calls this once, synchronously, inside its transaction.
         let decide = Closure::once(
             move |entries: JsValue, hashes: JsValue| -> Result<JsValue, JsValue> {
-                let Some(writes) = plan
-                    .decide(decode(entries)?, decode(hashes)?)
+                let Some((writes, changes)) = edits
+                    .decide(&plan, decode(entries)?, decode(hashes)?)
                     .map_err(invalid)?
                 else {
-                    decided(false);
+                    decided(None);
                     return Ok(JsValue::NULL);
                 };
                 let selected: Array = writes.resolve_blobs(&record)?;
                 let value = encode(&writes)?;
                 js_sys::Reflect::set(&value, &"blobs".into(), &selected)?;
-                decided(true);
+                decided(Some(changes));
                 Ok(value)
             },
         );
@@ -225,6 +181,20 @@ impl Tables {
         plan: Plan,
         record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
     ) -> Result<bool, Failure> {
+        let edits = self.edits();
+        // No IndexedDB write transaction for ordinary creates and saves.
+        // A mixed batch must recheck its inputs inside the real transaction.
+        if plan.local_edits() {
+            let reads = plan.reads();
+            let rows = self.read_entries(encode(&reads.entries)?)?;
+            let entries = decode(JsFuture::from(rows).await?)?;
+            if let Some((writes, changes)) = edits.decide(&plan, entries, vec![])?
+                && writes.is_empty()
+            {
+                edits.apply(changes);
+                return Ok(true);
+            }
+        }
         // A rejected batch may be retried as individual writes only if the
         // synchronous decision actually rejected it. Never infer a mismatch
         // from a missing or inconsistent response after a possible commit.
@@ -233,10 +203,16 @@ impl Tables {
         let (promise, _decision) =
             self.begin_transaction(plan, record, move |write| observed.set(Some(write)))?;
         let written = JsFuture::from(promise).await.map_err(Failure)?;
-        written
-            .as_bool()
-            .filter(|&write| expected.get() == Some(write))
-            .ok_or_else(|| Failure(js_sys::Error::new("Invalid sync transaction result").into()))
+        match (written.as_bool(), expected.take()) {
+            (Some(true), Some(Some(changes))) => {
+                edits.apply(changes);
+                Ok(true)
+            }
+            (Some(false), Some(None)) => Ok(false),
+            _ => Err(Failure(
+                js_sys::Error::new("Invalid sync transaction result").into(),
+            )),
+        }
     }
 
     pub(crate) async fn local_at(
@@ -271,9 +247,20 @@ pub fn query_entries(
     query: JsValue,
 ) -> Result<Promise, JsValue> {
     let query: Query = decode(query)?;
-    let rows = tables.read_entries(encode(&query.lookups())?)?;
-    let answer =
-        Closure::once(move |rows: JsValue| encode(&query.answer(decode(rows)?).map_err(invalid)?));
+    let lookups = query.lookups();
+    let edits = tables.edits();
+    let rows = tables.read_entries(encode(&lookups)?)?;
+    let answer = Closure::once(move |rows: JsValue| {
+        // Progress counters describe durable entries on both host stores.
+        // The activity host adds the live queue delta exactly once.
+        let rows = decode(rows)?;
+        let rows = if matches!(query, Query::Progress) {
+            rows
+        } else {
+            edits.read(&lookups, rows)
+        };
+        encode(&query.answer(rows).map_err(invalid)?)
+    });
     rows.unchecked_ref::<ReadPromise>()
         .answer(answer.into_js_value().unchecked_into())
 }
@@ -287,13 +274,29 @@ pub fn run_entry_op(
     )]
     blobs: Array,
 ) -> Result<Promise, JsValue> {
+    let edits = tables.edits();
+    let staged = Rc::new(Cell::new(None));
+    let output = staged.clone();
     let (promise, decision) = tables.begin_transaction(
         Plan::new(decode(op)?),
         move |index| borrowed_blob_record(&blobs.get(index as u32)),
-        |_| {},
+        move |changes| output.set(changes),
     )?;
     drop(decision.into_js_value());
-    Ok(promise)
+    if edits.is_empty() {
+        return Ok(promise);
+    }
+    let finish = Closure::once(move |written: JsValue| {
+        if written.is_truthy()
+            && let Some(changes) = staged.take()
+        {
+            edits.apply(changes);
+        }
+        written
+    });
+    promise
+        .unchecked_ref::<ReadPromise>()
+        .answer(finish.into_js_value().unchecked_into())
 }
 
 #[wasm_bindgen(js_name=countEntryProgress,unchecked_return_type="import('../store/records').SyncProgressCounts")]

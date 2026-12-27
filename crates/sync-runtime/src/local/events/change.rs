@@ -67,7 +67,6 @@ pub enum Decision {
     Queued,
     QueuedAndRescan,
     Pending,
-    UploadSave,
     Rescan,
     AlreadyRecorded,
     DraftRemoved,
@@ -82,7 +81,7 @@ impl Decision {
     pub fn schedules_work(self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::QueuedAndRescan | Self::Pending | Self::UploadSave | Self::Rescan
+            Self::Queued | Self::QueuedAndRescan | Self::Pending | Self::Rescan
         )
     }
 }
@@ -221,6 +220,9 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     .chain([p.path.clone()])
                     .collect(),
             };
+            for path in &keys.paths {
+                state.invalidate_upload(path);
+            }
             if p.input == Input::File {
                 Admission::Reserve(p, keys)
             } else {

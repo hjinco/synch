@@ -65,6 +65,7 @@ pub(crate) struct Session {
     #[cfg(feature = "correctness")]
     pub prefer_remote: Cell<bool>,
     pub watching: Cell<bool>,
+    pub startup_scan: Cell<bool>,
     links: Lifetimes<Socket, Cancellation>,
     pub(crate) timers: timers::Timers,
     #[cfg(feature = "correctness")]
@@ -84,6 +85,7 @@ impl Session {
             #[cfg(feature = "correctness")]
             prefer_remote: Cell::new(false),
             watching: Cell::new(false),
+            startup_scan: Cell::new(false),
             links: Default::default(),
             timers: Default::default(),
             #[cfg(feature = "correctness")]
@@ -182,6 +184,12 @@ impl Device {
                 result?.complete
             }
             Request::Push | Request::Pull => {
+                // Directional test requests bypass the application startup scan.
+                // Rebuild unsent edits from disk before the first transfer.
+                if self.session.startup_scan.get() {
+                    sync_runtime::session::queue_scan(self.clone())?.await?;
+                    self.session.startup_scan.set(false);
+                }
                 self.fire_timer(Timer::SyncRetry).await?;
                 self.check_failure()?;
                 let mut host = self.clone();

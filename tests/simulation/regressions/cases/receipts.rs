@@ -56,7 +56,7 @@ fn moving_a_published_file_over_an_abandoned_create_preserves_history() -> Resul
 }
 
 #[test]
-fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result<()> {
+fn renaming_over_an_unconfirmed_entry_preserves_the_new_edit() -> Result<()> {
     for deleted in [false, true] {
         let mut world = World::pair()?;
         world.write(0, "note.md", b"first")?;
@@ -72,7 +72,7 @@ fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result
         let before = world.cursor();
         world.rename(0, "temp.md", "note.md")?;
         assert_eq!(world.cursor(), before);
-        world.push(0)?;
+        world.sync_once(0)?;
         world.pull_all()?;
         assert_eq!(world.cursor(), before + 1);
         world.expect_files(&[("note.md", b"edited")])?;
@@ -82,63 +82,32 @@ fn renaming_over_an_unconfirmed_entry_defers_to_the_original_receipt() -> Result
 }
 
 #[test]
-fn an_unnoticed_move_or_removal_after_a_lost_reply_uses_the_accepted_revision() -> Result<()> {
-    for renamed in [false, true] {
-        for removed in [false, true] {
-            let mut world = World::pair()?;
-            let id = world.seed(&[("note.md", b"initial")])?["note.md"].clone();
-            let (path, bytes) = if renamed {
-                world.rename(0, "note.md", "intermediate.md")?;
-                ("intermediate.md", b"initial".as_slice())
-            } else {
-                world.write(0, "note.md", b"submitted")?;
-                ("note.md", b"submitted".as_slice())
-            };
-            world.interrupt(0, Fault::AfterCommit)?;
-            let before = world.writes();
-            if removed {
-                world.delete_unnoticed(0, path)?;
-            } else {
-                world.rename_unnoticed(0, path, "final.md")?;
-            }
-            world.scan(0)?;
-            world.pull(0)?;
-            world.push(0)?;
-            world.pull_all()?;
-            if removed {
-                world.expect_files(&[])?;
-            } else {
-                let ids = world.expect_files(&[("final.md", bytes)])?;
-                assert_eq!(ids["final.md"], id, "renamed={renamed}");
-            }
-            assert_eq!(world.cursor(), before.0 + 1);
-            assert_eq!(world.writes().1, before.1);
-            assert_eq!(world.stale_rejections(), 0);
-            world.expect_stable()?;
+fn an_unnoticed_move_or_removal_after_a_lost_metadata_reply_uses_the_accepted_revision()
+-> Result<()> {
+    for removed in [false, true] {
+        let mut world = World::pair()?;
+        let id = world.seed(&[("note.md", b"initial")])?["note.md"].clone();
+        world.rename(0, "note.md", "intermediate.md")?;
+        world.interrupt(0, Fault::AfterCommit)?;
+        let before = world.writes();
+        if removed {
+            world.delete_unnoticed(0, "intermediate.md")?;
+        } else {
+            world.rename_unnoticed(0, "intermediate.md", "final.md")?;
         }
+        world.scan(0)?;
+        world.pull(0)?;
+        world.push(0)?;
+        world.pull_all()?;
+        if removed {
+            world.expect_files(&[])?;
+        } else {
+            world.expect_histories(&[("final.md", b"initial", &id)])?;
+        }
+        assert_eq!(world.cursor(), before.0 + 1);
+        assert_eq!(world.writes().1, before.1);
+        world.expect_stable()?;
     }
-    Ok(())
-}
-
-#[test]
-fn a_first_upload_can_be_moved_after_a_lost_reply_without_uploading_it_again() -> Result<()> {
-    let mut world = World::pair()?;
-    world.write(0, "draft.md", b"submitted")?;
-    world.interrupt(0, Fault::AfterCommit)?;
-    world.pull(1)?;
-    let original = world.verify_store(1)?;
-    let before = world.writes();
-    world.rename_unnoticed(0, "draft.md", "final.md")?;
-    world.scan(0)?;
-    world.pull(0)?;
-    world.push(0)?;
-    world.pull_all()?;
-    let ids = world.expect_files(&[("final.md", b"submitted")])?;
-    assert_eq!(ids["final.md"], original["draft.md"]);
-    assert_eq!(world.cursor(), before.0 + 1);
-    assert_eq!(world.writes().1, before.1);
-    assert_eq!(world.stale_rejections(), 0);
-    world.expect_stable()?;
     Ok(())
 }
 
@@ -165,16 +134,18 @@ fn a_lost_reply_cannot_publish_a_later_save_twice_or_erase_a_peer_edit() -> Resu
                 // Receiving the same acknowledgement twice must be harmless.
                 world.pull(0)?;
             }
-            let expected = match (peer_edit, late_save) {
-                (true, _) => b"peer".as_slice(),
-                (false, true) => b"late save",
-                (false, false) => b"submitted",
+            let expected = if peer_edit {
+                b"peer".as_slice()
+            } else if late_save {
+                b"late save"
+            } else {
+                b"submitted"
             };
             assert_eq!(world.files(0)["note.md"], expected);
             assert_eq!(world.cursor(), before);
             world.push(0)?;
             world.pull_all()?;
-            let ids = if peer_edit && late_save {
+            let ids = if late_save && peer_edit {
                 let copy = super::conflict_path(&world)?;
                 let ids = world.expect_files(&[("note.md", expected), (&copy, b"late save")])?;
                 assert_ne!(ids[&copy], original["note.md"]);
@@ -192,22 +163,25 @@ fn a_lost_reply_cannot_publish_a_later_save_twice_or_erase_a_peer_edit() -> Resu
 
 #[test]
 fn deleting_an_unconfirmed_upload_cannot_erase_a_newer_unseen_edit() -> Result<()> {
-    let mut world = World::pair()?;
-    let original = world.seed(&[("note.md", b"initial")])?;
-    world.write(0, "note.md", b"submitted")?;
-    world.interrupt(0, Fault::AfterCommit)?;
-    world.delete_unnoticed(0, "note.md")?;
-    world.scan(0)?;
-    world.pull(1)?;
-    world.write(1, "note.md", b"newer")?;
-    world.push(1)?;
-    let before = world.cursor();
-    world.pull(0)?;
-    world.push(0)?;
-    assert_eq!(world.cursor(), before);
-    world.pull_all()?;
-    assert_eq!(world.expect_files(&[("note.md", b"newer")])?, original);
-    world.expect_stable()?;
+    for restart in [false, true] {
+        let mut world = World::pair()?;
+        let original = world.seed(&[("note.md", b"initial")])?;
+        world.write(0, "note.md", b"submitted")?;
+        world.interrupt(0, Fault::AfterCommit)?;
+        world.delete_unnoticed(0, "note.md")?;
+        if restart {
+            world.reopen(0)?;
+        }
+        world.scan(0)?;
+        world.pull(1)?;
+        world.write(1, "note.md", b"newer")?;
+        world.push(1)?;
+        let (cursor, uploads, commits) = world.writes();
+        world.sync_once(0)?;
+        assert_eq!(world.writes(), (cursor, uploads, commits + 1));
+        assert_eq!(world.expect_files(&[("note.md", b"newer")])?, original);
+        world.expect_stable()?;
+    }
     Ok(())
 }
 

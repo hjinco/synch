@@ -28,7 +28,7 @@ describe("Reconcile queueing", () => {
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 
-  it.for(["success", "failure"])("drains bounded initial seals in listing order (%s)", async (kind, { store, onTestFinished }) => {
+  it.for(["success", "failure"])("drains bounded initial seals before publishing the queue (%s)", async (kind, { store, onTestFinished }) => {
     const files = Array.from({ length: 12 }, (_, i) => localFile(`${i}.md`, encodeUtf8(String(i))));
     const contentRuntime = createTestContentRuntime();
     const gate = createDeferred();
@@ -68,14 +68,17 @@ describe("Reconcile queueing", () => {
     if (kind === "failure") {
       await expect(scan).rejects.toBe(failure);
       expect(calls).toBe(9);
+      expect(await store.listDirtyEntries()).toEqual([]);
       expect(await store.readEntries(["all"])).toEqual([[]]);
     } else {
       expect((await scan).filesQueuedForUpsert).toBe(files.length);
-      const [rows] = await store.readEntries(["all"]);
-      expect(rows.map(row => row.localPath)).toEqual(files.map(file => file.path));
-      for (const mutation of await store.listDirtyEntries()) {
-        const row = rows.find(r => r.entryId === mutation.entryId)!;
-        expect(await decryptPendingMetadata(mutation)).toEqual({ path: row.localPath!, hash: row.localHash! });
+      expect(await store.readEntries(["all"])).toEqual([[]]);
+      const pending = await store.listDirtyEntries();
+      expect(pending).toHaveLength(files.length);
+      for (const file of files) {
+        const row = await getLocalStateByPath(store, file.path);
+        const mutation = pending.find(m => m.entryId === row?.entryId)!;
+        expect(await decryptPendingMetadata(mutation)).toEqual({ path: file.path, hash: await hashBytes(await file.readBytes()) });
       }
     }
     expect(active).toBe(0);
@@ -211,8 +214,15 @@ describe("Reconcile queueing", () => {
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 
+  async function scanDeletion(store: ReturnType<typeof createTestSyncStore>) {
+    const file = testFile("deleted");
+    await store.upsertEntry(syncedEntry({ ...file, hash: "old-hash" }));
+    const scan = createScan(store, { scanner: { listFiles: async () => [], lookupFile: async () => null } });
+    return { scan, file };
+  }
+
   it.for(["skipped", "lost", "inconsistent"])("rejects an ambiguous transaction response without replay (%s)", async (kind, { store }) => {
-    const file = localFile("note.md", new Uint8Array([1]));
+    const { scan } = await scanDeletion(store);
     const transact = store.transactEntries.bind(store);
     const apply = vi.spyOn(store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
       if (kind === "skipped") return true;
@@ -220,7 +230,6 @@ describe("Reconcile queueing", () => {
       if (kind === "lost") return undefined as unknown as boolean;
       return false;
     });
-    const scan = createScan(store, { scanner: { listFiles: async () => [file] } });
     await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync transaction result");
     expect(apply).toHaveBeenCalledTimes(1);
     expect(await store.listDirtyEntries()).toHaveLength(kind === "skipped" ? 0 : 1);
@@ -229,10 +238,9 @@ describe("Reconcile queueing", () => {
   });
 
   it("propagates the original write error without replay and releases the Rust lock", async ({ store }) => {
-    const file = localFile("note.md", new Uint8Array([1]));
+    const { scan, file } = await scanDeletion(store);
     const failure = new SyncStateChangedError();
     const apply = vi.spyOn(store, "transactEntries").mockRejectedValueOnce(failure);
-    const scan = createScan(store, { scanner: { listFiles: async () => [file] } });
     await expect(scan.reconcileOnce()).rejects.toBe(failure);
     expect(apply).toHaveBeenCalledTimes(1);
     await createRecorder(store).delete(file.path);

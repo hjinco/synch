@@ -1,4 +1,4 @@
-//! Prepare a whole-file upload. Reuse still requires verifying the live bytes.
+//! Prepare a whole-file upload. Reuse still requires a verified source.
 //! The caller owns the reservation through publication and decides when to send.
 mod source;
 use crate::ports::{Hash, Stages};

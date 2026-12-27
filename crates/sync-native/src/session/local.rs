@@ -36,12 +36,16 @@ impl<S> Deref for LocalIo<S> {
 }
 impl Run {
     pub(super) async fn edit_protocol(&self) -> Result<LocalEdits> {
-        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+        let edits = SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
             let data = self.store.app_data().clone();
             let base = self.access.base_url().to_owned();
             blocking(move || data.local_deployment(&base)).await
         })
-        .await
+        .await?;
+        self.store
+            .edits()
+            .configure(&self.selection.rules.config_dir);
+        Ok(edits)
     }
 
     pub(super) fn local_io(&self) -> LocalIo {

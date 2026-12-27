@@ -241,14 +241,14 @@ fn autosaves_during_a_new_files_first_upload_keep_one_history() -> Result<()> {
 }
 
 #[test]
-fn undo_during_upload_keeps_the_original_transfer() -> Result<()> {
+fn undo_during_upload_restarts_without_a_duplicate_commit() -> Result<()> {
     let mut world = World::pair()?;
     world.start_watching()?;
     world.write(0, "new.md", b"draft")?;
     world.save_during_push(0, UploadStage::Upload, "new.md", &[b"changed", b"draft"])?;
     world.run_until_idle()?;
     world.expect_files(&[("new.md", b"draft")])?;
-    assert_eq!(world.writes(), (1, 1, 1));
+    assert_eq!(world.writes(), (1, 2, 1));
     world.expect_stable()?;
     Ok(())
 }

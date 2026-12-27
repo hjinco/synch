@@ -1,12 +1,12 @@
 //! Prepare offline edits and apply the session's queue policy.
 use sync_content::{Context, Operation};
-use sync_vault_store::{Dirty, EditPolicy, Op, Pending, RevisionInfo, Row, Stat, Update};
+use sync_vault_store::{Dirty, Op, Pending, RevisionInfo, Row, Stat, Update};
 
 pub(crate) fn receipt_valid(created_at: f64, now: f64) -> bool {
     (0.0..86_400_000.).contains(&(now - created_at))
 }
 
-pub(crate) fn digest(bytes: &[u8; 32]) -> String {
+pub fn digest(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(64);
     for &b in bytes {
@@ -16,7 +16,7 @@ pub(crate) fn digest(bytes: &[u8; 32]) -> String {
     hex
 }
 
-pub(crate) fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
+pub fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
     const INVALID: &str = "Invalid SHA-256 digest";
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(INVALID);
@@ -28,15 +28,8 @@ pub(crate) fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
     Ok(sha256)
 }
 
-/// Only this runtime knows whether fresh v2 edits need unsent markers.
 pub(crate) fn reconcile(updates: impl IntoIterator<Item = Update>) -> Op {
-    Op::reconcile(
-        updates,
-        EditPolicy {
-            track_v2: sync_protocol::realtime::SyncProtocol::in_grace(),
-            key_version: crate::VAULT_KEY_VERSION,
-        },
-    )
+    Op::reconcile(updates, crate::VAULT_KEY_VERSION)
 }
 
 #[allow(async_fn_in_trait)]

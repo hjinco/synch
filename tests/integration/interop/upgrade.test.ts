@@ -73,15 +73,16 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   const noteId: string = first.upgrade.entries[0].id;
   expect(await old.store.getEntryByPath("note.md")).toMatchObject({ entryId: noteId, revision: 1 });
 
+  const accepted = await old.store.readEntries(["all"]);
   await old.disconnect();
   const bytes = sample();
   expect(await old.write("modify", "note.md", "offline edit")).toBe("queued");
   expect(await old.write("create", "large.png", bytes)).toBe("queued");
   await old.runtime.reconcileOnce();
-  const [pending] = await old.store.readEntries(["all"]);
+  expect(await old.store.readEntries(["all"])).toEqual(accepted);
+  const pending = await old.store.listDirtyEntries();
   expect(pending).toHaveLength(2);
-  expect(pending.every(row => row.pendingStatus === "pending" && !row.pendingV3)).toBe(true);
-  const fileId = pending.find(row => row.localPath === "large.png")!.entryId;
+  expect(pending.every(row => row.op === "upsert" && !row.v3)).toBe(true);
   const previousProcess = server.processId;
   await server.upgrade();
   expect(server.processId).not.toBe(previousProcess);
@@ -93,7 +94,7 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   await old.expectOffline();
 
   const reconnect = await old.restart();
-  expect(await reconnect.store.readEntries(["all"])).toEqual([pending]);
+  expect(await reconnect.store.readEntries(["all"])).toEqual(accepted);
   const stop = new Error("Cancelled upgrade transfer");
   let cancelled = false;
   reconnect.network.controls.afterResponse((input, reply) => {
@@ -108,26 +109,16 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   expect(cancelled, String(reconnect.device.errors)).toBe(true);
   expect(interrupted.complete).toBe(false);
   expect(reconnect.device.errors).toContain(stop);
-  const [[journal]] = await reconnect.store.readEntries([{ id: fileId }]);
-  expect(journal).toMatchObject({ pendingStatus: "pending", baseRevision: 0, pendingV3: { contentRef: { rootKind: "manifest" } } });
-  const mutation = journal.pendingMutationId;
-  if (!mutation) throw new Error("Interrupted upload lost its mutation ID");
-  expect(journal).toMatchObject({ v3UploadAttempt: { operation: mutation, partition: 1 } });
-  const declaration = (store: typeof reconnect.store) =>
-    Promise.all(["root", "cursor"].map(part => store.readUploadPart(fileId, mutation, part)));
-  const parts = await declaration(reconnect.store);
-  expect(parts).toEqual([expect.any(String), expect.any(String)]);
+  expect(await reconnect.store.readEntries([{ localPath: "large.png" }])).toEqual([[]]);
   const cursor = await reconnect.store.getCursor();
   expect(cursor).toBeLessThan(4);
 
   const final = await old.restart();
   expect(await final.store.getCursor()).toBe(cursor);
-  expect(await final.store.readEntries([{ id: fileId }])).toEqual([[journal]]);
-  expect(await declaration(final.store)).toEqual(parts);
+  expect(await final.store.readEntries([{ localPath: "large.png" }])).toEqual([[]]);
   await final.sync();
-  expect(await declaration(final.store)).toEqual([null, null]);
-  expect(final.network.uploads.length).toBeGreaterThan(0);
-  expect(final.network.uploads.every(body => body.byteLength < 1024)).toBe(true);
+  expect(final.network.uploads.some(body => body.byteLength > 1024 ** 2)).toBe(true);
+  const fileId = (await final.store.getEntryByPath("large.png"))!.entryId;
   const expected = [
     { path: "note.md", id: noteId, base: 2, remote: 2, v3: true, dirty: false },
     { path: "large.png", id: fileId, base: 1, remote: 1, v3: true, dirty: false },

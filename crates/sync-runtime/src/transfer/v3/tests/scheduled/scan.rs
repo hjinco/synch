@@ -132,32 +132,21 @@ pub(super) async fn rescan(client: &Client) -> Result<(), String> {
 
 #[test]
 fn a_save_after_undoing_a_rename_updates_the_original_entry() {
-    use crate::test_support::faults::Point;
     for interrupted in [false, true] {
         let (_, first) = super::changes::pair();
         let server = &first.0.server;
         let moved = "moved.md";
         first.change(Some((moved, b"edited")));
         if interrupted {
-            first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+            server.lose_put.set(true);
             assert!(block_on(first.queue().push(vec![], || false)).is_err());
-            assert!(first.state().sending());
+            server.lose_put.set(false);
+            assert!(first.state().dirty.unwrap().queued_block());
         }
         let client = super::stale::restart(&first);
         client.writer().files.borrow_mut().remove(moved);
         client.write(b"later save");
         scan(&client);
-        if interrupted {
-            assert_eq!(client.state(), first.state());
-            assert_eq!(
-                block_on(client.queue().push(vec![], || false))
-                    .err()
-                    .as_deref(),
-                Some("Upload source changed")
-            );
-            assert!(server.cancelled.get());
-            scan(&client);
-        }
         let local = block_on(store::local_at(&client.0.tables, PATH))
             .unwrap()
             .unwrap();

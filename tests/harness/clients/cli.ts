@@ -146,14 +146,8 @@ export async function cli(
           expect(status, run.error).toBe(87);
           return;
         }
-        // A one-shot CLI can detect that the editor removed the source
-        // before the final read. Its next invocation will scan the vault.
-        const stale = hold === "upload" && status === 1;
-        if (stale) expect(run.error.split(/\r?\n/)).toContain("error: Vault changed during a local read");
-        else expect(status, run.error).toBe(0);
-        const state = report(run.output);
-        if (stale) expect(state).toMatchObject({ pending: true, cursor });
-        return state;
+        expect(status, run.error).toBe(0);
+        return report(run.output);
       } finally {
         if (run.child.exitCode === null) run.child.kill();
         await run.done;

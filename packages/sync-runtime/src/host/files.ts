@@ -71,21 +71,27 @@ async function readVaultFile<T extends SnapshotBytes = HashedBytes>(
   return withSnapshot(source, before, () => stat(path), read, options);
 }
 
+// An adapter may reuse its view during the next await. A retained snapshot
+// must own the bytes before the worker hashes them.
+export function snapshotHasher(runtime: SyncContentRuntime, retain = false): HashSnapshot {
+  return bytes => runtime.hashAndReturnBytes(retain ? new Uint8Array(bytes) : bytes);
+}
+
 export function hashVaultFile(
-  runtime: SyncContentRuntime, vault: ReadPort,
-  source: SnapshotRead, read: () => Promise<Uint8Array>, listed?: FileSnapshot, maxBytes?: number, times?: Float64Array,
+  vault: ReadPort, source: SnapshotRead, read: () => Promise<Uint8Array>,
+  options: { hash: HashSnapshot; listed: FileSnapshot; maxBytes?: number; times?: Float64Array },
 ) {
-  const digest: HashSnapshot = bytes => runtime.hashAndReturnBytes(bytes);
-  if (!times) return readVaultFile(vault, source, read, { hash: digest, listed, maxBytes });
+  const { hash, times } = options;
+  if (!times) return readVaultFile(vault, source, read, options);
   const start = performance.now();
   let digestMs = 0;
   const timed: HashSnapshot = async bytes => {
     const started = performance.now();
-    const result = await digest(bytes);
+    const result = await hash(bytes);
     digestMs += performance.now() - started;
     return result;
   };
-  return readVaultFile(vault, source, read, { hash: timed, listed, maxBytes }).then(result => {
+  return readVaultFile(vault, source, read, { ...options, hash: timed }).then(result => {
     times[0] = Math.max(0, performance.now() - start - digestMs);
     times[1] = digestMs;
     return result;
@@ -96,7 +102,7 @@ export function fileReads(
   vault: Reader, runtime: SyncContentRuntime, writer?: ConflictFileWriter,
   lookup?: (path: string) => Promise<SyncVaultFile | null>, diagnostics?: SnapshotLog,
 ) {
-  const hash: HashSnapshot = bytes => runtime.hashAndReturnBytes(bytes);
+  const hash = snapshotHasher(runtime);
   async function snapshot(stage: SnapshotRead["stage"], path: string, limit: number, exact = false, listed?: FileSnapshot) {
     const result = await readVaultFile(vault, { stage, path, diagnostics }, () => vault.readBytes(path), {
       hash, consume: keepBytes, listed, maxBytes: limit, exact,
@@ -128,7 +134,7 @@ export function fileReads(
     readAndHash: (path: string, maxBytes?: number) =>
       readVaultFile(vault, { stage: "verify", path, diagnostics }, () => vault.readBytes(path), { hash, maxBytes }),
     // Hashing may transfer the buffer to a worker. Rust uses the returned bytes.
-    hash: (bytes: Uint8Array) => runtime.hashAndReturnBytes(bytes),
+    hash,
     copyWriter: writer,
   };
 }

@@ -191,8 +191,9 @@ describe("SyncRealtimeClient connection health", () => {
     };
     await expect(session.detachLocalVaultFromServer()).resolves.toBeUndefined();
     expect(socket.sentMessageAt(1)).toMatchObject({ type: "detach_local_vault" });
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1); // Only the periodic vault poll remains.
     session.stopTransfers();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("allows a push callback to close the session while a request is being sent", async () => {

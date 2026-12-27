@@ -66,6 +66,12 @@ pub trait Bytes: Sized {
     /// A vault adapter can reuse a JavaScript view during key derivation.
     const STABLE: bool = false;
 
+    /// Only an exclusively owned snapshot may carry the digest computed
+    /// over these exact bytes. Slices and mutable adapter views must not.
+    fn snapshot_sha256(&self) -> Option<[u8; 32]> {
+        None
+    }
+
     fn len(&self) -> usize;
     /// Storage pinned by this handle, including unused capacity or a parent view.
     fn capacity_bytes(&self) -> u64 {

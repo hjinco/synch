@@ -192,7 +192,7 @@ extern "C" {
 impl blocks::manifest::DownloadBuffer for JsBytes {
     fn allocate(length: usize) -> Option<Self> {
         let buffer = OutputBuffer::new(u32::try_from(length).ok()?).ok()?;
-        Some(Self(buffer.unchecked_into()))
+        Some(Self::new(buffer.unchecked_into()))
     }
     fn copy_at(&mut self, start: usize, bytes: Self) {
         self.0.set(&bytes.0, start as u32);
@@ -214,10 +214,6 @@ impl blocks::Platform for Direct {
     }
     fn cipher(&self) -> &Cipher<CryptoHost> {
         self.cipher.inner()
-    }
-    fn cancellation_session(&self) -> Result<NegotiatedSession> {
-        self.policy.check("push")?;
-        self.socket.negotiated()
     }
     fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
         self.policy.check_block(path, direction)?;
@@ -246,9 +242,6 @@ impl blocks::Platform for Direct {
 }
 
 impl blocks::Worker for Direct {
-    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
-        self.policy.host.live.retry_cache()
-    }
     fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
         &self.policy.host.live.budget
     }
@@ -318,9 +311,6 @@ impl blocks::Network for Direct {
     fn transfer_closed(error: &Self::Error) -> bool {
         transfer_error(error, 409., "upload_closed")
             || transfer_error(error, 409., "upload_expired")
-    }
-    fn transfer_forbidden(error: &Self::Error) -> bool {
-        transfer_error(error, 403., "upload_forbidden")
     }
     fn rejected(&self, error: ServerRejection) -> JsValue {
         self.primitives().rejected(&error)
@@ -454,9 +444,6 @@ impl blocks::FileTarget for Direct {
             remove: self.supports("remove"),
         }
     }
-    fn journal_full(error: &JsValue) -> bool {
-        crate::store::JOURNAL_FULL.with(|full| full == error)
-    }
     fn supports_capture_restore(&self) -> bool {
         self.supports("restoreCapture")
     }
@@ -527,7 +514,27 @@ impl blocks::Host for Direct {
         grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
+        reuse_observation: bool,
     ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {
+        if reuse_observation
+            && let Some(bytes) = self
+                .policy
+                .host
+                .scans
+                .current()
+                .uploads
+                .take(path, expected.sha256)
+            && let Some(mtime) = bytes.observed_mtime()
+        {
+            return blocks::manifest::Buffered::observed(
+                self.clone(),
+                grant,
+                path,
+                expected,
+                bytes,
+                mtime,
+            );
+        }
         blocks::manifest::Buffered::open(self.clone(), grant, path, expected).await
     }
 }

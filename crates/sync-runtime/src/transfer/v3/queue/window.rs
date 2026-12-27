@@ -12,7 +12,7 @@ use sync_scheduler::window::{self as dispatch, Capacity, Event, Next, Pending, U
 pub(super) trait Job {
     fn paths(&self) -> Vec<String>;
     fn entry_id(&self) -> &str;
-    fn input(&self, vault: Id) -> Result<Input<'_>, &'static str>;
+    fn input(&self) -> Result<Input<'_>, &'static str>;
     fn interactive(&self) -> bool {
         false
     }
@@ -69,7 +69,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         let input = if self.blocks.coordinator.recovery_pending(id) {
                             Input::RecoveryPending
                         } else {
-                            job.input(self.blocks.vault).map_err(H::invalid)?
+                            job.input().map_err(H::invalid)?
                         };
                         let Some((delivery, command)) = planner
                             .dispatch(

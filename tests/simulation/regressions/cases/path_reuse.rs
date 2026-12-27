@@ -183,7 +183,7 @@ fn a_conflicting_edit_cannot_overwrite_a_new_file_at_the_original_name() -> Resu
 }
 
 #[test]
-fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Result<()> {
+fn a_save_after_reversing_an_unconfirmed_rename_survives_restart() -> Result<()> {
     for edited in [false, true] {
         for restart in [false, true] {
             let mut world = World::pair()?;
@@ -202,6 +202,13 @@ fn a_save_after_reversing_an_unconfirmed_rename_waits_for_its_receipt() -> Resul
             }
             world.push(0)?;
             world.pull_all()?;
+            if edited {
+                let copy = super::conflict_path(&world)?;
+                let ids = world.expect_files(&[("temp.md", b"changed"), (&copy, b"last save")])?;
+                assert_eq!(ids["temp.md"], initial["note.md"]);
+                world.expect_stable()?;
+                continue;
+            }
             assert_eq!(
                 world.expect_files(&[("note.md", b"last save")])?,
                 initial,
@@ -240,7 +247,7 @@ fn lost_acknowledgement_cannot_roll_back_a_later_commit() -> Result<()> {
     world.write(1, "second.md", b"second")?;
     world.push(1)?;
     let committed = world.cursor();
-    world.push(0)?;
+    world.sync_once(0)?;
     assert_eq!(world.cursor(), committed);
     world.pull_all()?;
     world.expect_files(&[("first.md", b"first"), ("second.md", b"second")])?;

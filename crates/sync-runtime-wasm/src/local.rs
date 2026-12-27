@@ -1,4 +1,5 @@
 pub(crate) mod change;
+pub(crate) mod observed;
 pub(crate) mod scan;
 
 use crate::{
@@ -82,12 +83,19 @@ extern "C" {
 
 impl crate::session::Run {
     pub(crate) async fn edit_protocol(&self) -> Result<LocalEdits, JsValue> {
-        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+        use sync_runtime::session::RulesHost;
+        let edits = SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
             let (hostname, stored): (Option<String>, DeploymentState) =
                 decode(self.io.local_deployment().await?)?;
-            Ok((Deployment::from_hostname(hostname.as_deref()), stored))
+            Ok::<_, JsValue>((Deployment::from_hostname(hostname.as_deref()), stored))
         })
-        .await
+        .await?;
+        if let Some(store) = self.engine.store() {
+            store
+                .edits()
+                .configure(&self.current_rules()?.rules.config_dir);
+        }
+        Ok(edits)
     }
 }
 
@@ -439,13 +447,18 @@ impl Scan for Scanner {
                             times.set_index(1, f64::NAN);
                             (js_sys::Date::now(), times)
                         });
+                        let capture = self.capture(&self.source.index.uploads, &file.path, size);
                         let task = self.source.listing.hash_listed(
                             file.handle,
                             Some(size),
                             timing.as_ref().map(|(_, times)| times),
+                            capture.as_ref().map(|c| &c.output),
                         );
                         let hash = local_hash(wait_held(task, hold).await?)?;
                         self.stages.check()?;
+                        if let Some(capture) = capture {
+                            capture.save(budget, &hash, file.stat);
+                        }
                         if let Some((started, times)) = timing {
                             budget.scan_completed(
                                 started,
@@ -468,10 +481,12 @@ impl Scan for Scanner {
             },
             async |grant| {
                 let hold = grant.hold(byte_count(size)?)?;
-                let task =
-                    self.source
-                        .listing
-                        .hash_listed(file.handle, self.snapshot.map(|_| size), None);
+                let task = self.source.listing.hash_listed(
+                    file.handle,
+                    self.snapshot.map(|_| size),
+                    None,
+                    None,
+                );
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -494,9 +509,15 @@ extern "C" {
         handle: usize,
         limit: Option<f64>,
         times: Option<&js_sys::Float64Array>,
+        capture: Option<&js_sys::Object>,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
-    fn hash_current(this: &EventFile, reserved: f64, snapshot: bool) -> Result<Promise, JsValue>;
+    fn hash_current(
+        this: &EventFile,
+        reserved: f64,
+        snapshot: bool,
+        capture: Option<&js_sys::Object>,
+    ) -> Result<Promise, JsValue>;
 }
 
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
@@ -524,10 +545,12 @@ pub async fn hash_local_file(
     let bytes = byte_count(size)?;
     let grant = budget.request_hash(bytes).await?;
     let hold = grant.hold(bytes)?;
-    local_hash(wait_held(io.hash_listed(0, Some(size), None), hold).await?)
+    local_hash(wait_held(io.hash_listed(0, Some(size), None, None), hold).await?)
 }
 
 pub(super) struct EventSource {
+    index: std::rc::Rc<crate::store::IndexCache>,
+    path: String,
     run: crate::session::Run,
     file: Option<EventFile>,
     initial_size: f64,
@@ -576,15 +599,27 @@ impl Observer for Io<EventSource> {
                     .file
                     .as_ref()
                     .ok_or_else(|| Self::invalid("Missing local file reader."))?;
+                let capture =
+                    self.capture(&self.source.index.uploads, &self.source.path, reservation.0);
                 let value = wait_held(
-                    file.hash_current(reservation.0, self.snapshot.is_some()),
+                    file.hash_current(
+                        reservation.0,
+                        self.snapshot.is_some(),
+                        capture.as_ref().map(|c| &c.output),
+                    ),
                     hold,
                 )
                 .await?;
                 if value.is_null() {
                     self.source.run.defer_snapshot(&file.deferred());
                 }
-                decode(value)
+                let result = decode(value)?;
+                if let (Some(capture), events::FileRead::Ready(content)) = (capture, &result)
+                    && let Some(stat) = content.stat
+                {
+                    capture.save(&self.budget, &content.hash, stat);
+                }
+                Ok(result)
             })
             .await
     }

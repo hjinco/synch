@@ -72,7 +72,6 @@ pub struct Peer {
     pub cipher: Cipher<MappedCrypto<Error>>,
     pub config: Config,
     next: Rc<Cell<u64>>,
-    cache: blocks::Cache<Vec<u8>, Error>,
     pub(crate) stages: Option<StageQueue<Vec<u8>, Error>>,
 }
 
@@ -111,10 +110,11 @@ impl Device {
             self.remote.clone(),
             key,
             self.next.clone(),
-            self.store.clone(),
+            self.store.reopen(),
             self.vault.clone(),
             None,
         )?;
+        next.session.startup_scan.set(true);
         #[cfg(feature = "correctness")]
         next.session
             .prefer_remote
@@ -141,13 +141,11 @@ impl Device {
             Some(owner) => owner.budget.clone(),
             None => ByteBudget::for_sync(ResourceProfile::ObsidianDesktop, limits, |s| s.into())?,
         };
-        let cache = Rc::new(budget.create_cache(sync_runtime::session::RETRY_CACHE_BYTES)?);
         let inner = Rc::new(Peer {
             #[cfg(feature = "api")]
             peer: next.get() >> 32,
             stages: budget.stages(),
             budget,
-            cache,
             clock: vault.clock.clone(),
             store,
             vault,
@@ -256,11 +254,6 @@ impl blocks::Platform for Device {
     fn cipher(&self) -> &Cipher<MappedCrypto<Error>> {
         &self.cipher
     }
-    fn cancellation_session(&self) -> Result<NegotiatedSession> {
-        let transfer = self.block_session()?;
-        transfer.policy.check("push")?;
-        transfer.socket.negotiated()
-    }
     fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
         let transfer = self.block_session()?;
         transfer.policy.check_block(path, direction)?;
@@ -283,9 +276,6 @@ impl blocks::Platform for Device {
 }
 
 impl blocks::Worker for Device {
-    fn cache(&self) -> Result<blocks::Cache<Vec<u8>, Error>> {
-        Ok(self.cache.clone())
-    }
     fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
         &self.budget
     }
@@ -472,6 +462,7 @@ impl blocks::Host for Device {
         grant: &ContentReservation<Vec<u8>, Error>,
         path: &str,
         expected: FileDigest,
+        _reuse_observation: bool,
     ) -> Result<impl manifest::Source<Error = Error, Bytes = Vec<u8>>> {
         manifest::Buffered::open(self.clone(), grant, path, expected).await
     }

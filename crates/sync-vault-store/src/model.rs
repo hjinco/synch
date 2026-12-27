@@ -143,6 +143,8 @@ pub struct Blocked {
 #[derive(Serialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Update {
+    #[serde(skip)]
+    pub replaces_move: bool,
     pub entry_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local: Option<Row>,

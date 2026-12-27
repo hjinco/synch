@@ -12,12 +12,11 @@ pub(super) type Decision = dispatch::Decision<Id>;
 
 pub(super) fn decide(
     state: &StateRow,
-    vault: Id,
     row: &RemoteRow,
     envelope: &str,
     marked: impl FnOnce(Id) -> bool,
 ) -> Result<Decision, &'static str> {
-    let request = match observation::pending(state, vault) {
+    let request = match observation::pending(state) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(Decision::Continue),
         Err(_) => return Ok(Decision::Defer),

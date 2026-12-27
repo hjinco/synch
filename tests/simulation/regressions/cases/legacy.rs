@@ -137,7 +137,7 @@ fn excluding_a_folder_keeps_its_v2_draft_private_across_upgrade() -> Result<()> 
 }
 
 #[test]
-fn the_first_v3_upload_of_a_v2_draft_can_resume_after_interruption() -> Result<()> {
+fn the_first_v3_upload_of_a_v2_draft_restarts_after_interruption() -> Result<()> {
     let (mut world, [id]) = World::from_legacy([UnsentSave(NOTE, BASE, b"edited")])?;
     world.pull(1)?;
     world.reopen(0)?;
@@ -147,9 +147,7 @@ fn the_first_v3_upload_of_a_v2_draft_can_resume_after_interruption() -> Result<(
     assert_eq!(world.files(1)[NOTE], BASE);
     world.sync_in_order(0, 1)?;
     world.expect_histories(&[(NOTE, b"edited", &id)])?;
-    // Probing the interrupted upload returns invalid_upload. Only the
-    // replacement upload publishes a revision.
-    assert_eq!(world.writes(), (2, 2, 2));
+    assert_eq!(world.writes(), (2, 2, 1));
     world.expect_revision(0, &id, 2, Some(NOTE))?;
     world.expect_stable()?;
     Ok(())

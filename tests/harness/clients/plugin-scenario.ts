@@ -2,7 +2,7 @@ import { createVault, openVault } from "@synch/sync-testkit/account";
 import { suiteAccount } from "../server";
 import { expect } from "bun:test";
 import type { Scenario } from "../../contracts/typescript/schema";
-import { fileBytes, fixtureFiles } from "../../contracts/typescript/runner";
+import { type expectScenario, fileBytes, fixtureFiles } from "../../contracts/typescript/runner";
 import { expectReplicas } from "../observations";
 import { pluginPeer } from "./plugin-peer";
 import { observePlugin } from "./plugin-device";
@@ -19,7 +19,7 @@ export async function expectPluginFiles(peer: Session, files: Scenario["initial"
 /** These are active checks. Run them only after the original devices have
  * converged and passed the independent file and identity assertions. */
 export async function verifyPluginRecovery(
-  peers: Session[], freshPeer: () => Promise<PluginPeer>, scenario: Scenario, cursor: number, ids: Map<string, string>,
+  peers: Session[], freshPeer: () => Promise<PluginPeer>, { cursor, ids, expected }: ReturnType<typeof expectScenario>,
 ) {
   const writes = (peer: Session) => ({ uploads: peer.network.uploads.length, commits: peer.network.commitSizes.length });
   const before = [...peers.map(writes), { uploads: 0, commits: 0 }];
@@ -28,7 +28,7 @@ export async function verifyPluginRecovery(
   async function check() {
     await Promise.all(all.map(peer => peer.waitForSync(cursor)));
     const observations = await Promise.all(all.map(observePlugin));
-    expect(expectReplicas(observations, fixtureFiles(scenario.expected), cursor)).toEqual(ids);
+    expect(expectReplicas(observations, expected, cursor)).toEqual(ids);
     expect(all.map(writes)).toEqual(before);
   }
   await fresh.connect();

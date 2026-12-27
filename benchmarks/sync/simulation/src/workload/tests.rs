@@ -294,11 +294,14 @@ fn initial_transfers_batch_and_converge() {
         let result = &initial["metrics"];
         assert_eq!(result["filesApplied"], 117);
         assert!(result["transferItemsP95"].as_u64().unwrap() > 1);
-        // The journals still cover every file. Independent writes
-        // should share transactions, even on a short final page.
-        let writes_per_file = if work == Workload::InitialPush { 4 } else { 2 };
-        assert!(result["storeTransactions"].as_u64().unwrap() < 117 * writes_per_file);
-        assert!(result["storeRowsWritten"].as_u64().unwrap() >= 117 * writes_per_file);
+        // The measured push writes only the accepted row for each draft.
+        let writes = if work == Workload::InitialPush {
+            117
+        } else {
+            234
+        };
+        assert!(result["storeTransactions"].as_u64().unwrap() < writes);
+        assert!(result["storeRowsWritten"].as_u64().unwrap() >= writes);
     }
 }
 
@@ -424,7 +427,7 @@ fn every_requested_fault_fires_and_recovers_without_an_extra_sync() {
             m["firstRecoveredFileMs"].as_f64().unwrap() <= m["convergenceMs"].as_f64().unwrap()
         );
         if kind == Fault::AfterCommit {
-            assert_eq!(m["commitAttempts"], 2);
+            assert_eq!(m["commitAttempts"], 1);
             assert_eq!(m["acceptedRevisions"], 1);
             assert_eq!(m["duplicateBytes"], 0);
         }

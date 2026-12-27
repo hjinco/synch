@@ -111,6 +111,8 @@ impl EventHost for Run {
         let file = file
             .map(|file| self.vault.open_event(file, &path))
             .transpose()?;
+        let index = self.scans.current();
+        let observed_path = path.clone();
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
@@ -119,6 +121,8 @@ impl EventHost for Run {
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
                             run: self.clone(),
+                            index,
+                            path: observed_path,
                             initial_size: file.as_ref().map_or(0., EventFile::initial_size),
                             file,
                             purpose,
@@ -145,6 +149,16 @@ impl EventHost for Run {
 impl Run {
     pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
         let stages = super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        // Invalidate before any asynchronous event inspection or admission.
+        let index = self.scans.current();
+        if let Ok(path) = valid_path(&event.event_path()) {
+            index.uploads.invalidate(&path);
+        }
+        if event.operation() == "rename"
+            && let Ok(old) = valid_path(&event.old_path())
+        {
+            index.uploads.invalidate(&old);
+        }
         match submit(
             self,
             Incoming {

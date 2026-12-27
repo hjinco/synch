@@ -313,6 +313,52 @@ describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as co
     });
   }
 
+  for (const operation of ["edit", "rename", "delete"] as const) {
+    it.runIf(!legacy)(`recovers a committed upload after a lost reply and a peer ${operation}`, async ({ world }) => {
+      const { a, b } = world;
+      const baseRevision = operation === "delete" ? 1 : 0;
+      if (baseRevision) await world.seed({ "note.md": "original" });
+      const start = a.network.sent.length;
+      await a.write("note.md", "submitted");
+      const { lost, result } = await a.network.controls.loseCommitReply(() => a.runtime.syncOnce(undefined));
+      expect(lost).toBe(1);
+      expect(result.complete).toBe(false);
+      const sent = a.network.sent.slice(start).map(text => JSON.parse(text)).find(frame => frame.type === "commit_mutations").mutations[0];
+      const [[saved]] = await a.store.readEntries(["all"]);
+      expect(saved).toMatchObject({
+        entryId: sent.entryId, baseRevision, localPath: "note.md",
+        uploadCommitMutationId: sent.mutationId, pendingMutationId: sent.mutationId,
+        pendingEncryptedMetadata: sent.encryptedMetadata,
+        pendingV3: { contentRef: sent.contentRef },
+      });
+      expect(saved).not.toHaveProperty("queuedBlockMutationId");
+      expect(await a.runtime.hasPendingMutations()).toBe(true);
+      const reopened = await world.reopen(a);
+      await b.connect();
+      await syncAndSettle(b);
+      expect(await b.vault.readText("note.md")).toBe("submitted");
+      const expected: Record<string, string> = {};
+      if (operation === "edit") {
+        await b.write("note.md", "peer edit");
+        expected["note.md"] = "peer edit";
+      } else if (operation === "rename") {
+        await b.rename("note.md", "other.md");
+        expected["other.md"] = "submitted";
+      } else {
+        await b.remove("note.md");
+      }
+      await syncAndSettle(b);
+
+      await world.syncInOrder(reopened, b);
+      await world.expectFiles(expected, baseRevision + 2);
+      if (operation !== "delete") {
+        const path = operation === "rename" ? "other.md" : "note.md";
+        expect((await reopened.store.getEntryByPath(path))?.entryId).toBe(sent.entryId);
+      }
+      await world.resyncAndExpectStable();
+    });
+  }
+
   it.runIf(legacy)("keeps a second save in a local conflict copy after losing the first reply", async ({ world }) => {
     const { a } = world;
     let { b } = world;

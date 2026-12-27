@@ -20,7 +20,6 @@ pub(super) fn rotation_source(state: &StateRow, local: &Row) -> bool {
             Some(p) => {
                 p.queued_block()
                     && p.blocked.is_none()
-                    && p.upload_attempt().is_none()
                     && !p.displacing()
                     && p.matches_v3_edit(local, &state.base)
             }
@@ -193,7 +192,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 unsent_legacy: unsent_legacy_upsert(state),
             },
         };
-        let bound = state.dirty.is_some() && state.matches_upload(self.vault);
+        let pending = state.dirty.is_some();
         Owner {
             journal_at_local: matches!(
                 remote,
@@ -210,8 +209,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             new: state.base.revision == 0,
             legacy: state.base.v3.is_none(),
             deleted: state.base.deleted,
-            editable: bound && state.editable_v3(self.version),
-            displaced_by_peer: bound
+            editable: pending && state.editable_v3(self.version),
+            displaced_by_peer: pending
                 && state.dirty.as_ref().is_some_and(|p| p.displacing())
                 && state.keys_available(self.version)
                 && peer

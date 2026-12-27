@@ -119,6 +119,32 @@ fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
 }
 
 #[test]
+fn upload_claims_track_only_their_entry_and_path_until_reacquired_or_dropped() {
+    let store = Coordinator::default();
+    let file = keys(&["a"], &["note.md"]);
+    let first = lock(&store, &file).release_for_upload();
+    drop(lock(&store, &keys(&["b"], &["other.md"])));
+    assert!(first.current());
+    assert!(store.0.borrow().watches.is_empty());
+    let (guard, unchanged) = first.reacquire().now_or_never().unwrap();
+    assert!(unchanged);
+    let second = guard.release_for_upload();
+    let edit = lock(&store, &keys(&["a"], &[]));
+    let mut waiting = Box::pin(second.reacquire());
+    assert!(waiting.as_mut().now_or_never().is_none());
+    drop(edit);
+    let (guard, unchanged) = waiting.now_or_never().unwrap();
+    assert!(!unchanged);
+    let stale = guard.release_for_upload();
+    let replacement = lock(&store, &keys(&["b"], &["note.md"])).release_for_upload();
+    assert!(!stale.current());
+    drop(stale);
+    assert!(replacement.current());
+    drop(replacement);
+    assert!(store.0.borrow().upload_claims.is_empty());
+}
+
+#[test]
 fn watches_include_active_writes_and_reject_only_related_keys() {
     let c = Coordinator::default();
     let r = keys(&["a"], &["note"]);

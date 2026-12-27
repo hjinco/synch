@@ -53,7 +53,9 @@ describe("SyncRuntime", () => {
       expect(metrics.local!.scanReadMs + metrics.local!.scanDigestMs).toBeGreaterThan(0);
       expect(metrics.scheduling).toMatchObject({ peakCpuJobs: 4, peakDiskReads: 4 });
       expect(oversized).not.toHaveBeenCalled();
-      expect(metrics.peakChargedBytes).toBe(32); // Four four-byte snapshots plus bridge copies.
+      // At the fifth completion four hash grants are still active. The
+      // retained copy is charged before the corresponding grant is released.
+      expect(metrics.peakChargedBytes).toBe(4 * 8 + 5 * 4);
       expect(metrics.peakChargedBytes).toBeLessThanOrEqual(byteBudget.limit!);
     } finally {
       await syncRuntime.dispose();
@@ -540,7 +542,8 @@ describe("SyncRuntime", () => {
         type: "local_file_queued", source: "event", operation: "modify", path: "note.md",
       });
       expect(notify).toHaveBeenCalledOnce();
-      expect(await store.listDirtyEntries()).toMatchObject([{ op: "upsert", hash: await hashBytes(bytes) }]);
+      expect(await syncRuntime.hasPendingMutations()).toBe(true);
+      expect(await store.readEntries(["all"])).toEqual([[]]);
     } finally {
       await syncRuntime.dispose();
     }

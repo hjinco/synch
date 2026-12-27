@@ -70,6 +70,9 @@ function pair(row: EntryRecord) {
 export abstract class EntryStore implements SyncEntryTables {
   protected static readonly pageSize = 500;
 
+  // Queries and writes must share the session's Wasm instance and its edit queue.
+  protected constructor(private readonly bindings = { queryEntries, runEntryOp }) {}
+
   protected async forEachEntryPage(visit: (page: EntryRecord[], total: number) => void): Promise<void> {
     const [snapshot] = await this.readEntries(["all"]);
     if (!snapshot.length) return visit([], 0);
@@ -115,11 +118,11 @@ export abstract class EntryStore implements SyncEntryTables {
   ): Promise<boolean>;
 
   protected async query<T>(input: EntryQueryInput): Promise<T> {
-    return queryEntries(this, input) as Promise<T>;
+    return this.bindings.queryEntries(this, input) as Promise<T>;
   }
 
   protected async run(op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = []): Promise<boolean> {
-    return runEntryOp(this, op, blobs);
+    return this.bindings.runEntryOp(this, op, blobs);
   }
 
   /** Release the remote paths of deferred moves. Hosts write the files in the same transaction. */

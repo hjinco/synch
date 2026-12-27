@@ -18,29 +18,22 @@ fn legacy(id: &str, mutation_id: &str) -> Update {
     }
 }
 
-const GRACE: EditPolicy = EditPolicy {
-    track_v2: true,
-    key_version: KeyVersion::MIN,
-};
-
 #[test]
 fn only_fresh_local_edits_can_gain_a_v2_queue_marker() {
     let memory = Memory::default();
     let mut wire = json!(legacy("host", "incoming"));
-    wire["queueV2"] = json!(true);
-    wire["localV3Key"] = json!(1);
+    wire["edit"] = json!("V2");
     wire["dirty"]["queuedV2"] = json!(true);
     apply(&memory, json!({"reconcile": [wire]})).unwrap();
-    let normal = EditPolicy {
-        track_v2: false,
-        ..GRACE
-    };
-    block_on(run(&memory, Op::reconcile([legacy("normal", "n")], normal))).unwrap();
-    block_on(run(&memory, Op::reconcile([legacy("local", "m")], GRACE))).unwrap();
+    block_on(run(
+        &memory,
+        Op::reconcile([legacy("local", "m")], KeyVersion::MIN),
+    ))
+    .unwrap();
 
     let reopened = Memory::default();
     memory.reopen_into(&reopened);
-    for (id, tracked) in [("host", false), ("normal", false), ("local", true)] {
+    for (id, tracked) in [("host", false), ("local", true)] {
         let row = reopened.get(id).unwrap().pending().unwrap();
         assert_eq!(row.queued_v2(), tracked);
         assert!(!row.queued_block);
@@ -56,7 +49,7 @@ fn only_fresh_local_edits_can_gain_a_v2_queue_marker() {
     let current = ("local".to_owned(), "m".to_owned());
     assert!(!dispatch(vec![
         current.clone(),
-        ("normal".into(), "old".into())
+        ("host".into(), "old".into())
     ]));
     assert!(
         reopened
@@ -68,7 +61,11 @@ fn only_fresh_local_edits_can_gain_a_v2_queue_marker() {
     );
     assert!(dispatch(vec![current]));
     for (id, tracked) in [("m", false), ("new", true)] {
-        block_on(run(&reopened, Op::reconcile([legacy("local", id)], GRACE))).unwrap();
+        block_on(run(
+            &reopened,
+            Op::reconcile([legacy("local", id)], KeyVersion::MIN),
+        ))
+        .unwrap();
         assert_eq!(
             reopened
                 .get("local")
@@ -84,7 +81,11 @@ fn only_fresh_local_edits_can_gain_a_v2_queue_marker() {
 #[test]
 fn typed_acknowledgement_observes_private_v2_markers_across_restart() {
     let memory = Memory::default();
-    block_on(run(&memory, Op::reconcile([legacy("a", "m")], GRACE))).unwrap();
+    block_on(run(
+        &memory,
+        Op::reconcile([legacy("a", "m")], KeyVersion::MIN),
+    ))
+    .unwrap();
     let before = memory.get("a").unwrap().state();
     let mut next = StateInput::from(before.clone());
     next.dirty = None;

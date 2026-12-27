@@ -194,5 +194,5 @@ pub async fn write(
     name: JsString,
     data: Uint8Array,
 ) -> Result<(), JsValue> {
-    sync_vault_io::write(&writer, &crate::rules::path(&name)?, &JsBytes(data)).await
+    sync_vault_io::write(&writer, &crate::rules::path(&name)?, &JsBytes::new(data)).await
 }

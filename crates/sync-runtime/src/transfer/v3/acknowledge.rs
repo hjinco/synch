@@ -5,6 +5,11 @@ use super::*;
 use crate::execution::observation::{self, FollowUp};
 use sync_content::v3::MAX_FILE;
 
+pub(super) enum Confirmation<'a> {
+    Push(Option<Id>),
+    Pull(Option<&'a RemoteRow>),
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Publish the request when the write finishes or is cancelled. An
     // overlapping scan can otherwise consume it while the old journal
@@ -13,13 +18,38 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.coordinator.rescan_after_write()
     }
 
+    // A lost reply can be confirmed by either an authenticated echo or a
+    // receipt. Report the upload only once its local transaction succeeds.
     pub(super) async fn acknowledge(
         &self,
         journal: StateRow,
         row: RemoteRow,
         entry: Id,
-        direction: Direction,
+        confirmation: Confirmation<'_>,
     ) -> Result<(), H::Error> {
+        let recovered = matches!(confirmation, Confirmation::Pull(_))
+            && journal.dirty.as_ref().is_some_and(|p| p.upload_commit());
+        let revision = row.revision;
+        let path = row.path.as_ref().filter(|_| recovered).cloned();
+        self.apply_ack(journal, row, entry, confirmation).await?;
+        if let Some(path) = path {
+            self.host
+                .file_completed(Direction::Upload, &path, Operation::Upsert, revision);
+        }
+        Ok(())
+    }
+
+    async fn apply_ack(
+        &self,
+        journal: StateRow,
+        row: RemoteRow,
+        entry: Id,
+        confirmation: Confirmation<'_>,
+    ) -> Result<(), H::Error> {
+        let direction = match confirmation {
+            Confirmation::Push(_) => Direction::Upload,
+            Confirmation::Pull(_) => Direction::Download,
+        };
         // An authenticated echo or a receipt on a later head can resolve
         // a rename/delete on pull, before the push queue ever sees it.
         let metadata_replay = direction == Direction::Download
@@ -64,6 +94,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return unverified(journal, row).await;
         }
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
+        // The uploaded bytes matched the draft. Persist its original stat,
+        // never a newer timestamp sampled after sending these bytes. A later
+        // scan must detect saves that missed their notification.
+        if let Confirmation::Push(Some(upload)) = confirmation
+            && !row.deleted
+            && old_name.is_none()
+            && let Some(mtime) = self.coordinator.observed_mtime(path, upload)
+        {
+            self.check(path, direction)?;
+            let mut next = installed(row);
+            if let Some(local) = &mut next.local {
+                local.local_mtime = Some(mtime);
+                local.local_size = Some(length as f64);
+            }
+            return self.persist(Some(journal), next).await;
+        }
         let Some(cost) = self.verification_cost(path, length) else {
             return unverified(journal, row).await;
         };
@@ -72,6 +118,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             // the commit still needs a new identity if it outgrew the grant.
             if row.deleted {
                 return self.persist(Some(journal), installed(row)).await;
+            }
+            if let Confirmation::Pull(Some(head)) = confirmation
+                && journal.dirty.as_ref().is_some_and(|p| p.upload_commit())
+                && !head.deleted
+                && head.path.as_deref() == Some(path)
+            {
+                // The receipt confirms the base, not a local copy. Reserve the
+                // newer head for installation before a scan can queue a delete.
+                let mut next = installed(row);
+                next.local = None;
+                next.remote = Some(head.clone());
+                return self.persist(Some(journal), next).await;
             }
             return unverified(journal, row).await;
         }

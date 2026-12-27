@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { recordPass } from "../../../contracts/typescript/coverage";
-import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../../contracts/typescript/runner";
-import { expectReplicas } from "../../../harness/observations";
+import { executeActions, expectScenario, sharedScenarios } from "../../../contracts/typescript/runner";
 import { observePlugin, pluginDevice } from "../../../harness/clients/plugin-device";
 import { expectPluginFiles, setupPluginVault, verifyPluginRecovery } from "../../../harness/clients/plugin-scenario";
 
@@ -30,9 +29,8 @@ describe("plugin", () => {
       const cursor = before + scenario.changes;
       const peers = all.map(device => device.current);
       await Promise.all(peers.map(peer => peer.waitForSync(cursor)));
-      const ids = expectReplicas(await Promise.all(peers.map(observePlugin)), fixtureFiles(scenario.expected), cursor);
-      expectIdentities(scenario, originals, ids);
-      await verifyPluginRecovery(peers, freshPeer, scenario, cursor, ids);
+      const outcome = expectScenario(scenario, await Promise.all(peers.map(observePlugin)), originals, cursor);
+      await verifyPluginRecovery(peers, freshPeer, outcome);
       recordPass("plugin", scenario.name);
     });
   }

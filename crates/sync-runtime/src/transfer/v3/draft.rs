@@ -1,4 +1,4 @@
-//! Produce editable v3 mutations before the upload journal owns a request.
+//! Create authenticated v3 drafts for the upload queue.
 use super::*;
 use crate::execution::mutation::{self, Draft};
 

@@ -15,13 +15,14 @@ function holdRead(content: Awaited<ReturnType<typeof wasm>>["content"], finish: 
   return { started: Promise.race([started.promise, busy]), busy };
 }
 
-it("rechecks a growing queued event and preserves the offline v3 draft across restart", async () => {
+it("rechecks a growing queued event and rediscovers offline edits on restart", async () => {
   const { baseUrl, remote } = await setup();
   const first = await wasm(baseUrl, remote);
   const { vault, store } = first;
   const path = "note.md";
   vault.seedText(path, "base");
   expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const accepted = await store.readEntries(["all"]);
   await first.close();
 
   const offline = await wasm(baseUrl, remote, vault, store);
@@ -43,8 +44,8 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
     finish.resolve();
     await pending;
     expect(vault.reads).toEqual([path]);
-    const [rows] = await store.readEntries(["all"]);
-    expect(rows).toMatchObject([{ pendingStatus: "pending", baseRevision: 1, pendingV3: expect.any(Object) }]);
+    expect(await store.readEntries(["all"])).toEqual(accepted);
+    expect(await store.listDirtyEntries()).toHaveLength(1);
     expect(device.runtime.admissionMetrics()?.stageTimings?.readAndHash.calls).toBe(2);
     expect(device.runtime.admissionMetrics()?.stageTimings?.cpu.calls).toBeGreaterThan(0);
     vault.seedFile("oversized.png", new Uint8Array(11 * 1024 ** 2));

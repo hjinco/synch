@@ -114,7 +114,6 @@ struct Actor {
     retry_due: Option<Operation>,
     unresolved_edit: bool,
     rename_recovery: bool,
-    moved_uploads: BTreeMap<String, String>,
     restart: bool,
     recovering: bool,
     queued: Vec<Event>,
@@ -122,12 +121,10 @@ struct Actor {
 }
 
 impl Actor {
-    fn retry(&mut self, job: &Work, error: &Error, reopened: bool) -> bool {
+    fn retry(&mut self, job: &Work, error: &Error) -> bool {
         let changed_upload = !matches!(job.operation, Operation::Scan)
             && matches!(error, Error::Invalidated(TransferChange::UploadSource));
-        if changed_upload && (reopened || self.rename_recovery) {
-            // A network failure can split a move and its cancellation over
-            // two drains. One verified cancellation permits one retry.
+        if changed_upload && self.rename_recovery {
             self.rename_recovery = false;
         } else if !matches!(error, Error::Injected(_)) {
             if !job.invalidated(error, self.unresolved_edit) {
@@ -154,8 +151,6 @@ impl Actor {
     fn completed(&mut self, operation: Operation) {
         match operation {
             Operation::Scan => self.scan_before_retry = false,
-            // A scan can reopen one dispatched edit and leave another
-            // pending. Only a completed push settles the watcher work.
             Operation::Push if !self.rescan => {
                 self.unresolved_edit = false;
                 self.rename_recovery = false;
@@ -204,9 +199,6 @@ impl Actor {
             } else {
                 return Poll::Pending;
             };
-            // A cancelled job may already have reopened an upload. Only a
-            // transition during this job can explain its own stale source.
-            d.store.take_reopened(&mut self.moved_uploads);
             self.job = Some(Work::new(d.clone(), operation, retry));
         }
         // Poll first: the timer can fire and start the retry in this turn.
@@ -366,9 +358,8 @@ impl Schedule<'_> {
                 }
                 if let Poll::Ready(result) = poll {
                     let job = actor.job.take().unwrap();
-                    let reopened = d.store.take_reopened(&mut actor.moved_uploads);
                     match result {
-                        Err(e) if actor.retry(&job, &e, reopened) => self.activity.retries += 1,
+                        Err(e) if actor.retry(&job, &e) => self.activity.retries += 1,
                         Err(e) => return Poll::Ready(Err(e)),
                         Ok(()) => actor.completed(job.operation),
                     }
@@ -482,7 +473,6 @@ impl Schedule<'_> {
                 if d.vault.files.borrow().contains_key(&path) {
                     return Err(format!("create would overwrite {path}").into());
                 }
-                actor.rename_recovery |= d.store.dispatched_move_from(&path);
                 d.vault.put(&path, bytes);
                 (path, Change::Create)
             }
@@ -506,9 +496,6 @@ impl Schedule<'_> {
             }
             Event::Rename(old_path, path) => {
                 d.vault.rename(&old_path, &path).await?;
-                if let Some((id, mutation)) = d.store.unconfirmed_upload(&old_path) {
-                    actor.moved_uploads.insert(id, mutation);
-                }
                 (
                     path,
                     Change::Rename {
@@ -750,28 +737,10 @@ mod tests {
             Error::Injected(Fault::NetworkError),
         ] {
             let message = error.to_string();
-            assert!(!actor.retry(&job, &Error::Other(message.clone()), true));
-            assert!(!actor.retry(&job, &Error::Http(message), true));
+            assert!(!actor.retry(&job, &Error::Other(message.clone())));
+            assert!(!actor.retry(&job, &Error::Http(message)));
         }
         assert!(!actor.busy());
-    }
-
-    #[test]
-    fn a_verified_cancellation_retries_the_drain_without_injecting_a_scan() {
-        let mut actor = Actor::default();
-        let job = Work {
-            operation: Operation::Push,
-            task: Box::pin(async { Ok(()) }),
-            edited: false,
-        };
-        let changed = &Error::Invalidated(TransferChange::UploadSource);
-        assert!(!actor.retry(&job, &Error::MissingFile("note.md".into()), true));
-        assert!(actor.retry(&job, changed, true));
-        assert!(actor.retry_due.is_some());
-        assert!(!actor.push && !actor.pull);
-        assert!(!actor.rescan && !actor.scan_before_retry);
-        assert!(!actor.retry(&job, changed, false));
-        assert_eq!(actor.retries, 1);
     }
 
     #[test]
@@ -788,28 +757,20 @@ mod tests {
             edited: false,
         };
         let changed = &Error::Invalidated(TransferChange::UploadSource);
-        assert!(!actor.retry(&pull, changed, false));
-        assert!(actor.retry(
-            &rename,
-            &Error::Invalidated(TransferChange::RenameSource),
-            false
-        ));
+        assert!(!actor.retry(&pull, changed));
+        assert!(actor.retry(&rename, &Error::Invalidated(TransferChange::RenameSource)));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Push)));
         assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
-        assert!(!actor.retry(&pull, &Error::MissingFile("note.md".into()), false));
-        assert!(actor.retry(&pull, &Error::Injected(Fault::NetworkError), false));
-        assert!(actor.retry(&pull, changed, false));
+        assert!(!actor.retry(&pull, &Error::MissingFile("note.md".into())));
+        assert!(actor.retry(&pull, &Error::Injected(Fault::NetworkError)));
+        assert!(actor.retry(&pull, changed));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
         assert!(!actor.rescan && !actor.scan_before_retry && !actor.push);
-        assert!(!actor.retry(&pull, changed, false));
+        assert!(!actor.retry(&pull, changed));
 
-        assert!(actor.retry(
-            &rename,
-            &Error::Invalidated(TransferChange::RenameSource),
-            false
-        ));
+        assert!(actor.retry(&rename, &Error::Invalidated(TransferChange::RenameSource)));
         actor.completed(Operation::Push);
-        assert!(!actor.retry(&pull, changed, false));
+        assert!(!actor.retry(&pull, changed));
     }
 
     #[test]
@@ -823,12 +784,12 @@ mod tests {
             task: Box::pin(async { Ok(()) }),
             edited: true,
         };
-        assert!(actor.retry(&job, &Error::StaleListing, false));
+        assert!(actor.retry(&job, &Error::StaleListing));
         assert!(matches!(actor.retry_due.take(), Some(Operation::Pull)));
         assert!(std::mem::take(&mut actor.rescan));
         assert!(!actor.scan_before_retry);
         job.operation = Operation::Scan;
-        assert!(actor.retry(&job, &Error::StaleListing, false));
+        assert!(actor.retry(&job, &Error::StaleListing));
         actor.stop(&mut Activity::default());
         assert!(actor.scan_before_retry && actor.rescan);
         assert!(actor.retry_due.is_none());

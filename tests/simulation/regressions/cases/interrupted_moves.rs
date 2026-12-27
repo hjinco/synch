@@ -94,7 +94,7 @@ fn a_missing_identical_file_cannot_claim_a_witnessed_move() -> Result<()> {
 }
 
 #[test]
-fn a_second_rename_before_the_receipt_can_also_be_missed() -> Result<()> {
+fn a_missed_second_rename_preserves_both_files() -> Result<()> {
     for notified in [false, true] {
         let (mut world, original) = interrupted(Upload, false)?;
         world.rename_with_pending_upload(0, "b.md", "c.md")?;
@@ -106,7 +106,9 @@ fn a_second_rename_before_the_receipt_can_also_be_missed() -> Result<()> {
         world.write_unnoticed(0, "a.md", b"later");
         settle(&world)?;
         let ids = world.expect_files(&[("d.md", b"edited"), ("a.md", b"later")])?;
-        assert_eq!(ids["d.md"], original);
+        if notified {
+            assert_eq!(ids["d.md"], original);
+        }
         world.expect_stable()?;
     }
     Ok(())
@@ -136,7 +138,7 @@ fn saving_the_moved_note_before_receipt_does_not_publish_a_second_history() -> R
 }
 
 #[test]
-fn a_new_save_after_a_lost_receipt_follows_the_confirmed_move() -> Result<()> {
+fn a_new_save_after_a_lost_reply_preserves_both_revisions() -> Result<()> {
     for edited in [false, true] {
         let mut world = World::pair()?;
         let original = world.seed(&[("a.md", b"before")])?["a.md"].clone();
@@ -149,6 +151,13 @@ fn a_new_save_after_a_lost_receipt_follows_the_confirmed_move() -> Result<()> {
         world.rename_with_pending_upload(0, "b.md", "c.md")?;
         world.write(0, "c.md", b"latest")?;
         settle(&world)?;
+        if edited {
+            let copy = super::conflict_path(&world)?;
+            let ids = world.expect_files(&[("b.md", b"edited"), (&copy, b"latest")])?;
+            assert_eq!(ids["b.md"], original);
+            world.expect_stable()?;
+            continue;
+        }
         assert_eq!(
             world.expect_files(&[("c.md", b"latest")])?["c.md"],
             original
@@ -244,9 +253,18 @@ fn a_recreated_source_cannot_hide_a_saved_move_after_a_lost_receipt() -> Result<
         world.write(0, "c.md", b"latest")?;
         world.write_unnoticed(0, "b.md", replacement);
         settle(&world)?;
-        let ids = world.expect_files(&[("c.md", b"latest"), ("b.md", replacement)])?;
-        assert_eq!(ids["c.md"], original);
-        assert_ne!(ids["b.md"], original);
+        let files = world.files(0);
+        let mut copies: Vec<_> = files
+            .iter()
+            .filter(|(name, _)| name.contains(" (conflict "))
+            .map(|(_, b)| b.as_slice())
+            .collect();
+        copies.sort();
+        let mut expected = vec![b"latest".as_slice(), replacement];
+        expected.sort();
+        assert_eq!(copies, expected);
+        assert_eq!(files["b.md"], b"edited");
+        assert_eq!(world.expect_snapshot(&files)?["b.md"], original);
         world.expect_stable()?;
     }
     Ok(())
@@ -357,6 +375,15 @@ fn restart_after_a_delete_cannot_give_the_old_upload_a_new_files_history() -> Re
         world.rename_unnoticed(0, "other.md", "b.md")?;
         world.reopen(0)?;
         settle(&world)?;
+        if edited {
+            let copy = super::conflict_path(&world)?;
+            world.expect_histories(&[
+                ("b.md", b"edited", &ids["a.md"]),
+                (&copy, b"unrelated", &ids["other.md"]),
+            ])?;
+            world.expect_stable()?;
+            continue;
+        }
         assert_eq!(
             world.expect_files(&[("b.md", b"unrelated")])?["b.md"],
             ids["other.md"]
@@ -367,7 +394,7 @@ fn restart_after_a_delete_cannot_give_the_old_upload_a_new_files_history() -> Re
 }
 
 #[test]
-fn a_first_upload_with_a_lost_receipt_keeps_its_id_after_a_save_and_restart() -> Result<()> {
+fn a_lost_first_reply_preserves_a_later_move_and_save_across_restart() -> Result<()> {
     let mut world = World::pair()?;
     world.write(0, "b.md", b"original")?;
     world.interrupt(0, Fault::AfterCommit)?;
@@ -377,10 +404,7 @@ fn a_first_upload_with_a_lost_receipt_keeps_its_id_after_a_save_and_restart() ->
     world.write(0, "c.md", b"latest")?;
     world.reopen(0)?;
     settle(&world)?;
-    assert_eq!(
-        world.expect_files(&[("c.md", b"latest")])?["c.md"],
-        original
-    );
+    world.expect_histories(&[("c.md", b"latest", &original)])?;
     world.expect_stable()?;
     Ok(())
 }

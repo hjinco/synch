@@ -143,6 +143,6 @@ impl Pending<'_> {
         if self.blocked || self.displaced || !self.matches_source {
             return Err(Error::Invariant);
         }
-        phase.plan(operation, self.proof)
+        Ok(phase.plan(operation, self.proof))
     }
 }

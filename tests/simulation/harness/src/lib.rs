@@ -22,12 +22,8 @@ pub use sync_simulation_host::Fault;
 #[cfg(test)]
 mod occupied_move;
 #[cfg(test)]
-mod receipts;
-#[cfg(test)]
 mod replacement;
 mod replicas;
-#[cfg(test)]
-mod retirement;
 #[cfg(test)]
 mod scans;
 #[cfg(test)]

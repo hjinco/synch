@@ -5,8 +5,12 @@ use super::{
     Action, Blocks, Change, Host, Incoming, Plan, ResourceStage, dispatch, manifest, replacement,
     resolved,
 };
-use crate::{local::events::EventGate, transfer::v3::TransferChange};
+use crate::{
+    local::events::EventGate,
+    transfer::v3::{Confirmation, TransferChange},
+};
 use replacement::Replacement;
+use sync_content::Operation;
 use sync_core::planner::pull::install::{
     Apply as Command, Displaced, Occupied, Replacement as Check,
 };
@@ -113,7 +117,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
                 .is_some_and(|p| dispatch::matches_echo(p, &row, envelope))
         {
             self.blocks
-                .acknowledge(state, row, change.revision.entry_id, Direction::Download)
+                .acknowledge(
+                    state,
+                    row,
+                    change.revision.entry_id,
+                    Confirmation::Pull(None),
+                )
                 .await?;
             return Ok(Action::Done);
         }
@@ -227,8 +236,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manife
             }
             return blocks.finish_moved(state, row, path, None).await;
         }
+        let completed = same && state.dirty.as_ref().is_some_and(|edit| edit.queued_block());
         let next = resolved(&state, &row, same);
         blocks.persist(Some(state), next).await?;
+        if completed {
+            blocks
+                .host
+                .file_completed(Direction::Download, path, Operation::Upsert, row.revision);
+        }
         self.publish(row).await
     }
 

@@ -100,7 +100,22 @@ fn copies_and_saves_cannot_steal_a_pending_move_even_after_restart() -> Result<(
             if restart {
                 world.reopen(0)?;
             }
-            check_move_and_copies(&mut world, "temp.md", &original, bytes, moved)?;
+            if committed && moved && edited {
+                world.write(0, "copy.md", bytes)?;
+                world.write(0, "added.md", bytes)?;
+                world.write(0, "final.md", bytes)?;
+                world.push(0)?;
+                world.pull_all()?;
+                let ids = world.expect_files(&[
+                    ("temp.md", bytes),
+                    ("added.md", bytes),
+                    ("copy.md", bytes),
+                ])?;
+                assert_eq!(ids["temp.md"], original);
+                world.expect_stable()?;
+            } else {
+                check_move_and_copies(&mut world, "temp.md", &original, bytes, moved)?;
+            }
         }
     }
     Ok(())

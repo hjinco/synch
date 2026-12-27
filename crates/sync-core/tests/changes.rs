@@ -18,7 +18,6 @@ fn installed() -> Snapshot {
             has_digest: true,
             same_path_as_base: true,
             same_content_as_base: true,
-            at_target: true,
             legacy_identity_matches: false,
         }),
         edit: None,
@@ -36,7 +35,6 @@ const QUEUED: Edit = Edit {
     possible_echo: false,
     queued: true,
     displacing: false,
-    attempted: false,
 };
 const DEFER: Next<()> = Next::Planned(Plan::Finish(Finish::Defer));
 const INSTALL: Next<()> = Next::Planned(Plan::Finish(Finish::Install));
@@ -128,10 +126,6 @@ fn first_pull_replays_only_the_exact_unsubmitted_create() {
         Next::Planned(Plan::Conflict { merge: None })
     );
     for edit in [
-        Edit {
-            attempted: true,
-            ..QUEUED
-        },
         Edit {
             displacing: true,
             ..QUEUED

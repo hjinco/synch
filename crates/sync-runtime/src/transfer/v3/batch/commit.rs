@@ -1,4 +1,4 @@
-//! A file joins only after its source check and durable dispatch CAS.
+//! Body transfers join after checking their source. Metadata edits use a durable dispatch.
 //! Transfers retain their byte grant. Metadata-only changes release it
 //! while the socket is busy and reacquire it before verifying the receipt.
 use super::*;
@@ -28,25 +28,14 @@ struct Ready {
 
 impl Ready {
     fn prepare(
-        vault: Id,
         id: Id,
         sealed: SealedRevision,
         journal: &StateRow,
     ) -> Result<(Self, usize), &'static str> {
         let invalid = || "Invalid commit journal";
         let pending = journal.dirty.as_ref().ok_or_else(invalid)?;
-        let proof = crate::execution::observation::commit_proof(journal, vault, id, &sealed)?;
-        let metadata = matches!(proof, V3Proof::MetadataOnly);
-        // Pre-phase transfers can be resolved individually. Only a durable
-        // committing marker permits inclusion in a new transfer batch.
-        if !metadata && !journal.committing() || metadata && pending.upload_attempt().is_some() {
-            return Err(invalid());
-        }
-        let source = if metadata {
-            Some(journal.base.path.clone().ok_or_else(invalid)?)
-        } else {
-            None
-        };
+        crate::execution::observation::commit_proof(journal, id, &sealed)?;
+        let source = Some(journal.base.path.clone().ok_or_else(invalid)?);
         let item = Ready {
             mutation: id,
             sealed,
@@ -60,11 +49,15 @@ impl Ready {
                 .clone(),
             source,
         };
-        let bytes = serde_json::to_vec(&item.request()?)
+        item.sized()
+    }
+
+    fn sized(self) -> Result<(Self, usize), &'static str> {
+        let bytes = serde_json::to_vec(&self.request()?)
             .map_err(|_| "Invalid commit item")?
             .len()
             + 1;
-        Ok((item, bytes))
+        Ok((self, bytes))
     }
 
     fn request(&self) -> Result<V3Mutation<'_>, &'static str> {
@@ -110,8 +103,38 @@ impl<E: Clone> Commits<E> {
         sealed: SealedRevision,
         journal: &StateRow,
     ) -> Result<Decision, E> {
-        let (item, bytes) =
-            Ready::prepare(blocks.vault, id, sealed, journal).map_err(H::invalid)?;
+        let (item, bytes) = Ready::prepare(id, sealed, journal).map_err(H::invalid)?;
+        self.enqueue(blocks, item, bytes).await
+    }
+
+    pub(in crate::transfer::v3) async fn submit_upload<
+        H: Host<Error = E>,
+        T: Tables<Error: Into<E>>,
+    >(
+        &self,
+        blocks: &Blocks<'_, H, T>,
+        mutation: Id,
+        sealed: SealedRevision,
+        path: &str,
+    ) -> Result<Decision, E> {
+        let (item, bytes) = Ready {
+            mutation,
+            sealed,
+            path: path.into(),
+            source: None,
+            created_at: blocks.host.now(),
+        }
+        .sized()
+        .map_err(H::invalid)?;
+        self.enqueue(blocks, item, bytes).await
+    }
+
+    async fn enqueue<H: Host<Error = E>, T: Tables<Error: Into<E>>>(
+        &self,
+        blocks: &Blocks<'_, H, T>,
+        item: Ready,
+        bytes: usize,
+    ) -> Result<Decision, E> {
         let metadata = item.source.is_some();
         // Wide pipelines can fill a commit while earlier groups are on the
         // wire. A metadata-only group never needs a payload reservation.
@@ -214,13 +237,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             {
                 return Err(invalid());
             }
-            let (item, size) = Ready::prepare(
-                self.vault,
-                p.mutation_id.parse().map_err(H::invalid)?,
-                sealed,
-                state,
-            )
-            .map_err(H::invalid)?;
+            let (item, size) =
+                Ready::prepare(p.mutation_id.parse().map_err(H::invalid)?, sealed, state)
+                    .map_err(H::invalid)?;
             if size > LIMIT.bytes {
                 return Err(invalid());
             }

@@ -161,6 +161,7 @@ impl push::Host for Upload {
         &self,
         path: &str,
         source: push::SourceInfo,
+        _expected_hash: &str,
         encrypt: bool,
         hold: Hold,
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {

@@ -176,6 +176,25 @@ fn purpose_and_size_protect_bytes_and_the_last_http_slot_even_from_p0() {
 }
 
 #[test]
+fn scan_results_can_use_spare_bytes_while_the_next_hash_waits_for_permits() {
+    for (active, retained) in [(7, 4.), (8, 0.)] {
+        let memory = mobile(1);
+        let queue = memory.stages().unwrap();
+        let cache = memory.create_cache(8).unwrap();
+        let first = run_immediate(queue.request(0, edit(Stage::ReadAndHash, active))).unwrap();
+        let next = queue.request(0, bulk(Stage::ReadAndHash, 56));
+        assert_eq!(memory.pending(), 1);
+        cache.put_owned("vault", "note", "hash", vec![1; 4]);
+        assert_eq!(memory.usage().cached, retained);
+        drop(first);
+        let second = run_immediate(next).unwrap();
+        assert_eq!(memory.usage().cached, retained);
+        drop((second, cache));
+        idle(&memory);
+    }
+}
+
+#[test]
 fn a_stage_acquires_all_resources_or_none_and_hands_bytes_to_the_next_stage() {
     let memory = mobile(1);
     let queue = memory.stages().unwrap();

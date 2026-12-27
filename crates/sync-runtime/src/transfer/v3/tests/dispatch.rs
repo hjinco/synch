@@ -1,17 +1,13 @@
 use super::super::dispatch::*;
-use super::{Id, KeyVersion, id};
+use super::{KeyVersion, id};
 use crate::execution::mutation::receipt_valid;
 use sync_content::{ContentRef, Operation};
-use sync_vault_store::{
-    BlockedRow, PushWrite, Record, RemoteRow, RevisionInfo, StateRow, Status, UploadPhase,
-};
+use sync_vault_store::{BlockedRow, Record, RemoteRow, RevisionInfo, StateRow, Status};
 
 const PATH: &str = "draft.md";
 const WIRE: &str = "sealed edit";
 
-// Construct the same pending create with and without a restart journal.
-// A journal without a phase predates the sending/committing distinction.
-fn create(phase: Option<UploadPhase>) -> (StateRow, RemoteRow) {
+fn create() -> (StateRow, RemoteRow) {
     let info = Box::new(RevisionInfo {
         metadata_key_version: KeyVersion::MIN,
         content_key_version: Some(KeyVersion::MIN),
@@ -35,10 +31,6 @@ fn create(phase: Option<UploadPhase>) -> (StateRow, RemoteRow) {
         ..Record::empty(id(2).to_string())
     };
     let state = record.state();
-    let state = match phase {
-        Some(phase) => PushWrite::upload(None, state.into(), phase, id(1)).1,
-        None => state,
-    };
     let row = RemoteRow {
         entry_id: record.entry_id,
         path: Some(PATH.into()),
@@ -52,71 +44,11 @@ fn create(phase: Option<UploadPhase>) -> (StateRow, RemoteRow) {
     (state, row)
 }
 
-fn refresh(before: BeforeRefresh) -> Decision {
-    Decision::Refresh {
-        entry: id(2),
-        path: PATH.into(),
-        before,
-    }
-}
-
-#[test]
-fn a_later_head_is_ambiguous_only_if_commit_was_possible() {
-    use BeforeRefresh::{Queued, RecoverReceipt, Reopen};
-    use UploadPhase::{Committing, Planning, Sending};
-    for (phase, later) in [
-        (Some(Planning), Queued),
-        (Some(Sending), Reopen),
-        (Some(Committing), RecoverReceipt),
-        (None, RecoverReceipt),
-    ] {
-        let (state, mut row) = create(phase);
-        let original = state.clone();
-        let decide = |head: &RemoteRow, wire: &str, marked| {
-            decide(&state, id(1), head, wire, |entry| marked && entry == id(2)).unwrap()
-        };
-        assert_eq!(decide(&row, WIRE, false), Decision::Continue);
-        let queued = phase == Some(Planning);
-        if queued {
-            // An interrupted scan has never dispatched, even if the remote
-            // envelope equals the one it was preparing to send.
-            assert_eq!(decide(&row, WIRE, true), refresh(Queued));
-        }
-        assert_eq!(
-            decide(&row, "other", false),
-            if queued {
-                Decision::Continue
-            } else {
-                refresh(Reopen)
-            }
-        );
-        row.revision += 1;
-        assert_eq!(decide(&row, "other", true), refresh(later));
-        assert_eq!(decide(&row, WIRE, true), refresh(later));
-        assert_eq!(state, original);
-    }
-}
-
-#[test]
-fn mismatched_upload_binding_defers_before_reading_markers() {
-    let (mut state, row) = create(Some(UploadPhase::Planning));
-    let decision = |s: &StateRow, vault: Id| {
-        decide(s, vault, &row, WIRE, |_| panic!("unexpected marker lookup")).unwrap()
-    };
-    assert_eq!(decision(&state, id(5)), Decision::Defer);
-    state.local.as_mut().unwrap().path = Some("another.md".into());
-    assert_eq!(decision(&state, id(1)), Decision::Defer);
-}
-
 #[test]
 fn v2_path_blocks_still_require_upgrade_before_refresh() {
-    let (mut state, row) = create(None);
-    let decision = |s: &StateRow| {
-        decide(s, id(1), &row, "other", |_| {
-            panic!("unexpected marker lookup")
-        })
-        .unwrap()
-    };
+    let (mut state, row) = create();
+    let decision =
+        |s: &StateRow| decide(s, &row, "other", |_| panic!("unexpected marker lookup")).unwrap();
     state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
         status: Status::Blocked,
         blocked_reason: Some("incompatible_path".into()),
@@ -134,7 +66,7 @@ fn v2_path_blocks_still_require_upgrade_before_refresh() {
 
 #[test]
 fn reusing_the_same_root_only_proves_a_metadata_change_on_rename() {
-    let (mut state, row) = create(None);
+    let (mut state, row) = create();
     let mut info = row.v3.unwrap();
     state.base.v3 = Some(info.clone());
     state.base.path = Some(PATH.into());
@@ -147,7 +79,7 @@ fn reusing_the_same_root_only_proves_a_metadata_change_on_rename() {
 
 #[test]
 fn only_the_exact_successor_of_a_dispatched_edit_can_be_an_echo() {
-    let (state, row) = create(Some(UploadPhase::Committing));
+    let (state, row) = create();
     let mut pending = state.dirty.unwrap();
     assert!(possible_echo(&pending, &row));
     assert!(matches_echo(&pending, &row, WIRE));
@@ -171,7 +103,7 @@ fn only_the_exact_successor_of_a_dispatched_edit_can_be_an_echo() {
 
 #[test]
 fn a_competing_root_proves_rejection_only_at_the_next_revision() {
-    let (state, _) = create(None);
+    let (state, _) = create();
     let mut pending = state.dirty.unwrap();
     let same = ContentRef::Block(id(3));
     let other = ContentRef::Block(id(4));
@@ -195,7 +127,7 @@ fn replay_window_excludes_clock_rollback_and_exact_expiry() {
 fn only_a_confirmed_install_can_skip_an_edit_of_the_current_revision() {
     use crate::execution::observation::installation;
     use sync_core::installation::Install;
-    let (mut state, row) = create(Some(UploadPhase::Committing));
+    let (mut state, row) = create();
     assert_eq!(
         installation(Some(&state), &row, WIRE),
         Ok(Install::Acknowledge)
@@ -219,51 +151,27 @@ fn only_a_confirmed_install_can_skip_an_edit_of_the_current_revision() {
 }
 
 #[test]
-fn a_transfer_journal_never_becomes_a_metadata_proof_on_a_rename() {
-    use crate::execution::observation::outgoing;
-    use sync_core::publication::{Proof, Work};
-    let (mut state, row) = create(None);
-    state.base.path = Some("before.md".into());
-    state.base.deleted = false;
-    state.base.revision = 1;
-    state.base.v3 = row.v3;
-    state.base.hash = row.hash;
-    let pending = state.dirty.as_mut().unwrap();
-    pending.base_revision = 1;
-    pending.base_v3.clone_from(&state.base.v3);
-    pending.base_hash.clone_from(&state.base.hash);
-    let (_, journal) = PushWrite::upload(None, state.into(), UploadPhase::Committing, id(1));
-    assert!(matches!(
-        outgoing(&journal, id(1)),
-        Ok(Work::Resolve(_, Proof::Transfer))
-    ));
-}
-
-#[test]
 fn previewing_a_reopen_keeps_the_same_edit_guards_without_consuming_the_receipt() {
-    use UploadPhase::{Committing, Planning, Sending};
-    for phase in [None, Some(Planning), Some(Sending), Some(Committing)] {
-        for variant in 0..5 {
-            let (mut state, _) = create(phase);
-            match variant {
-                0 => (),
-                1 => state.local = None,
-                2 => state.local.as_mut().unwrap().hash = Some("cd".repeat(32)),
-                3 => state.base.hash = Some("ef".repeat(32)),
-                _ => {
-                    state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
-                        status: Status::Blocked,
-                        blocked_reason: Some("incompatible_path".into()),
-                    })
-                }
+    for variant in 0..5 {
+        let (mut state, _) = create();
+        match variant {
+            0 => (),
+            1 => state.local = None,
+            2 => state.local.as_mut().unwrap().hash = Some("cd".repeat(32)),
+            3 => state.base.hash = Some("ef".repeat(32)),
+            _ => {
+                state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
+                    status: Status::Blocked,
+                    blocked_reason: Some("incompatible_path".into()),
+                })
             }
-            let original = state.clone();
-            let mut queued = state.clone();
-            queued.dirty.as_mut().unwrap().reopen();
-            let preview = state.editable_after_reopen(KeyVersion::MIN);
-            assert_eq!(preview, queued.editable_v3(KeyVersion::MIN));
-            assert_eq!(preview, variant == 0);
-            assert_eq!(state, original);
         }
+        let original = state.clone();
+        let mut queued = state.clone();
+        queued.dirty.as_mut().unwrap().reopen();
+        let preview = state.editable_after_reopen(KeyVersion::MIN);
+        assert_eq!(preview, queued.editable_v3(KeyVersion::MIN));
+        assert_eq!(preview, variant == 0);
+        assert_eq!(state, original);
     }
 }

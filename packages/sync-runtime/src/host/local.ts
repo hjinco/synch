@@ -3,7 +3,7 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import { checkStat, SnapshotMismatch, withSnapshot, type SnapshotLog, type SnapshotRead } from "./snapshot";
 import type { FileSnapshot, LocalFileStat, SyncVaultFile, SyncVaultScanner } from "./vault-ports";
 import { wasmPath } from "../rules/wasm-path";
-import { type ReadPort, blockReader, hashVaultFile, pathAccess } from "./files";
+import { type ReadPort, blockReader, hashVaultFile, pathAccess, snapshotHasher } from "./files";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
@@ -20,6 +20,7 @@ export type LocalChangeEvent =
 
 export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
+type Capture = { bytes?: Uint8Array };
 type Listed = LocalFileStat & { path: string; handle: number };
 interface PollSnapshot {
   files: Map<string, LocalFileStat>;
@@ -148,11 +149,14 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           if (pollSnapshot && (file || pollSnapshot.files.has(path))) pollSnapshot.valid = false;
           return file ? describe(file) : null;
         },
-        async hashListed(handle, limit, times) {
+        async hashListed(handle, limit, times, capture?: Capture) {
           const file = handles[handle], snapshot = snapshots[handle];
           const read: SnapshotRead = { stage: "scan", path: snapshot.path, diagnostics: deps.diagnostics };
           checkStat(read, "listing", snapshot, file);
-          const result = await hashVaultFile(deps.contentRuntime, scanner, read, () => file.readBytes(), snapshot, limit, times);
+          const result = await hashVaultFile(scanner, read, () => file.readBytes(), {
+            hash: snapshotHasher(deps.contentRuntime, !!capture), listed: snapshot, maxBytes: limit, times,
+          });
+          if (capture) capture.bytes = result.bytes;
           return result.hash;
         },
       };
@@ -170,7 +174,7 @@ export function openEvent(
   return {
     get deferred() { return deferred; },
     initialSize: file.stat?.size ?? 0,
-    async hashCurrent(reserved: number, snapshot = false) {
+    async hashCurrent(reserved: number, snapshot = false, capture?: Capture) {
       // An event supplies a whole-file callback, never a bounded reader.
       if (snapshot && (!vaultAdapter || blockReader(vaultAdapter) !== "snapshot")) return null;
       const refresh = file.currentStat?.bind(file);
@@ -192,10 +196,11 @@ export function openEvent(
         return Promise.resolve(bytes);
       };
       try {
-        const hash = (data: Uint8Array) => contentRuntime.hashAndReturnBytes(data);
+        const hash = snapshotHasher(contentRuntime, !!capture);
         const result = before && refresh
           ? await withSnapshot(read, before, refresh, readBytes, { hash, maxBytes: snapshot ? reserved : undefined })
           : await hash(initial);
+        if (capture && before && refresh) capture.bytes = result.bytes;
         const stat = before && { size: before.size, mtime: before.mtime };
         return { hash: result.hash, stat };
       } catch (error) {

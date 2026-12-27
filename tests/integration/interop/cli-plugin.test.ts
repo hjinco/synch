@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { recordPass } from "../../contracts/typescript/coverage";
-import { executeActions, expectIdentities, fixtureFiles, sharedScenarios } from "../../contracts/typescript/runner";
+import { executeActions, expectScenario, fixtureFiles, sharedScenarios } from "../../contracts/typescript/runner";
 import { expectReplicas } from "../../harness/observations";
 import { observePlugin, pluginDevice } from "../../harness/clients/plugin-device";
 import { cli } from "../../harness/clients/cli";
@@ -14,7 +14,7 @@ describe("native + plugin", () => {
     const offline = nativeDevice(native, [], 0);
     await offline.write("note.md", Buffer.from("cli"));
     await offline.reopen();
-    const nativeId = (await native.inspect()).entries[0].id;
+    expect((await native.inspect()).entries).toEqual([]);
     let pluginId = "";
     await native.during("upload", async () => {
       await plugin.vault.save("note.md", Buffer.from("plugin"));
@@ -22,6 +22,7 @@ describe("native + plugin", () => {
       pluginId = (await observePlugin(plugin)).entries[0].id;
     });
     await plugin.waitForSync(3);
+    const nativeId = (await native.inspect()).entries.find(e => e.id !== pluginId)!.id;
     const cliFirst = nativeId < pluginId;
     const copy = `note (conflict ${cliFirst ? pluginId : nativeId}).md`;
     const files = fixtureFiles([
@@ -139,11 +140,10 @@ describe("native + plugin", () => {
     const cursor = before + scenario.changes;
     await catchUp(native, { known: before, target: cursor });
     await obsidian.current.waitForSync(cursor);
-    const expected = fixtureFiles(scenario.expected);
-    const ids = expectReplicas([await observeNative(native), await observePlugin(obsidian.current)], expected, cursor);
-    expectIdentities(scenario, originals, ids);
-
-    await verifyPluginRecovery([obsidian.current], freshPeer, scenario, cursor, ids);
+    const replicas = [await observeNative(native), await observePlugin(obsidian.current)];
+    const outcome = expectScenario(scenario, replicas, originals, cursor);
+    await verifyPluginRecovery([obsidian.current], freshPeer, outcome);
+    const { ids, expected } = outcome;
     expect((await quiet(native, "sync", cursor)).ids).toEqual(Object.fromEntries(ids));
     expect(expectReplicas([await observeNative(native)], expected, cursor)).toEqual(ids);
     recordPass("native-plugin", name);

@@ -46,8 +46,6 @@ pub struct Memory<F> {
     /// Simulate loss of the store between writes, including any attempted rollback.
     pub offline: std::cell::Cell<bool>,
     pub pending_writes: RefCell<Option<Vec<Operation>>>,
-    pub uploads: RefCell<BTreeMap<(String, String, String), String>>,
-    pub fail_part: std::cell::Cell<Option<&'static str>>,
     pub(super) entries: RefCell<BTreeMap<String, Record>>,
     /// Cached blob hashes that operations requiring a base blob check.
     pub blobs: RefCell<BTreeMap<String, Option<String>>>,
@@ -66,7 +64,6 @@ impl<F> Memory<F> {
         fresh
             .entries
             .replace(serde_json::from_slice(&bytes).unwrap());
-        fresh.uploads.replace(self.uploads.borrow().clone());
         fresh.blobs.replace(self.blobs.borrow().clone());
         fresh.progress.replace(*self.progress.borrow());
     }
@@ -122,47 +119,6 @@ impl<F: CommitHooks> Tables for Memory<F> {
             .iter()
             .map(|lookup| Self::find(&entries, lookup))
             .collect())
-    }
-    async fn upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-    ) -> Result<Option<String>, String> {
-        Ok(self
-            .uploads
-            .borrow()
-            .get(&(entry.into(), mutation.into(), part.into()))
-            .cloned())
-    }
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool, String> {
-        if self.fail_part.get() == Some("quota") {
-            return Err("Upload journal full".into());
-        }
-        if self.offline.get() || self.fail_part.get() == Some(part) {
-            return Err("Upload journal offline".into());
-        }
-        let mut parts = self.uploads.borrow_mut();
-        let key = (entry.into(), mutation.into(), part.into());
-        if self
-            .entries
-            .borrow()
-            .get(entry)
-            .and_then(|r| r.pending_mutation_id.as_deref())
-            != Some(mutation)
-            || parts.get(&key).map(String::as_str) != expected
-        {
-            return Ok(false);
-        }
-        parts.insert(key, value.into());
-        Ok(true)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, String> {
         // Keep the plan out of every enclosing scan, replay and transfer future
@@ -225,11 +181,6 @@ impl<F> Memory<F> {
             entries.insert(row.entry_id.clone(), row);
         }
         cache(selected);
-        for (id, old) in writes.retire_uploads {
-            self.uploads
-                .borrow_mut()
-                .retain(|(entry, mutation, _), _| entry != &id || mutation != &old);
-        }
         *self.entries.borrow_mut() = entries;
         self.progress.borrow_mut().add(writes.progress);
         Ok(true)

@@ -70,7 +70,7 @@ impl window::Job for Install {
     fn paths(&self) -> Vec<String> {
         vec![self.target.install_key()]
     }
-    fn input(&self, _: Id) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+    fn input(&self) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
         Ok(sync_core::planner::execution::Input::Listed)
     }
     fn entry_id(&self) -> &str {

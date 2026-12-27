@@ -91,7 +91,7 @@ fn a_duplicate_delete_cannot_erase_the_tombstone_or_publish_twice() -> Result<()
 }
 
 #[test]
-fn interrupted_scans_keep_existing_drafts_and_only_durable_changes() -> Result<()> {
+fn cancelled_scans_keep_live_drafts_and_restart_rediscovers_edits() -> Result<()> {
     for end in [ScanEnd::Cancel, ScanEnd::Restart] {
         for stage in [
             ScanStage::Listing,
@@ -123,7 +123,16 @@ fn interrupted_scans_keep_existing_drafts_and_only_durable_changes() -> Result<(
             } else {
                 assert_eq!(stopped, queued);
             }
-            assert_eq!(world.local_snapshot(0)?, stopped);
+            if end == ScanEnd::Restart {
+                assert_eq!(
+                    world
+                        .local_snapshot(0)?
+                        .expect_files(&[("note.md", b"base")])?["note.md"],
+                    original
+                );
+            } else {
+                assert_eq!(world.local_snapshot(0)?, stopped);
+            }
             assert_eq!(world.files(0)["new.md"], b"new");
             assert_eq!(world.files(1)["note.md"], b"base");
             let expected = &[

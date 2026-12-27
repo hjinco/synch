@@ -98,7 +98,7 @@ impl SyncCipher {
     ) -> Result<Uint8Array, JsValue> {
         Ok(self
             .0
-            .encrypt_blob(&JsBytes(plaintext), blob_id)
+            .encrypt_blob(&JsBytes::new(plaintext), blob_id)
             .await
             .map_err(error)?
             .0)
@@ -112,7 +112,7 @@ impl SyncCipher {
     ) -> Result<Uint8Array, JsValue> {
         Ok(self
             .0
-            .decrypt_blob(&JsBytes(envelope), blob_id)
+            .decrypt_blob(&JsBytes::new(envelope), blob_id)
             .await
             .map_err(error)?
             .0)

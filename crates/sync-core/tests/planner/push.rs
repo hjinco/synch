@@ -2,7 +2,7 @@ use super::{EntryId, Planner, file};
 use sync_core::{
     Local, Mutation, Token,
     planner::{push::*, state::Image},
-    publication::{Proof, Submission, Work, recovery::Rejection},
+    publication::Work,
     scan::Source,
 };
 
@@ -48,7 +48,7 @@ fn a_draft_needs_an_observation_but_a_possible_receipt_survives_invalidation() {
     let new = push(Image::File(file(1, 2)), Work::Seal);
     assert_eq!(new.draft.generation, DELIVERY.sequence);
     assert_eq!(new.draft.local, Local::Verified(Some(file(1, 2))));
-    assert_eq!(new.plan(), Ok(Command::Body(Body::Seal)));
+    assert_eq!(new.plan(), Ok(Command::Body));
     assert!(push(Image::Deleted, Work::Seal).plan().is_err());
     assert_eq!(
         push(Image::Deleted, Work::VerifyMetadata).plan(),
@@ -59,11 +59,7 @@ fn a_draft_needs_an_observation_but_a_possible_receipt_survives_invalidation() {
     }
     for image in [unverified, Image::Deleted, Image::File(file(2, 3))] {
         assert_eq!(
-            push(image, Work::Resolve(ID, Proof::Transfer)).plan(),
-            Ok(Command::Body(Body::Resolve(ID)))
-        );
-        assert_eq!(
-            push(image, Work::Resolve(ID, Proof::Metadata)).plan(),
+            push(image, Work::ReplayMetadata(ID)).plan(),
             Ok(Command::Metadata(Metadata::Replay(ID)))
         );
     }
@@ -82,7 +78,7 @@ fn a_draft_needs_an_observation_but_a_possible_receipt_survives_invalidation() {
 }
 
 #[test]
-fn only_new_single_block_edits_can_skip_partitioning_and_batch() {
+fn only_new_single_block_edits_can_skip_partitioning() {
     for base in [
         Base::New,
         Base::Block {
@@ -107,70 +103,4 @@ fn only_new_single_block_edits_can_skip_partitioning_and_batch() {
     ] {
         assert_eq!(Planner::seal(base, true, 1, 10), Seal::Partition);
     }
-    for payload in [
-        Payload::Block { moved: false },
-        Payload::Block { moved: true },
-        Payload::Reused,
-        Payload::Manifest,
-        Payload::Retry,
-    ] {
-        assert!(Work::Seal.upload(ID, payload).is_err());
-        assert!(Work::Resume(Mutation(1)).upload(ID, payload).is_err());
-        assert!(
-            Work::Resolve(ID, Proof::Metadata)
-                .upload(ID, payload)
-                .is_err()
-        );
-        assert_eq!(
-            Work::Resolve(ID, Proof::Transfer)
-                .upload(ID, payload)
-                .is_ok(),
-            payload == Payload::Retry
-        );
-        let issued = Work::Resume(ID).upload(ID, payload).unwrap();
-        assert_eq!(
-            issued == Upload::Batchable,
-            payload == Payload::Block { moved: false }
-        );
-    }
-}
-
-#[test]
-fn a_later_edit_blocks_an_unsent_commit_but_never_erases_ambiguous_evidence() {
-    for rollback in [false, true] {
-        for status in [
-            SourceCheck::Changed,
-            SourceCheck::Unreadable,
-            SourceCheck::Current,
-        ] {
-            let abandon = if rollback {
-                AfterCheck::Cancel
-            } else {
-                AfterCheck::KeepJournal
-            };
-            assert_eq!(Submission::Superseded.checked(status, rollback), abandon);
-            assert_eq!(
-                Submission::VerifyAndMark.checked(status, rollback),
-                if status == SourceCheck::Current {
-                    AfterCheck::RecordCommit
-                } else {
-                    abandon
-                }
-            );
-            assert_eq!(
-                Submission::VerifyReplay.checked(status, false),
-                if status == SourceCheck::Current {
-                    AfterCheck::Replay
-                } else {
-                    AfterCheck::KeepJournal
-                }
-            );
-        }
-    }
-    assert_eq!(Planner::published(Ok(())), Finish::Acknowledge);
-    assert_eq!(Planner::published(Err(Rejection::Stale)), Finish::Reopen);
-    assert_eq!(
-        Planner::published(Err(Rejection::InvalidTransfer)),
-        Finish::KeepJournal
-    );
 }

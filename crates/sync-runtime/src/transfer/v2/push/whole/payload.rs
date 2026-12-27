@@ -1,5 +1,5 @@
 //! Push owns the retry cache and retains verified ciphertext for merge bases.
-//! The content layer reads and verifies the live file on every attempt.
+//! Reuse a captured edit when available and verify a fresh read otherwise.
 use std::cell::RefCell;
 use sync_content::upload::{self, Host as ContentHost, Mode, Prepared};
 use sync_platform::Bytes;
@@ -44,11 +44,12 @@ pub trait Host: ContentHost + sync_content::ports::Read {
         false
     }
 
-    /// Recheck the pre-admission stat on snapshot hosts, including cache hits.
+    /// A captured source must match the authenticated hash and the admitted stat.
     async fn read_source(
         &self,
         path: &str,
         _source: SourceInfo,
+        _expected_hash: &str,
         encrypt: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<upload::SourceData<Self::Bytes>, Self::Error> {
@@ -180,7 +181,7 @@ impl<H: Host> Transfer for Upload<H> {
                 read: async || {
                     let hold = self.reservation.pin()?;
                     self.host
-                        .read_source(&self.path, self.source, encrypt, hold)
+                        .read_source(&self.path, self.source, &self.hash, encrypt, hold)
                         .await
                 },
                 expected_hash: &self.hash,

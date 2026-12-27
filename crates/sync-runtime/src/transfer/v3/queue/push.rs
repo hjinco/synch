@@ -36,9 +36,9 @@ impl window::Job for Job {
     fn entry_id(&self) -> &str {
         &self.state.entry_id
     }
-    fn input(&self, vault: Id) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
-        let pending = crate::execution::observation::pending(&self.state, vault)?
-            .ok_or("Missing queued edit")?;
+    fn input(&self) -> Result<sync_core::planner::execution::Input<'_>, &'static str> {
+        let pending =
+            crate::execution::observation::pending(&self.state)?.ok_or("Missing queued edit")?;
         Ok(sync_core::planner::execution::Input::Pending(pending))
     }
     fn interactive(&self) -> bool {
@@ -146,64 +146,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         Ok(result)
     }
 
-    // Do this before starting any transfers. A watcher can retire an
-    // upload offline, and the original name may now be excluded or gone.
-    async fn cancel_retired_uploads(&self) -> Result<(), H::Error> {
-        let blocks = &self.blocks;
-        let vault = blocks.vault;
-        let transfers = store::upload_cancellations(blocks.tables, vault)
-            .await
-            .map_err(Into::into)?;
-        for transfer in transfers {
-            if !self.cancel_transfer(transfer, None).await? {
-                continue;
-            }
-            store::run(
-                blocks.tables,
-                Op::ConfirmUploadCancellation { vault, transfer },
-            )
-            .await
-            .map_err(Into::into)?;
-        }
-        Ok(())
-    }
-
-    // Wait for an in-flight PUT before cancelling it. A path claim must
-    // still own the same attempt, while a retired upload has no row left.
-    pub(super) async fn cancel_transfer(
-        &self,
-        transfer: Id,
-        expected: Option<&StateRow>,
-    ) -> Result<bool, H::Error> {
-        let blocks = &self.blocks;
-        let _guard = Coordinator::transfer(blocks.vault, transfer).await;
-        if let Some(edit) = expected
-            && store::by_id(blocks.tables, &edit.entry_id)
-                .await
-                .map_err(Into::into)?
-                .is_none_or(|record| record.state() != *edit)
-        {
-            return Ok(false);
-        }
-        self.check()?;
-        let request = http::Upload::cancel_transfer(transfer);
-        let host = blocks.host.clone();
-        let generation = blocks.generation;
-        let send = request.send_held(blocks.host.http(), None, Hold::current(), move || {
-            Blocks::<'_, H, T>::check_http(&host, generation)?;
-            host.cancellation_session()
-        });
-        match blocks.control(ResourceStage::Http, send).await {
-            Ok(_) => {}
-            Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => {}
-            // A different editor cannot release the original reservation.
-            Err(e) if H::transfer_forbidden(&e) => return Ok(false),
-            Err(e) => return Err(e),
-        }
-        self.check()?;
-        Ok(true)
-    }
-
     // A mixed page or a name dependency needs the usual ordered handling.
     // Keep the independent prefix and stop refilling at the first dependency.
     async fn refill_page(
@@ -300,11 +242,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         pending: &mut PendingEdits,
     ) -> Result<(), H::Error> {
         let lookups: Vec<_> = hints.into_iter().map(Lookup::LocalPath).collect();
-        let fresh = self
+        let mut fresh = self
             .read_edits(&lookups, &mut BTreeSet::new(), &mut pending.deferred_paths)
             .await?
             .unwrap_or_default();
-        let mut heads = self.legacy_heads(&fresh, pending.cursor).await?;
+        // A save hint can target a commit still on the wire. Its receipt
+        // will queue the later save. Only a regular drain recovers requests.
+        fresh.retain(|s| !s.dirty.as_ref().is_some_and(|p| p.upload_commit()));
+        let mut heads = self.recovery_heads(&fresh, pending.cursor).await?;
         for state in fresh.into_iter().rev() {
             let Some(path) = independent_path(&state) else {
                 continue;
@@ -411,7 +356,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 || incompatible
                 || self.blocks.coordinator.recovery_pending(&state.entry_id)
                 || !state.keys_available(self.blocks.version)
-                || !state.matches_upload(self.blocks.vault)
                 || self
                     .edit_excluded(local, state.base.path.as_deref())
                     .await?

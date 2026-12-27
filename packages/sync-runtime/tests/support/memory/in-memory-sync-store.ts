@@ -12,6 +12,7 @@ import {
   type SyncStore,
   type FileWriteJournal,
 } from "@synch/sync-runtime/store";
+import { queryEntries, runEntryOp } from "../../wasm/bindings.js";
 
 type TestSyncEntryInput = Omit<SyncEntryRow, "localMtime" | "localSize"> &
   Partial<Pick<SyncEntryRow, "localMtime" | "localSize">>;
@@ -44,7 +45,7 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
   };
 
   constructor(private readonly localVaultId: string = crypto.randomUUID(), remoteVaultId: string | null = "vault-1") {
-    super();
+    super({ queryEntries, runEntryOp });
     if (remoteVaultId === null) return;
     this.connection = {
       localVaultId,
@@ -81,28 +82,12 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     return lookups.map((lookup) => this.lookup(lookup));
   }
 
-  private readonly uploads = new Map<string, Map<string, string>>();
-
-  async readUploadPart(entryId: string, mutation: string, part: string) {
-    return this.uploads.get(JSON.stringify([entryId, mutation]))?.get(part) ?? null;
-  }
-
-  async writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
-    const key = JSON.stringify([entryId, mutation]);
-    const rows = this.uploads.get(key) ?? new Map<string, string>();
-    if (this.entries.get(entryId)?.pendingMutationId !== mutation || (rows.get(part) ?? null) !== expected) return false;
-    rows.set(part, value);
-    this.uploads.set(key, rows);
-    return true;
-  }
-
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
     const writes = decide(
       reads.entries.map((lookup) => this.lookup(lookup)),
       reads.blobs.map((id) => this.blobs.get(id)?.hash ?? null),
     );
     if (!writes) return false;
-    for (const key of writes.retireUploads ?? []) this.uploads.delete(JSON.stringify(key));
     for (const id of writes.remove) this.entries.delete(id);
     for (const row of writes.put) this.entries.set(row.entryId, structuredClone(row));
     for (const blob of writes.blobs) this.blobs.set(blob.blobId, cloneBlob(blob));

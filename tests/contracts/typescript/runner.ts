@@ -1,3 +1,4 @@
+import { expectReplicas, type ReplicaObservation } from "../../harness/observations";
 import { cases } from "./catalog";
 import { parseScenarios, type Action, type Scenario, type Transfer } from "./schema";
 
@@ -9,6 +10,24 @@ export function fileBytes(content: Scenario["initial"][number]["content"]) {
 
 export function fixtureFiles(files: Scenario["initial"]) {
   return new Map<string, Buffer>(files.map(file => [file.path, Buffer.from(file.content)]));
+}
+
+export function expectScenario(
+  scenario: Scenario, replicas: readonly ReplicaObservation[], initial: ReadonlyMap<string, string>, cursor: number,
+) {
+  const expected = fixtureFiles(scenario.expected);
+  const ids = expectReplicas(replicas, expected, cursor);
+  const originals = new Set(initial.values());
+  for (const { path, from } of scenario.expected) {
+    const id = ids.get(path);
+    if (!id) throw new Error(`Missing identity for ${path}`);
+    if (from != null) {
+      if (id !== initial.get(from)) throw new Error(`${path} did not retain the identity of ${from}`);
+    } else if (originals.has(id)) {
+      throw new Error(`${path} reused an original identity`);
+    }
+  }
+  return { ids, expected, cursor };
 }
 
 /** While a transfer is paused the editor changes only the disk. The host
@@ -82,20 +101,5 @@ export async function executeActions(scenario: Scenario, devices: Participants) 
   for (const { label, run } of steps) {
     try { await run(); }
     catch (cause) { throw new Error(label + " failed", { cause }); }
-  }
-}
-
-export function expectIdentities(
-  scenario: Scenario, initial: ReadonlyMap<string, string>, ids: ReadonlyMap<string, string>,
-) {
-  const originals = new Set(initial.values());
-  for (const { path, from } of scenario.expected) {
-    const id = ids.get(path);
-    if (!id) throw new Error(`Missing identity for ${path}`);
-    if (from != null) {
-      if (id !== initial.get(from)) throw new Error(`${path} did not retain the identity of ${from}`);
-    } else if (originals.has(id)) {
-      throw new Error(`${path} reused an original identity`);
-    }
   }
 }

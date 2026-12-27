@@ -274,7 +274,7 @@ fn deferred_or_interrupted_work_stays_pending_and_ambiguous_v2_never_sends() {
 }
 
 #[test]
-fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
+fn queued_rejection_preserves_draft_and_reports_quota_or_stale() {
     for code in ["quota_exceeded", "stale_revision"] {
         let server = Rc::default();
         let a = Client::new(&server);
@@ -285,7 +285,7 @@ fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
         assert!(
             a.state()
                 .dirty
-                .is_some_and(|p| p.v3.is_some() && p.queued_block() == (code == "stale_revision"))
+                .is_some_and(|p| p.v3.is_some() && p.queued_block())
         );
         assert_eq!(a.0.cursor.get(), 0);
         assert_eq!(result.mutations_pushed, 0);
@@ -299,20 +299,22 @@ fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
 }
 
 #[test]
-fn interrupted_upload_restarts_from_the_v3_journal() {
+fn interrupted_upload_restarts_from_the_draft() {
     let server = Rc::default();
     let a = Client::new(&server);
     a.edit(b"retry");
     server.page(0, false);
     server.lose_put.set(true);
     assert!(block_on(a.queue().push(vec![], || false)).is_err());
-    assert!(!a.state().editable_v3(crate::VAULT_KEY_VERSION));
+    assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
+    server.lose_put.set(false);
     let b = Client::new(&server);
     a.0.tables.reopen_into(&b.0.tables);
+    b.0.next.set(100);
     b.write(b"retry");
     let result = block_on(b.queue().push(vec![], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 1);
-    assert_eq!(server.puts.get(), 1);
+    assert_eq!(server.puts.get(), 2);
     assert_eq!(server.requests.borrow().len(), 1);
     assert!(b.state().dirty.is_none());
 }
@@ -600,23 +602,6 @@ fn over_budget_upload_keeps_its_intent_and_can_be_retried() {
 }
 
 #[test]
-fn lost_reused_block_reply_resumes_as_a_transfer_on_the_same_path() {
-    let s = Rc::default();
-    let a = Client::new(&s);
-    a.push(0, b"same").unwrap();
-    s.lose_put.set(true);
-    assert!(a.push(1, b"same").is_err());
-    let before = a.state().dirty.unwrap();
-    assert_eq!(before.v3, before.base_v3);
-    s.lose_put.set(false);
-    let report = block_on(a.queue().push(vec![], || false)).unwrap();
-    assert_eq!(report.mutations_pushed, 1);
-    assert_eq!(s.commit.borrow()["transferId"], before.mutation_id);
-    assert_eq!(s.puts.get(), 1);
-    assert!(a.state().dirty.is_none());
-}
-
-#[test]
 fn growth_after_queueing_preserves_the_edit_without_a_retry_loop() {
     let s = Rc::default();
     let a = Client::new(&s);
@@ -629,9 +614,7 @@ fn growth_after_queueing_preserves_the_edit_without_a_retry_loop() {
     assert_eq!(result.mutations_pushed, 0);
     let attempt = a.state();
     assert!(attempt.editable_v3(crate::VAULT_KEY_VERSION));
-    let mut original = before.local.unwrap();
-    original.local_mtime = None;
-    assert_eq!(attempt.local, Some(original));
+    assert_eq!(attempt.local, before.local);
     assert_eq!(attempt.base, before.base);
     assert_eq!(
         attempt.dirty.unwrap().encrypted_metadata,
@@ -689,38 +672,31 @@ fn a_snapshot_that_outgrows_the_note_grant_is_rediscovered() {
 }
 
 #[test]
-fn late_growth_past_the_block_limit_is_editable_after_receipt_or_echo() {
-    for lost in [false, true] {
-        let s = Rc::default();
-        let a = Client::new(&s);
-        a.0.upload_limit.set(12 << 20);
-        s.grow_on_commit.set(Some(sync_content::v3::MAX_BLOCK + 1));
-        s.wrong_ack.set(lost);
-        assert_eq!(a.push(0, b"small").is_err(), lost);
-        if lost {
-            s.page(33, true);
-            block_on(a.queue().pull(None)).unwrap();
-        }
-        assert_eq!(a.state().base.revision, 1);
-        assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
-        assert_eq!(a.received().len(), sync_content::v3::MAX_BLOCK + 1);
-        scan::scan(&a);
-        let pending = a.state().dirty.unwrap();
-        assert_eq!(pending.base_revision, 1);
-        assert!(pending.queued_block());
-        assert!(matches!(
-            pending.v3.unwrap().content_ref,
-            Some(ContentRef::Manifest(_))
-        ));
-        s.wrong_ack.set(false);
-        assert_eq!(
-            block_on(a.queue().push(vec![], || false))
-                .unwrap()
-                .mutations_pushed,
-            1
-        );
-        assert_eq!(a.state().base.revision, 2);
-    }
+fn late_growth_past_the_block_limit_is_editable_after_ack() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.0.upload_limit.set(12 << 20);
+    s.grow_on_commit.set(Some(sync_content::v3::MAX_BLOCK + 1));
+    a.push(0, b"small").unwrap();
+    assert_eq!(a.state().base.revision, 1);
+    assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
+    assert_eq!(a.received().len(), sync_content::v3::MAX_BLOCK + 1);
+    scan::scan(&a);
+    let pending = a.state().dirty.unwrap();
+    assert_eq!(pending.base_revision, 1);
+    assert!(pending.queued_block());
+    assert!(matches!(
+        pending.v3.unwrap().content_ref,
+        Some(ContentRef::Manifest(_))
+    ));
+    s.wrong_ack.set(false);
+    assert_eq!(
+        block_on(a.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(a.state().base.revision, 2);
 }
 
 #[test]
@@ -761,23 +737,6 @@ fn unsupported_manifest_installation_does_not_journal_or_block_a_later_note() {
     assert_eq!(reader.0.cursor.get(), 31);
     assert!(reader.0.tables.get(&id(3).to_string()).is_none());
     assert_eq!(server.gets.get(), 1);
-}
-
-#[test]
-fn closed_reused_block_replays_the_original_receipt_without_a_put() {
-    let s = Rc::default();
-    let a = Client::new(&s);
-    a.push(0, b"same").unwrap();
-    s.wrong_ack.set(true);
-    assert!(a.push(1, b"same").is_err());
-    let original = s.commit.take();
-    s.wrong_ack.set(false);
-    s.status_error.set(Some("upload_closed"));
-    let result = block_on(a.queue().push(vec![], || false)).unwrap();
-    assert_eq!(result.mutations_pushed, 1);
-    assert_eq!(*s.commit.borrow(), original);
-    assert_eq!(s.puts.get(), 1);
-    assert_eq!(a.state().base.revision, 2);
 }
 
 #[test]

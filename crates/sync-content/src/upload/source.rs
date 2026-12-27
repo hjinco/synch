@@ -1,4 +1,4 @@
-//! Every attempt rechecks the live source. Hosts may compute the digest
+//! Each attempt verifies its source. Hosts may compute the digest
 //! while reading when the upload already has its ciphertext.
 use super::Host;
 use crate::blob::{LogicalBytes, WholeV2Sizes};

@@ -235,13 +235,13 @@ fn first_pull_adopts_a_verified_create_interrupted_before_upload_dispatch() {
     let reader = Client::scheduled_reader();
     let bytes = b"from scheduler";
     reader.write(bytes);
-    block_on(
+    let draft = block_on(
         reader
             .blocks()
-            .start_plan(id(3), PATH, FileDigest::of(bytes), None, false),
+            .new_draft(id(3), PATH, FileDigest::of(bytes)),
     )
-    .unwrap()
     .unwrap();
+    block_on(reader.blocks().write_block(draft)).unwrap();
     block_on(reader.queue().pull(None)).unwrap();
     assert_eq!(reader.0.cursor.get(), 33);
     assert_eq!(reader.received(), bytes);

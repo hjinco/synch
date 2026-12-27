@@ -21,7 +21,6 @@ mod inspection;
 mod plan_index;
 pub use plan_index::PlanIndex;
 
-const SCHEMA: &str = include_str!("store/schema.sql");
 const SCHEMA_VERSION: u32 = 1;
 const UPSERT_BLOB: &str = "INSERT INTO blobs VALUES(?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET hash=excluded.hash, bytes=excluded.bytes,
@@ -31,6 +30,7 @@ const UPSERT_BLOB: &str = "INSERT INTO blobs VALUES(?,?,?,?,?)
 /// inode in place so successive openers contend for the same lock.
 struct Inner {
     db: Connection,
+    edits: store::Edits,
     replica: Replica,
     _lock: Option<fs::File>,
 }
@@ -83,7 +83,7 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         let tx = db.transaction()?;
         if create {
-            tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(entries::SCHEMA)?;
             tx.execute(
                 "INSERT INTO metadata(singleton,local_id,server,remote_id) VALUES(1,?,?,?)",
                 params![replica.id().to_string(), server, remote],
@@ -100,12 +100,10 @@ impl Store {
                 "Replica belongs to another server or vault".into(),
             ));
         }
-        // Additive indexes also stay current when an older writer opens a
-        // v1 replica. Read-only inspection never needs to install them.
-        tx.execute_batch(entries::WATCH_INDEXES)?;
         tx.commit()?;
         Ok(Self(Rc::new(Inner {
             db,
+            edits: Default::default(),
             replica: replica.clone(),
             _lock: Some(lock),
         })))
@@ -119,9 +117,13 @@ impl Store {
         check_version(&db, SCHEMA_VERSION)?;
         Ok(Self(Rc::new(Inner {
             db,
+            edits: Default::default(),
             replica: replica.clone(),
             _lock: None,
         })))
+    }
+    pub(crate) fn edits(&self) -> &store::Edits {
+        &self.0.edits
     }
     pub(crate) fn app_data(&self) -> &crate::app_data::AppData {
         &self.0.replica.data
@@ -146,13 +148,19 @@ impl Store {
             })?)
     }
     pub fn progress(&self) -> Result<(store::Progress, bool)> {
-        Ok(self.db().query_row(
+        let (mut progress, pending): (_, bool) = self.db().query_row(
             "SELECT completed, total, EXISTS(SELECT 1 FROM entries WHERE pending_status IS NOT NULL) FROM metadata",
             [], |r| Ok((store::Progress {completed_entries:r.get(0)?,total_entries:r.get(1)?},r.get(2)?)),
-        )?)
+        )?;
+        progress.add(self.0.edits.progress());
+        Ok((progress, pending || !self.0.edits.is_empty()))
     }
     pub(crate) fn reconcile_entries(&self) -> Result<Vec<sync_runtime::local::reconcile::Entry>> {
-        entries::scan(self.db())
+        let mut rows = entries::scan(self.db())?;
+        self.0
+            .edits
+            .project(&mut rows, |r| &r.entry_id, |r| r.reconcile_state().into());
+        Ok(rows)
     }
     fn commit(&self, plan: Plan, blobs: &[Option<RemoteBlob<Vec<u8>>>]) -> Result<bool> {
         let tx = self.db().unchecked_transaction()?;
@@ -166,9 +174,13 @@ impl Store {
                     .optional()
             })
             .collect::<rusqlite::Result<_>>()?;
-        let Some(writes) = plan.decide(records, hashes)? else {
+        let Some((writes, changes)) = self.0.edits.decide(&plan, records, hashes)? else {
             return Ok(false);
         };
+        if writes.is_empty() {
+            self.0.edits.apply(changes);
+            return Ok(true);
+        }
         tx.execute(
             "UPDATE metadata SET completed=completed+?, total=total+?",
             params![
@@ -176,12 +188,6 @@ impl Store {
                 writes.progress.total_entries
             ],
         )?;
-        for (entry, mutation) in writes.retire_uploads {
-            tx.execute(
-                "DELETE FROM upload_parts WHERE entry=? AND mutation=?",
-                params![entry, mutation],
-            )?;
-        }
         for id in writes.remove {
             tx.execute("DELETE FROM entries WHERE id=?", [id])?;
         }
@@ -194,6 +200,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.0.edits.apply(changes);
         Ok(true)
     }
 }
@@ -207,43 +214,7 @@ fn unsigned(row: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
 impl Tables for Store {
     type Error = Error;
     async fn read(&self, q: &[Lookup]) -> Result<Vec<Vec<Record>>> {
-        entries::lookups(self.db(), q)
-    }
-    async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
-        Ok(self
-            .db()
-            .query_row(
-                "SELECT value FROM upload_parts WHERE entry=? AND mutation=? AND part=?",
-                params![entry, mutation, part],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
-    async fn write_upload_part(
-        &self,
-        entry: &str,
-        mutation: &str,
-        part: &str,
-        expected: Option<&str>,
-        value: &str,
-    ) -> Result<bool> {
-        let changed = self
-            .db()
-            .execute(
-                "INSERT INTO upload_parts(entry,mutation,part,value)
-             SELECT ?1,?2,?3,?4 FROM entries WHERE id=?1 AND pending_mutation_id=?2
-             AND (SELECT value FROM upload_parts WHERE entry=?1 AND mutation=?2 AND part=?3) IS ?5
-             ON CONFLICT(entry,mutation,part) DO UPDATE SET value=excluded.value",
-                params![entry, mutation, part, value, expected],
-            )
-            .map_err(|error| {
-                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
-                    Error::JournalFull
-                } else {
-                    error.into()
-                }
-            })?;
-        Ok(changed == 1)
+        Ok(self.0.edits.read(q, entries::lookups(self.db(), q)?))
     }
     async fn transact(&self, plan: Plan) -> Result<bool> {
         self.commit(plan, &[])

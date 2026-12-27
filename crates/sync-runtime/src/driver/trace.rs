@@ -16,7 +16,7 @@ use sync_core::{
             exchange::Step,
         },
     },
-    publication::{BeforeRefresh, Proof, Work},
+    publication::{BeforeRefresh, Work},
 };
 
 /// The observer receives the ordered selection. Only the simulator's
@@ -46,9 +46,7 @@ pub enum Worker {
     Defer,
     Seal,
     VerifyMetadata,
-    Resume,
     ResolveMetadata,
-    ResolveTransfer,
 }
 
 impl From<execution::Command> for Worker {
@@ -60,9 +58,7 @@ impl From<execution::Command> for Worker {
             Defer => Self::Defer,
             Publish(Work::Seal) => Self::Seal,
             Publish(Work::VerifyMetadata) => Self::VerifyMetadata,
-            Publish(Work::Resume(_)) => Self::Resume,
-            Publish(Work::Resolve(_, Proof::Metadata)) => Self::ResolveMetadata,
-            Publish(Work::Resolve(_, Proof::Transfer)) => Self::ResolveTransfer,
+            Publish(Work::ReplayMetadata(_)) => Self::ResolveMetadata,
         }
     }
 }
@@ -82,12 +78,6 @@ pub enum File {
     VerifyMetadata,
     ReplayMetadata,
     Seal,
-    Resume,
-    Resolve,
-    Cancel,
-    KeepJournal,
-    RecordCommit,
-    Replay,
     ContinueHead,
     DeferHead,
     UpgradeHead,
@@ -100,10 +90,7 @@ pub enum File {
     ResumeRescan,
     ResumeDefer,
     ReopenClaim,
-    CancelClaim,
-    LookupClaim {
-        cancel: bool,
-    },
+    LookupClaim,
     DeferClaim,
     Download,
     RecoverDownload,
@@ -147,26 +134,12 @@ pub enum File {
 
 impl From<push::Command> for File {
     fn from(command: push::Command) -> Self {
-        use push::{Body, Command, Metadata};
+        use push::{Command, Metadata};
         match command {
             Command::AwaitHash => Self::AwaitHash,
             Command::Metadata(Metadata::Verify) => Self::VerifyMetadata,
             Command::Metadata(Metadata::Replay(_)) => Self::ReplayMetadata,
-            Command::Body(Body::Seal) => Self::Seal,
-            Command::Body(Body::Resume(_)) => Self::Resume,
-            Command::Body(Body::Resolve(_)) => Self::Resolve,
-        }
-    }
-}
-
-impl From<push::AfterCheck> for File {
-    fn from(command: push::AfterCheck) -> Self {
-        use push::AfterCheck::*;
-        match command {
-            Cancel => Self::Cancel,
-            KeepJournal => Self::KeepJournal,
-            RecordCommit => Self::RecordCommit,
-            Replay => Self::Replay,
+            Command::Body => Self::Seal,
         }
     }
 }
@@ -251,8 +224,7 @@ impl From<Claim> for File {
     fn from(command: Claim) -> Self {
         match command {
             Claim::Reopen => Self::ReopenClaim,
-            Claim::Cancel => Self::CancelClaim,
-            Claim::Lookup { cancel } => Self::LookupClaim { cancel },
+            Claim::Lookup => Self::LookupClaim,
             Claim::Defer => Self::DeferClaim,
         }
     }
@@ -282,15 +254,4 @@ impl From<Next> for File {
             Next::Fetch => Self::Fetch,
         }
     }
-}
-
-#[test]
-fn a_claim_lookup_records_whether_rejection_will_cancel_or_reopen() {
-    for cancel in [true, false] {
-        assert_eq!(
-            File::from(Claim::Lookup { cancel }),
-            File::LookupClaim { cancel }
-        );
-    }
-    assert_ne!(File::from(Claim::Cancel), File::from(Claim::Reopen));
 }

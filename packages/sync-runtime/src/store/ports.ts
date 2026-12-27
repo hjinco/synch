@@ -71,7 +71,6 @@ export interface EntryReads {
 
 /** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
 export interface EntryWrites {
-  retireUploads?: [entryId: string, mutation: string][];
   remove: string[];
   put: EntryRecord[];
   blobs: BlobRecord[];
@@ -178,8 +177,6 @@ export interface SyncStore
     SyncBlobStore,
     SyncStoreLifecycle {
   /** Bounded per-mutation records. Entry replacement must retire the old journal atomically. */
-  readUploadPart(entryId: string, mutation: string, part: string): Promise<string | null>;
-  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string): Promise<boolean>;
   openPlanScratch?(): Promise<PlanScratch>;
   withPlanIndex?<T>(work: (index: PlanIndex) => Promise<T>): Promise<T>;
   readonly fileWriteJournal: FileWriteJournal;

@@ -64,10 +64,6 @@ impl blocks::Platform for Direct {
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.policy.host.cipher
     }
-    fn cancellation_session(&self) -> Result<NegotiatedSession> {
-        self.policy.check("push")?;
-        self.socket.negotiated()
-    }
     fn session(&self, path: &str, direction: Direction) -> Result<NegotiatedSession> {
         self.policy.check_block(path, direction)?;
         self.socket.negotiated()
@@ -83,9 +79,6 @@ impl blocks::Platform for Direct {
 }
 
 impl blocks::Worker for Direct {
-    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
-        self.policy.host.live.retry_cache()
-    }
     fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
         &self.policy.host.live.budget
     }
@@ -147,9 +140,6 @@ impl blocks::Network for Direct {
     }
     fn transfer_closed(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
-    }
-    fn transfer_forbidden(error: &Self::Error) -> bool {
-        matches!(error, Error::Remote{status:Some(403),code,realtime:false,..} if code=="upload_forbidden")
     }
     fn rejected(&self, error: ServerRejection) -> Error {
         Error::Remote {
@@ -262,9 +252,6 @@ impl blocks::FileTarget for Direct {
             remove: true,
         }
     }
-    fn journal_full(error: &Error) -> bool {
-        matches!(error, Error::JournalFull)
-    }
     fn supports_capture_restore(&self) -> bool {
         true
     }
@@ -347,6 +334,7 @@ impl blocks::Host for Direct {
         grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
+        _reuse_observation: bool,
     ) -> Result<impl blocks::manifest::Source<Error = Error, Bytes = Self::Bytes>> {
         manifest::open_held(
             self.writer().clone(),

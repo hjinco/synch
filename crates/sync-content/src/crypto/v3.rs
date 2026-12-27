@@ -370,7 +370,16 @@ impl<C: Crypto> VaultCipher<'_, C> {
     ) -> Result<C::Bytes, Error<C::Error>> {
         // Stale local bytes must stop the upload before encryption. Only
         // the read side is checking bytes from a remote encrypted block.
-        verify_block(block, plain, || Error::UploadSourceChanged)?;
+        if let Some(hash) = plain.snapshot_sha256() {
+            if plain.len() > MAX_BLOCK
+                || plain.len() != block.length as usize
+                || hash != block.sha256
+            {
+                return Err(Error::UploadSourceChanged);
+            }
+        } else {
+            verify_block(block, plain, || Error::UploadSourceChanged)?;
+        }
         self.seal(Role::Block, block.id, plain).await
     }
 

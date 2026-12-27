@@ -1,5 +1,4 @@
 use super::*;
-mod journal;
 mod planning;
 use manifest::Source;
 use std::collections::BTreeMap;
@@ -148,16 +147,9 @@ impl Storage {
             }
             ("PUT", "transfers", None) => {
                 assert!(body.is_none());
-                assert_eq!(parts[4], c.state().dirty.unwrap().mutation_id);
+                assert!(c.state().dirty.unwrap().queued_block());
+                assert_ne!(parts[4], c.state().dirty.unwrap().mutation_id);
                 assert_eq!(parts[4], h["x-synch-mutation-id"]);
-                let parts_on_disk = c.0.tables.uploads.borrow();
-                for key in ["root", "cursor"] {
-                    assert!(parts_on_disk.contains_key(&(
-                        id(2).to_string(),
-                        parts[4].into(),
-                        key.into()
-                    )));
-                }
                 self.members.borrow_mut().clear();
                 *status = json!({"transferId":parts[4],"phase":"open","declaredMembers":0,"missingCount":1,
                     "expectedMembers":h["x-synch-expected-members"].parse::<usize>().unwrap(),
@@ -210,10 +202,6 @@ impl Storage {
             ("PUT", "transfers", Some("objects")) => {
                 let id: Id = parts[6].parse().unwrap();
                 let bytes = body.unwrap();
-                let cursor = &c.0.tables.uploads.borrow()
-                    [&(super::id(2).to_string(), parts[4].into(), "cursor".into())];
-                let sent: Value = serde_json::from_str(cursor).unwrap();
-                assert_eq!(sent["last"]["id"], parts[6]);
                 assert_eq!(
                     h["x-synch-cipher-sha256"],
                     digest(&FileDigest::of(bytes).sha256)
@@ -230,7 +218,7 @@ impl Storage {
                     return Err("lost".into());
                 }
                 if let Some(original) = self.lost.take() {
-                    assert_eq!(original, *bytes)
+                    assert_ne!(original, *bytes)
                 }
                 if kind == "manifest" {
                     assert_eq!(status["missingCount"], 1);
@@ -322,7 +310,6 @@ fn verified_manifest_roundtrip_and_previous_block_reuse() {
     let s = Rc::default();
     let a = Client::new(&s);
     let mut bytes = sample();
-    s.lose_put.set(true);
     assert_eq!(a.push(0, &bytes), Ok(33));
     assert_eq!(*s.manifest.writes.borrow(), ["block", "block", "manifest"]);
     let state = a.state();
@@ -353,25 +340,6 @@ fn verified_manifest_roundtrip_and_previous_block_reuse() {
 }
 
 #[test]
-fn lost_seal_replays_the_journal_without_resending_bytes() {
-    let s = Rc::default();
-    let a = Client::new(&s);
-    let bytes = sample();
-    s.manifest.lose_seal.set(true);
-    assert!(a.push(0, &bytes).is_err());
-    let pending = a.state().dirty.unwrap();
-    let restarted = Client::new(&s);
-    a.0.tables.reopen_into(&restarted.0.tables);
-    assert_eq!(restarted.push(0, &bytes), Ok(33));
-    assert_eq!(s.commit.borrow()["mutationId"], pending.mutation_id);
-    assert_eq!(
-        s.commit.borrow()["encryptedMetadata"],
-        pending.encrypted_metadata
-    );
-    assert_eq!(s.manifest.writes.borrow().len(), 3);
-}
-
-#[test]
 fn changed_source_or_unsealed_transfer_cannot_publish() {
     let bytes = sample();
     for changed in [true, false] {
@@ -380,7 +348,7 @@ fn changed_source_or_unsealed_transfer_cannot_publish() {
         s.edit_on_put.set(changed);
         s.manifest.invalid_seal.set(!changed);
         assert!(a.push(0, &bytes).is_err());
-        assert_eq!(s.cancelled.get(), changed);
+        assert!(s.cancelled.get());
         assert!(s.commit.borrow().is_null());
         assert_eq!(a.budget().usage().reserved, 0.);
         if changed {
@@ -656,27 +624,6 @@ fn small_buffered_edit_can_reuse_a_block_from_a_paged_base() {
 }
 
 #[test]
-fn completed_objects_survive_a_failed_seal_and_lost_commit_ack() {
-    let bytes = sample();
-    let s = Rc::default();
-    let a = Client::new(&s);
-    s.manifest.invalid_seal.set(true);
-    assert!(a.push(0, &bytes).is_err());
-    s.manifest.invalid_seal.set(false);
-    s.wrong_ack.set(true);
-    assert!(a.push(0, &bytes).is_err());
-    let original = s.commit.borrow().clone();
-    assert!(!original.is_null());
-    s.wrong_ack.set(false);
-    s.status_error.set(Some("forbidden"));
-    assert!(a.push(0, &bytes).is_err());
-    s.status_error.set(Some("upload_closed"));
-    assert_eq!(a.push(0, &bytes), Ok(33));
-    assert_eq!(original, *s.commit.borrow());
-    assert_eq!(s.manifest.writes.borrow().len(), 3);
-}
-
-#[test]
 fn corrupt_previous_manifest_releases_lease_and_keeps_the_base() {
     let bytes = sample();
     let s = Rc::default();
@@ -690,66 +637,33 @@ fn corrupt_previous_manifest_releases_lease_and_keeps_the_base() {
     assert_eq!(interrupted.base, old.base);
     assert_eq!(interrupted.remote, old.remote);
     assert!(interrupted.editable_v3(crate::VAULT_KEY_VERSION));
-    assert!(interrupted.dirty.unwrap().upload_attempt().is_some());
+    assert!(interrupted.dirty.unwrap().queued_block());
     assert!(s.manifest.lease.borrow().is_none());
     assert_eq!(s.manifest.writes.borrow().len(), 3);
 }
 
 #[test]
-fn interrupted_open_upload_is_cancelled_before_replanning() {
+fn manifest_ack_queues_a_save_made_during_commit() {
     let s = Rc::default();
     let a = Client::new(&s);
+    s.edit_on_commit.set(true);
     let bytes = sample();
-    s.manifest.interrupt.set(true);
-    s.status_error.set(Some("disconnected"));
-    assert!(a.push(0, &bytes).is_err());
-    let pending = a.state().dirty.unwrap();
-    assert!(!s.cancelled.get());
-    assert!(s.commit.borrow().is_null());
-    s.status_error.set(None);
-    assert_eq!(a.push(0, &bytes), Ok(33));
-    assert!(s.cancelled.get());
-    assert_ne!(s.commit.borrow()["mutationId"], pending.mutation_id);
-    assert_ne!(
-        s.commit.borrow()["contentRef"]["rootId"],
-        pending
-            .v3
-            .unwrap()
-            .content_ref
-            .unwrap()
-            .root_id()
-            .to_string()
+    a.push(0, &bytes).unwrap();
+    let state = a.state();
+    assert_eq!(state.base.revision, 1);
+    assert_eq!(
+        state.base.hash,
+        Some(digest(&FileDigest::of(&bytes).sha256))
     );
-}
-
-#[test]
-fn manifest_receipt_and_echo_queue_a_save_made_during_commit() {
-    for lost in [false, true] {
-        let s = Rc::default();
-        let a = Client::new(&s);
-        s.edit_on_commit.set(true);
-        s.wrong_ack.set(lost);
-        let bytes = sample();
-        assert_eq!(a.push(0, &bytes).is_err(), lost);
-        if lost {
-            block_on(a.blocks().install(&s.remote())).unwrap();
-        }
-        let state = a.state();
-        assert_eq!(state.base.revision, 1);
-        assert_eq!(
-            state.base.hash,
-            Some(digest(&FileDigest::of(&bytes).sha256))
-        );
-        let pending = state.dirty.unwrap();
-        assert!(pending.queued_block());
-        assert_eq!(pending.base_revision, 1);
-        assert_eq!(
-            pending.hash,
-            Some(digest(&FileDigest::of(b"late edit").sha256))
-        );
-        assert_ne!(pending.mutation_id, s.commit.borrow()["mutationId"]);
-        assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
-    }
+    let pending = state.dirty.unwrap();
+    assert!(pending.queued_block());
+    assert_eq!(pending.base_revision, 1);
+    assert_eq!(
+        pending.hash,
+        Some(digest(&FileDigest::of(b"late edit").sha256))
+    );
+    assert_ne!(pending.mutation_id, s.commit.borrow()["mutationId"]);
+    assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
 }
 
 #[test]
@@ -768,25 +682,19 @@ fn slow_page_read_renews_the_same_lease() {
 
 #[test]
 fn replacement_upload_reuses_the_verified_base() {
-    for missing in [false, true] {
-        let s = Rc::default();
-        let a = Client::new(&s);
-        let mut bytes = sample();
-        assert_eq!(a.push(0, &bytes), Ok(33));
-        s.manifest.writes.borrow_mut().clear();
-        *bytes.last_mut().unwrap() ^= 1;
-        s.manifest.interrupt.set(true);
-        s.status_error.set(Some("disconnected"));
-        assert!(a.push(1, &bytes).is_err());
-        s.status_error.set(missing.then_some("upload_not_found"));
-        s.reject_once.set(missing.then_some("invalid_upload"));
-        assert_eq!(a.push(1, &bytes), Ok(33));
-        // The changed tail still fits the retry cache. A missing transfer
-        // instead uses receipt lookup and a fresh plan after invalid_upload.
-        assert!(!s.cancelled.get());
-        assert_eq!(*s.manifest.writes.borrow(), ["block", "manifest"]);
-        assert!(s.manifest.lease.borrow().is_none());
-    }
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let mut bytes = sample();
+    assert_eq!(a.push(0, &bytes), Ok(33));
+    s.manifest.writes.borrow_mut().clear();
+    *bytes.last_mut().unwrap() ^= 1;
+    s.manifest.interrupt.set(true);
+    assert!(a.push(1, &bytes).is_err());
+    assert!(s.cancelled.get());
+    s.manifest.writes.borrow_mut().clear();
+    assert_eq!(a.push(1, &bytes), Ok(33));
+    assert_eq!(*s.manifest.writes.borrow(), ["block", "manifest"]);
+    assert!(s.manifest.lease.borrow().is_none());
 }
 
 pub(super) enum Sink {
@@ -1205,9 +1113,8 @@ fn manifest_echo_and_post_install_replay_do_not_download_twice() {
     let s = Rc::default();
     let a = Client::new(&s);
     let b = Client::new(&s);
-    s.wrong_ack.set(true);
     let bytes = sample();
-    assert!(a.push(0, &bytes).is_err());
+    a.push(0, &bytes).unwrap();
     let remote = s.remote();
     block_on(a.blocks().install(&remote)).unwrap();
     assert!(a.state().dirty.is_none());

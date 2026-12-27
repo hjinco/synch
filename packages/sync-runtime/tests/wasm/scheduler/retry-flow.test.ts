@@ -44,8 +44,9 @@ describe("SyncRuntime retry flow", () => {
     sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
     expect(onError).not.toHaveBeenCalled();
     expect(states).toContain("reconnecting");
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2); // One vault poll and one reconnect.
     await vi.advanceTimersToNextTimerAsync();
+    expect(vi.getTimerCount()).toBe(1);
 
     expect(sync.callbacks).toHaveLength(2);
     expect(states[states.length - 1]).toBe("live");

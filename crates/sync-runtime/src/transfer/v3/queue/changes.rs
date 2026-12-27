@@ -451,17 +451,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
-        // An unsubmitted create found under the path lock has a different ID
-        // and no common base. Authenticate it before pricing the resolution.
-        let (plan, draft) = if state.entry_id != row.entry_id {
-            let (plan, file) = self.plan_draft(&state, &row, path).await?;
-            (plan, Some(file))
-        } else {
-            (
-                plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?,
-                None,
-            )
-        };
+        let (plan, draft) = self
+            .plan_incoming(&state, &row, path, &incoming, config_delete)
+            .await?;
         let place = |state: &StateRow, plan: Plan| {
             #[cfg(feature = "test-support")]
             host.planned_file(

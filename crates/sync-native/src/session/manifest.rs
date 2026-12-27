@@ -282,8 +282,8 @@ impl Source for Snapshot {
         self.with(|file, _, _| file.check_identity()).await
     }
     async fn check(&self) -> Result<()> {
-        // Preserve the direct writer's precommit digest check, including
-        // in-place edits that share a coarse modification timestamp.
+        // Recovery and invalidated observations still need a live digest,
+        // including in-place edits that share a coarse timestamp.
         let expected = self.expected;
         self.with(move |file, _, _| {
             if expected.length > sync_content::v3::MAX_BLOCK as u64 {

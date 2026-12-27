@@ -142,7 +142,7 @@ fn restored_records_keep_private_markers_and_opaque_legacy_requests() {
         assert_eq!(restored, saved);
         assert_eq!(record(&restored).pending, Pending::Complete);
         let snapshot = restored.state();
-        let pending = state::pending(&snapshot, id(2)).unwrap().unwrap();
+        let pending = state::pending(&snapshot).unwrap().unwrap();
         assert_eq!(
             pending.publication,
             Publication::Legacy {

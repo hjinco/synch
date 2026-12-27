@@ -336,9 +336,11 @@ fn a_v3_create_with_an_interrupted_upload_yields_to_a_restore() -> Result<()> {
         assert_eq!(world.writes(), (3, puts, 1));
         world.pull(0)?;
         let copy = super::conflict_path(&world)?;
-        world.expect_revision(0, &draft, 1, Some(&copy))?;
+        let published = world.verify_store(0)?[&copy].clone();
+        assert_ne!(published, draft);
+        world.expect_revision(0, &published, 1, Some(&copy))?;
         world.pull(1)?;
-        world.expect_histories(&[(NOTE, OLD, &id), (&copy, b"private", &draft)])?;
+        world.expect_histories(&[(NOTE, OLD, &id), (&copy, b"private", &published)])?;
         assert_eq!(world.writes(), (4, puts + 1, 2));
         world.expect_stable()?;
     }
@@ -346,7 +348,7 @@ fn a_v3_create_with_an_interrupted_upload_yields_to_a_restore() -> Result<()> {
 }
 
 #[test]
-fn an_unacknowledged_v3_create_keeps_its_identity_when_a_restore_arrives() -> Result<()> {
+fn a_restored_path_preserves_the_first_commit_identity_across_restart() -> Result<()> {
     for accepted in [true, false] {
         let (mut world, id) = restored_after_upgrade()?;
         world.write(0, NOTE, b"private")?;
@@ -360,11 +362,13 @@ fn an_unacknowledged_v3_create_keeps_its_identity_when_a_restore_arrives() -> Re
         assert_eq!(world.cursor(), if accepted { 4 } else { 3 });
         world.pull(0)?;
         let copy = super::conflict_path(&world)?;
-        world.expect_revision(0, &draft, if accepted { 2 } else { 1 }, Some(&copy))?;
-        let writes = if accepted { (5, 1, 2) } else { (4, 2, 3) };
+        let published = world.verify_store(0)?[&copy].clone();
+        assert_eq!(published, draft);
+        world.expect_revision(0, &published, if accepted { 2 } else { 1 }, Some(&copy))?;
+        let writes = if accepted { (5, 1, 2) } else { (4, 2, 2) };
         assert_eq!(world.writes(), writes);
         world.pull(1)?;
-        world.expect_histories(&[(NOTE, OLD, &id), (&copy, b"private", &draft)])?;
+        world.expect_histories(&[(NOTE, OLD, &id), (&copy, b"private", &published)])?;
         assert_eq!(world.writes(), writes);
         world.expect_stable()?;
     }
@@ -385,12 +389,13 @@ fn recovering_a_moved_restore_does_not_reclaim_its_reused_old_name() -> Result<(
     assert_eq!(world.files(0)[NOTE], b"private");
     assert_eq!(world.files(0)[moved], OLD);
     world.scan_without_lookup(0)?;
-    world.expect_new_draft(0, NOTE, &draft)?;
+    let rebuilt = world.new_draft_id(0, NOTE)?;
+    assert_ne!(rebuilt, draft);
     world.write(1, moved, CURRENT)?;
     world.push(1)?;
     world.sync_once(0)?;
     world.pull(1)?;
-    world.expect_histories(&[(moved, CURRENT, &id), (NOTE, b"private", &draft)])?;
+    world.expect_histories(&[(moved, CURRENT, &id), (NOTE, b"private", &rebuilt)])?;
     assert_eq!(world.writes(), (6, 2, 4));
     world.expect_stable()?;
     Ok(())

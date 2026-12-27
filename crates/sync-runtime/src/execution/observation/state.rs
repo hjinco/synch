@@ -2,14 +2,14 @@
 //! the row, strips private markers, or turns an unknown into a deletion.
 //! Verify per-request proofs independently of digest-based comparison.
 use super::{file, metadata_only, mutation, parse_digest, path_id};
-use sync_content::{ContentRef, v3::Id};
+use sync_content::ContentRef;
 use sync_core::{
     Digest,
     incoming::admission,
     planner::state::{Image, Pending, Publication, Revision, View},
     publication::{Phase, Proof},
 };
-use sync_vault_store::{PendingRow, RemoteRow, RevisionInfo, StateRow, UploadPhase};
+use sync_vault_store::{PendingRow, RemoteRow, RevisionInfo, StateRow};
 
 pub(crate) fn record(row: &sync_vault_store::Record) -> admission::Record {
     admission::Record {
@@ -111,13 +111,9 @@ pub(crate) fn view(state: &StateRow, remote: Option<&RemoteRow>) -> Result<View,
     })
 }
 
-fn publication<'a>(
-    state: &StateRow,
-    p: &'a PendingRow,
-    vault: Id,
-) -> Result<Publication<'a>, &'static str> {
-    if !state.matches_upload(vault) || p.entry_id != state.entry_id {
-        return Err("Upload attempt changed");
+fn publication<'a>(state: &StateRow, p: &'a PendingRow) -> Result<Publication<'a>, &'static str> {
+    if p.entry_id != state.entry_id {
+        return Err("Mismatched pending entry");
     }
     if p.v3.is_none() {
         return Ok(Publication::Legacy {
@@ -126,13 +122,10 @@ fn publication<'a>(
             deleted_after: p.deleted_after_v2(),
         });
     }
-    let phase = match p.upload_phase() {
-        Some(UploadPhase::Planning) => Phase::Queued,
-        Some(UploadPhase::Sending) => Phase::Sending,
-        Some(UploadPhase::Committing) => Phase::Submitted,
-        None if p.queued_block() => Phase::Queued,
-        // Pre-phase dispatches can already have reached the server.
-        None => Phase::Submitted,
+    let phase = if p.queued_block() {
+        Phase::Queued
+    } else {
+        Phase::Submitted
     };
     Ok(Publication::Block {
         operation: mutation(p.mutation_id.parse()?),
@@ -140,17 +133,19 @@ fn publication<'a>(
     })
 }
 
-pub(crate) fn pending(state: &StateRow, vault: Id) -> Result<Option<Pending<'_>>, &'static str> {
+pub(crate) fn pending(state: &StateRow) -> Result<Option<Pending<'_>>, &'static str> {
     let Some(p) = &state.dirty else {
         return Ok(None);
     };
-    let publication = publication(state, p, vault)?;
+    let publication = publication(state, p)?;
     let matches_source = state.entry_id == state.base.entry_id
         && state
             .local
             .as_ref()
             .is_some_and(|l| state.entry_id == l.entry_id && p.matches_source(l, &state.base));
-    let proof = if p.v3.as_deref().is_some_and(|v| metadata_only(state, v)) {
+    let proof = if p.upload_commit() {
+        Proof::SubmittedUpload
+    } else if p.v3.as_deref().is_some_and(|v| metadata_only(state, v)) {
         Proof::Metadata
     } else {
         Proof::Transfer

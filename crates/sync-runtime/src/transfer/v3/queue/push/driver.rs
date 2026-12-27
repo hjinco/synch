@@ -33,7 +33,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         should_yield: impl Fn() -> bool,
     ) -> Result<PushResult, H::Error> {
         self.check()?;
-        self.cancel_retired_uploads().await?;
         let cursor = self.store.cursor().await?;
         let mut owner = Push {
             pending: PendingEdits {
@@ -139,7 +138,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             owner.run.resume();
             return Ok(true);
         }
-        let mut heads = self.legacy_heads(&edits, owner.pending.cursor).await?;
+        let mut heads = self.recovery_heads(&edits, owner.pending.cursor).await?;
         let limit = page.width(self.group_limit(), edits.len());
         let parallel = limit > 1;
         let mut remaining = VecDeque::from(edits);
@@ -382,9 +381,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let publication = match result {
             Ok(publication) => publication,
             Err(e) if H::server_code(&e).as_deref() == Some("stale_revision") => Publication::Stale,
-            Err(e) if self.blocks.host.deferred_snapshot(&e) || H::journal_full(&e) => {
-                Publication::Deferred
-            }
+            Err(e) if self.blocks.host.deferred_snapshot(&e) => Publication::Deferred,
             Err(e) if H::server_code(&e).as_deref() == Some("quota_exceeded") => {
                 self.blocks.stop_for_quota();
                 return Ok(Event::Quota);

@@ -84,7 +84,7 @@ fn incompatible_upload_waits_across_restart_while_another_note_syncs() {
             Some("lost")
         );
         server.lose_put.set(false);
-        assert!(!b.state().dirty.unwrap().queued_block());
+        assert!(b.state().dirty.unwrap().queued_block());
         save_pending(&b, metadata, content);
         let resumed = stale::restart(&b);
         let saved = resumed.state();

@@ -7,9 +7,7 @@ use crate::execution::coordinator::Coordinator;
 use crate::execution::mutation::{Edit, LocalFormat};
 pub use gate::EventGate;
 use sync_content::Operation;
-use sync_content::v3::Id;
-use sync_core::publication::Save;
-use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, UploadPhase, read};
+use sync_vault_store::{EntryRow, Op, PendingRow, StateRow, read};
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -65,7 +63,6 @@ enum Recording {
     AlreadyRecorded,
     Rescan,
     Pending,
-    UploadSave { upload: Id, changed: bool },
     Refresh(Op),
     RemoveDraft(Op),
     Queue(Op),
@@ -247,10 +244,6 @@ pub(super) async fn record<E: Events>(
             }
             return Ok(Decision::Rescan);
         }
-        Recording::UploadSave { upload, changed } => {
-            coordinator.observe_upload_save(upload, changed);
-            return Ok(Decision::UploadSave);
-        }
         Recording::Pending => return Ok(Decision::Pending),
         Recording::Refresh(op) => (op, Decision::AlreadyRecorded),
         Recording::RemoveDraft(op) => (op, Decision::DraftRemoved),
@@ -268,62 +261,15 @@ pub(super) async fn record<E: Events>(
 enum Intent<'a> {
     Delete(&'a str),
     Save,
-    Modify(&'a str, &'a str),
     Return,
 }
 
-// Keep the dispatched snapshot intact. Cancellation rescans the file,
-// and acknowledgement queues newer bytes against the accepted base.
-async fn save_during_upload<E: Events>(
-    io: &E,
-    state: &StateRow,
-    path: &str,
-    hash: &str,
-) -> Result<Option<Recording>, E::Error> {
-    let (Some(local), Some(pending)) = (&state.local, &state.dirty) else {
-        return Ok(None);
-    };
-    if !matches!(
-        pending.upload_phase(),
-        Some(UploadPhase::Sending | UploadPhase::Committing)
-    ) || pending.blocked.is_some()
-        || pending.displacing()
-        || !pending.matches_v3_edit(local, &state.base)
-        || !state.keys_available(crate::VAULT_KEY_VERSION)
-    {
-        return Ok(None);
-    }
-    let Some(original) = local.live_hash(path) else {
-        return Ok(None);
-    };
-    let Some(vault) = io.upload_vault().await? else {
-        return Ok(None);
-    };
-    let Ok(work) = crate::execution::observation::outgoing(state, vault) else {
-        return Ok(None);
-    };
-    Ok(match work.saved(original != hash) {
-        Ok(Save::Stage { changed }) => Some(Recording::UploadSave {
-            upload: state.upload_id().map_err(E::invalid)?,
-            changed,
-        }),
-        Ok(Save::AwaitReceipt) => Some(Recording::Pending),
-        Err(_) => None,
-    })
-}
-
-async fn protected_edit<E: Events>(
-    io: &E,
+fn protected_edit<E: Events>(
     state: &StateRow,
     intent: Intent<'_>,
     protected: bool,
 ) -> Result<Option<Recording>, E::Error> {
     if state.has_v3() && !state.editable_v3(crate::VAULT_KEY_VERSION) {
-        if let Intent::Modify(path, hash) = intent
-            && let Some(recording) = save_during_upload(io, state, path, hash).await?
-        {
-            return Ok(Some(recording));
-        }
         // A save at the intermediate name can still be unclaimed. Only
         // defer the move back for an outstanding dispatch. An editable
         // owner must record the observed bytes even if its stat matches.
@@ -347,7 +293,7 @@ async fn protected_edit<E: Events>(
         // cannot authorize a follow-up deletion after an accepted upsert.
         let delete_path = match intent {
             Intent::Delete(path) => Some(path),
-            Intent::Save | Intent::Modify(..) | Intent::Return => None,
+            Intent::Save | Intent::Return => None,
         };
         let deleted = delete_path.is_some();
         if p.op == Operation::Upsert
@@ -398,7 +344,7 @@ async fn plan<E: Events>(
             }
             let state = io.query(read::state(id.clone())).await?;
             if let Some(s) = &state
-                && let Some(result) = protected_edit(io, s, Intent::Delete(path), protected).await?
+                && let Some(result) = protected_edit::<E>(s, Intent::Delete(path), protected)?
             {
                 return Ok(result);
             }
@@ -512,8 +458,6 @@ async fn plan<E: Events>(
             {
                 coordinator.undo_move(&id, from, path, hash);
                 Intent::Return
-            } else if matches!(source, Source::Edit | Source::PossibleMove) {
-                Intent::Modify(path, hash)
             } else {
                 Intent::Save
             };
@@ -541,12 +485,17 @@ async fn plan<E: Events>(
             } else {
                 snapshot.as_ref()
             };
-            if let Some(state) = state
-                && let Some(recording) = protected_edit(io, state, intent, protected)
-                    .await
-                    .inspect_err(on_error)?
-            {
-                return Ok(recording);
+            if let Some(state) = state {
+                // Keep the exact request until acknowledgement. The rescan
+                // will apply the later save against the confirmed revision.
+                if old.is_none() && state.dirty.as_ref().is_some_and(|p| p.upload_commit()) {
+                    return Ok(Recording::Rescan);
+                }
+                if let Some(recording) =
+                    protected_edit::<E>(state, intent, protected).inspect_err(on_error)?
+                {
+                    return Ok(recording);
+                }
             }
             (id, state)
         }

@@ -118,134 +118,131 @@ it.each(["Uint8Array", "Buffer"])("isolates a Wasm upload if the vault reuses a 
   receiver.check();
 });
 
-it("keeps a note moving when the manifest journal runs out of space", async () => {
+it("records creates and edits after upload and clears each record on acceptance", async () => {
   const { baseUrl, remote } = await setup();
   const peer = await wasm(baseUrl, remote);
   const { device, vault, store } = peer;
   vault.seedFile("fits.png", sample());
   vault.seedText("note.md", "independent");
-  const fault = vi.spyOn(store, "writeUploadPart").mockRejectedValue(new DOMException("full", "QuotaExceededError"));
-  await device.runtime.syncOnce(undefined);
-  expect(fault).toHaveBeenCalled();
-  fault.mockRestore();
-  peer.check();
-  const [rows] = await store.readEntries(["all"]);
-  expect(rows.find(row => row.localPath === "note.md")?.pendingStatus).toBeUndefined();
-  expect(rows).toEqual(expect.arrayContaining([
-    expect.objectContaining({ localPath: "fits.png", pendingStatus: "pending" }),
-    expect.objectContaining({ localPath: "note.md", baseRevision: 1 }),
-  ]));
+  const reads = vi.spyOn(store, "readEntries");
+  const transact = store.transactEntries.bind(store);
+  const saved: string[] = [];
+  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+    transact(reads, (rows, hashes) => {
+      const writes = decide(rows, hashes);
+      for (const row of writes?.put ?? []) {
+        expect(row).not.toHaveProperty("v3UploadAttempt");
+        if (row.pendingMutationId) {
+          expect(row).toHaveProperty("uploadCommitMutationId", row.pendingMutationId);
+          expect(row.pendingHash).toBe(row.localHash);
+          expect(row.pendingV3).toEqual(row.localV3);
+          expect(row).not.toHaveProperty("queuedBlockMutationId");
+        } else {
+          expect(row).not.toHaveProperty("uploadCommitMutationId");
+        }
+        saved.push(`${row.localPath}:${row.baseRevision}` + (row.pendingMutationId ? " pending" : ""));
+      }
+      return writes;
+    }));
   expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  // Owner reads can be batched across files. Count paths, not transactions.
+  const owners = reads.mock.calls.flatMap(([lookups]) =>
+    lookups.flatMap(query => query !== "all" && "remotePath" in query ? [query.remotePath] : []));
+  expect(owners.sort()).toEqual(["fits.png", "note.md"]);
+  expect(saved.sort()).toEqual(["fits.png:0 pending", "fits.png:1", "note.md:0 pending", "note.md:1"]);
+  saved.length = 0;
+  const [accepted] = await store.readEntries(["all"]);
+  vault.seedText("note.md", "second", 2);
+  await device.runtime.reconcileOnce();
+  expect(await store.readEntries(["all"])).toEqual([accepted]);
+  expect(await store.listDirtyEntries(10)).toHaveLength(1);
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(saved).toEqual(["note.md:1 pending", "note.md:2"]);
   expect(await store.listDirtyEntries(10)).toEqual([]);
   peer.check();
 });
 
-it("persists an unsent attempt before the Wasm snapshot and replans a later save on restart", async () => {
+it("does not send a commit if its local record fails", async () => {
   const { baseUrl, remote } = await setup();
-  const first = await wasm(baseUrl, remote);
-  const { vault, store } = first;
+  const { device, vault, store } = await wasm(baseUrl, remote);
+  vault.seedText("note.md", "local");
+  const transact = store.transactEntries.bind(store);
+  const failure = new Error("Failed to save upload commit");
+  const stop = vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+    transact(reads, (rows, hashes) => {
+      const writes = decide(rows, hashes);
+      if (writes?.put.some(row => row.baseRevision === 0 && row.pendingV3)) throw failure;
+      return writes;
+    }));
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(false);
+  expect(device.errors).toContain(failure);
+  expect(device.network.uploads.length).toBeGreaterThan(0);
+  expect(device.network.sent.some(text => JSON.parse(text).type === "commit_mutations")).toBe(false);
+  expect(await store.readEntries(["all"])).toEqual([[]]);
+  expect(await device.runtime.hasPendingMutations()).toBe(true);
+  stop.mockRestore();
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(await store.getCursor()).toBe(1);
+  expect(await store.listDirtyEntries()).toEqual([]);
+});
+
+it.each(["declaration", "upload", "download"])("restarts a Wasm transfer after cancellation during %s", async phase => {
+  const { baseUrl, remote } = await setup();
+  const bytes = sample();
   const path = "fits.png";
-  const bytes = sample();
-  vault.seedFile(path, bytes);
-  const read = vault.readBytes.bind(vault);
-  const interrupt = vi.spyOn(vault, "readBytes").mockImplementation(async name => {
-    const [rows] = await store.readEntries(["all"]);
-    if (rows.some(row => row.localPath === path && "v3UploadAttempt" in row)) {
-      first.budget.dispose(new Error("Interrupted upload scan"));
-    }
-    return read(name);
-  });
-  expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(false);
-  interrupt.mockRestore();
-  const [[attempt]] = await store.readEntries(["all"]);
-  expect(attempt).toMatchObject({
-    localPath: path, pendingStatus: "pending", baseRevision: 0, pendingHash: digest(bytes),
-    queuedBlockMutationId: attempt.pendingMutationId,
-    v3UploadAttempt: { operation: attempt.pendingMutationId, partition: 1 },
-  });
-  expect(first.device.network.uploads).toHaveLength(0);
-  await first.close();
-  const changed = bytes.slice();
-  changed[0] ^= 1;
-  vault.seedFile(path, changed);
-  const next = await wasm(baseUrl, remote, vault, store);
-  expect((await next.device.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
-  const [[synced]] = await store.readEntries(["all"]);
-  expect(synced.pendingStatus).toBeUndefined();
-  expect(synced).toMatchObject({ baseRevision: 1, baseHash: digest(changed) });
-  expect(synced).not.toHaveProperty("v3UploadAttempt");
-  next.check();
-  const receiver = await wasm(baseUrl, remote);
-  expect((await receiver.device.runtime.syncOnce(undefined)).complete).toBe(true);
-  expect(digest(await receiver.vault.readBytes(path))).toBe(digest(changed));
-});
+  const sending = phase !== "download";
+  if (!sending) {
+    const sender = await wasm(baseUrl, remote);
+    sender.vault.seedFile(path, bytes);
+    expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+    await sender.close();
+  }
 
-it("replays the same declaration after losing the server reply before the first PUT", async () => {
-  const { baseUrl, remote } = await setup();
   const first = await wasm(baseUrl, remote);
-  first.vault.seedFile("fits.png", sample());
-  const declarations: unknown[] = [];
-  function observe(peer: typeof first) {
-    peer.device.network.controls.afterResponse((input, reply) => {
-      if (input.url.includes("/members/") && reply.status === 200) {
-        declarations.push({ url: input.url, body: input.body });
-        if (peer === first) peer.budget.dispose(new Error("Lost declaration reply"));
-      }
-    });
-  }
-  observe(first);
-  expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(false);
-  expect(declarations).toHaveLength(1);
-  expect(first.device.network.uploads).toHaveLength(0);
-  await first.close();
-  const next = await wasm(baseUrl, remote, first.vault, first.store);
-  observe(next);
-  expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
-  expect(declarations).toHaveLength(2);
-  expect(declarations[1]).toEqual(declarations[0]);
-  expect(await next.store.listDirtyEntries(10)).toEqual([]);
-  next.check();
-});
-
-it("discards late Wasm block completions and restarts from the same store in both directions", async () => {
-  const { baseUrl, remote } = await setup();
-  const bytes = sample();
-  for (const upload of [true, false]) {
-    const first = await wasm(baseUrl, remote);
-    const { device, vault, store, budget } = first;
-    if (upload) vault.seedFile("fits.png", bytes);
-    const stop = new Error("Cancelled adaptive transfer");
-    let cancelled = false;
-    device.network.controls.afterResponse((input, reply) => {
-      if (!cancelled && input.url.includes("/objects/") && reply.status === 200 &&
-          (upload ? input.body instanceof ArrayBuffer && input.body.byteLength > 1024 ** 2
-            : (reply.arrayBuffer?.byteLength ?? 0) > 1024 ** 2)) {
-        cancelled = true;
-        budget.dispose(stop);
-      }
-    });
-    const result = await device.runtime.syncOnce(undefined);
-    expect(cancelled).toBe(true);
-    expect(result.complete).toBe(false);
-    expect(device.errors.length).toBeGreaterThan(0);
-    for (const error of device.errors) expect(error).toBe(stop);
-    expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 0 });
-    expect(await vault.exists("fits.png")).toBe(upload);
-    expect(device.network.sent.some(text => JSON.parse(text).type === "commit_mutations")).toBe(false);
-    await first.close();
-
-    const next = await wasm(baseUrl, remote, vault, store);
-    expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
-    if (upload) {
-      // The first PUT reached the server before cancellation. A cold restart
-      // needs only the seven-byte tail and the manifest, never the large block.
-      expect(next.device.network.uploads).toHaveLength(2);
-      expect(next.device.network.uploads.every(body => body.length < 1024)).toBe(true);
+  const { device, vault, store, budget } = first;
+  if (sending) vault.seedFile(path, bytes);
+  const stop = new Error("Cancelled adaptive transfer");
+  const declarations: string[] = [];
+  let cancelled = false;
+  device.network.controls.afterResponse((input, reply) => {
+    if (cancelled || reply.status !== 200) return;
+    if (input.url.includes("/members/")) {
+      declarations.push(input.url);
+      if (phase !== "declaration") return;
+    } else {
+      if (phase === "declaration" || !input.url.includes("/objects/")) return;
+      const body = sending ? input.body : reply.arrayBuffer;
+      if (!(body instanceof ArrayBuffer) || body.byteLength <= MiB) return;
     }
-    next.check();
-    expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
-    expect(await store.listDirtyEntries(10)).toEqual([]);
-    expect(digest(await vault.readBytes("fits.png"))).toBe(digest(bytes));
-    await next.close();
+    cancelled = true;
+    budget.dispose(stop);
+  });
+  const result = await device.runtime.syncOnce(undefined);
+  expect(cancelled).toBe(true);
+  expect(result.complete).toBe(false);
+  expect(device.errors.length).toBeGreaterThan(0);
+  for (const error of device.errors) expect(error).toBe(stop);
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 0 });
+  expect(await vault.exists(path)).toBe(sending);
+  expect(device.network.sent.some(text => JSON.parse(text).type === "commit_mutations")).toBe(false);
+  if (sending) expect(await store.readEntries(["all"])).toEqual([[]]);
+  if (phase === "declaration") expect(device.network.uploads).toHaveLength(0);
+  await first.close();
+
+  const next = await wasm(baseUrl, remote, vault, store);
+  next.device.network.controls.afterResponse((input, reply) => {
+    if (input.url.includes("/members/") && reply.status === 200) declarations.push(input.url);
+  });
+  expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  if (sending) {
+    expect(declarations).toHaveLength(2);
+    expect(declarations[1]).not.toBe(declarations[0]);
+    expect(next.device.network.uploads).toHaveLength(3);
+    expect(next.device.network.uploads.some(body => body.length > MiB)).toBe(true);
   }
+  next.check();
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+  expect(await store.listDirtyEntries(10)).toEqual([]);
+  expect(digest(await vault.readBytes(path))).toBe(digest(bytes));
+  await next.close();
 });

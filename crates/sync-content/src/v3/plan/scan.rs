@@ -62,6 +62,57 @@ where
         })
     }
 
+    /// Consume the exact snapshot that supplied the optional whole-file
+    /// digest. A caller cannot append different fragments or resume a
+    /// partially observed checkpoint after adopting that digest.
+    pub async fn snapshot(
+        mut self,
+        bytes: &impl sync_platform::Bytes,
+        yield_now: impl AsyncFn() -> Result<(), H::Error>,
+    ) -> Result<(Root, H), H::Error> {
+        let length = bytes.len() as u64;
+        if self.remaining != Some(length) {
+            return Err("Snapshot length changed".into());
+        }
+        if let Some(sha256) = bytes.snapshot_sha256() {
+            let file = FileDigest { length, sha256 };
+            match &mut self.input {
+                Input::Direct { length: total, .. } if *total == length => {
+                    return Self::finish_direct(self.builder, file).await;
+                }
+                Input::Partitioned(partitioner) if partitioner.is_empty() => {
+                    partitioner.use_snapshot(file)
+                }
+                _ => return Err("Snapshot scan already started".into()),
+            }
+        }
+        let mut scratch = [0; 16384];
+        for offset in (0..bytes.len()).step_by(scratch.len()) {
+            if offset > 0 && offset % (1024 * 1024) == 0 {
+                yield_now().await?;
+            }
+            let n = scratch.len().min(bytes.len() - offset);
+            bytes.read(offset, &mut scratch[..n]);
+            self.push(&scratch[..n]).await?;
+        }
+        self.finish().await
+    }
+
+    async fn finish_direct(
+        mut builder: Builder<I, H>,
+        file: FileDigest,
+    ) -> Result<(Root, H), H::Error> {
+        if file.length != 0 {
+            builder.push(file).await?;
+        }
+        builder
+            .finish(Summary {
+                file,
+                cuts: u32::from(file.length != 0),
+            })
+            .await
+    }
+
     /// The host may choose any fragment size. A failed or cancelled await
     /// leaves remaining unset, invalidating both further input and finish.
     pub async fn push(&mut self, mut input: &[u8]) -> Result<(), H::Error> {
@@ -93,23 +144,14 @@ where
             return Err("Interrupted or incomplete scan".into());
         }
         let partitioner = match self.input {
+            Input::Partitioned(partitioner) => partitioner,
             Input::Direct { hash, length } => {
                 let file = FileDigest {
                     length,
                     sha256: hash.finalize().into(),
                 };
-                if length != 0 {
-                    self.builder.push(file).await?;
-                }
-                return self
-                    .builder
-                    .finish(Summary {
-                        file,
-                        cuts: u32::from(length != 0),
-                    })
-                    .await;
+                return Self::finish_direct(self.builder, file).await;
             }
-            Input::Partitioned(partitioner) => partitioner,
         };
         let mut tail = Vec::new();
         let summary = partitioner.finish(

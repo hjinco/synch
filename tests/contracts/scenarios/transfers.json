@@ -7,7 +7,7 @@
       { "device": "a", "op": "renameDuringTransfer", "transfer": "upload", "from": "note.md", "to": "archive/note.md" }
     ],
     "sync": "a-first",
-    "changes": 1,
+    "changes": 2,
     "expected": [{ "path": "archive/note.md", "content": "edited", "from": "note.md" }]
   },
   {
@@ -18,7 +18,7 @@
       { "device": "a", "op": "deleteDuringTransfer", "transfer": "upload", "path": "note.md" }
     ],
     "sync": "a-first",
-    "changes": 1,
+    "changes": 2,
     "expected": []
   },
   {
@@ -48,7 +48,7 @@
       { "device": "b", "op": "reopen" }
     ],
     "sync": "b-first",
-    "changes": 1,
+    "changes": 3,
     "expected": [{ "path": "note.md", "content": "shared" }]
   },
   {

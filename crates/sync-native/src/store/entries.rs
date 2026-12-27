@@ -32,8 +32,7 @@ macro_rules! select_record {
 }
 
 // SQLite matches partial indexes by predicate. Share the exact expression
-// with the read. Malformed extensions must reach the normal record decoder,
-// without making the index build fail when opening an older replica.
+// with the read. Malformed extensions must reach the normal record decoder.
 macro_rules! pending_recovery {
     () => {
         "pending_status='pending' AND ((pending_op='delete' AND pending_v3 IS NULL) OR
@@ -48,14 +47,15 @@ macro_rules! pending_path_delete {
     };
 }
 
-pub(super) const WATCH_INDEXES: &str = concat!(
-    "CREATE INDEX IF NOT EXISTS pending_fallback ON entries(pending_status,id) WHERE ",
+pub(super) const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    "CREATE INDEX pending_fallback ON entries(pending_status,id) WHERE ",
     pending_recovery!(),
     ";
-    CREATE INDEX IF NOT EXISTS pending_delete_path ON entries(base_path,id) WHERE ",
+    CREATE INDEX pending_delete_path ON entries(base_path,id) WHERE ",
     pending_path_delete!(),
     ";
-    CREATE INDEX IF NOT EXISTS pending_content ON entries(pending_hash,id)
+    CREATE INDEX pending_content ON entries(pending_hash,id)
     WHERE pending_status='pending' AND pending_hash IS NOT NULL;"
 );
 

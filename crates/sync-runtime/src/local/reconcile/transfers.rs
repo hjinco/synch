@@ -261,9 +261,7 @@ pub(super) async fn protect_transfers<S: Scan>(
                         entry.dirty = None;
                     }
                     Action::Hold => {
-                        if hold(io, watch, e, pending, files, &mut holds).await? {
-                            checks = TransferChecks::default();
-                        }
+                        hold(io.local().now(), watch, e, pending, files, &mut holds);
                         continue;
                     }
                 }
@@ -311,18 +309,16 @@ struct Holds {
     missing: owners::DispatchedMoves,
     held: HashSet<String>,
     possible_rename: bool,
-    vault: Option<Option<sync_content::v3::Id>>,
 }
 
-async fn hold<S: Scan>(
-    io: &S,
+fn hold(
+    now: f64,
     watch: &Watch,
     e: &Entry,
     pending: Option<&StateRow>,
     files: &mut owners::Files,
     holds: &mut Holds,
-) -> Result<bool, S::Error> {
-    let mut looked_up_vault = false;
+) {
     // An unconfirmed rename can have a replacement at
     // either the local name or the last published name.
     let local = e.local.as_ref().and_then(Row::live_path);
@@ -365,26 +361,10 @@ async fn hold<S: Scan>(
             edit.queued_block(),
             displacing.is_some(),
             !files.contains(path) || watch.has_moves(),
-            state.sending(),
-            || mutation::receipt_valid(edit.created_at, io.local().now()),
+            || mutation::receipt_valid(edit.created_at, now),
         )
     {
-        let resolve = holds.vault.is_none() && edit.upload_attempt().is_some();
-        if resolve {
-            holds.vault = Some(io.local().upload_vault().await?);
-        }
-        if edit.upload_attempt().is_none()
-            || holds
-                .vault
-                .flatten()
-                .is_some_and(|id| state.matches_upload(id))
-        {
-            holds.missing.track(state, path, watch, files);
-        }
-        if resolve {
-            // Do not reuse read-ahead across a host lookup.
-            looked_up_vault = true;
-        }
+        holds.missing.track(state, path, watch, files);
     }
     for path in e
         .local
@@ -394,6 +374,4 @@ async fn hold<S: Scan>(
     {
         holds.possible_rename |= files.remove(path) && displacing.is_some();
     }
-
-    Ok(looked_up_vault)
 }

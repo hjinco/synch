@@ -93,6 +93,8 @@ pub fn generate(peers: usize, rng: &mut Random, race_edits: bool) -> Vec<Timed> 
 #[derive(Default)]
 struct Model {
     private: Files,
+    interrupted: Files,
+    later: Files,
     lines: [BTreeSet<String>; SHARED.len()],
 }
 
@@ -135,6 +137,11 @@ impl Model {
                     }
                     Action::Save(tag) => {
                         let bytes = format!("peer {i} private {tag}\n").into_bytes();
+                        if self.interrupted.contains_key(name) {
+                            self.later
+                                .entry(name.clone())
+                                .or_insert_with(|| bytes.clone());
+                        }
                         self.private.insert(name.clone(), bytes.clone());
                         Event::Save(name.clone(), bytes)
                     }
@@ -157,7 +164,12 @@ impl Model {
                     }
                     Action::Disconnect => Event::Offline(true),
                     Action::Connect => Event::Offline(false),
-                    Action::Restart => Event::Restart,
+                    Action::Restart => {
+                        if let Some(bytes) = self.private.get(name) {
+                            self.interrupted.insert(name.clone(), bytes.clone());
+                        }
+                        Event::Restart
+                    }
                     Action::Push => Event::Push,
                     Action::Pull => Event::Pull,
                     Action::Arm(point, skip) => Event::Arm(point, skip),
@@ -200,6 +212,27 @@ impl Model {
             }
             if let Some(missing) = self.lines[slot].difference(&seen).next() {
                 return Err(format!("lost edit in {path}: {missing}").into());
+            }
+        }
+        // A restart can lose a commit reply. After a subsequent move the
+        // original and its conflict copy may remain alongside the latest save.
+        for (path, first) in &self.interrupted {
+            let Some(second) = self.later.get(path) else {
+                continue;
+            };
+            if self.private.contains_key(path)
+                || private.get(path) != Some(first)
+                || first == second
+            {
+                continue;
+            }
+            let prefix = format!("{} (conflict ", path.trim_end_matches(".md"));
+            if let Some((copy, _)) = private
+                .iter()
+                .find(|(p, b)| p.starts_with(&prefix) && p.ends_with(").md") && *b == second)
+            {
+                private.remove(&copy.clone());
+                private.remove(path);
             }
         }
         if private != self.private {

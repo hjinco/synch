@@ -23,9 +23,10 @@ it("joins an existing V3 vault after queuing local notes before protocol negotia
   const reader = await offlinePeer(server.baseUrl, cookie, true, remote, true);
   await reader.vault.save("note.md", encode("shared"));
   await reader.runtime.reconcileOnce();
-  const [[draft]] = await reader.store.readEntries(["all"]);
-  expect(draft?.pendingEncryptedMetadata).toBeTruthy();
-  expect(draft?.pendingV3).toBeUndefined();
+  expect(await reader.store.readEntries(["all"])).toEqual([[]]);
+  const [draft] = await reader.store.listDirtyEntries();
+  expect(draft?.encryptedMetadata).toBeTruthy();
+  expect(draft?.v3).toBeUndefined();
 
   const writer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
   await writer.vault.save("note.md", encode("shared"));
@@ -43,7 +44,7 @@ it("joins an existing V3 vault after queuing local notes before protocol negotia
 
 describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platform => {
   const mobile = platform === "mobile";
-  it("reopens sealed edits with an expired token and commits only the latest intent once", async () => {
+  it("rediscovers ordinary edits with an expired token and commits only the latest intent once", async () => {
     const remote = await createVault(server.baseUrl, cookie);
     const local = await setup(mobile, remote);
     const { vault } = local;
@@ -53,6 +54,7 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     const peer = await setup(mobile, remote);
     await peer.runtime.pullOnlyOnce();
     expect(await peer.store.getCursor()).toBe(3);
+    const [accepted] = await local.store.readEntries(["all"]);
     await local.disconnect();
     expect(await local.write("create", "new.md", "first")).toBe("queued");
     expect(await local.write("modify", "new.md", "last")).toBe("queued");
@@ -66,19 +68,10 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     await local.device.change({ operation: "delete", path: "temporary.md" });
     await local.runtime.reconcileOnce();
     const [rows] = await local.store.readEntries(["all"]);
-    expect(rows).toHaveLength(4);
-    for (const row of rows) {
-      expect(row.pendingStatus).toBe("pending");
-      expect(row.pendingEncryptedMetadata).toBeTruthy();
-      if (row.localPath !== "new.md") {
-        expect(row.baseV3).toBeDefined();
-        expect(row).not.toHaveProperty("pendingBaseRevision");
-        expect(row.baseRevision).toBe(1);
-        expect(row.pendingV3).toBeDefined();
-      }
-    }
-    expect(rows.find(r => r.localPath === "new.md")).toMatchObject({ baseRevision: 0, pendingHash: digest(encode("last")) });
-    expect(rows.find(r => r.localPath === "edit.md")?.pendingHash).toBe(digest(encode("final")));
+    expect(rows).toHaveLength(3);
+    expect(rows.some(r => r.localPath === "new.md")).toBe(false);
+    expect(rows.find(r => r.localPath === "edit.md")).toEqual(accepted.find(r => r.localPath === "edit.md"));
+    expect(await local.store.listDirtyEntries()).toHaveLength(4);
     const moved = rows.find(r => r.localPath === "moved.md")!;
     expect(moved.basePath).toBe("move.md");
     expect(moved.pendingV3?.contentRef).toEqual(moved.baseV3?.contentRef);
@@ -91,7 +84,8 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     await next.sync();
     const commits: { entryId: string }[] = next.network.sent.map(frame => JSON.parse(frame))
       .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations);
-    expect(commits.map(m => m.entryId).sort()).toEqual(rows.map(row => row.entryId).sort());
+    const created = await next.store.getEntryByPath("new.md");
+    expect(commits.map(m => m.entryId).sort()).toEqual([...rows.map(row => row.entryId), created!.entryId].sort());
     expect(await next.store.getCursor()).toBe(7);
     expect((await next.store.getEntryByPath("new.md"))?.v3?.contentRef?.rootKind).toBe("block");
     await peer.runtime.pullOnlyOnce();
@@ -103,7 +97,7 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     expect(await peer.adapter.exists("remove.md")).toBe(false);
   });
 
-  it("keeps the prior draft and the newer local file when the vault key is missing", async () => {
+  it("keeps the accepted revision and the newer local file when the vault key is missing", async () => {
     const remote = await createVault(server.baseUrl, cookie);
     const local = await setup(mobile, remote);
     const { vault } = local;
@@ -112,7 +106,8 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     await local.disconnect();
     expect(await local.write("modify", "note.md", "sealed")).toBe("queued");
     const [before] = await local.store.readEntries(["all"]);
-    expect(before).toMatchObject([{ pendingV3: expect.any(Object), pendingHash: digest(encode("sealed")) }]);
+    expect(before).toMatchObject([{ localHash: digest(encode("base")), baseRevision: 1 }]);
+    expect(before[0]?.pendingStatus).toBeUndefined();
     // The session can disappear after Obsidian has admitted a file event.
     vault.duringNextRead(async () => { local.device.key = null; });
     await expect(local.write("modify", "note.md", "interrupted")).rejects.toThrow("Vault session is not loaded");

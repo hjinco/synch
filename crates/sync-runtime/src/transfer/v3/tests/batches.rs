@@ -57,17 +57,21 @@ impl Uploads {
                 .unwrap()
                 .state();
             if m.get("transferId").is_some() {
-                assert!(state.committing());
+                let pending = state.dirty.as_ref().unwrap();
+                assert!(pending.upload_commit());
+                assert_eq!(m["mutationId"], pending.mutation_id);
+                assert_eq!(m["encryptedMetadata"], pending.encrypted_metadata);
+                assert_eq!(m["mutationId"], m["transferId"]);
             } else {
                 let pending = state.dirty.as_ref().unwrap();
-                assert!(!pending.queued_block() && pending.upload_attempt().is_none());
+                assert!(!pending.queued_block());
                 assert!(super::super::dispatch::metadata_only(
                     &state,
                     pending.v3.as_deref().unwrap()
                 ));
                 assert_eq!(m["encryptedMetadata"], pending.encrypted_metadata);
+                assert_eq!(m["mutationId"], pending.mutation_id);
             }
-            assert_eq!(m["mutationId"], state.upload_id().unwrap().to_string());
             let batch = client.commit(*item).await?;
             let accepted = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
                 "revision":state.base.revision+1,"cursor":33});
@@ -140,8 +144,7 @@ impl Uploads {
             let entry = at(32);
             assert_eq!(transfer, at(16));
             let state = client.0.tables.get(&entry.to_string()).unwrap().state();
-            assert!(state.sending());
-            assert_eq!(state.upload_id().unwrap(), transfer);
+            assert!(state.dirty.as_ref().unwrap().queued_block());
             let size =
                 u32::from_be_bytes(frame[start + 72..start + 76].try_into().unwrap()) as usize;
             let checksum = FileDigest::of(&frame[offset..offset + size]).sha256;
@@ -272,25 +275,23 @@ fn wait_for_commits(
 }
 
 #[test]
-fn a_single_note_rechecks_upload_permission_after_the_commit_journal_write() {
-    use crate::test_support::faults::Point;
+fn a_single_note_rechecks_upload_permission_after_put() {
     for excluded in [false, true] {
         let server = Rc::default();
         let client = uploader(&server, 1);
         let queue = queue(&client);
-        let faults = &client.0.tables.faults;
-        faults.pause(Point::EntryStored, 3);
+        server.pause_note.arm();
         let mut work = Box::pin(queue.push(vec![], || false));
         assert!(work.as_mut().now_or_never().is_none());
-        faults.assert_paused(Point::EntryStored);
+        assert!(server.pause_note.waiting.get());
         let pending = client.state();
-        assert!(pending.committing());
+        assert!(pending.dirty.as_ref().unwrap().queued_block());
         if excluded {
             client.0.excluded.borrow_mut().push("batch/2.md".into());
         } else {
             server.deny_upload.set(true);
         }
-        faults.resume();
+        server.pause_note.resume();
         let result = run_ready(work);
         assert!(server.commits.borrow().is_empty());
         assert!(result.is_err());
@@ -358,7 +359,7 @@ fn compact_uploads_start_with_a_short_request_then_use_the_full_lane() {
 }
 
 #[test]
-fn a_lost_or_mismatched_batch_reply_reuses_every_dispatch_before_retrying() {
+fn a_lost_or_mismatched_batch_reply_resends_the_batch_from_drafts() {
     for fault in ["lost", "wrong_id"] {
         let server = Rc::default();
         let client = uploader(&server, 3);
@@ -368,18 +369,12 @@ fn a_lost_or_mismatched_batch_reply_reuses_every_dispatch_before_retrying() {
         assert!(server.commits.borrow().is_empty());
         for n in 2..5 {
             let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
-            assert!(state.sending());
-            assert!(
-                server
-                    .batch_put
-                    .status(&state.upload_id().unwrap().to_string())
-                    .is_some()
-            );
+            assert!(state.dirty.as_ref().unwrap().queued_block());
         }
         let result = run_ready(queue(&client).push(vec![], || false)).unwrap();
         assert_eq!(result.mutations_pushed, 3);
-        assert_eq!(*server.batch_put.requests.borrow(), [3]);
-        assert_eq!(server.batch_put.queries.get(), 3);
+        assert_eq!(*server.batch_put.requests.borrow(), [3, 3]);
+        assert_eq!(server.batch_put.queries.get(), 0);
         assert_eq!(server.puts.get(), 0);
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(client.budget().usage().reserved, 0.);
@@ -504,13 +499,7 @@ fn check_manifest_quota_stop(source: Quota) {
         _ => assert!(server.commits.borrow().is_empty()),
     }
     assert_eq!(client.budget().usage().reserved, 0.);
-    let key = (
-        id(2).to_string(),
-        client.state().dirty.unwrap().mutation_id,
-        "cursor".into(),
-    );
-    let cursor: Value = serde_json::from_str(&client.0.tables.uploads.borrow()[&key]).unwrap();
-    assert_eq!(cursor["remaining"], 2);
+    assert!(client.state().dirty.unwrap().queued_block());
 }
 
 #[test]
@@ -592,7 +581,7 @@ fn stalled_batch_keeps_all_payloads_until_detached_io_exits() {
 }
 
 #[test]
-fn ambiguous_acknowledgements_keep_only_unconfirmed_journals_and_the_cursor_gap() {
+fn ambiguous_acknowledgements_keep_only_unconfirmed_upload_commits_and_the_cursor_gap() {
     for fault in [
         "lost",
         "missing",
@@ -617,28 +606,38 @@ fn ambiguous_acknowledgements_keep_only_unconfirmed_journals_and_the_cursor_gap(
         let unconfirmed = (2..5)
             .filter_map(|n| {
                 let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
-                if !state.committing() {
-                    assert!(state.dirty.is_none());
+                if state.dirty.is_none() {
                     assert_eq!(state.base.revision, 1);
                     return None;
                 }
-                let mutation = state.upload_id().unwrap();
-                assert!(server.batch_put.status(&mutation.to_string()).is_some());
-                Some(mutation)
+                assert!(state.dirty.unwrap().upload_commit());
+                Some(())
             })
             .count();
         assert_eq!(unconfirmed, if fault == "lost" { 3 } else { 1 }, "{fault}");
+        // A targeted lookup finds no committed head. Reopen only those
+        // entries, then let a fresh pass publish their current contents.
+        server.page(33, false);
+        let reopened = run_ready(queue(&client).push(vec![], || false)).unwrap();
+        assert_eq!(reopened.mutations_pushed, 0);
         let retry = run_ready(queue(&client).push(vec![], || false)).unwrap();
         assert_eq!(retry.mutations_pushed, unconfirmed);
-        assert_eq!(server.batch_put.queries.get(), unconfirmed);
-        assert_eq!(*server.batch_put.requests.borrow(), [3]);
+        assert_eq!(server.batch_put.queries.get(), 0);
+        assert_eq!(
+            *server.batch_put.requests.borrow(),
+            if unconfirmed == 3 {
+                vec![3, 3]
+            } else {
+                vec![3]
+            }
+        );
         assert_eq!(client.0.cursor.get(), 33);
         assert_eq!(client.budget().usage().reserved, 0.);
     }
 }
 
 #[test]
-fn invalidation_before_commit_reply_preserves_all_exact_ids() {
+fn invalidation_before_commit_reply_keeps_the_upload_commit_identities() {
     let server = Rc::default();
     let client = uploader(&server, 3);
     server.batch_put.commit_fault.set(Some("stall"));
@@ -650,13 +649,7 @@ fn invalidation_before_commit_reply_preserves_all_exact_ids() {
     assert!(run_ready(work).is_err());
     for n in 2..5 {
         let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
-        assert!(state.committing());
-        assert!(
-            server
-                .batch_put
-                .status(&state.upload_id().unwrap().to_string())
-                .is_some()
-        );
+        assert!(state.dirty.as_ref().unwrap().upload_commit());
     }
     assert_eq!(client.0.cursor.get(), 32);
     assert_eq!(client.budget().usage().reserved, 0.);
@@ -679,7 +672,9 @@ fn a_stalled_source_check_cannot_delay_verified_peers_or_publish_a_late_edit() {
             .get(&id(4).to_string())
             .unwrap()
             .state()
-            .sending()
+            .dirty
+            .unwrap()
+            .queued_block()
     );
     client.write_at("batch/4.md", &vec![55; 2048]);
     server.batch_put.stall_check.set(false);
@@ -871,7 +866,7 @@ fn a_mixed_folder_does_not_wait_for_unrelated_uploads_to_send_the_last_rename() 
 }
 
 #[test]
-fn stale_note_journals_are_isolated_and_ambiguous_store_writes_never_retry() {
+fn stale_note_drafts_are_isolated_and_ambiguous_store_writes_never_retry() {
     use crate::test_support::faults::Point;
     use futures_util::future::join;
 
@@ -1036,7 +1031,6 @@ fn a_save_in_the_direct_prefix_of_a_mixed_page_can_pass_a_stalled_upload() {
     stages.invalidate();
     assert!(run_ready(push).is_err());
     drop(server.late_body.take());
-    // A cancelled transfer may retain retry ciphertext, never a live grant.
     let usage = budget.usage();
     assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
     assert_eq!(stages.pipeline_usage(), Default::default());
@@ -1045,17 +1039,15 @@ fn a_save_in_the_direct_prefix_of_a_mixed_page_can_pass_a_stalled_upload() {
 #[test]
 fn an_invalidated_owner_cannot_advance_after_the_store_commits() {
     use crate::test_support::faults::Point;
-    use sync_vault_store::UploadPhase;
     let server = Rc::default();
     let client = uploader(&server, 1);
     let blocks = client.blocks();
     let old = client.state();
-    let proposal = PushWrite::upload(
-        Some(old.clone()),
-        old.into(),
-        UploadPhase::Planning,
-        blocks.vault,
-    );
+    let proposal = {
+        let mut next: StateInput = old.clone().into();
+        next.local.as_mut().unwrap().local_mtime = Some(27.);
+        PushWrite::queued_edit(old, next)
+    };
     let faults = &client.0.tables.faults;
     faults.pause(Point::EntryStored, 1);
     let mut step = Box::pin(blocks.advance(proposal));
@@ -1064,10 +1056,7 @@ fn an_invalidated_owner_cannot_advance_after_the_store_commits() {
     client.stages().unwrap().invalidate();
     faults.resume();
     assert!(run_ready(step).is_err());
-    assert_eq!(
-        client.state().dirty.unwrap().upload_phase(),
-        Some(UploadPhase::Planning)
-    );
+    assert_eq!(client.state().local.unwrap().local_mtime, Some(27.));
     assert!(server.batch_put.requests.borrow().is_empty());
     assert!(server.commits.borrow().is_empty());
 }
@@ -1108,19 +1097,17 @@ fn a_late_recovery_fence_defers_even_a_worker_already_admitted() {
 #[test]
 fn invalidation_during_an_atomic_group_commit_preserves_the_rows_but_fences_success() {
     use crate::test_support::faults::Point;
-    use sync_vault_store::UploadPhase;
     let server = Rc::default();
     let client = uploader(&server, 2);
     let blocks = client.blocks();
     let writes = (2..4)
         .map(|n| {
             let old = client.0.tables.get(&id(n).to_string()).unwrap().state();
-            PushWrite::upload(
-                Some(old.clone()),
-                old.into(),
-                UploadPhase::Planning,
-                blocks.vault,
-            )
+            {
+                let mut next: StateInput = old.clone().into();
+                next.local.as_mut().unwrap().local_mtime = Some(27.);
+                PushWrite::queued_edit(old, next)
+            }
             .0
         })
         .collect();
@@ -1134,9 +1121,6 @@ fn invalidation_during_an_atomic_group_commit_preserves_the_rows_but_fences_succ
     assert!(run_ready(step).is_err());
     for n in 2..4 {
         let state = client.0.tables.get(&id(n).to_string()).unwrap().state();
-        assert_eq!(
-            state.dirty.unwrap().upload_phase(),
-            Some(UploadPhase::Planning)
-        );
+        assert_eq!(state.local.unwrap().local_mtime, Some(27.));
     }
 }

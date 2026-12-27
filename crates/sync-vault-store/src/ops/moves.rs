@@ -67,7 +67,7 @@ struct BoundMove {
 impl BoundMove {
     // Compare the content identity as well as the path and digest. Reusing
     // a name and the same bytes in a later revision is not the same upload.
-    fn bind(vault: Id, observed: ObservedMove, state: &StateRow) -> Option<Self> {
+    fn bind(observed: ObservedMove, state: &StateRow) -> Option<Self> {
         let local = state.local.as_ref()?;
         // A first commit can already be visible to peers before its
         // response has installed a base on this device.
@@ -84,10 +84,7 @@ impl BoundMove {
             || !(first_commit || state.remote_matches_live_v3_base())
             || local.live_hash(&observed.source) != Some(&observed.hash)
             || state.dirty.as_ref().is_some_and(|p| {
-                !p.matches_v3_edit(local, &state.base)
-                    || p.blocked.is_some()
-                    || p.displacing()
-                    || p.upload_attempt().is_some() && !state.matches_upload(vault)
+                !p.matches_v3_edit(local, &state.base) || p.blocked.is_some() || p.displacing()
             })
             || state.merge_output().is_some()
         {
@@ -101,8 +98,8 @@ impl BoundMove {
         })
     }
 
-    fn matches(&self, vault: Id, state: &StateRow) -> bool {
-        let Some(current) = Self::bind(vault, self.observed.clone(), state) else {
+    fn matches(&self, state: &StateRow) -> bool {
+        let Some(current) = Self::bind(self.observed.clone(), state) else {
             return false;
         };
         current.version == self.version
@@ -145,7 +142,7 @@ pub(crate) async fn load<S: Tables>(store: &S, vault: Id) -> Result<MoveHistory,
     let ids: Vec<_> = journal.keys().map(String::as_str).collect();
     let states = crate::states(store, &ids).await?;
     for (m, state) in journal.into_values().zip(states) {
-        if state.as_ref().is_some_and(|s| m.matches(vault, s)) {
+        if state.as_ref().is_some_and(|s| m.matches(s)) {
             history.active.push(m.observed);
         } else {
             history.stale.push(m.observed.entry);
@@ -166,7 +163,7 @@ pub(super) fn apply(draft: &mut Draft, vault: Id, edit: &MoveEdit) -> Result<boo
             let state = draft.get(id).map(Record::state);
             let current = journal
                 .get(id)
-                .filter(|m| state.as_ref().is_some_and(|s| m.matches(vault, s)))
+                .filter(|m| state.as_ref().is_some_and(|s| m.matches(s)))
                 .map(|m| &m.observed);
             if current != before.as_deref() {
                 return Ok(current == after.as_deref());
@@ -174,7 +171,7 @@ pub(super) fn apply(draft: &mut Draft, vault: Id, edit: &MoveEdit) -> Result<boo
             if let Some(next) = after.as_deref() {
                 let Some(bound) = state
                     .as_ref()
-                    .and_then(|s| BoundMove::bind(vault, next.clone(), s))
+                    .and_then(|s| BoundMove::bind(next.clone(), s))
                 else {
                     return Ok(false);
                 };
@@ -188,7 +185,7 @@ pub(super) fn apply(draft: &mut Draft, vault: Id, edit: &MoveEdit) -> Result<boo
             for id in ids {
                 if journal
                     .get(id)
-                    .is_some_and(|m| draft.get(id).is_none_or(|r| !m.matches(vault, &r.state())))
+                    .is_some_and(|m| draft.get(id).is_none_or(|r| !m.matches(&r.state())))
                 {
                     journal.remove(id);
                 }

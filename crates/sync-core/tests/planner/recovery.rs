@@ -12,7 +12,7 @@ use sync_core::{
         install::{Install, Original, Predecessor, Probe, Source, Verified},
         merge::{Preserve, Resume as Merge, Saved},
     },
-    publication::{BeforeRefresh, Proof, Work, recovery::Journal},
+    publication::{BeforeRefresh, Work},
 };
 
 #[test]
@@ -175,35 +175,14 @@ fn independent_saves_after_a_merge_never_choose_between_ambiguous_prefixes() {
 #[test]
 fn receipt_expiry_cannot_reopen_an_ambiguous_commit_or_claim() {
     let id = Mutation(9);
-    let lookup = Work::Resolve(id, Proof::Transfer);
-    assert_eq!(
-        Planner::claim(lookup, Journal::Unmarked, || true),
-        Claim::Defer
-    );
-    assert_eq!(
-        Planner::claim(lookup, Journal::Committing, || false),
-        Claim::Defer
-    );
-    assert_eq!(
-        Planner::claim(lookup, Journal::Committing, || true),
-        Claim::Lookup { cancel: true }
-    );
-    assert_eq!(
-        Planner::claim(Work::Resume(id), Journal::Sending, || panic!()),
-        Claim::Cancel
-    );
-    assert_eq!(
-        Planner::claim(
-            Work::Resolve(id, Proof::Metadata),
-            Journal::Unmarked,
-            || true
-        ),
-        Claim::Lookup { cancel: false }
-    );
+    let lookup = Work::ReplayMetadata(id);
+    assert_eq!(Planner::claim(lookup, || false), Claim::Defer);
+    assert_eq!(Planner::claim(lookup, || true), Claim::Lookup);
+    assert_eq!(Planner::claim(Work::Seal, || panic!()), Claim::Reopen);
     for (receipt, expected) in [
         (None, Resume::Defer),
         (Some(Receipt::Deferred), Resume::Defer),
-        (Some(Receipt::Rejected), Resume::Reopen),
+        (Some(Receipt::Reopen), Resume::Reopen),
         (Some(Receipt::Accepted), Resume::Accepted),
         (Some(Receipt::Moved), Resume::Rescan),
     ] {

@@ -3,7 +3,7 @@ use sync_content::{
     Operation,
     v3::{Id, SealedRevision},
 };
-use sync_core::publication::{Proof, Work};
+use sync_core::publication::Work;
 use sync_protocol::realtime::V3Proof;
 use sync_vault_store::{PendingRow, RemoteRow, RevisionInfo, StateRow};
 
@@ -29,28 +29,22 @@ pub(crate) fn matches_echo(pending: &PendingRow, row: &RemoteRow, envelope: &str
 // A transfer can reuse the base root without renaming. It still
 // requires a transfer proof.
 pub(crate) fn metadata_only(state: &StateRow, info: &RevisionInfo) -> bool {
-    // An upload journal already binds a transfer. Reconstruct its proof
-    // even if the planner reused the previous root during a move.
-    state
-        .dirty
-        .as_ref()
-        .is_none_or(|p| p.upload_attempt().is_none())
-        && state.local.as_ref().is_some_and(|local| {
-            local.deleted
-                || local.path != state.base.path
-                    && state
-                        .base
-                        .v3
-                        .as_ref()
-                        .is_some_and(|base| base.content_ref == info.content_ref)
-        })
+    state.local.as_ref().is_some_and(|local| {
+        local.deleted
+            || local.path != state.base.path
+                && state
+                    .base
+                    .v3
+                    .as_ref()
+                    .is_some_and(|base| base.content_ref == info.content_ref)
+    })
 }
 
 /// Project the current CAS preimage. A legacy edit must be resolved
 /// against the legacy protocol or explicitly converted before this point.
-pub(crate) fn outgoing(state: &StateRow, vault: Id) -> Result<Work, &'static str> {
+pub(crate) fn outgoing(state: &StateRow) -> Result<Work, &'static str> {
     let invalid = "Unresolved v3 queued edit";
-    state::pending(state, vault)?
+    state::pending(state)?
         .ok_or(invalid)?
         .outgoing()
         .map_err(|_| invalid)
@@ -60,7 +54,6 @@ pub(crate) fn outgoing(state: &StateRow, vault: Id) -> Result<Work, &'static str
 /// Only the crypto adapter can supply a sealed revision.
 pub(crate) fn commit_proof(
     journal: &StateRow,
-    vault: Id,
     operation: Id,
     sealed: &SealedRevision,
 ) -> Result<V3Proof, &'static str> {
@@ -75,13 +68,11 @@ pub(crate) fn commit_proof(
     {
         return Err(invalid);
     }
-    Ok(
-        match outgoing(journal, vault)?
-            .authorize(mutation(operation))
-            .map_err(|_| invalid)?
-        {
-            Proof::Metadata => V3Proof::MetadataOnly,
-            Proof::Transfer => V3Proof::Transfer(operation),
-        },
-    )
+    match outgoing(journal)? {
+        Work::ReplayMetadata(id) if id == mutation(operation) => Ok(V3Proof::MetadataOnly),
+        Work::Seal if pending.upload_commit() && pending.mutation_id == operation.to_string() => {
+            Ok(V3Proof::Transfer(operation))
+        }
+        _ => Err(invalid),
+    }
 }

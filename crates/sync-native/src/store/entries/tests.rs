@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(crate::store::SCHEMA).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
     db
 }
 
@@ -101,7 +101,6 @@ fn scan_does_not_decode_unselected_columns() {
 #[test]
 fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order() {
     let db = database();
-    db.execute_batch(WATCH_INDEXES).unwrap();
     let draft = Record {
         pending_status: Some(Status::Pending),
         pending_blocked_reason: None,
@@ -163,21 +162,10 @@ fn watcher_lookup_keeps_deletes_displacements_and_matching_edits_in_queue_order(
 }
 
 #[test]
-fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_uploads_or_deletes() {
-    use crate::app_data::AppData;
+fn watcher_queries_use_indexes_without_scanning_uploads_or_deletes() {
     use rusqlite::StatementStatus;
 
-    let data = tempfile::tempdir().unwrap();
-    let vault = tempfile::tempdir().unwrap();
-    let (replica, store) = AppData::at(data.path())
-        .unwrap()
-        .connect(vault.path(), "server", "vault")
-        .unwrap();
-    let db = store.db();
-    db.execute_batch(
-        "DROP INDEX pending_fallback; DROP INDEX pending_delete_path; DROP INDEX pending_content;",
-    )
-    .unwrap();
+    let db = database();
     let mut draft = Record {
         pending_status: Some(Status::Pending),
         pending_blocked_reason: None,
@@ -188,7 +176,7 @@ fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_uploads_
     for i in 0..256 {
         draft.entry_id = format!("file-{i}");
         draft.pending_hash = Some(format!("hash-{i}"));
-        put(db, std::slice::from_ref(&draft)).unwrap();
+        put(&db, std::slice::from_ref(&draft)).unwrap();
     }
     draft.pending_op = Some(Operation::Delete);
     draft.pending_hash = None;
@@ -201,9 +189,8 @@ fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_uploads_
     for i in 0..256 {
         draft.entry_id = format!("delete-{i}");
         draft.base_path = Some(format!("{i}.md"));
-        put(db, std::slice::from_ref(&draft)).unwrap();
+        put(&db, std::slice::from_ref(&draft)).unwrap();
     }
-    drop(store);
 
     // Count SQLite VM instructions instead of relying on a wall-clock limit.
     let cost = |db: &Connection| {
@@ -222,17 +209,20 @@ fn opening_an_existing_replica_indexes_watcher_queries_without_scanning_uploads_
         );
         query.get_status(StatementStatus::VmStep)
     };
-    let before = cost(replica.inspect().unwrap().db());
-    let after = cost(replica.open("server", "vault").unwrap().db());
+    let indexed = cost(&db);
+    db.execute_batch(
+        "DROP INDEX pending_fallback; DROP INDEX pending_delete_path; DROP INDEX pending_content;",
+    )
+    .unwrap();
+    let unindexed = cost(&db);
     assert!(
-        after * 10 < before,
-        "lookup took {after} steps, formerly {before}"
+        indexed * 10 < unindexed,
+        "lookup took {indexed} steps, {unindexed} without indexes"
     );
-    assert_eq!(cost(replica.inspect().unwrap().db()), after);
 }
 
 #[test]
-fn malformed_extensions_do_not_prevent_opening_or_hide_pending_owners() {
+fn malformed_extensions_do_not_hide_pending_owners() {
     let db = database();
     put(&db, &[edited_file()]).unwrap();
     db.execute(
@@ -240,7 +230,6 @@ fn malformed_extensions_do_not_prevent_opening_or_hide_pending_owners() {
         [],
     )
     .unwrap();
-    db.execute_batch(WATCH_INDEXES).unwrap();
     let lookup = Lookup::Pending {
         limit: None,
         exclude: vec![],
@@ -423,66 +412,4 @@ fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
     assert!(replica.open("server", "other").is_err());
     verify(&replica.open("server", "vault").unwrap());
     verify(&replica.inspect().unwrap());
-}
-
-#[tokio::test]
-async fn upload_parts_survive_reopen_and_compare_the_pending_owner_and_cursor() {
-    use crate::app_data::AppData;
-    use sync_vault_store::Tables;
-
-    let data = tempfile::tempdir().unwrap();
-    let vault = tempfile::tempdir().unwrap();
-    let (replica, store) = AppData::at(data.path())
-        .unwrap()
-        .connect(vault.path(), "server", "vault")
-        .unwrap();
-    put(store.db(), &[edited_file()]).unwrap();
-    assert!(
-        !store
-            .write_upload_part("file", "wrong", "cursor", None, "initial")
-            .await
-            .unwrap()
-    );
-    assert!(
-        store
-            .write_upload_part("file", "edit-1", "cursor", None, "initial")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .write_upload_part("file", "edit-1", "cursor", None, "stale")
-            .await
-            .unwrap()
-    );
-    drop(store);
-    let store = replica.open("server", "vault").unwrap();
-    assert_eq!(
-        store
-            .upload_part("file", "edit-1", "cursor")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("initial")
-    );
-    assert!(
-        store
-            .write_upload_part("file", "edit-1", "cursor", Some("initial"), "sent")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .write_upload_part("file", "edit-1", "cursor", Some("initial"), "other")
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        store
-            .upload_part("file", "edit-1", "cursor")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("sent")
-    );
 }

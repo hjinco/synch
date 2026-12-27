@@ -99,7 +99,7 @@ fn mobile_notes_finish_while_bulk_is_full() {
         let bytes = vec![7; length];
         let cost = client
             .blocks()
-            .upload_cost(PATH, length as u64)
+            .attempt_cost(PATH, length as u64, true)
             .unwrap()
             .bytes;
         assert!(cost <= 8 << 20);

@@ -261,7 +261,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         // A pass already in progress may have visited a deferred path
         // before this request marked it for verification.
         let retry = state.snapshots.borrow().running();
-        let request = state.scans.select(transfer, || retry || h.polling());
+        let request = state
+            .scans
+            .select(transfer, || retry || h.needs_fresh_listing());
         if !state.current(epoch) {
             return Ok(false);
         }

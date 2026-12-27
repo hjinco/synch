@@ -223,7 +223,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(pending) = occupant.dirty.as_ref() else {
             return Ok(false);
         };
-        if !pending.queued_block() || pending.upload_attempt().is_some() {
+        if !pending.queued_block() {
             return self.recover_claim_dispatch(occupant, path).await;
         }
         let recovery = occupant.displacement(blocks.vault, entry);
@@ -274,12 +274,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     async fn recover_claim_dispatch(&self, state: &StateRow, path: &str) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         let pending = state.dirty.as_ref().unwrap();
-        let Ok(work) = crate::execution::observation::outgoing(state, blocks.vault) else {
+        let Ok(work) = crate::execution::observation::outgoing(state) else {
             return Ok(false);
         };
-        let claim = Planner::claim(work, upload::journal(state), || {
-            blocks.receipt_valid(pending.created_at)
-        });
+        let claim = Planner::claim(work, || blocks.receipt_valid(pending.created_at));
         #[cfg(feature = "test-support")]
         blocks.planned_row(&state.entry_id, claim);
         if claim == Claim::Defer || !state.editable_after_reopen(blocks.version) {
@@ -291,14 +289,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if blocks.coordinator.recovery_pending(&state.entry_id) {
             return Ok(false);
         }
-        if matches!(claim, Claim::Cancel | Claim::Lookup { cancel: true })
-            && !self
-                .cancel_transfer(state.upload_id().map_err(H::invalid)?, Some(state))
-                .await?
-        {
-            return Ok(false);
-        }
-        if matches!(claim, Claim::Lookup { .. }) {
+        if claim == Claim::Lookup {
             let mut resources = Resources {
                 entries: vec![state.entry_id.clone()],
                 paths: vec![path.into()],
@@ -306,10 +297,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if let Some(source) = &state.base.path {
                 resources.paths.push(source.clone());
             }
-            match blocks.recover_receipt(state, path, &resources).await? {
+            match blocks
+                .recover_receipt(state, path, &resources, None)
+                .await?
+            {
                 Receipt::Accepted | Receipt::Moved => return Ok(true),
                 Receipt::Deferred => return Ok(false),
-                Receipt::Rejected => {}
+                Receipt::Reopen => {}
             }
         }
         if blocks.coordinator.recovery_pending(&state.entry_id) {

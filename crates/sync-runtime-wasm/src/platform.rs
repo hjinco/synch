@@ -160,7 +160,7 @@ pub(crate) async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, J
 pub(crate) fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
     value
         .dyn_into::<Uint8Array>()
-        .map(JsBytes)
+        .map(JsBytes::new)
         .map_err(|_| Error::new("Expected file bytes").into())
 }
 
@@ -208,6 +208,9 @@ impl<J: AsRef<Files>, T> ports::Hash for Platform<J, T> {
         self.hash_held(input, Default::default()).await
     }
     async fn hash_held(&self, input: JsBytes, hold: Hold) -> Result<(String, JsBytes), JsValue> {
+        if let Some(hash) = sync_platform::Bytes::snapshot_sha256(&input) {
+            return Ok((sync_runtime::execution::mutation::digest(&hash), input));
+        }
         hashed(wait_held(self.js.as_ref().hash(&input.0), hold).await?)
     }
 }

@@ -142,9 +142,11 @@ export function legacyRecovery({ setup, baseUrl }: Context) {
     expect(await peer.store.getCursor()).toBe(1);
     await peer.runtime.reconcileOnce();
     expect(await peer.store.readEntries(["all"])).toMatchObject([[{
-      pendingOp: "upsert", baseRevision: 1, baseHash: hash(original),
-      localHash: hash(saved), remoteRevision: 1,
+      localHash: hash(original), remoteRevision: 1,
     }]]);
+    expect(await peer.store.listDirtyEntries()).toMatchObject([{
+      op: "upsert", baseRevision: 1, baseHash: hash(original), hash: hash(saved),
+    }]);
   });
 
   it("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {

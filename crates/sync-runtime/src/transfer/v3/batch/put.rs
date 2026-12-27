@@ -1,42 +1,33 @@
 use super::*;
-use upload::RetryBody;
 use wire::Outcome;
 
 pub(super) struct Upload<H: Host> {
     path: String,
     item: wire::Put,
-    retry: RetryBody<H::Bytes, H::Error>,
+    bytes: Charged<H::Bytes>,
     member: BatchMember,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    // Only a freshly encrypted block with a durable Sending journal reaches
-    // this point. Reuse and recovery always operate on their own transfer.
     pub(in crate::transfer::v3) async fn send_direct_put(
         &self,
         path: &str,
         item: wire::Put,
-        retry: RetryBody<H::Bytes, H::Error>,
+        bytes: Charged<H::Bytes>,
         sending: Hold,
-        single: impl AsyncFnOnce(RetryBody<H::Bytes, H::Error>) -> Result<Outcome, H::Error>,
+        single: impl AsyncFnOnce(Charged<H::Bytes>) -> Result<Outcome, H::Error>,
     ) -> Result<Outcome, H::Error> {
-        let size = retry
-            .bytes
-            .as_deref()
-            .ok_or_else(|| H::invalid("Missing block body"))?
-            .len();
+        let size = bytes.len();
         if let Some(lane) = self.lane()
             && let Some(limits) = self.batch_limits(path, BatchDirection::Put)?
             && let Some(cost) = limits.cost(size)
-            // The original ciphertext stays with the retry journal. Keep
-            // both the assembled buffer and its host copy alive on cancel.
             && let Some(pipeline) = &self.pipeline
             && let Ok(member) = pipeline.batch_member(cost as u64, wire::HEADER as u64, sending)
         {
             let job = Upload {
                 path: path.into(),
                 item,
-                retry,
+                bytes,
                 member,
             };
             let prepared = pipeline.transfer_slot();
@@ -58,14 +49,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         if jobs.len() == 1 {
                             let job = jobs.pop().unwrap();
                             drop(job.member);
-                            return Ok(vec![single(job.retry).await]);
+                            return Ok(vec![single(job.bytes).await]);
                         }
                         self.upload_batch(limits, jobs).await
                     },
                 )
                 .await;
         }
-        single(retry).await
+        single(bytes).await
     }
 
     async fn upload_batch(
@@ -75,10 +66,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Vec<Result<Outcome, H::Error>>, H::Error> {
         let (request, frame) = self
             .stage(ResourceStage::Cpu, async {
-                let parts: Vec<_> = jobs
-                    .iter()
-                    .map(|j| (j.item, j.retry.bytes.as_deref().unwrap()))
-                    .collect();
+                let parts: Vec<_> = jobs.iter().map(|j| (j.item, &*j.bytes)).collect();
                 wire::put(limits, &parts).map_err(H::invalid)
             })
             .await?;
@@ -99,16 +87,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if quota {
             self.stop_for_quota();
         }
-        Ok(jobs
+        Ok(results
             .into_iter()
-            .zip(results)
-            .map(|(mut job, outcome)| {
-                // A missing or malformed reply never reaches here. Ambiguous
-                // items keep their ciphertext and their original dispatch IDs.
+            .map(|outcome| {
                 match outcome {
-                    Outcome::Sealed | Outcome::Receipt => job.retry.bytes = None,
-                    // Pending writes can still be open. Resume status checks
-                    // after the quota stop, keeping the exact retry payload.
                     Outcome::Pending | Outcome::NotAttempted if quota => {
                         return Err(H::batch_error("quota_exceeded".into()));
                     }

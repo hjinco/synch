@@ -18,7 +18,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !draft.has_v3() {
             let cursor = self.store.cursor().await?;
             let heads = self
-                .legacy_heads(std::slice::from_ref(&draft), cursor)
+                .recovery_heads(std::slice::from_ref(&draft), cursor)
                 .await?;
             if !heads.is_empty() {
                 return Ok(Action::Defer);
@@ -39,20 +39,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         .await
     }
 
-    pub(super) async fn plan_draft(
+    pub(super) async fn plan_incoming(
         &self,
         draft: &StateRow,
         row: &RemoteRow,
         path: &str,
-    ) -> Result<(Plan, FileDigest), H::Error> {
+        incoming: &Incoming<'_>,
+        config_delete: bool,
+    ) -> Result<(Plan, Option<FileDigest>), H::Error> {
+        let distinct = draft.entry_id != row.entry_id;
+        let source = if distinct {
+            path
+        } else if draft.base.revision == 0
+            && matches!(incoming, Incoming::File(..) | Incoming::Deletion)
+            && draft.editable_v3(self.blocks.version)
+            && draft.dirty.is_some()
+            && let Some(local) = draft.local.as_ref().and_then(|l| l.live_path())
+        {
+            // A first upload may have committed before its reply was lost.
+            // A peer may have since renamed or deleted the same entry.
+            local
+        } else {
+            let plan =
+                plan_change(draft, row, path, incoming, config_delete).map_err(H::invalid)?;
+            return Ok((plan, None));
+        };
         let id = draft.entry_id.parse().map_err(H::invalid)?;
         let pending = draft
             .dirty
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local draft"))?;
-        let file = self.pending_digest(id, path, pending).await?;
-        let plan = Plan::draft(row.hash == pending.hash);
-        Ok((plan, file))
+        let file = self.pending_digest(id, source, pending).await?;
+        let plan = Plan::draft(
+            !row.deleted && row.path.as_deref() == Some(source) && row.hash == pending.hash,
+        );
+        // Only a distinct local ID can be retired after resolution.
+        Ok((plan, distinct.then_some(file)))
     }
 }
 

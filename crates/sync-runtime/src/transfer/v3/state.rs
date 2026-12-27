@@ -40,18 +40,16 @@ impl File {
             blob_id: None,
             hash: Some(digest(&self.file.sha256)),
             updated_at: now,
-            v3: Some(Box::new(RevisionInfo {
-                metadata_key_version: self.version,
-                content_key_version: Some(self.version),
-                content_ref: self.revision.content_ref,
-                length: Some(self.file.length),
-            })),
+            v3: Some(Box::new(self.info())),
         }
     }
-    pub(super) fn resources(&self) -> Resources {
-        Resources {
-            entries: vec![self.revision.entry_id.to_string()],
-            paths: vec![self.path.clone()],
+
+    pub(super) fn info(&self) -> RevisionInfo {
+        RevisionInfo {
+            metadata_key_version: self.version,
+            content_key_version: Some(self.version),
+            content_ref: self.revision.content_ref,
+            length: Some(self.file.length),
         }
     }
 }
@@ -134,9 +132,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         self.check_generation()
     }
 
-    /// A host transition owns the exact encrypted request and its projected
-    /// successor together. Return the successor only after the CAS and
-    /// lifetime check. No second scheduler database is needed for replay.
     pub(super) async fn advance(
         &self,
         (write, next): (PushWrite, StateRow),

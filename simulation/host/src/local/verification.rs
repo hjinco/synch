@@ -64,17 +64,13 @@ impl Edit {
                 }
                 return Err(format!("missing rescan for {path}").into());
             }
-            // The journal must still describe the dispatched bytes. The
-            // file model checks the newer save after receipt processing.
-            Decision::Pending | Decision::UploadSave => {
-                let uploading = device.store.unconfirmed_upload(path).is_some();
-                let legacy = decision == Decision::Pending
-                    && device
-                        .store
-                        .local_state(path)
-                        .and_then(|s| s.dirty)
-                        .is_some_and(|edit| edit.v3.is_none() && !edit.queued_v2());
-                if uploading || legacy {
+            Decision::Pending => {
+                let legacy = device
+                    .store
+                    .local_state(path)
+                    .and_then(|s| s.dirty)
+                    .is_some_and(|edit| edit.v3.is_none() && !edit.queued_v2());
+                if legacy {
                     return Ok(());
                 }
                 return Err(format!("{decision:?} without an outstanding upload at {path}").into());
@@ -245,7 +241,6 @@ mod tests {
         // The final state alone cannot prove that the watcher found a file.
         assert!(delayed.verify(&d, Decision::AlreadyRecorded).is_err());
         verify(Decision::AlreadyRecorded)?;
-        assert!(verify(Decision::UploadSave).is_err());
         assert!(verify(Decision::Pending).is_err());
         d.vault.put(path, b"first".to_vec());
         assert!(verify(Decision::AlreadyRecorded).is_err());

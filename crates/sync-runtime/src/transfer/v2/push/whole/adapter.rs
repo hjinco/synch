@@ -386,27 +386,22 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
             .map(|submission| submission.file.input())
             .collect::<Result<Vec<_>, _>>()?;
         let (mut checks, mut dispatch) = self.workspace().verify(&inputs).await?;
-        let grace = sync_protocol::realtime::SyncProtocol::in_grace();
         let mut ready = Vec::new();
         for (input, check) in inputs.iter().zip(&mut checks) {
             if check.is_some() {
                 continue;
             }
             self.policy.admit_upload(input.path())?;
-            if grace {
-                ready.push((input.key(), check));
-            }
+            ready.push((input.key(), check));
         }
-        if grace {
-            dispatch
-                .prepare_v2(
-                    &self.session.state,
-                    self.host.owners(),
-                    self.host.store(),
-                    ready,
-                )
-                .await?;
-        }
+        dispatch
+            .prepare_v2(
+                &self.session.state,
+                self.host.owners(),
+                self.host.store(),
+                ready,
+            )
+            .await?;
         Ok((checks, dispatch))
     }
     async fn send(

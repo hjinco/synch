@@ -24,14 +24,18 @@ pub(super) enum Outcome {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    pub(super) async fn legacy_heads(
+    pub(super) async fn recovery_heads(
         &self,
         edits: &[StateRow],
         cursor: u64,
     ) -> Result<HashMap<String, Listed>, H::Error> {
         let mut ids = vec![];
         for state in edits {
-            if state.dirty.as_ref().is_some_and(|p| p.v3.is_none()) {
+            if state
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.v3.is_none() || p.upload_commit())
+            {
                 let key: Id = state.entry_id.parse().map_err(H::invalid)?;
                 ids.push(key.to_string());
             }
@@ -58,7 +62,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         while let Some(page) = pages.next().await {
             let page = page?;
             if page.has_more {
-                return Err(H::invalid("Incomplete legacy base snapshot"));
+                return Err(H::invalid("Incomplete recovery snapshot"));
             }
             heads.extend(
                 page.entries
