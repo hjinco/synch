@@ -186,6 +186,7 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
         t={await translator("vaults", "en")}
         disabled={false}
         onCopyId={vi.fn()}
+        onChangePassword={vi.fn()}
         onDelete={vi.fn()}
       />,
     );
@@ -201,8 +202,11 @@ describe("DropdownContent and SelectContent ARIA tree", () => {
     }
 
     const copyItem = within(menu).getByRole("menuitem", { name: "Copy vault ID" });
-    expect(within(menu).getAllByRole("menuitem")).toEqual([copyItem, deleteItem]);
+    const changePasswordItem = within(menu).getByRole("menuitem", { name: "Change vault password" });
+    expect(within(menu).getAllByRole("menuitem")).toEqual([copyItem, changePasswordItem, deleteItem]);
     await waitFor(() => expect(document.activeElement).toBe(copyItem));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(changePasswordItem));
     await user.keyboard("{ArrowDown}");
     await waitFor(() => expect(document.activeElement).toBe(deleteItem));
   });

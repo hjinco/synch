@@ -3,8 +3,12 @@ import { Banner, BannerDescription } from "@/components/ui/banner";
 import { Field, FieldLabel, FieldError } from "@/components/ui/field";
 import { Input, type InputProps } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import { BusyButton, Modal } from "./common";
+import {
+  PasswordRecoveryWarning,
+  PasswordRulesChecklist,
+} from "./password-fields";
 import { ApiError, errorMessage, request } from "../lib/api";
 import { icons } from "@/lib/icons";
 import { nestedRadius, useShape } from "@/lib/shape-context";
@@ -12,8 +16,10 @@ import { cn } from "@/lib/utils";
 import { typeClass, useSize } from "@/lib/size-context";
 import type { Translator } from "../lib/i18n";
 import type { Vault, DeletionStatus } from "../pages/vaults";
+import type { RemoteVaultKeyEnvelope } from "../../vendor/types";
 
 export const loadVaultCrypto = () => import("../../vendor/vault-crypto.js");
+type VaultCryptoModule = Awaited<ReturnType<typeof loadVaultCrypto>>;
 const passwordErrors = {
   required: "passwordRequired",
   outer_spaces: "passwordOuterSpaces",
@@ -23,6 +29,24 @@ const passwordErrors = {
   repeated_character: "passwordRepeatedCharacter",
   simple_sequence: "passwordSimpleSequence",
 } as const;
+
+function useVaultCrypto(): VaultCryptoModule | null {
+  const [vaultCrypto, setVaultCrypto] = useState<VaultCryptoModule | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadVaultCrypto()
+      .then((mod) => {
+        if (active) setVaultCrypto(mod);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return vaultCrypto;
+}
 
 interface DialogProps {
   locale?: string;
@@ -103,6 +127,11 @@ export function CreateVaultDialog({
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CreateVaultError>(null);
+  const loadedCrypto = useVaultCrypto();
+  const passwordRules =
+    loadedCrypto && typeof loadedCrypto.evaluateVaultPasswordRules === "function"
+      ? loadedCrypto.evaluateVaultPasswordRules(password)
+      : null;
 
   const nameInvalid = error?.target === "name";
   const passwordInvalid = error?.target === "password";
@@ -119,9 +148,9 @@ export function CreateVaultDialog({
     setBusy(true);
     setError(null);
     try {
-      let vaultCrypto: Awaited<ReturnType<typeof loadVaultCrypto>>;
+      let vaultCrypto: VaultCryptoModule;
       try {
-        vaultCrypto = await loadVaultCrypto();
+        vaultCrypto = loadedCrypto ?? (await loadVaultCrypto());
       } catch {
         setError({ target: "form", message: t("cryptoLoadFailed") });
         return;
@@ -208,7 +237,7 @@ export function CreateVaultDialog({
               </FieldLabel>
               <PasswordInput
                 id="create-password"
-                aria-describedby="create-password-hint"
+                aria-describedby="create-password-rules create-password-hint"
                 aria-invalid={passwordInvalid || undefined}
                 autoComplete="new-password"
                 value={password}
@@ -221,6 +250,11 @@ export function CreateVaultDialog({
                   setPassword(event.target.value);
                   setError(null);
                 }}
+              />
+              <PasswordRulesChecklist
+                id="create-password-rules"
+                t={t}
+                rules={passwordRules}
               />
               <p id="create-password-hint" className={cn(typeClass("caption", "compact"), "text-muted-foreground")}>
                 {t("createPasswordHint")}
@@ -248,6 +282,7 @@ export function CreateVaultDialog({
               />
               {confirmationInvalid && <FieldError id="create-error">{error.message}</FieldError>}
             </Field>
+            <PasswordRecoveryWarning t={t} />
             {error?.target === "form" && <FieldError id="create-error">{error.message}</FieldError>}
           </div>
         </div>
@@ -268,6 +303,283 @@ export function CreateVaultDialog({
             disabled={busy || !name.trim() || !password || !confirmation}
           >
             {t(busy ? "creating" : "createConfirm")}
+          </BusyButton>
+        </DialogFooter>
+      </form>
+    </Modal>
+  );
+}
+
+interface BootstrapResponse {
+  vault: {
+    id: string;
+    activeKeyVersion: number;
+  };
+  wrappers: Array<{
+    id: string;
+    keyVersion: number;
+    kind: string;
+    userId: string | null;
+    envelope: RemoteVaultKeyEnvelope;
+    revokedAt: string | null;
+  }>;
+}
+
+type ChangePasswordErrorTarget = "current" | "new" | "confirmation" | "form";
+type ChangePasswordError = { target: ChangePasswordErrorTarget; message: string } | null;
+
+function isWrongPasswordError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "OperationError") {
+    return true;
+  }
+  if (error instanceof Error && error.name === "VaultPasswordError") {
+    return true;
+  }
+  return false;
+}
+
+export function ChangeVaultPasswordDialog({
+  locale,
+  t,
+  vault,
+  userId,
+  onClose,
+  onSuccess,
+}: DialogProps & {
+  vault: Vault;
+  userId: string;
+}) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ChangePasswordError>(null);
+  const loadedCrypto = useVaultCrypto();
+  const passwordRules =
+    loadedCrypto && typeof loadedCrypto.evaluateVaultPasswordRules === "function"
+      ? loadedCrypto.evaluateVaultPasswordRules(newPassword)
+      : null;
+
+  const currentInvalid = error?.target === "current";
+  const newInvalid = error?.target === "new";
+  const confirmationInvalid = error?.target === "confirmation";
+
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    if (!currentPassword) {
+      setError({ target: "current", message: t("currentPasswordRequired") });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      let vaultCrypto: VaultCryptoModule;
+      try {
+        vaultCrypto = loadedCrypto ?? (await loadVaultCrypto());
+      } catch {
+        setError({ target: "form", message: t("cryptoLoadFailed") });
+        return;
+      }
+      const validation = vaultCrypto.validateVaultPassword(newPassword);
+      if (!validation.ok) {
+        setError({
+          target: "new",
+          message: t(passwordErrors[validation.code], { count: validation.count ?? "" }),
+        });
+        return;
+      }
+      if (newPassword !== confirmation) {
+        setError({ target: "confirmation", message: t("passwordMismatch") });
+        return;
+      }
+
+      const bootstrap = await request<BootstrapResponse>(
+        `/v1/vaults/${encodeURIComponent(vault.id)}/bootstrap`,
+        {
+          fallback: t("unableToLoadBootstrap"),
+        },
+      );
+
+      const activeKeyVersion = bootstrap.vault.activeKeyVersion;
+      const activeWrappers = bootstrap.wrappers.filter(
+        (candidate) =>
+          candidate.kind === "password" &&
+          candidate.keyVersion === activeKeyVersion &&
+          candidate.revokedAt === null,
+      );
+      const wrapper =
+        activeWrappers.find((candidate) => candidate.userId === userId) ??
+        activeWrappers.find((candidate) => candidate.userId !== null) ??
+        activeWrappers[0];
+      if (!wrapper) {
+        setError({ target: "form", message: t("noPasswordWrapper") });
+        return;
+      }
+
+      let remoteVaultKey: Uint8Array;
+      try {
+        remoteVaultKey = await vaultCrypto.unwrapRemoteVaultKeyWithPassword(
+          currentPassword,
+          wrapper.envelope,
+          { vaultId: vault.id, userId },
+        );
+      } catch (unwrapError) {
+        if (isWrongPasswordError(unwrapError)) {
+          setError({ target: "current", message: t("currentPasswordIncorrect") });
+          return;
+        }
+        throw unwrapError;
+      }
+
+      let envelope: RemoteVaultKeyEnvelope;
+      try {
+        envelope = await vaultCrypto.wrapRemoteVaultKeyWithPassword(
+          newPassword,
+          remoteVaultKey,
+          { binding: { vaultId: vault.id, userId } },
+        );
+      } finally {
+        remoteVaultKey.fill(0);
+      }
+
+      await request(
+        `/v1/vaults/${encodeURIComponent(vault.id)}/password-wrapper`,
+        {
+          method: "PUT",
+          fallback: t("unableToChangePassword"),
+          body: { envelope },
+        },
+      );
+
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmation("");
+      onSuccess(vault.name);
+    } catch (err) {
+      setError({
+        target: "form",
+        message: err instanceof ApiError ? errorMessage(err, t("apiUnavailable"), locale) : t("apiUnavailable"),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      id="change-password-dialog"
+      title={t("changePasswordTitle")}
+      busy={busy}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(event) => {
+          void submit(event);
+        }}
+      >
+        <div className="mb-4 grid min-w-0 gap-3">
+          <div className="grid gap-1.5 pr-7">
+            <DialogTitle>{t("changePasswordTitle")}</DialogTitle>
+            <p className={cn(typeClass("body", "compact"), "text-muted-foreground")}>
+              {t("changePasswordIntro", { name: vault.name })}
+            </p>
+          </div>
+          <div className="flex flex-col gap-3">
+            <Field data-invalid={currentInvalid || undefined}>
+              <FieldLabel htmlFor="current-password">
+                {t("currentPasswordLabel")}
+              </FieldLabel>
+              <PasswordInput
+                id="current-password"
+                aria-invalid={currentInvalid || undefined}
+                autoComplete="current-password"
+                autoFocus
+                value={currentPassword}
+                disabled={busy}
+                revealed={showCurrent}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowCurrent((value) => !value)}
+                onChange={(event) => {
+                  setCurrentPassword(event.target.value);
+                  setError(null);
+                }}
+              />
+              {currentInvalid && <FieldError id="change-password-error">{error.message}</FieldError>}
+            </Field>
+            <Field data-invalid={newInvalid || undefined}>
+              <FieldLabel htmlFor="new-password">
+                {t("newPasswordLabel")}
+              </FieldLabel>
+              <PasswordInput
+                id="new-password"
+                aria-describedby="change-password-rules"
+                aria-invalid={newInvalid || undefined}
+                autoComplete="new-password"
+                value={newPassword}
+                disabled={busy}
+                revealed={showNew}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowNew((value) => !value)}
+                onChange={(event) => {
+                  setNewPassword(event.target.value);
+                  setError(null);
+                }}
+              />
+              <PasswordRulesChecklist
+                id="change-password-rules"
+                t={t}
+                rules={passwordRules}
+              />
+              {newInvalid && <FieldError id="change-password-error">{error.message}</FieldError>}
+            </Field>
+            <Field data-invalid={confirmationInvalid || undefined}>
+              <FieldLabel htmlFor="confirm-new-password">
+                {t("confirmNewPasswordLabel")}
+              </FieldLabel>
+              <PasswordInput
+                id="confirm-new-password"
+                aria-invalid={confirmationInvalid || undefined}
+                autoComplete="new-password"
+                value={confirmation}
+                disabled={busy}
+                revealed={showConfirmation}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowConfirmation((value) => !value)}
+                onChange={(event) => {
+                  setConfirmation(event.target.value);
+                  setError(null);
+                }}
+              />
+              {confirmationInvalid && <FieldError id="change-password-error">{error.message}</FieldError>}
+            </Field>
+            <PasswordRecoveryWarning t={t} />
+            {error?.target === "form" && <FieldError id="change-password-error">{error.message}</FieldError>}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="tertiary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </Button>
+          <BusyButton
+            busy={busy}
+            id="confirm-change-password"
+            type="submit"
+            variant="primary"
+            disabled={busy || !currentPassword || !newPassword || !confirmation}
+          >
+            {t(busy ? "updatingPassword" : "updatePassword")}
           </BusyButton>
         </DialogFooter>
       </form>
